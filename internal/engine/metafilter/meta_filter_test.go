@@ -19,6 +19,7 @@ package metafilter
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -697,5 +698,58 @@ func TestExtractDocIDsDistinguishesEmptyFromUnusable(t *testing.T) {
 		if got := ExtractDocIDs(resp); got != nil {
 			t.Errorf("%s: ExtractDocIDs = %v, want nil for an unusable response", name, got)
 		}
+	}
+}
+
+// A membership that names no value is not a membership. The in-memory filter
+// reads it as matching no document; a clause built from no members would
+// exclude nothing under "not in", and excluding nothing selects every document
+// that has the field - the widest possible answer to a filter that asked for
+// the narrowest.
+func TestTranslateMembershipThatNamesNoValueIsRefused(t *testing.T) {
+	for _, op := range []string{"in", "not in"} {
+		for _, value := range []string{" , ", ",", " ,, "} {
+			t.Run(op+" "+value, func(t *testing.T) {
+				got, err := NewMetaFilterTranslator().Translate(map[string]interface{}{"key": "author", "op": op, "value": value})
+				if err == nil {
+					t.Fatalf("Translate error = nil, want the value refused; built %#v / %#v", got.Must, got.MustNot)
+				}
+			})
+		}
+	}
+}
+
+// A membership on a date field whose members are not all instants is declined
+// whole. Answering for the members the index can compare would report a
+// partial result as definitive: the index refused the other members when the
+// documents were written, so no clause here can name them, while the
+// in-memory filter compares the stored metadata as text and still can.
+func TestTranslateInOnDateTypedFieldDeclinesAMixedList(t *testing.T) {
+	for _, value := range []interface{}{
+		"2026-04-23, n/a",
+		"2026-04-23, 2026-02-30",
+		[]interface{}{"2026-04-23", 1700000000},
+	} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			_, err := NewMetaFilterTranslator(dateTypedField).Translate(map[string]interface{}{"key": "date", "op": "in", "value": value})
+			if !errors.Is(err, ErrPushdownDeclined) {
+				t.Fatalf("Translate error = %v, want ErrPushdownDeclined", err)
+			}
+		})
+	}
+}
+
+// A membership whose members the index can all compare is still pushed down:
+// the decline above is about the members, not about membership on a date
+// field.
+func TestTranslateInOnDateTypedFieldKeepsAnAllInstantList(t *testing.T) {
+	got, err := NewMetaFilterTranslator(dateTypedField).Translate(map[string]interface{}{
+		"key": "date", "op": "in", "value": "2026-04-23, 2026-04-24T10:00:00",
+	})
+	if err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if len(got.Must) != 1 {
+		t.Fatalf("Must = %#v, want one clause", got.Must)
 	}
 }

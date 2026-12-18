@@ -79,6 +79,9 @@ var exactMatchOps = map[string]bool{"=": true, "≠": true, "in": true, "not in"
 // documents the filter keeps.
 var negatedOps = map[string]bool{"≠": true, "not in": true}
 
+// setOps compare against a list of members.
+var setOps = map[string]bool{"in": true, "not in": true}
+
 // FieldsNeedingMapping lists the field paths whose mapping decides the answer:
 // a condition comparing a calendar day for equality or membership. Every other
 // condition is translated the same way whatever the mapping says, so a caller

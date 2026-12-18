@@ -145,8 +145,8 @@ var instantLayouts = []string{
 
 // parsesAsInstant reports whether the engine will read this operand as a point
 // in time. A value that only looks like one - 2026-02-30, say - is not one: a
-// clause that sent it to a date field would make the whole request fail, not
-// just that condition.
+// clause that sent it to a date field is rejected with a 400, and the engine
+// answers that by abandoning the push-down for the whole filter.
 func parsesAsInstant(text string) bool {
 	if !dateTimeRegex.MatchString(text) {
 		return false
@@ -295,4 +295,22 @@ func nestedValue(source map[string]interface{}, path string) (interface{}, bool)
 		node, _ = value.(map[string]interface{})
 	}
 	return nil, false
+}
+
+// everyMemberIsAnInstant reports whether a query can stand for every member of
+// a membership on a field that holds instants. A member it cannot - a word, a
+// number, a day that does not exist - names no document in the index, because
+// the index refused that value when the document was written, while the filter
+// this stands in for reads the stored metadata and can still name one by it.
+func everyMemberIsAnInstant(value interface{}, kind FieldKind) bool {
+	members := namedMembers(value)
+	if len(members) == 0 {
+		return false
+	}
+	for _, member := range members {
+		if !instantCompared(member, kind) {
+			return false
+		}
+	}
+	return true
 }

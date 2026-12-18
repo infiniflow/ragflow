@@ -234,6 +234,15 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 			if strings.TrimSpace(v) == "" {
 				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires a non-empty value", op), FilterClause: flt}
 			}
+			// A membership spelled out as text can name no value at all - " , "
+			// - which the list form is already refused for. It has to be
+			// refused here too: the in-memory filter reads such a value as
+			// matching no document, while a clause built from no members
+			// excludes nothing under "not in", and excluding nothing selects
+			// every document that has the field.
+			if setOps[op] && len(namedMembers(v)) == 0 {
+				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires at least one value", op), FilterClause: flt}
+			}
 		case []interface{}:
 			if len(v) == 0 {
 				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires at least one value", op), FilterClause: flt}
@@ -252,6 +261,15 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 			// indices type differently answers for one of them and silently
 			// drops the other's documents.
 			return nil, decline("field %s holds a calendar day but its type is unknown", fieldPath)
+		case kind == FieldKindDate && op == "in" && !everyMemberIsAnInstant(value, kind):
+			// A date field holds instants, so a member the engine cannot
+			// compare as one selects nothing here, while the filter this
+			// stands in for compares the stored metadata as text and can
+			// still name a document by it. The clause would answer for the
+			// members it covers and that partial answer would be reported as
+			// definitive, so the whole condition goes back to the in-memory
+			// filter.
+			return nil, decline("%s on a date field %s names a member that is not an instant", op, fieldPath)
 		case kind == FieldKindDate && negatedOps[op]:
 			// A date field indexes an instant, so a stored 2026-04-23T00:00:00
 			// is the same point as the day and is excluded with it - while the
@@ -365,13 +383,12 @@ func equalClause(fieldPath string, value interface{}, flt map[string]interface{}
 // than on its `.keyword` sub-field.
 //
 // The mapping decides wherever it has been read. A field that holds instants
-// compares an operand the engine can parse as an instant; one it cannot parse
-// would make the whole request fail, so it stays on `.keyword`, where it
-// matches nothing and leaves the condition unsatisfied instead. A field the
-// mapping types as a number or as text keeps `.keyword` too: a date-shaped
-// operand on a numeric field makes the request fail, and on a text field the
-// field itself is analysed and matches no whole day. Only an unread mapping
-// leaves the declared type and the value's own shape to decide.
+// compares an operand the engine can parse as an instant. A field the mapping
+// types as a number or as text keeps `.keyword`: a date-shaped operand sent to
+// a numeric field is rejected with a 400, which costs the push-down for the
+// whole filter, and on a text field the field itself is analysed and matches
+// no whole day. Only an unread mapping leaves the declared type and the
+// value's own shape to decide.
 func comparedOnTheFieldItself(text string, flt map[string]interface{}, kind FieldKind) bool {
 	switch kind {
 	case FieldKindDate:
