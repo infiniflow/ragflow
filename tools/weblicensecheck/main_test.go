@@ -43,11 +43,13 @@ const validOSSHeader = `/*
 export const ok = true;
 `
 
-const validProprietaryHeader = `//
-//  Copyright (c) 2026 InfiniFlow. All rights reserved.
-//
-
-export const enterpriseOnly = true;
+const validMetaHeader = `/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ */
 `
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -76,13 +78,10 @@ func TestCheckPathsValidAndFailures(t *testing.T) {
 	okOSS := filepath.Join(root, "web/src/new_component.tsx")
 	writeTestFile(t, okOSS, validOSSHeader)
 
-	okProp := filepath.Join(root, "web/src/proprietary.ts")
-	writeTestFile(t, okProp, validProprietaryHeader)
-
 	outside := filepath.Join(root, "web/vite.config.ts")
 	writeTestFile(t, outside, "export default {};\n")
 
-	failures, err := checkPaths(root, []string{okOSS, okProp, outside})
+	failures, err := checkPaths(root, []string{okOSS, outside})
 	if err != nil {
 		t.Fatalf("checkPaths error: %v", err)
 	}
@@ -96,35 +95,54 @@ func TestCheckPathsValidAndFailures(t *testing.T) {
 	typo := filepath.Join(root, "web/src/typo.ts")
 	writeTestFile(t, typo, strings.ReplaceAll(validOSSHeader, "The InfiniFlow Authors", "The InfiFlow Authors"))
 
-	failures, err = checkPaths(root, []string{missing, typo})
+	failures, err = checkPaths(root, []string{missing, typo, "web/src/absent.ts"})
 	if err != nil {
 		t.Fatalf("checkPaths error: %v", err)
 	}
-	if len(failures) != 2 {
-		t.Fatalf("expected 2 failures, got %d: %v", len(failures), failures)
+	if len(failures) != 3 {
+		t.Fatalf("expected 3 failures, got %d: %v", len(failures), failures)
+	}
+}
+
+func TestWebLicensePreamble(t *testing.T) {
+	header, _, _ := strings.Cut(validOSSHeader, "'use client'")
+	for _, tc := range []struct {
+		name  string
+		src   string
+		valid bool
+	}{
+		{"markers in string", "const s = 'Copyright 2026 The InfiniFlow Authors Licensed under the Apache License, Version 2.0';", false},
+		{"copyright only", "// Copyright (c) 2026 InfiniFlow. All rights reserved.\n", false},
+		{"partial Apache", "/* Copyright 2026 The InfiniFlow Authors\nLicensed under the Apache License, Version 2.0 */", false},
+		{"conflicting SPDX", header + "// SPDX-License-Identifier: MIT\n", false},
+		{"second license", header + strings.Repeat(" ", 1600) + validMetaHeader, false},
+		{"mixed block", strings.Replace(header, "*/", "* MIT License\n */", 1), false},
+		{"after code", "export const x = true;\n" + header, false},
+		{"prior years", strings.Replace(header, "2026", "2024-2025", 1), true},
+		{"CRLF and BOM", "\uFEFF" + strings.ReplaceAll(header, "\n", "\r\n"), true},
+		{"documentation", header + "/** Button props. */\nexport interface Props {}", true},
+		{"code mentioning MIT", header + "const label = 'MIT License';", true},
+		{"Meta outside allowlist", validMetaHeader, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasValidWebLicense(tc.src, "web/src/foo.ts"); got != tc.valid {
+				t.Fatalf("valid = %v, want %v", got, tc.valid)
+			}
+		})
 	}
 }
 
 func TestMetaMITAllowlistRequiresNotice(t *testing.T) {
-	root := t.TempDir()
-	theme := filepath.Join(root, "web/src/pages/agent/form/components/prompt-editor/theme.ts")
-	writeTestFile(t, theme, "/* Copyright (c) Meta Platforms, Inc. and affiliates. */\n")
-
-	failures, err := checkPaths(root, []string{theme})
-	if err != nil {
-		t.Fatalf("checkPaths error: %v", err)
-	}
-	if len(failures) != 0 {
-		t.Fatalf("expected Meta MIT file to pass, got %v", failures)
-	}
-
-	writeTestFile(t, theme, "export default {};\n")
-	failures, err = checkPaths(root, []string{theme})
-	if err != nil {
-		t.Fatalf("checkPaths error: %v", err)
-	}
-	if len(failures) != 1 {
-		t.Fatalf("expected stripped Meta MIT file to fail, got %v", failures)
+	const dir = "web/src/pages/agent/form/components/prompt-editor/"
+	for _, name := range []string{"theme.ts", "variable-picker-plugin.tsx"} {
+		if !hasValidWebLicense(validMetaHeader, dir+name) {
+			t.Errorf("%s: rejected complete Meta notice", name)
+		}
+		for _, src := range []string{"export const name = 'Meta Platforms, Inc.';", "/* Copyright (c) Meta Platforms, Inc. and affiliates. */", validOSSHeader, validMetaHeader + validOSSHeader} {
+			if hasValidWebLicense(src, dir+name) {
+				t.Errorf("%s: accepted missing or conflicting MIT notice: %.55s", name, src)
+			}
+		}
 	}
 }
 
