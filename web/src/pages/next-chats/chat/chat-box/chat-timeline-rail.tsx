@@ -584,6 +584,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
                       ref={isActive ? activeItemRef : undefined}
                       type="button"
                       tabIndex={panelOpen ? 0 : -1}
+                      title={turn.preview}
                       onClick={handleSelectTurn(turn, originalIdx)}
                       data-testid={`chat-timeline-item-${originalIdx}`}
                       className={cn(

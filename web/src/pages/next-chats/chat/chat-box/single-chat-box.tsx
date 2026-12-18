@@ -108,16 +108,46 @@ export function SingleChatBox({ conversation }: IProps) {
 
   useEffect(() => {
     return () => {
-      if (highlightTimerRef.current !== null) {
-        window.clearTimeout(highlightTimerRef.current);
-        highlightTimerRef.current = null;
-      }
       if (jumpRefineTimerRef.current !== null) {
         window.clearTimeout(jumpRefineTimerRef.current);
         jumpRefineTimerRef.current = null;
       }
     };
   }, [conversationId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Cancel any pending timeline realignment if the user manually scrolls the
+  // transcript within the 260ms settle window.
+  useEffect(() => {
+    const container = messageContainerRef.current;
+    if (!container) return;
+    const cancelRefine = () => {
+      if (jumpRefineTimerRef.current !== null) {
+        window.clearTimeout(jumpRefineTimerRef.current);
+        jumpRefineTimerRef.current = null;
+      }
+    };
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0 && event.deltaX !== 0) return;
+      cancelRefine();
+    };
+    container.addEventListener('wheel', handleWheel, { passive: true });
+    container.addEventListener('touchstart', cancelRefine, { passive: true });
+    container.addEventListener('pointerdown', cancelRefine);
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('touchstart', cancelRefine);
+      container.removeEventListener('pointerdown', cancelRefine);
+    };
+  }, [messageContainerRef]);
 
   const handleJumpToMessage = useCallback(
     (messageIndex: number, messageId: string) => {

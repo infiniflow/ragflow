@@ -500,6 +500,41 @@ describe('ChatTurnView auto-collapse', () => {
       .querySelector('button');
     expect(turnToggle).toHaveAttribute('aria-expanded', 'false');
   });
+
+  it('renders localized status indication for interrupted non-shell tools', () => {
+    render(
+      <ChatTurnView
+        item={makeTurnMessage({
+          phase: 'running',
+          content: '',
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 't-int',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'interrupted',
+                summary: 'Interrupted before result',
+              },
+            ],
+          },
+        })}
+        chatId="chat-1"
+        sessionId="session-1"
+        userId="user-1"
+        reference={{ chunks: [], doc_aggs: [], total: 0 }}
+        canSend
+      />,
+    );
+
+    expect(screen.getByTestId('process-step-t-int')).toHaveTextContent(
+      'chat.turn.interrupted',
+    );
+  });
 });
 
 describe('ChatWorkingBar', () => {

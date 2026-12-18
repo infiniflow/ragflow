@@ -77,7 +77,10 @@ export function useSmoothStreamText(content: string, loading: boolean): string {
       ? 0
       : content.length;
   const [displayedLen, setDisplayedLen] = useState<number>(initialLen);
-  if (loading && content.length < displayedLen) {
+  if (
+    (!loading && displayedLen !== content.length) ||
+    (loading && content.length < displayedLen)
+  ) {
     setDisplayedLen(content.length);
   }
   const displayedLenRef = useRef<number>(initialLen);

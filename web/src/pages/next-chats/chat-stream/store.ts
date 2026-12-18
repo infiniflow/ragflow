@@ -343,7 +343,11 @@ export const useChatStreamStore = create<ChatStreamState>()(
             ) {
               nextAssistant.turn_view = {
                 ...nextAssistant.turn_view,
-                blocks: previousAssistant.turn_view.blocks,
+                blocks: previousAssistant.turn_view.blocks.map((block) =>
+                  block.status === 'running'
+                    ? { ...block, status: 'interrupted' }
+                    : block,
+                ),
               };
             }
             messages.push(nextAssistant);

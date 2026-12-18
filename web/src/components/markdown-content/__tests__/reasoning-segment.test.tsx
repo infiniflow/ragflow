@@ -77,6 +77,22 @@ describe('splitReasoningSegments', () => {
       { kind: 'markdown', text: retrieving },
     ]);
   });
+
+  it('preserves exact closing tag offsets when Unicode case-folding changes UTF-16 length', () => {
+    expect(splitReasoningSegments('<think>İx</think>Answer')).toEqual([
+      { kind: 'think', text: 'İx', closed: true },
+      { kind: 'markdown', text: 'Answer' },
+    ]);
+  });
+
+  it('stops inline backtick matching at blank-line paragraph boundaries', () => {
+    const md = 'A `\n\n<think>checking</think>\n\nB `';
+    expect(splitReasoningSegments(md)).toEqual([
+      { kind: 'markdown', text: 'A `\n\n' },
+      { kind: 'think', text: 'checking', closed: true },
+      { kind: 'markdown', text: '\n\nB `' },
+    ]);
+  });
 });
 
 describe('ReasoningSegment auto-collapse', () => {

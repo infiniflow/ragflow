@@ -14,7 +14,8 @@ const IndentedCodeLineReg = /^(?: {4}|\t)/;
 
 /**
  * Finds the end index of the next backtick run whose exact length equals
- * `tickLen` (CommonMark code span closing rule), or -1 if none exists.
+ * `tickLen` within the same inline paragraph (stopping at blank lines), or -1
+ * if none exists.
  */
 function findClosingBacktickRun(
   content: string,
@@ -24,6 +25,18 @@ function findClosingBacktickRun(
   const len = content.length;
   let pos = from;
   while (pos < len) {
+    if (content[pos] === '\n') {
+      // Inline code spans cannot cross a blank-line paragraph boundary.
+      let next = pos + 1;
+      while (next < len && (content[next] === ' ' || content[next] === '\t')) {
+        next++;
+      }
+      if (next < len && content[next] === '\n') {
+        return -1;
+      }
+      pos++;
+      continue;
+    }
     if (content[pos] === '`') {
       let runEnd = pos;
       while (runEnd < len && content[runEnd] === '`') runEnd++;
@@ -50,7 +63,6 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
     return [{ kind: 'markdown', text: content }];
   }
 
-  const lower = content.toLowerCase();
   const segments: ContentSegment[] = [];
   let mdStart = 0;
   let i = 0;
@@ -125,18 +137,22 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
         flushMarkdown(i);
         const kind = openMatch[1].toLowerCase() as 'think' | 'retrieving';
         const bodyStart = i + openMatch[0].length;
-        const closeTag = `</${kind}>`;
-        const closeIdx = lower.indexOf(closeTag, bodyStart);
-        const closed = closeIdx !== -1;
+        // Match closing tag directly on `content` (not `toLowerCase()`) so
+        // Unicode case mappings that change UTF-16 length (e.g. `İ`) cannot
+        // shift offsets.
+        const closeReg = kind === 'think' ? /<\/think>/gi : /<\/retrieving>/gi;
+        closeReg.lastIndex = bodyStart;
+        const closeMatch = closeReg.exec(content);
+        const closed = closeMatch !== null;
         const body = closed
-          ? content.slice(bodyStart, closeIdx)
+          ? content.slice(bodyStart, closeMatch.index)
           : content.slice(bodyStart);
 
         if (body.trim().length > 0 || !closed) {
           segments.push({ kind, text: body, closed });
         }
 
-        i = closed ? closeIdx + closeTag.length : len;
+        i = closed ? closeMatch.index + closeMatch[0].length : len;
         mdStart = i;
         prevLineBlank = i === 0 || content[i - 1] === '\n';
         inIndentedCode = false;

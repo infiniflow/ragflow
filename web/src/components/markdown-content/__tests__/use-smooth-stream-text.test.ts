@@ -89,10 +89,12 @@ describe('useSmoothStreamText', () => {
       rerender({ text: 'Hello world', loading: true });
       expect(rafSpy.mock.calls.length).toBe(callsAtRest + 1);
 
-      // Toggling loading false -> true with unchanged text must not stay truncated.
+      // Toggling loading false -> true with unchanged text must keep full text
+      // immediately (before any animation frame runs).
       rerender({ text: 'Hello world', loading: false });
       expect(result.current).toBe('Hello world');
       rerender({ text: 'Hello world', loading: true });
+      expect(result.current).toBe('Hello world');
       while (queue.length > 0) {
         const cb = queue.shift()!;
         act(() => {

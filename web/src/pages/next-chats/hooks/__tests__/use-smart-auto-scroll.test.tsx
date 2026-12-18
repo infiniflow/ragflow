@@ -868,37 +868,140 @@ describe('useSmartAutoScroll', () => {
     }
   });
 
-  it('scrolls to the bottom when a conversation hydrates history asynchronously after mount', () => {
+  it('scrolls to the bottom when a conversation hydrates history asynchronously after mount and stays pinned while tail items measure', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OriginalRO = global.ResizeObserver;
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    global.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 0,
+        clientHeight: 500,
+        scrollTop: 0,
+      });
+      const contentChild = document.createElement('div');
+      container.el.appendChild(contentChild);
+      const containerRef = { current: container.el };
+      const scrollToEnd = jest.fn();
+      const virtualizer = {
+        scrollToEnd,
+      } as unknown as Parameters<typeof useSmartAutoScroll>[0]['virtualizer'];
+
+      const { result, rerender } = renderHook(
+        ({ messages, isStreaming }) =>
+          useSmartAutoScroll({
+            conversationId: 'conv-history',
+            messages,
+            isStreaming,
+            containerRef,
+            virtualizer,
+          }),
+        { initialProps: { messages: [] as IMessage[], isStreaming: false } },
+      );
+
+      // Async history hydration arrives at estimated virtualizer heights (2400px).
+      container.setScrollHeight(2400);
+      rerender({
+        messages: [
+          { id: 'u1', role: MessageType.User, content: 'Old Q' },
+          { id: 'a1', role: MessageType.Assistant, content: 'Long history A' },
+        ],
+        isStreaming: false,
+      });
+
+      expect(scrollToEnd).toHaveBeenCalledTimes(1);
+      expect(container.scrollTo).toHaveBeenCalledWith({ top: 2400 });
+      expect(result.current.isAtBottom).toBe(true);
+
+      // Tail items mount and measure taller than 160px estimate -> scrollHeight grows to 3100px.
+      container.setScrollHeight(3100);
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+      expect(container.scrollTo).toHaveBeenLastCalledWith({ top: 3100 });
+      expect(result.current.isAtBottom).toBe(true);
+
+      // Once user wheels upward, settle pinning stops immediately.
+      container.scrollTo.mockClear();
+      act(() => {
+        container.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -80 }));
+        container.setScrollTop(2400);
+        container.el.dispatchEvent(new Event('scroll'));
+      });
+      container.setScrollHeight(3300);
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+      expect(container.scrollTo).not.toHaveBeenCalled();
+      expect(result.current.isAtBottom).toBe(false);
+    } finally {
+      rafSpy.mockRestore();
+      global.ResizeObserver = OriginalRO;
+    }
+  });
+
+  it('re-attaches live follow when keyboard navigation (e.g. End) scrolls down to bottom after a small upward wheel', () => {
     const container = createScrollContainer({
-      scrollHeight: 0,
+      scrollHeight: 1000,
       clientHeight: 500,
-      scrollTop: 0,
+      scrollTop: 500,
     });
     const containerRef = { current: container.el };
 
-    const { result, rerender } = renderHook(
+    const { rerender } = renderHook(
       ({ messages, isStreaming }) =>
         useSmartAutoScroll({
-          conversationId: 'conv-history',
+          conversationId: 'conv-end-key',
           messages,
           isStreaming,
           containerRef,
         }),
-      { initialProps: { messages: [] as IMessage[], isStreaming: false } },
+      {
+        initialProps: {
+          messages: [
+            { id: '1', role: MessageType.Assistant, content: 'chunk 1' },
+          ] as IMessage[],
+          isStreaming: true,
+        },
+      },
     );
 
-    // Async history hydration arrives without changing conversationId.
-    container.setScrollHeight(2400);
-    rerender({
-      messages: [
-        { id: 'u1', role: MessageType.User, content: 'Old Q' },
-        { id: 'a1', role: MessageType.Assistant, content: 'Long history A' },
-      ],
-      isStreaming: false,
+    container.scrollTo.mockClear();
+
+    // Small upward wheel within the 20px zone sets suppressReattachRef.
+    act(() => {
+      container.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }));
+      container.setScrollTop(490);
+      container.el.dispatchEvent(new Event('scroll'));
     });
 
-    expect(container.scrollTo).toHaveBeenCalledWith({ top: 2400 });
-    expect(result.current.isAtBottom).toBe(true);
+    // User presses End: scrollTop moves down to 500 -> clears suppression and re-attaches.
+    act(() => {
+      container.setScrollTop(500);
+      container.el.dispatchEvent(new Event('scroll'));
+    });
+
+    container.setScrollHeight(1120);
+    rerender({
+      messages: [
+        { id: '1', role: MessageType.Assistant, content: 'chunk 1 + 2' },
+      ],
+      isStreaming: true,
+    });
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: 1120 });
   });
 
   it('immediately follows chunks when mounting into an already-streaming conversation', () => {

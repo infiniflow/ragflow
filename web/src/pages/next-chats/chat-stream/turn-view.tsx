@@ -75,20 +75,55 @@ function ToolStepIcon({ block }: { block: TurnBlock }) {
   return <Wrench size={13} className={iconClass} />;
 }
 
-function StepStatusIcon({ status }: { status?: string }) {
+function StepStatusIcon({
+  status,
+  label,
+}: {
+  status?: string;
+  label?: string;
+}) {
   if (status === 'running') {
     return (
-      <span
-        className="size-1.5 shrink-0 rounded-full bg-accent-primary motion-safe:animate-pulse"
-        aria-hidden="true"
-      />
+      <span className="inline-flex items-center">
+        <span
+          className="size-1.5 shrink-0 rounded-full bg-accent-primary motion-safe:animate-pulse"
+          aria-hidden="true"
+        />
+        {label && <span className="sr-only">{label}</span>}
+      </span>
     );
   }
   if (status === 'failed') {
-    return <AlertCircle size={12} className="shrink-0 text-state-error" />;
+    return (
+      <span className="inline-flex items-center">
+        <AlertCircle
+          size={12}
+          className="shrink-0 text-state-error"
+          aria-hidden="true"
+        />
+        {label && <span className="sr-only">{label}</span>}
+      </span>
+    );
+  }
+  if (status === 'interrupted') {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] text-text-disabled">
+        <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
+        {label && <span>{label}</span>}
+      </span>
+    );
   }
   if (status === 'completed') {
-    return <Check size={12} className="shrink-0 text-state-success" />;
+    return (
+      <span className="inline-flex items-center">
+        <Check
+          size={12}
+          className="shrink-0 text-state-success"
+          aria-hidden="true"
+        />
+        {label && <span className="sr-only">{label}</span>}
+      </span>
+    );
   }
   return null;
 }
@@ -211,7 +246,7 @@ const ProcessBlock = memo(function ProcessStep({
                 {titleKey ? t(titleKey, { command }) : command}
               </span>
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                <StepStatusIcon status={block.status} />
+                <StepStatusIcon status={block.status} label={statusText} />
                 {duration && (
                   <span className="tabular-nums text-[11px] text-text-disabled">
                     {duration}
@@ -253,7 +288,7 @@ const ProcessBlock = memo(function ProcessStep({
           <ToolStepIcon block={block} />
           <span className="min-w-0 truncate">{semanticLabel}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            <StepStatusIcon status={block.status} />
+            <StepStatusIcon status={block.status} label={statusText} />
             {duration && (
               <span className="tabular-nums text-[11px] text-text-disabled">
                 {duration}
@@ -285,7 +320,7 @@ const ProcessBlock = memo(function ProcessStep({
               </span>
             )}
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              <StepStatusIcon status={block.status} />
+              <StepStatusIcon status={block.status} label={statusText} />
               {duration && (
                 <span className="tabular-nums text-[11px] text-text-disabled">
                   {duration}

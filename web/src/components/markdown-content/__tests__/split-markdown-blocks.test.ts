@@ -159,4 +159,29 @@ describe('splitMarkdownBlocks', () => {
       'Outro',
     ]);
   });
+
+  it('does not close a fenced code block on a tab-indented fence marker', () => {
+    const md = '~~~\n\t~~~\n\nstill code\n~~~\n\nAfter';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      '~~~\n\t~~~\n\nstill code\n~~~',
+      'After',
+    ]);
+  });
+
+  it('preserves display math blocks whose opening fence carries metadata', () => {
+    const md = 'Intro\n\n$$ label\nx = 1\n\ny = 2\n$$\n\nOutro';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      'Intro',
+      '$$ label\nx = 1\n\ny = 2\n$$',
+      'Outro',
+    ]);
+  });
+
+  it('keeps blockquote-nested reference definitions in the same document', () => {
+    const md = 'Read [docs].\n\n> [docs]: /guide';
+
+    expect(splitMarkdownBlocks(md)).toEqual([md]);
+  });
 });

@@ -15,6 +15,7 @@ const ReattachBottomThresholdPx = 20;
 const MinTurnScrollDurationMs = 280;
 const MaxTurnScrollDurationMs = 440;
 const ProgrammaticScrollTolerancePx = 4;
+const BottomSettleQuietMs = 350;
 
 interface UseSmartAutoScrollOptions {
   conversationId: string;
@@ -150,6 +151,8 @@ export function useSmartAutoScroll({
   const shouldFollowRef = useRef(isStreaming);
   const pendingFollowConversationIdRef = useRef<string | null>(null);
   const needsInitialScrollRef = useRef(messages.length === 0);
+  const settleBottomRef = useRef(false);
+  const settleTimerRef = useRef<number | null>(null);
   const pinnedTurnKeyRef = useRef<string | null>(null);
   const pendingPinRef = useRef<{
     conversationId: string;
@@ -176,6 +179,25 @@ export function useSmartAutoScroll({
       animFrameRef.current = null;
     }
     animatingTopRef.current = false;
+  }, []);
+
+  const clearBottomSettle = useCallback(() => {
+    settleBottomRef.current = false;
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+  }, []);
+
+  const armBottomSettle = useCallback(() => {
+    settleBottomRef.current = true;
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+    }
+    settleTimerRef.current = window.setTimeout(() => {
+      settleTimerRef.current = null;
+      settleBottomRef.current = false;
+    }, BottomSettleQuietMs);
   }, []);
 
   const clearTrailingSpacer = useCallback(() => {
@@ -308,6 +330,7 @@ export function useSmartAutoScroll({
   const startAutoScroll = useCallback(
     (targetConversationId?: string) => {
       cancelTurnScrollAnimation();
+      clearBottomSettle();
       pinnedTurnKeyRef.current = null;
       pendingPinRef.current = null;
       needsTurnScrollRef.current = false;
@@ -326,7 +349,7 @@ export function useSmartAutoScroll({
       isAtBottomRef.current = true;
       setIsAtBottom(true);
     },
-    [cancelTurnScrollAnimation, clearTrailingSpacer],
+    [cancelTurnScrollAnimation, clearBottomSettle, clearTrailingSpacer],
   );
 
   const scrollNewTurnToTop = useCallback(
@@ -340,6 +363,7 @@ export function useSmartAutoScroll({
       }
 
       cancelTurnScrollAnimation();
+      clearBottomSettle();
       shouldFollowRef.current = false;
       pendingFollowConversationIdRef.current = null;
       needsInitialScrollRef.current = false;
@@ -364,17 +388,23 @@ export function useSmartAutoScroll({
       pinnedTurnKeyRef.current = messageKey;
       needsTurnScrollRef.current = true;
     },
-    [cancelTurnScrollAnimation, startAutoScroll, trailingSpacerRef],
+    [
+      cancelTurnScrollAnimation,
+      clearBottomSettle,
+      startAutoScroll,
+      trailingSpacerRef,
+    ],
   );
 
   const pauseAutoFollow = useCallback(() => {
     cancelTurnScrollAnimation();
+    clearBottomSettle();
     shouldFollowRef.current = false;
     pendingFollowConversationIdRef.current = null;
     needsTurnScrollRef.current = false;
     needsInitialScrollRef.current = false;
     suppressReattachRef.current = true;
-  }, [cancelTurnScrollAnimation]);
+  }, [cancelTurnScrollAnimation, clearBottomSettle]);
 
   const jumpToBottom = useCallback(() => {
     const container = containerRef.current;
@@ -386,6 +416,11 @@ export function useSmartAutoScroll({
     suppressReattachRef.current = false;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
+    if (!isStreamingRef.current) {
+      armBottomSettle();
+    } else {
+      clearBottomSettle();
+    }
     // Use instant scroll while streaming so incoming chunks don't interrupt a
     // smooth animation and cause a visible jump.
     container.scrollTo({
@@ -393,7 +428,12 @@ export function useSmartAutoScroll({
       behavior: isStreamingRef.current ? 'auto' : 'smooth',
     });
     lastScrollTopRef.current = container.scrollTop;
-  }, [cancelTurnScrollAnimation, containerRef]);
+  }, [
+    armBottomSettle,
+    cancelTurnScrollAnimation,
+    clearBottomSettle,
+    containerRef,
+  ]);
 
   useEffect(() => {
     conversationIdRef.current = conversationId;
@@ -461,6 +501,7 @@ export function useSmartAutoScroll({
         return;
       }
       cancelTurnScrollAnimation();
+      clearBottomSettle();
       needsInitialScrollRef.current = false;
       if (event.deltaY <= 0) {
         shouldFollowRef.current = false;
@@ -472,6 +513,7 @@ export function useSmartAutoScroll({
 
     const stopFollowing = () => {
       cancelTurnScrollAnimation();
+      clearBottomSettle();
       needsInitialScrollRef.current = false;
       shouldFollowRef.current = false;
       suppressReattachRef.current = true;
@@ -488,6 +530,7 @@ export function useSmartAutoScroll({
           ProgrammaticScrollTolerancePx
         ) {
           cancelTurnScrollAnimation();
+          clearBottomSettle();
           shouldFollowRef.current = false;
           suppressReattachRef.current = true;
         } else {
@@ -497,6 +540,7 @@ export function useSmartAutoScroll({
       }
 
       const scrolledUp = currentTop < lastScrollTopRef.current;
+      const scrolledDown = currentTop > lastScrollTopRef.current;
       lastScrollTopRef.current = currentTop;
 
       const distance = getDistanceFromBottom(container);
@@ -509,10 +553,19 @@ export function useSmartAutoScroll({
       // scrollTop moves upward or leaves the bottom zone.
       if (scrolledUp || distance > AtBottomThresholdPx) {
         shouldFollowRef.current = false;
+        if (scrolledUp) {
+          clearBottomSettle();
+        }
       }
       if (distance > ReattachBottomThresholdPx) {
         suppressReattachRef.current = false;
         return;
+      }
+      // An explicit downward move (e.g. End / PageDown / scrollbar drag back
+      // to the bottom after a tiny upward wheel inside the 20px zone) clears
+      // reattach suppression so live streaming resumes following.
+      if (scrolledDown) {
+        suppressReattachRef.current = false;
       }
       // Only re-attach bottom follow once the trailing turn spacer is gone
       // (the response actually exceeded one viewport and the user scrolled to
@@ -534,6 +587,7 @@ export function useSmartAutoScroll({
 
     return () => {
       cancelTurnScrollAnimation();
+      clearBottomSettle();
       shouldFollowRef.current = false;
       suppressReattachRef.current = false;
       pinnedTurnKeyRef.current = null;
@@ -547,6 +601,7 @@ export function useSmartAutoScroll({
   }, [
     animateToPinnedTurn,
     cancelTurnScrollAnimation,
+    clearBottomSettle,
     clearTrailingSpacer,
     conversationId,
     containerRef,
@@ -582,13 +637,14 @@ export function useSmartAutoScroll({
         return;
       }
 
-      // Evaluate anchoring against the pre-resize distance because the
-      // ResizeObserver fires after layout has already shrunk/grown `container`.
+      // Evaluate anchoring against the pre-resize distance and prior bottom
+      // state so a simultaneous transcript shrink + composer growth while the
+      // reader is scrolled up in history never pulls them down.
       const preResizeDistance = Math.max(
         0,
         getDistanceFromBottom(container) - delta,
       );
-      if (preResizeDistance <= AtBottomThresholdPx) {
+      if (isAtBottomRef.current && preResizeDistance <= AtBottomThresholdPx) {
         if (delta > 0) {
           container.scrollTop += delta;
         } else {
@@ -629,12 +685,16 @@ export function useSmartAutoScroll({
           syncTrailingSpacer();
         }
         if (animatingTopRef.current) return;
-        if (shouldFollowRef.current) {
+        if (shouldFollowRef.current || settleBottomRef.current) {
           currentContainer.scrollTo({
             top: currentContainer.scrollHeight,
           });
           lastScrollTopRef.current = currentContainer.scrollTop;
           isAtBottomRef.current = true;
+          setIsAtBottom(true);
+          if (settleBottomRef.current) {
+            armBottomSettle();
+          }
           return;
         }
         const nearBottom =
@@ -652,7 +712,7 @@ export function useSmartAutoScroll({
         cancelAnimationFrame(rafId);
       }
     };
-  }, [conversationId, containerRef, syncTrailingSpacer]);
+  }, [armBottomSettle, conversationId, containerRef, syncTrailingSpacer]);
 
   useLayoutEffect(() => {
     messagesRef.current = messages;
@@ -709,7 +769,9 @@ export function useSmartAutoScroll({
     }
 
     // Position the transcript at the bottom when a conversation's initial
-    // history snapshot arrives asynchronously after mount/switch.
+    // history snapshot arrives asynchronously after mount/switch. Use the
+    // virtualizer's reconciling scrollToEnd and keep a short settle pin active
+    // while unmeasured tail items mount and report their real heights.
     if (
       needsInitialScrollRef.current &&
       messages.length > 0 &&
@@ -718,12 +780,17 @@ export function useSmartAutoScroll({
     ) {
       needsInitialScrollRef.current = false;
       if (!suppressReattachRef.current) {
+        if (typeof virtualizerRef.current?.scrollToEnd === 'function') {
+          virtualizerRef.current.scrollToEnd();
+        }
         container.scrollTo({ top: container.scrollHeight });
         lastScrollTopRef.current = container.scrollTop;
         isAtBottomRef.current = true;
         setIsAtBottom(true);
         if (isStreaming) {
           shouldFollowRef.current = true;
+        } else {
+          armBottomSettle();
         }
         return;
       }
@@ -745,6 +812,7 @@ export function useSmartAutoScroll({
     setIsAtBottom(nearBottom);
   }, [
     animateToPinnedTurn,
+    armBottomSettle,
     containerRef,
     isStreaming,
     messages,

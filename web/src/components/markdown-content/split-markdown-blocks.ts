@@ -1,6 +1,7 @@
-const ReferenceDefReg = /(?:^|\n)\s*\[[^\]]+\]:\s*\S/;
-const FenceStartReg = /^\s{0,3}(`{3,}|~{3,})/;
-const MathDollarLineReg = /^\s*(\${2,})\s*$/;
+const ReferenceDefReg = /(?:^|\n)[ \t]*(?:>[ \t]*)*\[[^\]]+\]:\s*\S/;
+const FenceStartReg = /^ {0,3}(`{3,}|~{3,})/;
+const MathDollarOpenReg = /^ {0,3}(\${2,})(?:[^$\n]*)?$/;
+const MathDollarCloseReg = /^ {0,3}(\${2,})\s*$/;
 const MathBracketOpenReg = /^\s*\\\[\s*$/;
 const MathBracketCloseReg = /^\s*\\\]\s*$/;
 const HtmlBlockOpenReg =
@@ -178,9 +179,9 @@ export function splitMarkdownBlocks(content: string): string[] {
       lastNonEmptyLine = line;
     }
 
-    // Track fenced code blocks (``` or ~~~).
+    // Track fenced code blocks (``` or ~~~) per CommonMark (0-3 leading spaces).
     if (fenceChar) {
-      const closeReg = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      const closeReg = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
       if (closeReg.test(line)) {
         fenceChar = '';
         fenceLen = 0;
@@ -196,16 +197,20 @@ export function splitMarkdownBlocks(content: string): string[] {
         continue;
       }
 
-      // Track standalone $$+ / \[...\] display math blocks (preserving opening fence length).
-      const mathDollarMatch = MathDollarLineReg.exec(line);
-      if (mathDollarMatch) {
-        const len = mathDollarMatch[1].length;
-        if (mathDollarLen === 0) {
-          mathDollarLen = len;
-        } else if (len >= mathDollarLen) {
-          mathDollarLen = 0;
+      // Track standalone $$+ / \[...\] display math blocks (preserving opening
+      // fence length; opening fences may carry info metadata, closing may not).
+      if (mathDollarLen === 0) {
+        const mathOpenMatch = MathDollarOpenReg.exec(line);
+        if (mathOpenMatch) {
+          mathDollarLen = mathOpenMatch[1].length;
+          continue;
         }
-        continue;
+      } else {
+        const mathCloseMatch = MathDollarCloseReg.exec(line);
+        if (mathCloseMatch && mathCloseMatch[1].length >= mathDollarLen) {
+          mathDollarLen = 0;
+          continue;
+        }
       }
       if (!inBracketMath && MathBracketOpenReg.test(line)) {
         inBracketMath = true;
