@@ -24,10 +24,8 @@
 // when no real implementation is wired.
 //
 // The interface (MemorySaver) is intentionally small: it takes a
-// MemorySaveRequest and returns nil. A follow-up phase wires the
-// real implementation, which will translate the request into the
-// same DB row shape Python produces (api4conversation table per
-// plan §2.11.6).
+// MemorySaveRequest and returns an error. Concrete implementations persist
+// requests into the api4conversation table.
 
 package component
 

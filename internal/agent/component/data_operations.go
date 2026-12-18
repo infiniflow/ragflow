@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — DataOperations (T3, plan §2.11.3 row 16).
+// Package component — DataOperations.
 //
 // DataOperations applies one of seven dict/list transforms to a list
 // of dicts pulled from the canvas state. It is pure: no state writes;

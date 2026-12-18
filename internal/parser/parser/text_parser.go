@@ -14,9 +14,7 @@
 //  limitations under the License.
 //
 
-// TextParser handles plain-text and source-code files (.txt, .py, .js,
-// .java, .c, .cpp, .h, .php, .go, .ts, .sh, .cs, .kt, .sql) for the
-// `text&code` parser family.
+// TextParser parses plain text and source code files.
 //
 // It decodes and normalizes the input, then emits one parser unit.
 // Chunk boundaries belong to GeneralChunker, not to this parser.

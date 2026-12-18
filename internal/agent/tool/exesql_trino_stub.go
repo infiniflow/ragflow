@@ -63,8 +63,7 @@ func splitTrinoCatalogSchema(db string) (catalog, schema string) {
 	return db, "default"
 }
 
-// trinoDSN builds a Trino DSN from the project's exesql connection
-// params.
+// trinoDSN builds a Trino DSN from the project's exesql connection params.
 func trinoDSN(p exesqlConnParams) string {
 	scheme := "http"
 	if common.GetEnv(common.EnvTrinoUseTls) != "" {

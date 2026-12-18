@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — ListOperations (T3, plan §2.11.3 row 17).
+// Package component — ListOperations.
 //
 // ListOperations applies one of six transforms to a list pulled from
 // the canvas state. It is pure: it does not write back to state; the

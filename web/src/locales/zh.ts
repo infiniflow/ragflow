@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -756,6 +772,13 @@ export default {
       theDocumentBeingParsedCannotBeDeleted: '正在解析的文档不能被删除',
     },
     knowledgeConfiguration: {
+      imageStrategy: '图片处理策略',
+      imageStandard: '标准',
+      imageStandardDescription:
+        '沿用当前分块器默认的图片处理方式。更改后需重新解析已有文档。',
+      imageReferences: '图片引用',
+      imageReferencesDescription:
+        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。更改后需重新解析已有文档。',
       builtInSuffix: '内置',
       builtInBadge: '内置',
       builtInPipelines: 'Built-in pipelines',
@@ -1068,6 +1091,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      documentFigure: '文档图片',
+      figureUnavailable: '图片暂不可用',
+      fullFigureContent: '展开完整正文',
       noChange: '内容未变化，未提交修改。',
       processingTip: '已提交，后台正在处理。',
       chunk: '解析块',
@@ -2608,6 +2634,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       pleaseUploadAtLeastOneFile: '请上传至少一个文件',
     },
     flow: {
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       exportCurrentPage: '导出当页',
       agentCategory: '智能体分类',
       created: '创建于',
@@ -3743,10 +3773,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       titleChunker: 'Title Chunker',
       manualChunkerDescription:
         '手册类文档分块方式，适用于产品手册、用户指南等，可根据文档结构进行分块并保留必要的上下文。',
-      oneChunkerDescription: '此 Chunker 无需额外配置。',
-      qAChunkerDescription: '此 Chunker 无需额外配置。',
+      oneChunkerDescription: '将整篇文档合为一个分块。',
+      qAChunkerDescription: '每组问题和答案生成一个分块。',
       tableChunkerDescription: '此 Chunker 无需额外配置。',
-      pageChunkerDescription: '此 Chunker 无需额外配置。',
+      pageChunkerDescription: '保留解析器提供的页面或幻灯片边界。',
       extractor: 'Extractor',
       extractorDescription:
         '使用 LLM 从文档块（例如摘要、分类等）中提取结构化见解。',

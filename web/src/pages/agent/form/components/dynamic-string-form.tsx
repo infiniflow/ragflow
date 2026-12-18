@@ -38,7 +38,7 @@ export function DynamicStringForm({ name, label }: DynamicStringFormProps) {
             </RAGFlowFormItem>
             <Button
               type="button"
-              variant={'ghost'}
+              variant="delete"
               onClick={() => remove(index)}
             >
               <Trash2 />

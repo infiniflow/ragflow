@@ -681,3 +681,46 @@ func TestMarkdownParserIngestionTranscodesInlineAndRemoteSVG(t *testing.T) {
 		t.Fatalf("warnings = %v, want none", res.Warnings)
 	}
 }
+
+func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
+	ctx, cache := recordingMediaContext()
+	source := "A🙂 ![first](" + markdownMediaDataURI + ") **B** ![second](" + markdownMediaDataURI + ") C"
+	result := markdownIngestionParser(t).ParseWithResult(WithInlineImages(ctx), "ordered.md", []byte(source))
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	items := ItemsToMaps(result.JSON)
+	if len(items) != 3 || len(cache.puts) != 1 || items[0]["text"] != "A🙂  B  C" {
+		t.Fatalf("paragraph=%v, cache writes=%d", items, len(cache.puts))
+	}
+	for i, offset := range []int{3, 6} {
+		item := items[i+1]
+		got, ok := numericItemInt(item["text_offset"])
+		if item["alt"] != []string{"first", "second"}[i] || !ok || got != offset || entity.MediaRefFromAny(item["media_ref"]) == nil {
+			t.Errorf("item %d: %#v", i, item)
+		}
+	}
+}
+
+func TestMarkdownInlineImageContainers(t *testing.T) {
+	const img = "![D](" + markdownMediaDataURI + ")"
+	for _, tc := range []struct {
+		source, body string
+		first        int
+	}{
+		{"- Alpha " + img + " Beta " + img + " Gamma", "- Alpha  Beta  Gamma", 8},
+		{"> Alpha " + img + " Beta " + img + " Gamma", "Alpha  Beta  Gamma", 6},
+		{"Before [" + img + "](manual.pdf) after " + img, "Before [D](manual.pdf) after", 8},
+	} {
+		ctx, _ := recordingMediaContext()
+		res := markdownIngestionParser(t).ParseWithResult(WithInlineImages(ctx), "a.md", []byte(tc.source))
+		items := ItemsToMaps(res.JSON)
+		if res.Err != nil || len(items) != 3 || items[0]["text"] != tc.body {
+			t.Errorf("items=%v err=%v", items, res.Err)
+			continue
+		}
+		if got, ok := numericItemInt(items[1]["text_offset"]); !ok || got != tc.first {
+			t.Errorf("offset=%v in %v", got, tc.body)
+		}
+	}
+}

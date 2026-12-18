@@ -473,7 +473,15 @@ func TestPDFFigureUploads(t *testing.T) {
 				if cache.gets != want {
 					t.Fatalf("item=%v: cache reads=%d, want %d", item, cache.gets, want)
 				}
-				if want > 0 && len(uploadedMediaChunks(t, chunks)) != want {
+				if want == 0 {
+					for _, ck := range chunks {
+						if toString(ck["img_id"]) != "" || toString(ck["image"]) != "" || len(entity.StoredChunkImageRefs(ck)) != 0 {
+							t.Fatalf("empty preview uploaded: %v", ck)
+						}
+					}
+					return
+				}
+				if len(uploadedMediaChunks(t, chunks)) != want {
 					t.Fatalf("missing image: %v", chunks)
 				}
 				if item["page_number"] == nil && item["_pdf_positions"] == nil {

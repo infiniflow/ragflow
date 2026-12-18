@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — Loop component (T3, plan §2.11.3 row 11).
+// Package component — Loop component.
 //
 // Loop is the parent node for a conditional loop subgraph. The Go port
 // implements a single-node loop driven by workflowx.AddLoopNode: when
