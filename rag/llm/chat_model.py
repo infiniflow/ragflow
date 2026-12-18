@@ -3095,14 +3095,25 @@ class LiteLLMBase(ABC):
             validate_region_name(bedrock_region)
 
             if mode == "access_key_secret":
+                bedrock_ak = bedrock_key.get("bedrock_ak")
+                bedrock_sk = bedrock_key.get("bedrock_sk")
+                if not bedrock_ak or not bedrock_sk:
+                    raise ValueError("Bedrock access_key_secret mode requires both bedrock_ak and bedrock_sk in the key")
                 completion_args.update({"aws_region_name": bedrock_region})
-                completion_args.update({"aws_access_key_id": bedrock_key.get("bedrock_ak")})
-                completion_args.update({"aws_secret_access_key": bedrock_key.get("bedrock_sk")})
+                completion_args.update({"aws_access_key_id": bedrock_ak})
+                completion_args.update({"aws_secret_access_key": bedrock_sk})
             elif mode in {"iam_role", "iam"}:
                 aws_role_arn = bedrock_key.get("aws_role_arn")
+                if not aws_role_arn:
+                    raise ValueError("Bedrock iam_role mode requires aws_role_arn in the key")
                 sts_client = boto3.client("sts", region_name=bedrock_region)
-                resp = sts_client.assume_role(RoleArn=aws_role_arn, RoleSessionName="BedrockSession")
-                creds = resp["Credentials"]
+                try:
+                    resp = sts_client.assume_role(RoleArn=aws_role_arn, RoleSessionName="BedrockSession")
+                except Exception as exc:
+                    raise RuntimeError(f"Bedrock iam_role assume_role failed for role {aws_role_arn!r} in region {bedrock_region!r}: {exc}") from exc
+                creds = resp.get("Credentials")
+                if not creds:
+                    raise RuntimeError(f"Bedrock iam_role assume_role returned no Credentials for role {aws_role_arn!r}: {resp!r}")
                 completion_args.update({"aws_region_name": bedrock_region})
                 completion_args.update({"aws_access_key_id": creds["AccessKeyId"]})
                 completion_args.update({"aws_secret_access_key": creds["SecretAccessKey"]})
