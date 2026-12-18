@@ -24,6 +24,7 @@
                     "obj": {
                         "component_name": "Agent",
                         "params": {
+                            "cite": true,
                             "delay_after_error": 1,
                             "description": "",
                             "exception_comment": "",
@@ -402,6 +403,7 @@
                     {
                         "data": {
                             "form": {
+                                "cite": true,
                                 "delay_after_error": 1,
                                 "description": "",
                                 "exception_comment": "",
