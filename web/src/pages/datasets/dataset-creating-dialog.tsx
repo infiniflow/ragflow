@@ -36,11 +36,12 @@ import { EmbeddingModelItem } from '../dataset/setting/common-item';
 
 const FormId = 'dataset-creating-form';
 
-interface CreatingDialogPayload {
+export interface CreatingDialogPayload {
+  name: string;
   [key: string]: any;
 }
 
-interface CreatingSource {
+export interface CreatingSource {
   path: string;
   recursive: boolean;
   import_mode: 'copy' | 'reference';

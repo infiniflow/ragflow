@@ -793,8 +793,13 @@ func TestDatasetServiceUpdateDatasetAcceptsProviderInstanceEmbedding(t *testing.
 	if err != nil {
 		t.Fatalf("get updated kb: %v", err)
 	}
-	if persisted.EmbdID != embeddingModel {
-		t.Fatalf("expected persisted embedding model %q, got %q", embeddingModel, persisted.EmbdID)
+	// embd_id is authoritative and stores the resolved tenant_model row id;
+	// the display name remains the caller-visible embedding_model value.
+	if persisted.EmbdID != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %q", "model-1", persisted.EmbdID)
+	}
+	if persisted.TenantEmbdID == nil || *persisted.TenantEmbdID != persisted.EmbdID {
+		t.Fatalf("tenant_embd_id = %v, want dual-written %q", persisted.TenantEmbdID, persisted.EmbdID)
 	}
 }
 
@@ -817,8 +822,10 @@ func TestDatasetServiceUpdateDatasetAcceptsEmbeddingModelID(t *testing.T) {
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	if result["embedding_model"] != embeddingModelID {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModelID, result["embedding_model"])
+	// The caller passes an id; the response resolves it to the model display
+	// name, while the authoritative embd_id stays the resolved id.
+	if result["embedding_model"] != "embedding-2@test@ZHIPU-AI" {
+		t.Fatalf("expected embedding model %q, got %#v", "embedding-2@test@ZHIPU-AI", result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
@@ -1333,15 +1340,14 @@ func TestUpdateDataset_AcceptsValidComponentParams_Builtin(t *testing.T) {
 	}
 }
 
-func TestUpdateDatasetUsesTenantModelIDForExtractorDefault(t *testing.T) {
+func TestUpdateDatasetUsesAuthoritativeLLMIDForExtractorDefault(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
 	if err := db.Model(&entity.UserTenant{}).
 		Where("user_id = ? AND tenant_id = ?", "tenant-1", "tenant-1").
 		Updates(map[string]interface{}{
-			"llm_id":        "glm-4-flash@CI@ZHIPU-AI",
-			"tenant_llm_id": "chat-model-id",
+			"llm_id": "chat-model-id",
 		}).Error; err != nil {
 		t.Fatalf("set default chat model: %v", err)
 	}

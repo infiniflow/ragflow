@@ -423,6 +423,24 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		})
 	}
 
+	t.Run("evidence order survives parent averaging", func(t *testing.T) {
+		plain := hit("semantic", "", 0.95)
+		plain["content_with_weight"] = "unrelated"
+		e.data.rows = []map[string]any{plain, hit("exact", "p", 0.7), hit("sibling", "p", 0.5), p}
+		for i, want := range []string{"p@0.60", "semantic@0.95"} {
+			r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
+				Question: "alpha", DatasetIDs: []string{"kb"}, BoostEvidence: true,
+				Page: new(i + 1), PageSize: new(1),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Total != 2 || len(r.Chunks) != 1 || fmt.Sprintf("%s@%.2f", r.Chunks[0]["id"], r.Chunks[0]["similarity"]) != want {
+				t.Fatalf("page %d: got %v total=%d, want %s and total=2", i+1, r.Chunks, r.Total, want)
+			}
+		}
+	})
+
 	t.Run("legacy parent cannot displace another dataset", func(t *testing.T) {
 		if err := db.Create(&entity.Knowledgebase{ID: "kb2", TenantID: owner, CreatedBy: owner, UserID: owner, Permission: "me", Status: sptr(string(entity.StatusValid))}).Error; err != nil {
 			t.Fatal(err)
@@ -446,6 +464,17 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		}
 		if e.parentReads != 1 || e.parentLimit != 2 {
 			t.Fatalf("parent reads=%d limit=%d, want one read limited to two", e.parentReads, e.parentLimit)
+		}
+
+		e.data.rows = append(e.data.rows, flat)
+		r, err = svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
+			Question: "alpha", DatasetIDs: []string{"kb", "kb2"}, DiversifyDatasets: true, PageSize: new(2),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Total != 3 || len(r.Chunks) != 2 || r.Chunks[0]["id"] != "p" || r.Chunks[1]["id"] != "q" {
+			t.Fatalf("diversified page=%v total=%d, want p and q before flat", r.Chunks, r.Total)
 		}
 	})
 

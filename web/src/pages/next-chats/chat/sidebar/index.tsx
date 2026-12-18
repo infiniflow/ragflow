@@ -7,6 +7,7 @@ import {
 } from '@/components/secondary-sidebar';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { TruncatedText } from '@/components/truncated-text';
 import { SearchInput } from '@/components/ui/input';
 import { ChatSessionSource } from '@/constants/chat';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
@@ -385,12 +386,13 @@ export function ChatSidebar({
               {conversationList.map((x) => (
                 <li
                   key={x.id}
-                  className="py-2"
+                  className="flex min-w-0 items-center rounded-xl px-3 py-2 hover:bg-bg-card data-[selected=true]:bg-bg-card"
                   role="option"
                   aria-selected={selectedIds.has(x.id)}
+                  data-selected={selectedIds.has(x.id)}
                   data-session-id={x.id}
                 >
-                  <label className="flex items-center gap-2">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 has-[>button:disabled]:cursor-default">
                     <Checkbox
                       checked={selectedIds.has(x.id)}
                       onCheckedChange={() => toggleSelection(x.id)}
@@ -399,7 +401,14 @@ export function ChatSidebar({
                       data-session-id={x.id}
                     />
 
-                    <span className="truncate">{x.name}</span>
+                    <TruncatedText
+                      as="span"
+                      className="min-w-0 truncate"
+                      tooltip={x.name}
+                      tooltipSide="right"
+                    >
+                      {x.name}
+                    </TruncatedText>
                   </label>
                 </li>
               ))}

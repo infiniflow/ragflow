@@ -27,6 +27,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -64,10 +66,12 @@ func NewRetrievalService(docEngine engine.DocEngine, documentDAO *dao.DocumentDA
 
 // RetrievalRequest request for retrieval search
 type RetrievalRequest struct {
-	Question  string
-	TenantIDs []string
-	KbIDs     []string
-	DocIDs    []string
+	EvidenceQuery     string // Original question before expansion. Empty disables evidence ranking.
+	DiversifyDatasets bool
+	Question          string
+	TenantIDs         []string
+	KbIDs             []string
+	DocIDs            []string
 	// DocumentPermissionsChecked indicates the caller already scoped DocIDs.
 	DocumentPermissionsChecked bool
 	Page                       int
@@ -95,6 +99,170 @@ type RetrievalRequest struct {
 	Language string
 	// PromoteParents groups matching children before pagination in dataset search.
 	PromoteParents bool
+}
+
+func diversifyDatasets(indices []int, ids []string, fields map[string]map[string]any) []int {
+	seen := make(map[string]bool)
+	var rest []int
+	first := indices[:0]
+	for _, i := range indices {
+		if i >= len(ids) {
+			continue
+		}
+		id := common.FirstEngineString(fields[ids[i]]["kb_id"])
+		if id == "" || seen[id] {
+			rest = append(rest, i)
+			continue
+		}
+		seen[id] = true
+		first = append(first, i)
+	}
+	return append(first, rest...)
+}
+
+// Reuse the authorized search's keywords, which come from a map. Sort a
+// copy before limiting them and include raw words for unstemmed indexes.
+func evidenceTerms(question string, keywords []string) []string {
+	// A standalone number can be an identifier. Keep it intact without
+	// promoting incidental numbers extracted from longer questions.
+	query := strings.TrimSpace(question)
+	if query != "" && strings.IndexFunc(query, func(r rune) bool { return !unicode.IsDigit(r) }) < 0 {
+		return []string{query}
+	}
+	tokens := slices.Clone(keywords)
+	slices.Sort(tokens)
+	var terms []string
+	// Leave room for unstemmed words even on long questions: the analyzer
+	// pass stops at eight tokens and the raw pass fills up to ten terms.
+	add := func(text string, cap int) bool {
+		term := strings.ToLower(strings.TrimSpace(text))
+		switch term {
+		case "制度", "标准", "规定", "公司", "员工", "请问", "帮我", "请帮", "请帮我", "一下", "查询", "查找", "帮忙", "请教", "please", "find", "show", "me",
+			"多少", "有哪些", "介绍", "怎么办", "相关", "问题", "怎么做", "如何", "怎么", "什么", "哪些", "怎样", "是否", "可以", "需要", "the", "how", "what", "where", "can", "and", "for", "are", "with", "does", "from", "to", "is", "do", "my", "of", "in", "on":
+			return false
+		}
+		if len(terms) >= cap || utf8.RuneCountInString(term) < 2 || !strings.ContainsFunc(term, unicode.IsLetter) || slices.Contains(terms, term) {
+			return len(terms) >= cap
+		}
+		terms = append(terms, term)
+		return len(terms) >= cap
+	}
+	for _, token := range tokens {
+		if add(token, 8) {
+			break
+		}
+	}
+	// Analyze stems English words (company -> compani). Raw words recover the
+	// unstemmed forms; CJK questions stay a single raw word here, with their
+	// segmented vocabulary already covered by the analyzer tokens above.
+	for _, word := range strings.FieldsFunc(question, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if add(word, 10) {
+			break
+		}
+	}
+	return terms
+}
+
+// evidenceIndex matches whole words in space-delimited text while allowing
+// matches inside continuous Han, kana and Hangul text.
+func evidenceIndex(text, term string) int {
+	if term == "" {
+		return -1
+	}
+	word := func(r rune) bool {
+		return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+	}
+	first, _ := utf8.DecodeRuneInString(term)
+	last, _ := utf8.DecodeLastRuneInString(term)
+	for start := 0; start < len(text); {
+		i := strings.Index(text[start:], term)
+		if i < 0 {
+			break
+		}
+		i += start
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		after, _ := utf8.DecodeRuneInString(text[i+len(term):])
+		if !(word(first) && word(before)) && !(word(last) && word(after)) {
+			return i
+		}
+		start = i + 1
+	}
+	return -1
+}
+
+// evidenceText returns the lowercased text an evidence term is matched
+// against. Elasticsearch/OpenSearch store analyzer tokens (stemmed, space
+// separated) in content_ltks and title_tks, so matching the query's
+// analyzed query terms against those fields keeps stemming consistent.
+// Infinity maps the same fields to the raw text; an unchanged value falls back
+// to the raw field.
+func evidenceText(raw, analyzed string) string {
+	if analyzed != "" && analyzed != raw {
+		return strings.ToLower(analyzed)
+	}
+	return strings.ToLower(raw)
+}
+
+// evidenceBoost is applied only to the ordering score, never to the reported
+// similarity or its threshold.
+const evidenceBoost = 0.5
+
+// evidenceRank boosts supported candidates without changing the reported
+// similarity or its threshold. Exact questions take priority over partial hits.
+// The caller supplies both analyzer tokens and unstemmed words, so backends
+// that store analyzed tokens (Elasticsearch/OpenSearch) and backends that alias
+// them to the raw text (Infinity) match the same vocabulary. Candidates with
+// no lexical support keep their original score instead of being discarded.
+func evidenceRank(question string, terms []string, chunk map[string]any, score float64) (float64, bool) {
+	rawBody, _ := chunk["content_with_weight"].(string)
+	rawTitle, _ := chunk["docnm_kwd"].(string)
+	bodyTokens, _ := chunk["content_ltks"].(string)
+	titleTokens, _ := chunk["title_tks"].(string)
+	body := strings.ToLower(rawBody)
+	evidenceBody := evidenceText(rawBody, bodyTokens)
+	evidenceTitle := evidenceText(rawTitle, titleTokens)
+	hits, early := 0, 0.0
+	for _, term := range terms {
+		if evidenceIndex(evidenceBody, term) >= 0 || evidenceIndex(evidenceTitle, term) >= 0 {
+			hits++
+			if pos := evidenceIndex(body, term); pos >= 0 {
+				// Give a term at byte 64 half the weight of a heading match.
+				early += 64 / float64(64+pos)
+			}
+		}
+	}
+	query := strings.ToLower(strings.TrimSpace(question))
+	exact := evidenceIndex(body, query) >= 0
+	if hits == 0 && !exact {
+		return score, false
+	}
+	// Prefer matches visible near the start of a compact passage, but never
+	// let the majority gate remove a semantically relevant vector hit.
+	rank := score + evidenceBoost
+	if len(terms) > 0 {
+		rank += early / float64(len(terms))
+	}
+	if exact {
+		return rank + 3, true
+	}
+	// Analyzers may split a short section label into single characters.
+	// Prefer the most specific heading over the shared document title.
+	var label string
+	for line := range strings.SplitSeq(body, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		fields := strings.Fields(line)
+		if len(fields) > 1 {
+			label = fields[len(fields)-1]
+		}
+	}
+	if utf8.RuneCountInString(label) >= 2 && evidenceIndex(query, label) >= 0 {
+		rank++
+	}
+	return rank, true
 }
 
 // SplitRetrievalDocIDs separates explicitly selected dataset products from
@@ -320,7 +488,18 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		score float64
 	}
 	idxScores := make([]idxScore, 0, len(sim))
+	var terms []string
+	if req.EvidenceQuery != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		terms = evidenceTerms(req.EvidenceQuery, searchResult.Keywords)
+	}
 	for i, s := range sim {
+		if len(terms) > 0 && i < len(searchResult.IDs) {
+			chunk := searchResult.Field[searchResult.IDs[i]]
+			s, _ = evidenceRank(req.EvidenceQuery, terms, chunk, s)
+		}
 		idxScores = append(idxScores, idxScore{idx: i, score: s})
 	}
 	// Use SliceStable for deterministic ordering when scores are tied
@@ -347,12 +526,18 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	// Get valid indices where score >= postThreshold
 	validIdx := make([]int, 0)
 	for _, is := range idxScores {
-		if is.score >= postThreshold {
+		if sim[is.idx] >= postThreshold {
 			validIdx = append(validIdx, is.idx)
 		}
 	}
 	if len(validIdx) == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+	}
+
+	// A multi-dataset question can have disjoint vocabulary in each source.
+	// Promote the first qualifying hit per requested dataset before slicing.
+	if req.DiversifyDatasets {
+		validIdx = diversifyDatasets(validIdx, searchResult.IDs, searchResult.Field)
 	}
 
 	dim := 0
@@ -482,7 +667,10 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	var parents map[int]*datasetParent
 	if req.PromoteParents {
-		validIdx, parents = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim)
+		// A promoted parent inherits its first child's evidence or dataset
+		// position. Its reported similarity is still the family mean.
+		keepOrder := req.EvidenceQuery != "" || req.DiversifyDatasets
+		validIdx, parents = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim, keepOrder)
 	}
 
 	total := int64(len(validIdx))
@@ -1235,7 +1423,7 @@ type datasetParent struct {
 // rankDatasetParents keeps the first hit of each resolved family as its
 // representative for pagination and document counts. A missing parent leaves
 // every child in place, so it must be resolved before calculating the offsets.
-func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64) ([]int, map[int]*datasetParent) {
+func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64, keepOrder bool) ([]int, map[int]*datasetParent) {
 	groups := make(map[parentKey]*datasetParent)
 	var keys []parentKey
 	for _, i := range valid {
@@ -1268,11 +1456,13 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 			continue
 		}
 		indices := parent.children
-		values := make([]float64, len(indices))
-		for j, i := range indices {
-			values[j] = scores[i]
+		if !keepOrder {
+			values := make([]float64, len(indices))
+			for j, i := range indices {
+				values[j] = scores[i]
+			}
+			parent.score = common.PairwiseSum(values) / float64(len(indices))
 		}
-		parent.score = common.PairwiseSum(values) / float64(len(indices))
 		parents[indices[0]] = parent
 		for _, i := range indices[1:] {
 			merged[i] = true
@@ -1280,6 +1470,8 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 	}
 	if len(merged) > 0 {
 		valid = slices.DeleteFunc(valid, func(i int) bool { return merged[i] })
+	}
+	if len(merged) > 0 && !keepOrder {
 		score := func(i int) float64 {
 			if parent, ok := parents[i]; ok {
 				return parent.score
@@ -1454,16 +1646,11 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 	}
 
-	// Sort by similarity descending
-	for i := 0; i < len(remainingChunks); i++ {
-		for j := i + 1; j < len(remainingChunks); j++ {
-			simI, _ := remainingChunks[i]["similarity"].(float64)
-			simJ, _ := remainingChunks[j]["similarity"].(float64)
-			if simJ > simI {
-				remainingChunks[i], remainingChunks[j] = remainingChunks[j], remainingChunks[i]
-			}
-		}
-	}
+	sort.SliceStable(remainingChunks, func(i, j int) bool {
+		simI, _ := remainingChunks[i]["similarity"].(float64)
+		simJ, _ := remainingChunks[j]["similarity"].(float64)
+		return simI > simJ
+	})
 
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks

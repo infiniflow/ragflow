@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { SessionList } from './session-list';
 
 const mockAddTemporarySession = jest.fn();
@@ -26,6 +27,13 @@ jest.mock('./session-dropdown', () => ({
   SessionDropdown: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+const renderSessionList = (onSelectSession: jest.Mock) =>
+  render(
+    <TooltipProvider>
+      <SessionList onSelectSession={onSelectSession} />
+    </TooltipProvider>,
+  );
+
 const getSessionCount = () =>
   screen.getByText('explore.sessions').nextElementSibling;
 
@@ -49,7 +57,7 @@ describe('SessionList', () => {
   });
 
   it('follows the applied filter and keeps the backend total for blank input', async () => {
-    render(<SessionList onSelectSession={jest.fn()} />);
+    renderSessionList(jest.fn());
 
     expect(getSessionCount()).toHaveTextContent('20');
 
@@ -75,7 +83,7 @@ describe('SessionList', () => {
   });
 
   it('creates a temporary session from the new conversation button', () => {
-    render(<SessionList onSelectSession={jest.fn()} />);
+    renderSessionList(jest.fn());
 
     fireEvent.click(screen.getByTestId('agent-explore-session-new'));
 
@@ -84,7 +92,7 @@ describe('SessionList', () => {
 
   it('selects a session through the shared conversation list', () => {
     const onSelectSession = jest.fn();
-    render(<SessionList onSelectSession={onSelectSession} />);
+    renderSessionList(onSelectSession);
 
     fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
 

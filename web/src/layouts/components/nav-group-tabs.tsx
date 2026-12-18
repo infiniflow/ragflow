@@ -16,6 +16,7 @@ export function NavGroupTabs() {
       pageTab?.group.tabs.map((tab) => ({
         value: tab.path,
         label: t(tab.labelKey),
+        icon: tab.icon ? <tab.icon className="size-4" /> : undefined,
       })) ?? [],
     [pageTab, t],
   );

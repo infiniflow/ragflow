@@ -332,6 +332,9 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// llm_id is authoritative: persist the resolved row id / gp- reference
+		// there too, keeping tenant_llm_id in sync for the dual-write window.
+		req["llm_id"] = ModelWriteRef(llmID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -343,6 +346,8 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// rerank_id is authoritative (dual-written with tenant_rerank_id).
+		req["rerank_id"] = ModelWriteRef(rerankID, tenantRerankID)
 		if tenantRerankID != "" {
 			req["tenant_rerank_id"] = tenantRerankID
 		}
@@ -376,10 +381,13 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	}
 	if stringFromValue(req["llm_id"]) != "" && !isTruthy(req["tenant_llm_id"]) {
 		llmSetting, _ := mapFromValue(req["llm_setting"])
-		tenantLLMID, err := resolveCreateLLMID(ctx, stringFromValue(req["llm_id"]), tenantID, llmSetting)
+		defaultLLMID := stringFromValue(req["llm_id"])
+		tenantLLMID, err := resolveCreateLLMID(ctx, defaultLLMID, tenantID, llmSetting)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// llm_id is authoritative (dual-written with tenant_llm_id).
+		req["llm_id"] = ModelWriteRef(defaultLLMID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -1087,6 +1095,8 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if err != nil {
 			return nil, err
 		}
+		// llm_id is authoritative (dual-written with tenant_llm_id).
+		req["llm_id"] = ModelWriteRef(llmID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -1097,11 +1107,13 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if decisionID == "" {
 			// Clearing the override is meaningful: it falls back to the tenant
 			// default rather than disabling the gate for this chat.
+			req["decision_id"] = ""
 			req["tenant_decision_id"] = nil
 		} else if _, isGroup := common.ParseGroupModelRef(decisionID); isGroup {
-			// Keep a gp- group reference intact: the runtime expands it to the
-			// group's current active decision member and fails over across
-			// members. Collapsing it here would pin the chat to one member.
+			// Keep a gp- group reference intact and authoritative in both
+			// columns: the runtime expands it to the group's current active
+			// decision member and fails over across members.
+			req["decision_id"] = decisionID
 			req["tenant_decision_id"] = decisionID
 		} else {
 			modelFactory := NewModelFactory()
@@ -1109,6 +1121,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 			if err != nil {
 				return nil, fmt.Errorf("`decision_id` %s doesn't exist", decisionID)
 			}
+			req["decision_id"] = ModelWriteRef(decisionID, target.ID)
 			req["tenant_decision_id"] = target.ID
 		}
 	}
@@ -1119,6 +1132,8 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if err != nil {
 			return nil, err
 		}
+		// rerank_id is authoritative (dual-written with tenant_rerank_id).
+		req["rerank_id"] = ModelWriteRef(rerankID, tenantRerankID)
 		if tenantRerankID == "" {
 			req["tenant_rerank_id"] = nil
 		} else {

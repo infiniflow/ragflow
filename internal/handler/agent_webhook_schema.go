@@ -26,14 +26,15 @@ package handler
 //
 // Edge cases preserved:
 //   - "file" type maps to []any (a list of parsed file descriptors).
-//   - "array" accepts a JSON-decoded list; "array<inner>" validates each
-//     element against `inner`.
+//   - "array" accepts a JSON-decoded list, and a repeated form field ([]string);
+//     "array<inner>" validates each element against `inner`.
 //   - "object" must decode to map[string]any.
 //   - Empty data sections yield an empty map (NOT nil) so downstream
 //     components can index without a nil check.
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -99,11 +100,32 @@ func autoCastValue(value any, expectedType string) (any, error) {
 		// int; for float we fall back to ParseFloat. Negative integers
 		// must be supported (the python `v[1:].isdigit()` guard does
 		// that).
+		//
+		// The integer branch must not go through float64: a form field is
+		// text, so `order_id=1234567890123456789` is converted here, and
+		// float64 rounds anything above 2^53 - an ID the caller sent exactly
+		// reached the canvas as ...56800. Python's int(v) is exact, so this
+		// returns int64, and a literal wider than int64 stays json.Number
+		// instead of overflowing into +Inf.
 		if v != "" && (v[0] == '-' && len(v) > 1 || v[0] >= '0' && v[0] <= '9') {
 			// Try int first (no fractional part, no exponent).
 			if !strings.ContainsAny(v, ".eE") {
-				if i, err := strconv.ParseInt(v, 10, 64); err == nil {
-					return float64(i), nil
+				integer, err := strconv.ParseInt(v, 10, 64)
+				if err == nil {
+					return integer, nil
+				}
+				var numErr *strconv.NumError
+				if errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange) {
+					// Beyond int64. Keep it as a json.Number, but canonicalise
+					// first: a zero-padded literal (`0001844...`) is NOT valid
+					// JSON — encoding/json refuses the leading zeros — so an
+					// Invoke that carries the field died at json.Marshal before
+					// any outbound request. Python's int(v) normalises the
+					// digits; so does the decimal canonicalisation here.
+					if canonical, ok := canonicalizeDecimalLiteral(v); ok {
+						return json.Number(canonical), nil
+					}
+					return json.Number(v), nil
 				}
 			}
 		}
@@ -113,22 +135,49 @@ func autoCastValue(value any, expectedType string) (any, error) {
 		}
 		return f, nil
 	case "object":
+		// Decode with UseNumber: an object carried as text (`{"a":1}{...}`)
+		// has the same digit problem as the body itself, so the numbers inside
+		// it are normalised to the Python model instead of float64.
 		var parsed map[string]any
-		if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+		if err := decodeJSONPreservingNumbers([]byte(v), &parsed); err != nil {
 			return nil, fmt.Errorf("cannot convert %q to object", value)
 		}
-		return parsed, nil
+		return normalizeJSONNumbers(parsed), nil
 	}
 	if strings.HasPrefix(expectedType, "array") {
 		var parsed []any
-		if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+		if err := decodeJSONPreservingNumbers([]byte(v), &parsed); err != nil {
 			return nil, fmt.Errorf("cannot convert %q to array", value)
 		}
-		return parsed, nil
+		return normalizeJSONNumbers(parsed), nil
 	}
 	// "string" / "file" / unknown — return as-is (matching the python
 	// passthrough branches at the bottom of auto_cast_value).
 	return value, nil
+}
+
+// canonicalizeDecimalLiteral strips leading zeros from an integer literal so
+// it is valid JSON (`0001844...` → `1844...`), preserving the sign. It returns
+// ok=false when the text is not pure digits after the optional sign, in which
+// case the caller keeps the raw literal.
+func canonicalizeDecimalLiteral(text string) (string, bool) {
+	digits := strings.TrimPrefix(text, "-")
+	if digits == "" {
+		return "", false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return "", false
+		}
+	}
+	canonical := strings.TrimLeft(digits, "0")
+	if canonical == "" {
+		canonical = "0"
+	}
+	if strings.HasPrefix(text, "-") {
+		canonical = "-" + canonical
+	}
+	return canonical, true
 }
 
 // validateType mirrors python's validate_type at agent_api.py:2019-2051.
@@ -149,6 +198,22 @@ func validateType(value any, t string) bool {
 		switch value.(type) {
 		case int, int32, int64, float32, float64:
 			return true
+		case json.Number:
+			// An integer literal wider than int64 stays json.Number through
+			// normalizeJSONNumbers so its digits survive (Python's int is
+			// arbitrary precision). It is still a number.
+			//
+			// Float64 has a range, the literal may not: 10^400 overflows and
+			// comes back as strconv.ErrRange. That is a *range* complaint,
+			// not a syntax one - the digits are a perfectly good JSON number
+			// and Python accepts them - so it must not turn into a type
+			// mismatch. Anything else (a literal that is not a number at all)
+			// stays a mismatch.
+			if _, err := value.(json.Number).Float64(); err != nil {
+				var numErr *strconv.NumError
+				return errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange)
+			}
+			return true
 		}
 		return false
 	case "boolean":
@@ -161,7 +226,7 @@ func validateType(value any, t string) bool {
 		return value == nil
 	}
 	if strings.HasPrefix(t, "array") {
-		list, ok := value.([]any)
+		list, ok := asAnyList(value)
 		if !ok {
 			return false
 		}
@@ -184,6 +249,52 @@ func validateType(value any, t string) bool {
 	}
 	// Unknown type — pass through (python parity at line 2051).
 	return true
+}
+
+// asAnyList accepts every representation of a JSON array that reaches
+// validateType: the decoded `[]any`, and the `[]string` that *repeated form
+// fields* produce. A multipart body, a query string and a urlencoded body all
+// allow `tag=urgent&tag=erp`; each of them arrives here as []string, so a
+// schema that says `array<string>` has to accept it - otherwise the field is
+// rejected for the one thing the caller did that JSON itself cannot do.
+func asAnyList(value any) ([]any, bool) {
+	switch list := value.(type) {
+	case []any:
+		return list, true
+	case []string:
+		out := make([]any, len(list))
+		for i, item := range list {
+			out[i] = item
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// jsonTypeName names a decoded JSON value with the type names JSON itself
+// uses, so validation errors read like the payload the caller sent.
+//
+// The mapping matters because the same JSON "number" arrives here as int64,
+// float64 or json.Number depending on how it was written and how wide it is;
+// reporting any of those Go names tells the caller nothing they can act on.
+func jsonTypeName(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case string:
+		return "string"
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return "number"
+	case json.Number:
+		return "number"
+	case []any, []string:
+		return "array"
+	case map[string]any:
+		return "object"
+	}
+	return "unknown"
 }
 
 // extractBySchema mirrors python's extract_by_schema at agent_api.py:1896-1936.
@@ -246,10 +357,31 @@ func extractBySchema(data map[string]any, schema map[string]any, name string) (m
 
 		// 4. Type validation.
 		if !validateType(casted, fieldType) {
+			// Name the type the *caller* sent, not the Go one. `%T` printed
+			// float64/int64/json.Number for what JSON calls a number, so a
+			// caller who sent `"order_id": 1234` and a schema expecting a
+			// string was told "got float64" — a type that does not exist in
+			// JSON, and after the number-fidelity change it could also read
+			// "got int64" or "got json.Number". The message has to describe
+			// the payload, not this program's representation of it.
 			return nil, fmt.Errorf(
-				"%s.%s type mismatch: expected %s, got %T",
-				name, field, fieldType, casted,
+				"%s.%s type mismatch: expected %s, got %s",
+				name, field, fieldType, jsonTypeName(casted),
 			)
+		}
+
+		// 5. One representation for an array. A repeated form field arrives as
+		// []string while a JSON body's array arrives as []any, and downstream
+		// variable traversal indexes []any only: `{{begin@body.tag.0}}` over a
+		// []string finds nothing and the node that reads it fails with
+		// "Can't find variable", even though validation just accepted the
+		// field. The payload is a JSON document whichever media type carried
+		// it, so normalise here, at the boundary, instead of teaching every
+		// reader a second list type.
+		if strings.HasPrefix(fieldType, "array") {
+			if list, ok := asAnyList(casted); ok {
+				casted = list
+			}
 		}
 		out[field] = casted
 	}

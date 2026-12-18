@@ -34,7 +34,7 @@ package handler
 //  9. Dispatch:
 //     - execution_mode == "Immediately" → return configured status +
 //       body_template synchronously; canvas runs detached in the
-//       background. Trace events appended when isTest.
+//       background. Trace events appended only for test runs.
 //     - else (streaming/aggregate) → block on canvas.run, aggregate
 //       message content, return JSON.
 //
@@ -59,6 +59,7 @@ package handler
 //     unchanged.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -218,8 +219,10 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	//     depend on FileService.upload_info which is not yet ported).
 	//   - ErrWebhookContentTypeMismatch → HTTP 102 (content-type
 	//     whitelist, mirrors python agent_api.py:1839).
-	// Both are surfaced as typed errors so the dispatch envelope is
-	// unambiguous — neither path falls through into schema validation.
+	//   - ErrWebhookInvalidJSON → HTTP 400 (the payload is not JSON; no
+	//     schema edit can fix it, so it must not answer as a data error).
+	// All three are typed so the dispatch envelope is unambiguous —
+	// none of them falls through into schema validation.
 	contentType, _ := webhookCfg["content_types"].(string)
 	parsed, parseErr := parseWebhookRequest(contentType, c)
 	if parseErr != nil {
@@ -229,6 +232,17 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			// supported. Body is short so operators see exactly what
 			// is missing.
 			common.Respond(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, parseErr.Error())
+			return
+		case errors.Is(parseErr, ErrWebhookInvalidJSON):
+			// 400, not 102. The request is malformed, and no amount of schema
+			// editing makes a broken JSON document valid — answering 102 here
+			// sent operators to the schema panel for a decoding error.
+			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, parseErr.Error())
+			return
+		case errors.Is(parseErr, ErrWebhookInvalidMultipart):
+			// 400 for the same reason: an unreadable multipart envelope is the
+			// caller's malformed request, not a configuration the operator owns.
+			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, parseErr.Error())
 			return
 		case errors.Is(parseErr, ErrWebhookContentTypeMismatch):
 			common.RespondError(c, common.CodeDataError, parseErr.Error())
@@ -330,9 +344,15 @@ func (h *AgentHandler) webhookCredentialManager() agentWebhookCredentialManager 
 	return service.NewAgentWebhookCredentialService(dao.DB)
 }
 
-// findWebhookBegin scans the DSL components map for a Begin component
-// whose params.mode equals "Webhook". Returns the params map (the
+// findWebhookBegin scans the DSL components map for a Begin component whose
+// params.mode equals "Webhook" (case-insensitive). Returns the params map (the
 // webhook_cfg) on success; nil otherwise. Mirrors agent_api.py:1584-1592.
+//
+// The mode comparison is case-insensitive because the panel now writes
+// "Webhook" (RAGFlow's spelling), while canvases saved when this panel wrote
+// lowercase `webhook`, and every canvas imported from RAGFlow's own editor,
+// carry whatever casing that editor used. An exact comparison made those
+// canvases answer 102 "Webhook not configured" while their DSL looked correct.
 func findWebhookBegin(dsl map[string]any) map[string]any {
 	if dsl == nil {
 		return nil
@@ -362,7 +382,7 @@ func findWebhookBegin(dsl map[string]any) map[string]any {
 		if params == nil {
 			continue
 		}
-		if mode, _ := params["mode"].(string); mode == "Webhook" {
+		if beginMode, _ := params["mode"].(string); strings.EqualFold(beginMode, "Webhook") {
 			return params
 		}
 	}
@@ -419,17 +439,30 @@ func parseWebhookRequest(configuredContentType string, c *gin.Context) (map[stri
 		}
 	}
 
-	// 3. Body
+	// 3. Body. The content type is reduced to its bare token first: multipart
+	// carries a boundary parameter that must never be compared against the
+	// configured `content_types` value.
 	ctype := strings.SplitN(c.GetHeader("Content-Type"), ";", 2)[0]
 	ctype = strings.TrimSpace(strings.ToLower(ctype))
 
-	// multipart/form-data → 501. Checked BEFORE the content-type match
-	// below because multipart uploads don't carry a useful
-	// `content_types` value to validate against — the python handler
-	// routes them through canvas.get_files_async which we have not
-	// ported yet.
+	// The whitelist is a header-only verdict, so it is settled before the body is
+	// read: it must not depend on whether the bytes happen to parse. It used to
+	// run after the parse, which meant a text/plain body sent to a JSON-only
+	// webhook was reported as "request body is not valid JSON" — blaming the
+	// caller's bytes for the operator's content-type configuration.
+	if configuredContentType != "" && configuredContentType != ctype {
+		return nil, fmt.Errorf("%w: expect %q, got %q",
+			ErrWebhookContentTypeMismatch, configuredContentType, ctype)
+	}
+
+	// multipart/form-data is read part by part (text parts become body fields;
+	// file parts still answer 501 — see parseWebhookMultipart).
 	if ctype == "multipart/form-data" {
-		return nil, ErrWebhookMultipartNotSupported
+		body, err := parseWebhookMultipart(c)
+		if err != nil {
+			return nil, err
+		}
+		return assembleWebhookRequest(q, hd, body, ctype), nil
 	}
 
 	body := map[string]any{}
@@ -452,40 +485,195 @@ func parseWebhookRequest(configuredContentType string, c *gin.Context) (map[stri
 			return nil, fmt.Errorf("read webhook body: %w", err)
 		}
 		if len(raw) > 0 {
-			_ = json.Unmarshal(raw, &body)
+			// The error is propagated, not swallowed. A malformed payload used to
+			// fall through with an empty body map, so the next thing the operator
+			// saw was "body missing required field: order_id" — a message that
+			// points at the schema panel for what is actually a JSON typo in the
+			// caller's request.
+			if err := decodeWebhookJSON(raw, &body); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrWebhookInvalidJSON, err)
+			}
+			body = normalizeJSONNumbers(body).(map[string]any)
 		}
 	}
 
-	// content_type whitelist. Empty configuredContentType → no check
-	// (matches python: agent_api.py:1839 only raises when the
-	// webhook_cfg actually sets content_types).
-	//
-	// The python reference has a `if ctype and ...` short-circuit that
-	// lets a request with NO Content-Type header through even when the
-	// webhook config requires one. That is a whitelist bypass — the
-	// configured type is irrelevant if a caller can simply omit the
-	// header. The Go port tightens the contract: when the operator
-	// configured content_types, the request MUST carry a matching
-	// Content-Type. Missing header → ErrWebhookContentTypeMismatch.
-	if configuredContentType != "" && configuredContentType != ctype {
-		return nil, fmt.Errorf("%w: expect %q, got %q",
-			ErrWebhookContentTypeMismatch, configuredContentType, ctype)
-	}
-
-	return map[string]any{
-		"query":        q,
-		"headers":      hd,
-		"body":         body,
-		"content_type": ctype,
-	}, nil
+	return assembleWebhookRequest(q, hd, body, ctype), nil
 }
 
-// ErrWebhookMultipartNotSupported is returned by parseWebhookRequest
-// when the inbound Content-Type is multipart/form-data. The handler
-// translates this to HTTP 501 Not Implemented because the Python file
-// upload path (FileService.upload_info → canvas.get_files_async) is
-// not ported yet.
-var ErrWebhookMultipartNotSupported = errors.New("multipart/form-data uploads are not supported in this port")
+// assembleWebhookRequest is the one place the parsed request sections become the
+// `query` / `headers` / `body` map the handler stores in the runner root.
+//
+// It normalises repeated fields on the way out: `tag=urgent&tag=erp` arrives as
+// []string from the query, a header or a form/multipart body, while variable
+// traversal indexes []any only — so `begin@request.body.tag.0` resolved to
+// nothing even though the same field was indexable in the schema-cleaned body.
+// Both copies describe one JSON document, so both speak one list type.
+func assembleWebhookRequest(query, headers, body map[string]any, contentType string) map[string]any {
+	for _, section := range []map[string]any{query, headers, body} {
+		for key, value := range section {
+			if list, ok := value.([]string); ok {
+				converted := make([]any, len(list))
+				for index, item := range list {
+					converted[index] = item
+				}
+				section[key] = converted
+			}
+		}
+	}
+	return map[string]any{
+		"query":        query,
+		"headers":      headers,
+		"body":         body,
+		"content_type": contentType,
+	}
+}
+
+// decodeWebhookJSON decodes one JSON object without losing number fidelity, and
+// without accepting trailing garbage that encoding/json would let through.
+//
+// Why not json.Unmarshal: it decodes every number as float64, so a body carrying
+// `{"order_id": 1234567890123456789}` used to reach the canvas as
+// 1234567890123456800 before any operator code saw it: the canvas was handed a
+// number the caller never sent, with nothing anywhere reporting an error.
+// JSON's number grammar has no float64 limit, so an integer literal has to
+// arrive with its own digits.
+func decodeWebhookJSON(raw []byte, out *map[string]any) error {
+	return decodeJSONPreservingNumbers(raw, out)
+}
+
+// decodeJSONPreservingNumbers decodes one JSON document without rounding its
+// numbers (UseNumber), and without accepting trailing garbage that a bare
+// Decoder would let through.
+//
+// It is the shared decoder behind the request body and the two coercions that
+// turn a form field's text into an object or an array: all three carry caller
+// digits that must not pass through float64. Values are left as json.Number
+// here; normalizeJSONNumbers applies the Python number model afterwards.
+func decodeJSONPreservingNumbers(raw []byte, out any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after the JSON body")
+	}
+	return nil
+}
+
+// normalizeJSONNumbers restores the Python number model after UseNumber:
+// integer literals become int64 (Python int), decimals and exponents become
+// float64 (Python float), and integer literals too large for int64 stay
+// json.Number so the exact digits survive instead of rounding.
+//
+// The canvas renders variables through JSON (runtime.stringifyDisplayValue), so
+// int64 prints as `1234567890123456789` and a huge literal prints verbatim —
+// both matching Python, where the same body printed neither `1.2345678901234568e+18`
+// nor a rounded integer.
+func normalizeJSONNumbers(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = normalizeJSONNumbers(item)
+		}
+		return typed
+	case []any:
+		for index, item := range typed {
+			typed[index] = normalizeJSONNumbers(item)
+		}
+		return typed
+	case json.Number:
+		literal := typed.String()
+		if !strings.ContainsAny(literal, ".eE") {
+			if integer, err := strconv.ParseInt(literal, 10, 64); err == nil {
+				return integer
+			}
+			return typed
+		}
+		if _, err := strconv.ParseFloat(literal, 64); err == nil {
+			floating, _ := typed.Float64()
+			if !math.IsInf(floating, 0) {
+				return floating
+			}
+		}
+		return typed
+	}
+	return value
+}
+
+// parseWebhookMultipart reads a multipart/form-data body into a field map.
+//
+// Text parts become `body[<name>]` (repeated names collect into a slice, exactly
+// like the form-urlencoded branch). File parts are still not supported: the
+// Python path hands them to canvas.get_files_async, which depends on
+// FileService.upload_info and has no Go port yet. That refusal is now made per
+// part and names the offending field, instead of answering the whole
+// content-type with 501 and leaving the operator to guess.
+func parseWebhookMultipart(c *gin.Context) (map[string]any, error) {
+	reader, err := c.Request.MultipartReader()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrWebhookInvalidMultipart, err)
+	}
+	body := map[string]any{}
+	var files []string
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrWebhookInvalidMultipart, err)
+		}
+		name := part.FormName()
+		if part.FileName() != "" || name == "" {
+			if name == "" {
+				name = "(unnamed part)"
+			}
+			files = append(files, name)
+			_ = part.Close()
+			continue
+		}
+		raw, err := io.ReadAll(part)
+		_ = part.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%w: read part %q: %v", ErrWebhookInvalidMultipart, name, err)
+		}
+		value := string(raw)
+		if existing, ok := body[name]; ok {
+			switch repeated := existing.(type) {
+			case []string:
+				body[name] = append(repeated, value)
+			default:
+				previous, _ := existing.(string)
+				body[name] = []string{previous, value}
+			}
+			continue
+		}
+		body[name] = value
+	}
+	if len(files) > 0 {
+		return nil, fmt.Errorf("%w: file field(s) %s", ErrWebhookMultipartNotSupported, strings.Join(files, ", "))
+	}
+	return body, nil
+}
+
+// ErrWebhookMultipartNotSupported is returned by parseWebhookRequest when a
+// multipart/form-data request carries file parts. The handler translates this
+// to HTTP 501 Not Implemented because the Python file upload path
+// (FileService.upload_info → canvas.get_files_async) is not ported yet. Text
+// parts no longer take this path — see parseWebhookMultipart.
+var ErrWebhookMultipartNotSupported = errors.New("multipart/form-data file uploads are not supported in this port")
+
+// ErrWebhookInvalidMultipart is returned when the multipart envelope itself is
+// unreadable (missing boundary, truncated part). Like ErrWebhookInvalidJSON it
+// is the caller's mistake, so the handler answers 400 rather than 102.
+var ErrWebhookInvalidMultipart = errors.New("request body is not valid multipart/form-data")
+
+// ErrWebhookInvalidJSON is returned by parseWebhookRequest when the request
+// body is not valid JSON. It has its own sentinel so the handler can answer 400
+// instead of 102: the payload is the caller's mistake, not a configuration the
+// operator can repair in the schema panel.
+var ErrWebhookInvalidJSON = errors.New("request body is not valid JSON")
 
 // ErrWebhookContentTypeMismatch is returned by parseWebhookRequest when
 // the configured content_types whitelist disagrees with the request's
@@ -556,6 +744,11 @@ func renderImmediatelyResponse(cfg map[string]any) (int, string, []byte, error) 
 		return 0, "", nil, fmt.Errorf("invalid response status code: %d, must be between 200 and 399", status)
 	}
 
+	// `body_template` is returned byte-for-byte. It is *not* rendered as a template and no
+	// variable in it is substituted — `{{...}}`, `${...}` and `$input` all leave as they came
+	// in, matching python's parse_body() at agent_api.py:2110. The field is a fixed receipt
+	// ("accepted"), not a way to echo the request; anyone who wants the run's output has to read
+	// the trace.
 	bodyTpl, _ := cfg["body_template"].(string)
 	if bodyTpl == "" {
 		return status, "application/json", nil, nil
@@ -649,6 +842,9 @@ type webhookSyncResult struct {
 
 // runWebhookSync waits for the canvas result and maps terminal events to HTTP
 // failures while preserving the session ID in responses and test traces.
+//
+// Only test runs are traced here: a Streaming webhook hands its answer to the
+// caller, so there is no invisible outcome to record.
 func (h *AgentHandler) runWebhookSync(
 	ctx context.Context, cv *entity.UserCanvas, payload map[string]any,
 	isTest bool, startTs time.Time,

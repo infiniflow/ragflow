@@ -498,11 +498,9 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 		messages = append(messages, models.Message{Role: "user", Content: PromptAssembler{}.AssembleUserPrompt(conversation, now, now)})
 	}
 
-	// Python prefers tenant_llm_id and falls back to llm_id.
+	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
+	// reference); the legacy tenant_llm_id column is no longer read.
 	llmRef := mem.LLMID
-	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
-		llmRef = *mem.TenantLLMID
-	}
 	// The classification pre-resolve also seeds the failover orchestration:
 	// its model becomes the first attempt, so a successful classification
 	// probe is never thrown away and re-resolved against a possibly different

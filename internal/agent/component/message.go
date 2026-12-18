@@ -244,7 +244,12 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// only an exact copy of content already streamed by an upstream Agent, so a
 	// Message node that intentionally transforms the answer is still visible.
 	if rendered != "" && !streamed {
-		runtime.EmitCanvasMessage(ctx, rendered)
+		presented := rendered
+		if create := runtime.MessageSplitterFromContext(ctx); create != nil {
+			// Only split model substitutions, never template literals or stored outputs.
+			presented = presentModelContent(create, state, text, format, rendered)
+		}
+		runtime.EmitCanvasMessage(ctx, presented)
 	}
 
 	// Python's Message output schema always contains downloads, including an
@@ -383,6 +388,32 @@ func memorySessionID(state *runtime.CanvasState) string {
 	return state.RunID
 }
 
+func splitModelReference(create func(string) runtime.MessageContentSplitter, state *runtime.CanvasState, ref, value string) string {
+	split := create(ref)
+	if split == nil {
+		return value
+	}
+	id, _, _ := strings.Cut(ref, "@")
+	thought, _ := state.GetVar(id + "@thinking")
+	thinking, _ := thought.(string)
+	return split(value, thinking, true)
+}
+
+func presentModelContent(create func(string) runtime.MessageContentSplitter, state *runtime.CanvasState, text string, format OutputFormat, rendered string) string {
+	changed := false
+	visible := runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
+		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
+		value := runtime.ResolveTemplateForDisplay(match, state)
+		answer := splitModelReference(create, state, ref, value)
+		changed = changed || answer != value
+		return answer
+	})
+	if !changed {
+		return rendered
+	}
+	return Render(RenderRequest{Format: format, Text: visible})
+}
+
 // resolveDeferredTemplate resolves a Message template while consuming any
 // lazy Agent stream it references. It returns the complete visible text and a
 // flag indicating whether the template was presented incrementally.
@@ -427,6 +458,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 			runtime.EmitCanvasMessageEvent(ctx, s, false, false)
 		}
 	}
+	create := runtime.MessageSplitterFromContext(ctx)
 	var out strings.Builder
 	last := 0
 	for _, match := range matches {
@@ -449,7 +481,11 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		deferred, ok := value.(*runtime.DeferredStream)
 		if !ok || deferred == nil || deferred.Open == nil {
 			resolved := runtime.ResolveTemplateForDisplay(text[start:end], state)
-			emitText(resolved)
+			if !shared && create != nil {
+				emitText(splitModelReference(create, state, ref, resolved))
+			} else {
+				emitText(resolved)
+			}
 			out.WriteString(resolved)
 			last = end
 			continue
@@ -458,8 +494,19 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		inThinking := false
 		visible := strings.Builder{}
 		var sink runtime.AgentDeltaSink
+		var split runtime.MessageContentSplitter
 		if !shared && deferredNodeID == "" {
+			if create != nil {
+				split = create(ref)
+			}
 			sink = func(contentDelta, reasoningDelta string) {
+				if split != nil {
+					visible.WriteString(contentDelta)
+					if answer := split(contentDelta, reasoningDelta, false); answer != "" {
+						emitText(answer)
+					}
+					return
+				}
 				if reasoningDelta != "" {
 					if !inThinking {
 						runtime.EmitCanvasMessageEvent(ctx, "", true, false)
@@ -478,6 +525,11 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 			}
 		}
 		result, err := deferred.Open(ctx, sink)
+		if split != nil {
+			if tail := split("", "", true); tail != "" {
+				emitText(tail)
+			}
+		}
 		if inThinking {
 			runtime.EmitCanvasMessageEvent(ctx, "", false, true)
 		}
