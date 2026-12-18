@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — Parser component (Phase 2.2 of
-// port-rag-flow-pipeline-to-go.md §4).
+// Package component — Parser ingestion component.
 //
 // SCOPE (honest):
 //
@@ -768,9 +767,8 @@ func containsFormFeed(b []byte) bool {
 	return false
 }
 
-// init registers Parser under CategoryIngestion per plan §4
-// Phase 2.2. The factory is a thin closure that decodes the
-// DSL param map; the static Metadata is derived from
+// init registers Parser under CategoryIngestion. The factory is a thin closure
+// that decodes the DSL param map; the static Metadata is derived from
 // Inputs()/Outputs() on a zero-value instance.
 func init() {
 	pc := &ParserComponent{}

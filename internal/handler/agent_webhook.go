@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package handler
 
@@ -38,25 +38,17 @@ package handler
 //     - else (streaming/aggregate) → block on canvas.run, aggregate
 //       message content, return JSON.
 //
-// Notes on Python parity divergences:
-//   - `cvs.dsl = json.loads(str(canvas)); UserCanvasService.update_by_id(...)`
-//     post-run DSL writeback is NOT ported. The Go runner mutates an
-//     in-memory copy, not the persisted row. UpdateAgent already persists
-//     the editable DSL on the user-driven path.
-//   - multipart/form-data uploads are rejected with HTTP 501
-//     (ErrWebhookMultipartNotSupported) at parse time. The Python
-//     upload path through canvas.get_files_async depends on
-//     FileService.upload_info which is itself not in the Go port yet.
-//     When FileService.upload_info lands, the 501 branch in Webhook
-//     (line 162-185) becomes the dispatch entry point.
-//   - content_types whitelist ENFORCES a hard reject (102 envelope)
-//     when the request Content-Type does not match the configured
-//     value. Mirrors python agent_api.py:1839-1842 (`raise
-//     ValueError("Invalid Content-Type...")`).
-//   - Webhook trace shape (webhook-trace-<id>-logs in Redis) matches
-//     the python append_webhook_trace at agent_api.py:2073-2091 so the
-//     eventual /webhook/logs poll PR can consume this writer
-//     unchanged.
+// Implementation notes:
+//   - Post-run DSL writeback is not performed: the runner mutates an
+//     in-memory copy rather than overwriting the persisted row. UpdateAgent
+//     persists the editable DSL on the user-driven path.
+//   - multipart/form-data file parts are rejected with HTTP 501
+//     (ErrWebhookMultipartNotSupported) at parse time until webhook file
+//     upload support is implemented.
+//   - content_types enforces a hard reject (102 envelope) when the request
+//     Content-Type does not match the configured value.
+//   - Webhook traces are stored under `webhook-trace-<id>-logs` in Redis
+//     for consumption by the `/webhook/logs` poll endpoint.
 
 import (
 	"bytes"
@@ -113,8 +105,7 @@ type agentWebhookCredentialManager interface {
 //	/api/v1/agents/:canvas_id/webhook       (production trigger, webhook credential required)
 //	/api/v1/agents/:canvas_id/webhook/test  (test trigger, with trace)
 //
-// The Python decorator stack at agent_api.py:1563 binds six methods to
-// a single path. Gin has no Match() — the router registers each verb
+// Gin has no Match() — the router registers each supported HTTP verb
 // individually via registerAnyMethod (see internal/router/agent_routes.go).
 func (h *AgentHandler) Webhook(c *gin.Context) {
 	isTest := strings.HasSuffix(c.Request.URL.Path, "/webhook/test")
@@ -166,8 +157,6 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 
 	// 2. Reject DataFlow. DataFlow canvases are ingestion pipelines, not
 	// interactive agents, and must not be triggered by an external webhook.
-	// Mirrors Python agent_api.py:1786, which returns
-	// "Dataflow can not be triggered by webhook." for the same case.
 	if cv.CanvasCategory == "dataflow_canvas" {
 		common.RespondError(c, common.CodeDataError, "Dataflow can not be triggered by webhook.")
 		return
@@ -214,15 +203,14 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	}
 
-	// 7. Parse request body. Two error classes flow through here:
-	//   - ErrWebhookMultipartNotSupported → HTTP 501 (file uploads
-	//     depend on FileService.upload_info which is not yet ported).
-	//   - ErrWebhookContentTypeMismatch → HTTP 102 (content-type
-	//     whitelist, mirrors python agent_api.py:1839).
+	// 7. Parse request body. Typed error classes flow through here:
+	//   - ErrWebhookMultipartNotSupported → HTTP 501 (file uploads are not
+	//     yet supported for webhooks).
+	//   - ErrWebhookContentTypeMismatch → code 102 (content-type whitelist).
 	//   - ErrWebhookInvalidJSON → HTTP 400 (the payload is not JSON; no
 	//     schema edit can fix it, so it must not answer as a data error).
-	// All three are typed so the dispatch envelope is unambiguous —
-	// none of them falls through into schema validation.
+	// All are typed so the dispatch envelope is unambiguous — none of them
+	// falls through into schema validation.
 	contentType, _ := webhookCfg["content_types"].(string)
 	parsed, parseErr := parseWebhookRequest(contentType, c)
 	if parseErr != nil {
@@ -346,7 +334,7 @@ func (h *AgentHandler) webhookCredentialManager() agentWebhookCredentialManager 
 
 // findWebhookBegin scans the DSL components map for a Begin component whose
 // params.mode equals "Webhook" (case-insensitive). Returns the params map (the
-// webhook_cfg) on success; nil otherwise. Mirrors agent_api.py:1584-1592.
+// webhook_cfg) on success; nil otherwise.
 //
 // The mode comparison is case-insensitive because the panel now writes
 // "Webhook" (RAGFlow's spelling), while canvases saved when this panel wrote
@@ -390,7 +378,7 @@ func findWebhookBegin(dsl map[string]any) map[string]any {
 }
 
 // methodAllowed returns true when `requestMethod` is in the configured
-// list. Empty list → allow (matches python: agent_api.py:1596 short-circuit).
+// list. An empty list allows all methods.
 func methodAllowed(raw any, requestMethod string) bool {
 	methods, _ := raw.([]any)
 	if len(methods) == 0 {
@@ -548,7 +536,7 @@ func decodeWebhookJSON(raw []byte, out *map[string]any) error {
 // It is the shared decoder behind the request body and the two coercions that
 // turn a form field's text into an object or an array: all three carry caller
 // digits that must not pass through float64. Values are left as json.Number
-// here; normalizeJSONNumbers applies the Python number model afterwards.
+// here; normalizeJSONNumbers converts them afterwards.
 func decodeJSONPreservingNumbers(raw []byte, out any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -561,15 +549,14 @@ func decodeJSONPreservingNumbers(raw []byte, out any) error {
 	return nil
 }
 
-// normalizeJSONNumbers restores the Python number model after UseNumber:
-// integer literals become int64 (Python int), decimals and exponents become
-// float64 (Python float), and integer literals too large for int64 stay
-// json.Number so the exact digits survive instead of rounding.
+// normalizeJSONNumbers converts json.Number values produced by UseNumber:
+// integer literals become int64, decimals and exponents become float64, and
+// integer literals too large for int64 stay json.Number so the exact digits
+// survive instead of rounding.
 //
 // The canvas renders variables through JSON (runtime.stringifyDisplayValue), so
-// int64 prints as `1234567890123456789` and a huge literal prints verbatim —
-// both matching Python, where the same body printed neither `1.2345678901234568e+18`
-// nor a rounded integer.
+// int64 prints as `1234567890123456789` and huge literals print verbatim
+// without scientific notation (`1.2345678901234568e+18`) or rounding.
 func normalizeJSONNumbers(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
@@ -604,11 +591,9 @@ func normalizeJSONNumbers(value any) any {
 // parseWebhookMultipart reads a multipart/form-data body into a field map.
 //
 // Text parts become `body[<name>]` (repeated names collect into a slice, exactly
-// like the form-urlencoded branch). File parts are still not supported: the
-// Python path hands them to canvas.get_files_async, which depends on
-// FileService.upload_info and has no Go port yet. That refusal is now made per
-// part and names the offending field, instead of answering the whole
-// content-type with 501 and leaving the operator to guess.
+// like the form-urlencoded branch). File parts are not supported yet; that
+// refusal is made per part and names the offending field, instead of answering
+// the whole content-type with 501 and leaving the operator to guess.
 func parseWebhookMultipart(c *gin.Context) (map[string]any, error) {
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
@@ -659,9 +644,8 @@ func parseWebhookMultipart(c *gin.Context) (map[string]any, error) {
 
 // ErrWebhookMultipartNotSupported is returned by parseWebhookRequest when a
 // multipart/form-data request carries file parts. The handler translates this
-// to HTTP 501 Not Implemented because the Python file upload path
-// (FileService.upload_info → canvas.get_files_async) is not ported yet. Text
-// parts no longer take this path — see parseWebhookMultipart.
+// to HTTP 501 Not Implemented because webhook file uploads are not supported
+// yet. Text parts do not take this path — see parseWebhookMultipart.
 var ErrWebhookMultipartNotSupported = errors.New("multipart/form-data file uploads are not supported in this port")
 
 // ErrWebhookInvalidMultipart is returned when the multipart envelope itself is
@@ -677,15 +661,12 @@ var ErrWebhookInvalidJSON = errors.New("request body is not valid JSON")
 
 // ErrWebhookContentTypeMismatch is returned by parseWebhookRequest when
 // the configured content_types whitelist disagrees with the request's
-// Content-Type. Mirrors python agent_api.py:1839-1842 (`raise
-// ValueError("Invalid Content-Type...")`). Surfaced as 102 so the
-// operator sees a clear, content-type-specific message.
+// Content-Type. Surfaced as 102 so the operator sees a clear,
+// content-type-specific message.
 var ErrWebhookContentTypeMismatch = errors.New("invalid content-type")
 
 // applyWebhookSchema runs extractBySchema on the parsed request's three
-// sections and assembles the clean_request map that the Python
-// webhook handler passes to canvas.run(webhook_payload=...). Mirrors
-// agent_api.py:2052-2068.
+// sections and assembles the cleaned webhook payload map passed to the canvas.
 func applyWebhookSchema(parsed map[string]any, schema map[string]any) (map[string]any, error) {
 	q := stringMap(parsed["query"])
 	hd := stringMap(parsed["headers"])
@@ -712,13 +693,13 @@ func applyWebhookSchema(parsed map[string]any, schema map[string]any) (map[strin
 }
 
 // renderImmediatelyResponse builds the synchronous response for the
-// Immediately execution mode. Mirrors agent_api.py:2093-2121.
+// Immediately execution mode.
 //
 //   - status: int in [200, 399]; defaults to 200; any other value
-//     raises so the operator notices a config bug.
+//     returns an error so the operator notices a config bug.
 //   - body_template: JSON or text. We try JSON first; fall back to
 //     plain text on failure. Empty body → no body, content-type
-//     application/json (matching python parse_body(None)).
+//     application/json.
 func renderImmediatelyResponse(cfg map[string]any) (int, string, []byte, error) {
 	statusRaw, ok := cfg["status"]
 	status := 200
@@ -746,15 +727,14 @@ func renderImmediatelyResponse(cfg map[string]any) (int, string, []byte, error) 
 
 	// `body_template` is returned byte-for-byte. It is *not* rendered as a template and no
 	// variable in it is substituted — `{{...}}`, `${...}` and `$input` all leave as they came
-	// in, matching python's parse_body() at agent_api.py:2110. The field is a fixed receipt
-	// ("accepted"), not a way to echo the request; anyone who wants the run's output has to read
-	// the trace.
+	// in. The field is a fixed receipt ("accepted"), not a way to echo the request; anyone who
+	// wants the run's output has to read the trace.
 	bodyTpl, _ := cfg["body_template"].(string)
 	if bodyTpl == "" {
 		return status, "application/json", nil, nil
 	}
 
-	// Try JSON parse first (python: parse_body() branch at line 2110).
+	// Try JSON parse first.
 	var probe any
 	if err := json.Unmarshal([]byte(bodyTpl), &probe); err == nil {
 		return status, "application/json", []byte(utility.MustJSON(probe)), nil
@@ -766,9 +746,6 @@ func renderImmediatelyResponse(cfg map[string]any) (int, string, []byte, error) 
 // request-scoped context values while intentionally detaching cancellation so
 // a client disconnect does not cancel an Immediate webhook run.
 // Trace events are appended to the redis key when isTest is true.
-//
-// Mirrors python: agent_api.py:2123-2175 (the asyncio.create_task body
-// inside the Immediately branch).
 func (h *AgentHandler) runWebhookDetached(
 	parent context.Context, cv *entity.UserCanvas, payload map[string]any, isTest bool, startTs time.Time,
 ) {

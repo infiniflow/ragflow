@@ -200,7 +200,7 @@ type AgentMetaParam struct {
 	Required    bool
 }
 
-// AgentOutput mirrors the outputs map (per plan §2.11.3 row 8):
+// AgentOutput mirrors the outputs map:
 //
 //	"content"     string
 //	"tool_calls"  []map[string]any  (one entry per tool call observed)

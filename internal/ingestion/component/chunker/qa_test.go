@@ -478,7 +478,7 @@ func TestQAChunker_PlainTablePayloadNotSwallowed(t *testing.T) {
 	items := []schema.ChunkDoc{
 		{Text: "what is it\tit is a thing\nwho comes\tbob", DocType: "table"},
 	}
-	pairs := extractQAJSON(items, "")
+	pairs := extractQAJSON(items, "", false)
 	if len(pairs) != 2 {
 		t.Fatalf("got %d pairs, want 2 (plain payload under a table label must still yield pairs)", len(pairs))
 	}
@@ -494,7 +494,7 @@ func TestQAChunker_TextLabelledHTMLTableReadAsTable(t *testing.T) {
 	items := []schema.ChunkDoc{
 		{TableData: mustTableData(t, "<table><tr><td>q1</td><td>a1</td></tr><tr><td>q2</td><td>a2</td></tr></table>"), DocType: "text"},
 	}
-	pairs := extractQAJSON(items, "")
+	pairs := extractQAJSON(items, "", false)
 	if len(pairs) != 2 {
 		t.Fatalf("got %d pairs, want 2", len(pairs))
 	}
@@ -513,7 +513,7 @@ func TestQAChunker_RowlessTableTextStaysProse(t *testing.T) {
 		{Text: "<table><caption>schema</caption></table>\nwhat is it\tit is a thing", DocType: "table"},
 		{Text: "<tableau>\nwhat is it\tit is a thing", DocType: "table"},
 	}
-	pairs := extractQAJSON(items, "")
+	pairs := extractQAJSON(items, "", false)
 	if len(pairs) != 2 {
 		t.Fatalf("got %d pairs, want one from each item via the prose path", len(pairs))
 	}
@@ -549,7 +549,7 @@ func TestQAChunkerPositionsRequireSpreadsheetIdentityAndFiveFields(t *testing.T)
 				Positions:  json.RawMessage(tc.positions),
 				SheetIndex: tc.sheetIndex,
 			}
-			pairs := extractQAJSON([]schema.ChunkDoc{item}, "")
+			pairs := extractQAJSON([]schema.ChunkDoc{item}, "", false)
 			if len(pairs) != 1 {
 				t.Fatalf("got %d pairs, want 1", len(pairs))
 			}

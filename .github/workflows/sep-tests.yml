@@ -121,6 +121,11 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Run Lefthook on changed files
         run: |
           set -euo pipefail
@@ -210,11 +215,6 @@ jobs:
           echo "has_native_deepdoc_changes=${has_native_deepdoc}" >> $GITHUB_OUTPUT
           echo "Go: ${has_go}, Web: ${has_web}, Native DeepDoc: ${has_native_deepdoc}"
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
       - name: Check database migration
         env:
           BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -223,6 +223,16 @@ jobs:
             go run ./tools/migrationcheck "$BASE_COMMIT"
           else
             go run ./tools/migrationcheck
+          fi
+
+      - name: Check web license headers
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+            go run ./tools/weblicensecheck --base "$BASE_COMMIT"
+          else
+            go run ./tools/weblicensecheck
           fi
 
   ragflow_go_tests:

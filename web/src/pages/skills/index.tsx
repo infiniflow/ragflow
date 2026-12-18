@@ -21,8 +21,11 @@ import { EmptyAppCard } from '@/components/empty/empty';
 import ListFilterBar from '@/components/list-filter-bar';
 import SvgIcon from '@/components/svg-icon';
 import { Button } from '@/components/ui/button';
+import {
+  SelectAllCheckbox,
+  SelectRowCheckbox,
+} from '@/components/ui/selection-checkbox';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/input';
 import { Spin } from '@/components/ui/spin';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -564,6 +567,14 @@ const SkillsPage: React.FC = () => {
     );
   }, [spaces, spaceSearchString]);
 
+  const selectedFilteredSpaces = filteredSpaces.filter(
+    (space) => rowSelection[space.id],
+  );
+  const hasSelectedFilteredSpaces = selectedFilteredSpaces.length > 0;
+  const allFilteredSpacesSelected =
+    filteredSpaces.length > 0 &&
+    selectedFilteredSpaces.length === filteredSpaces.length;
+
   const displayedSkills = useMemo(() => {
     // Server-side sorting is already applied via API, no need to sort here
     return hasSearched ? searchResults : filteredSkills;
@@ -692,9 +703,8 @@ const SkillsPage: React.FC = () => {
                               <Pencil className="size-4" />
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="delete"
                               size="icon"
-                              className="h-8 w-8 text-text-secondary hover:text-red-500"
                               onClick={(e: React.MouseEvent) =>
                                 openDeleteSpaceModal(space, e)
                               }
@@ -723,17 +733,18 @@ const SkillsPage: React.FC = () => {
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-[50px] text-center">
-                          <Checkbox
+                          <SelectAllCheckbox
+                            visible={hasSelectedFilteredSpaces}
                             checked={
-                              filteredSpaces.length > 0 &&
-                              filteredSpaces.every(
-                                (space) => rowSelection[space.id],
-                              )
+                              allFilteredSpacesSelected ||
+                              (hasSelectedFilteredSpaces && 'indeterminate')
                             }
-                            onCheckedChange={(checked) => {
+                            onCheckedChange={() => {
+                              const shouldSelectAll =
+                                !hasSelectedFilteredSpaces;
                               const newSelection = { ...rowSelection };
                               filteredSpaces.forEach((space) => {
-                                if (checked) {
+                                if (shouldSelectAll) {
                                   newSelection[space.id] = true;
                                 } else {
                                   delete newSelection[space.id];
@@ -771,7 +782,8 @@ const SkillsPage: React.FC = () => {
                             className="text-center"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <Checkbox
+                            <SelectRowCheckbox
+                              selectionActive={hasSelectedFilteredSpaces}
                               checked={!!rowSelection[space.id]}
                               onCheckedChange={(checked) => {
                                 setRowSelection((prev) => {
@@ -823,9 +835,8 @@ const SkillsPage: React.FC = () => {
                               <Pencil className="size-4" />
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="delete"
                               size="icon"
-                              className="h-8 w-8 text-text-secondary hover:text-red-500"
                               onClick={(e: React.MouseEvent) =>
                                 openDeleteSpaceModal(space, e)
                               }
@@ -1134,9 +1145,8 @@ const SkillsPage: React.FC = () => {
                         <Eye className="size-4" />
                       </Button>
                       <Button
-                        variant="ghost"
+                        variant="delete"
                         size="icon"
-                        className="h-8 w-8 text-text-secondary hover:text-red-500"
                         onClick={(e: React.MouseEvent) => {
                           e.stopPropagation();
                           handleDelete(

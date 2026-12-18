@@ -14,18 +14,19 @@
  *  limitations under the License.
  */
 
+import { PromptIcon } from '@/assets/icon/next-icon';
 import CopyToClipboard from '@/components/copy-to-clipboard';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useSetModalState } from '@/hooks/common-hooks';
 import { IRemoveMessageById } from '@/hooks/logic-hooks';
 import { cn } from '@/lib/utils';
 import { removeThinkSection } from '@/utils/chat';
 import {
   LucidePauseCircle,
-  LucidePencil,
   LucideRefreshCw,
   LucideThumbsDown,
   LucideThumbsUp,
@@ -34,12 +35,13 @@ import {
 } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DeleteDropdownMenuItem } from '../delete-dropdown-menu-item';
 import FeedbackDialog from '../feedback-dialog';
+import { PromptDialog } from '../prompt-dialog';
 import { Button } from '../ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
@@ -47,6 +49,7 @@ import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
 interface IProps {
   messageId: string;
   content: string;
+  prompt?: string;
   showLikeButton: boolean;
   audioBinary?: string;
   showLoudspeaker?: boolean;
@@ -55,12 +58,18 @@ interface IProps {
 export const AssistantGroupButton = ({
   messageId,
   content,
+  prompt,
   audioBinary,
   showLikeButton,
   showLoudspeaker = true,
 }: IProps) => {
   const { visible, hideModal, showModal, onFeedbackOk, loading } =
     useSendFeedback(messageId);
+  const {
+    visible: promptVisible,
+    hideModal: hidePromptModal,
+    showModal: showPromptModal,
+  } = useSetModalState();
   const { t } = useTranslation();
   const { handleRead, ref, isPlaying } = useSpeech(content, audioBinary);
 
@@ -72,7 +81,10 @@ export const AssistantGroupButton = ({
 
   return (
     <>
-      <div className="flex gap-1" role="toolbar">
+      <div
+        className="flex gap-1 opacity-0 transition-opacity group-hover:opacity-100"
+        role="toolbar"
+      >
         <CopyToClipboard
           text={copyText}
           className="border-0"
@@ -122,6 +134,16 @@ export const AssistantGroupButton = ({
             </Button>
           </>
         )}
+        {prompt && (
+          <Button
+            onClick={showPromptModal}
+            variant="transparent"
+            size="icon-xs"
+            className="border-0"
+          >
+            <PromptIcon style={{ fontSize: '16px' }} />
+          </Button>
+        )}
       </div>
       {visible && (
         <FeedbackDialog
@@ -131,6 +153,13 @@ export const AssistantGroupButton = ({
           loading={loading}
         ></FeedbackDialog>
       )}
+      {promptVisible && (
+        <PromptDialog
+          visible={promptVisible}
+          hideModal={hidePromptModal}
+          prompt={prompt}
+        ></PromptDialog>
+      )}
     </>
   );
 };
@@ -138,7 +167,6 @@ export const AssistantGroupButton = ({
 interface UserGroupButtonProps extends Partial<IRemoveMessageById> {
   messageId: string;
   content: string;
-  onEdit?: () => void;
   regenerateMessage?: () => void;
   sendLoading: boolean;
   deleteDisabled?: boolean;
@@ -150,7 +178,6 @@ export const UserGroupButton = ({
   sendLoading,
   deleteDisabled = false,
   removeMessageById,
-  onEdit,
   regenerateMessage,
 }: UserGroupButtonProps) => {
   const { onRemoveMessage, loading } = useRemoveMessage(
@@ -167,26 +194,6 @@ export const UserGroupButton = ({
         size="icon-xs"
         avoidButtonWrapper
       />
-
-      {onEdit && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="transparent"
-              size="icon-xs"
-              className="border-0"
-              onClick={onEdit}
-              disabled={sendLoading}
-              data-testid="user-message-edit"
-              aria-label={t('chat.turn.editMessage')}
-            >
-              <LucidePencil />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('chat.turn.editMessage')}</TooltipContent>
-        </Tooltip>
-      )}
 
       {regenerateMessage && (
         <Tooltip>
@@ -218,13 +225,12 @@ export const UserGroupButton = ({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              className="text-state-error"
+            <DeleteDropdownMenuItem
               onSelect={onRemoveMessage}
               disabled={loading || deleteDisabled}
             >
               {t('common.delete')}
-            </DropdownMenuItem>
+            </DeleteDropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       )}

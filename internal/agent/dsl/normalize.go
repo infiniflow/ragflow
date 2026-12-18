@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 // Package dsl — single-shape canvas normalizer.
 //
@@ -474,6 +475,7 @@ var componentNameToNodeTypeMap = map[string]string{
 	"Agent":              "agentNode",
 	"Tool":               "toolNode",
 	"File":               "fileNode",
+	"MemoryMessage":      "messageNode",
 	"Parser":             "parserNode",
 	"Tokenizer":          "tokenizerNode",
 	"GeneralChunker":     "chunkerNode",

@@ -53,8 +53,8 @@ const (
 	componentNameDocGenerator  = "DocGenerator"
 )
 
-// Default font size for the rendered documents. Plan §2.11.3 row 21
-// mandates a minimum of 12pt for accessibility; we default to 12.
+// defaultDocsFontSize is the default font size (12pt minimum for
+// accessibility) for rendered documents.
 const defaultDocsFontSize = 12
 
 // Default font families. Operators can register a real TTF
@@ -468,11 +468,10 @@ func formatExtension(format string) string {
 	return ""
 }
 
-// sanitizeFilename applies the plan §2.11.5 helper: strip forbidden
-// chars, collapse whitespace, cap the base at 180 chars, and append the
-// conventional extension when missing. The whole name is then cut to the
-// 255-byte filename limit on a rune boundary, keeping the extension.
-// Returns "file.<ext>" when the resulting base is empty.
+// sanitizeFilename strips forbidden chars, collapses whitespace, caps the base
+// at 180 chars, and appends the conventional extension when missing. The whole
+// name is then cut to the 255-byte filename limit on a rune boundary, keeping
+// the extension. Returns "file.<ext>" when the resulting base is empty.
 func sanitizeFilename(raw, ext string) string {
 	const maxBase = 180
 	const maxBytes = 255

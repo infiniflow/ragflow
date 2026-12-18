@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 /**
  * Module-level store for the single-chat SSE stream.
  *
@@ -308,12 +324,10 @@ export const useChatStreamStore = create<ChatStreamState>()(
               (controller && controller !== previous.abortController)
             )
               return state;
-            const previousAssistant = previous.messages.at(-1);
             const messages = previous.messages.slice(0, -1);
             const question = messages.at(-1);
             // The server assigns the turn ID for question-only requests.
-            // Keep the local question and streamed answer paired under that ID
-            // while preserving their original clientKey for virtualizer stability.
+            // Keep the local question and streamed answer paired under that ID.
             if (
               answer.id &&
               question?.role === MessageType.User &&
@@ -325,32 +339,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 awaitingServerId: false,
               };
             }
-            const nextAssistant = buildAssistantMessageFromAnswer(
-              answer,
-              previousAssistant?.clientKey,
-            );
-            // If the live stream rendered reasoning/process blocks and the
-            // terminal frame pruned them to an empty array (e.g. agentic runs
-            // where the streamed draft matched the final answer), keep the
-            // streamed blocks so the process panel folds shut consistently
-            // instead of disappearing when generation finishes.
-            if (
-              previousAssistant?.turn_view?.blocks?.length &&
-              nextAssistant.turn_view &&
-              nextAssistant.turn_view.blocks.length === 0 &&
-              nextAssistant.turn_view.turn_id ===
-                previousAssistant.turn_view.turn_id
-            ) {
-              nextAssistant.turn_view = {
-                ...nextAssistant.turn_view,
-                blocks: previousAssistant.turn_view.blocks.map((block) =>
-                  block.status === 'running'
-                    ? { ...block, status: 'interrupted' }
-                    : block,
-                ),
-              };
-            }
-            messages.push(nextAssistant);
+            messages.push(buildAssistantMessageFromAnswer(answer));
             return {
               sessions: {
                 ...state.sessions,

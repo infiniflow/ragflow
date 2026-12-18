@@ -21,12 +21,12 @@ import (
 	"sort"
 	"strings"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 )
 
 // ChunksFormat normalizes retrieval chunks into the response format expected by
-// the ask endpoint.  It matches the Python chunks_format() in rag/prompts/generator.py.
-// Returns an empty slice for nil or empty input.
+// the ask endpoint. Returns an empty slice for nil or empty input.
 func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 	if len(chunks) == 0 {
 		return []map[string]interface{}{}
@@ -49,16 +49,17 @@ func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 			"doc_type":          ck.DocType,
 			"document_metadata": ck.DocumentMetadata,
 		}
+		if len(ck.ImageRefs) > 0 {
+			out[i][entity.ChunkImageRefsKey] = ck.ImageRefs
+		}
 	}
 	return out
 }
 
 // KbPrompt builds a knowledge-base context string from retrieved chunks for use
-// in the LLM system prompt.  Truncation uses the C++ tokenizer when available;
+// in the LLM system prompt. Truncation uses the C++ tokenizer when available;
 // falls back to a character-based approximation on systems where the tokenizer
 // dictionary is not installed.
-//
-// Corresponds to kb_prompt() in rag/prompts/generator.py.
 func KbPrompt(chunks []SourcedChunk, maxTokens int) string {
 	if len(chunks) == 0 || maxTokens <= 0 {
 		return ""
@@ -81,7 +82,7 @@ func KbPrompt(chunks []SourcedChunk, maxTokens int) string {
 }
 
 // formatChunkEntry renders a single chunk as a tree-structured entry for the LLM
-// prompt.  Structure matches Python kb_prompt() in rag/prompts/generator.py:
+// prompt:
 //
 //	ID: <index>
 //	├── Title: <doc_name>
@@ -90,10 +91,10 @@ func KbPrompt(chunks []SourcedChunk, maxTokens int) string {
 //	└── Content:
 //	<chunk content>
 //
-// index is the chunk's position in the list the caller returns as the reference, and
-// is 0-based because that list is what a marker's number indexes (see citation.go) —
-// a chunk id would come back as a dead marker. Python's kb_prompt numbers the blocks
-// 1-based while its own resolver reads 0-based; Go keeps both on 0.
+// index is the chunk's 0-based position in the list the caller returns as the
+// reference, because that list is what a marker's number indexes (see
+// citation.go) — a chunk id would come back as a dead marker. Both prompt
+// numbering and citation resolution stay 0-based.
 func formatChunkEntry(ck SourcedChunk, index int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ID: %d\n", index)
@@ -119,9 +120,9 @@ func formatChunkEntry(ck SourcedChunk, index int) string {
 	return b.String()
 }
 
-// collapseNewlines mirrors draw_node() in Python's _kb_block(): a title, URL or
-// metadata value is a single line in the rendered block, so embedded newlines
-// must not break the tree the model is reading.
+// collapseNewlines flattens embedded newlines in a title, URL, or metadata
+// value into single spaces so they stay on one line and do not break the
+// rendered tree structure the model reads.
 func collapseNewlines(s string) string {
 	if !strings.Contains(s, "\n") {
 		return s

@@ -58,11 +58,15 @@ export const isConfigMetaKey = (key: string) =>
 export const createEmptyField = (keys: string[]) =>
   Object.fromEntries(keys.map((key) => [key, '']));
 
+// Section keys the editor does not render (output_fields today) have to survive
+// the round trip: they are what makes the model emit the extra keys, and saving
+// a group must not silently strip them.
 export const normalizeSection = (
   section?: ICompilationTemplateSection,
 ): ICompilationTemplateSection => {
   const fields = section?.fields ?? [];
   return {
+    ...section,
     description: section?.description ?? '',
     fields: fields.map((field) =>
       Object.fromEntries(
