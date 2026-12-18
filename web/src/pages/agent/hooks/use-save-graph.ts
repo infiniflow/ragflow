@@ -83,29 +83,32 @@ export const useSaveGraph = (
           return { code: 0 };
         }
         try {
-          let nodes = currentNodes;
-          let saveSurface = surface;
           if (surface?.backgroundOnly) {
             const fresh = await loadDepartingCanvasDsl(id);
-            const graph = fresh?.graph;
-            if (!fresh || !graph || !surface.canvasBackground) {
+            if (!fresh || !surface.canvasBackground) {
               return { code: 1 };
             }
-            nodes = graph.nodes;
-            saveSurface = {
-              ...surface,
-              edges: graph.edges,
-              dsl: fresh,
-              omitTitle: true,
-            };
+            // Keep the saved graph, components, and variables. Only the
+            // background field changes, so this write cannot put an older
+            // graph back over a draft that landed first.
+            const saved = await saveAgent({
+              id,
+              autosave: true,
+              dsl: {
+                ...fresh,
+                canvasBackground: surface.canvasBackground,
+              },
+            });
+            if (saved?.code === 0) bumpCanvasDraftEpoch(id);
+            return saved;
           }
           const params: Record<string, any> = {
             id,
-            dsl: buildDslData(nodes, otherParam, saveSurface),
+            dsl: buildDslData(currentNodes, otherParam, surface),
           };
           // Detached background flushes close over the title from when the
           // color was chosen. Leaving it out keeps a rename that already landed.
-          if (!saveSurface?.omitTitle) {
+          if (!surface?.omitTitle) {
             params.title = data.title;
           }
 
@@ -159,14 +162,14 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
         editedNodeFormIds,
         canvasLoadEpoch: epochAtRun,
       } = useGraphStore.getState();
-      const inputs = { nodes: nextNodes ?? nodes, edges, editedNodeFormIds };
+      const inputs = {
+        nodes: (nextNodes ?? nodes).slice(),
+        edges: edges.slice(),
+        editedNodeFormIds: editedNodeFormIds.slice(),
+      };
       const canvasStillOpen = () =>
         useGraphStore.getState().canvasLoadEpoch === epochAtRun;
-      let issue = collectCanvasIssues({
-        nodes: nextNodes ?? nodes,
-        edges,
-        editedNodeFormIds,
-      }).find((issue) => issue.blocksRun);
+      let issue = collectCanvasIssues(inputs).find((issue) => issue.blocksRun);
       if (
         !issue &&
         inputs.nodes.some((node) => node.data?.label === Operator.Agent)
@@ -201,6 +204,7 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
           {
             edges: inputs.edges,
             canvasBackground: useGraphStore.getState().canvasBackground,
+            lockCheckedGraph: true,
           },
         );
         if (saveRet?.code !== 0) return;

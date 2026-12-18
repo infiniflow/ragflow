@@ -44,6 +44,8 @@ export type CanvasDslSurface = {
   // Patch only the background onto the DSL read inside the draft queue.
   // The live graph is not sent, so a newer draft is not replaced by this write.
   backgroundOnly?: boolean;
+  // Run already checked these nodes and edges. Do not read the live store.
+  lockCheckedGraph?: boolean;
 };
 
 // A leave flush passes the DSL it just loaded. That copy wins over the detail
@@ -73,9 +75,15 @@ export const useBuildDslData = () => {
       // that had to wait passes `surface` so it cannot read the next canvas.
       const live = useGraphStore.getState();
       const cached = queryClient.getQueryData<IFlow>(AgentKeys.detail(id));
+      const nodes = surface?.lockCheckedGraph
+        ? (currentNodes ?? [])
+        : (currentNodes ?? live.nodes);
+      const edges = surface?.lockCheckedGraph
+        ? (surface.edges ?? [])
+        : (surface?.edges ?? live.edges);
       return graphToDsl(
-        currentNodes ?? live.nodes,
-        surface?.edges ?? live.edges,
+        nodes,
+        edges,
         canvasSaveBaseDsl(surface?.dsl, cached?.dsl, data?.dsl),
         otherParam?.globalVariables,
         surface?.canvasBackground ?? live.canvasBackground,

@@ -262,7 +262,10 @@ describe('Run preflight', () => {
     expect(mockBuildDslData).toHaveBeenCalledWith(
       expect.any(Array),
       undefined,
-      expect.objectContaining({ edges: checkedEdges }),
+      expect.objectContaining({
+        edges: checkedEdges,
+        lockCheckedGraph: true,
+      }),
     );
     expect(mockSaveAgent).toHaveBeenCalled();
     expect(show).toHaveBeenCalledTimes(1);
@@ -359,15 +362,74 @@ describe('Run preflight', () => {
       );
     });
 
-    expect(mockBuildDslData).toHaveBeenCalledWith(
-      savedGraph.nodes,
-      undefined,
-      expect.objectContaining({
-        edges: savedGraph.edges,
-        omitTitle: true,
-      }),
+    expect(mockBuildDslData).not.toHaveBeenCalled();
+    expect(mockSaveAgent).toHaveBeenCalledWith({
+      id: 'agent-1',
+      autosave: true,
+      dsl: {
+        graph: savedGraph,
+        components: {},
+        globals: {},
+        variables: {},
+        canvasBackground: { mode: 'color', color: '#ff0000' },
+      },
+    });
+  });
+
+  it('keeps a newer draft saved while a background write is in flight', async () => {
+    let releaseSave: (result: { code: number }) => void = () => {};
+    mockSaveAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseSave = resolve;
+        }),
     );
-    expect(mockSaveAgent.mock.calls[0][0].title).toBeUndefined();
+    mockLoadDepartingCanvasDsl.mockResolvedValue({
+      graph: { nodes: [{ id: 'N0' }], edges: [] },
+      components: { kept: { obj: { component_name: 'Begin' } } },
+    });
+    const { result } = renderHook(() => useSaveGraph());
+    let backgroundSave: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      backgroundSave = result.current.saveGraph(
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        {
+          backgroundOnly: true,
+          canvasBackground: { mode: 'color', color: '#ff0000' } as never,
+        },
+      );
+      await Promise.resolve();
+    });
+    expect(mockSaveAgent.mock.calls[0][0].dsl.graph.nodes).toEqual([
+      { id: 'N0' },
+    ]);
+    expect(mockSaveAgent.mock.calls[0][0].dsl.components).toEqual({
+      kept: { obj: { component_name: 'Begin' } },
+    });
+
+    mockBuildDslData.mockImplementation(() => ({
+      graph: { nodes: [{ id: 'N1' }] },
+    }));
+    let manualSave: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      manualSave = result.current.saveGraph();
+      await Promise.resolve();
+    });
+    expect(mockSaveAgent).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      releaseSave({ code: 0 });
+      await backgroundSave;
+      await manualSave;
+    });
+    expect(mockSaveAgent).toHaveBeenCalledTimes(2);
+    expect(mockSaveAgent.mock.calls[1][0].dsl).toEqual({
+      graph: { nodes: [{ id: 'N1' }] },
+    });
   });
 
   it('validates explicit nextNodes before opening chat', async () => {
