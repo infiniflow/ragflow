@@ -1422,6 +1422,8 @@ class BedrockCV(Base):
                 "api_key": self.bedrock_api_key,
             }
         if self.auth_mode == "access_key_secret":
+            if not self.aws_ak or not self.aws_sk:
+                raise ValueError("Bedrock access_key_secret mode requires both bedrock_ak and bedrock_sk in the key")
             return {
                 "aws_region_name": self.aws_region,
                 "aws_access_key_id": self.aws_ak,
@@ -1430,9 +1432,16 @@ class BedrockCV(Base):
         elif self.auth_mode == "iam_role":
             import boto3
 
+            if not self.aws_role_arn:
+                raise ValueError("Bedrock iam_role mode requires aws_role_arn in the key")
             sts_client = boto3.client("sts", region_name=self.aws_region)
-            resp = sts_client.assume_role(RoleArn=self.aws_role_arn, RoleSessionName="BedrockCVSession")
-            creds = resp["Credentials"]
+            try:
+                resp = sts_client.assume_role(RoleArn=self.aws_role_arn, RoleSessionName="BedrockCVSession")
+            except Exception as exc:
+                raise RuntimeError(f"Bedrock iam_role assume_role failed for role {self.aws_role_arn!r} in region {self.aws_region!r}: {exc}") from exc
+            creds = resp.get("Credentials")
+            if not creds:
+                raise RuntimeError(f"Bedrock iam_role assume_role returned no Credentials for role {self.aws_role_arn!r}: {resp!r}")
             return {
                 "aws_region_name": self.aws_region,
                 "aws_access_key_id": creds["AccessKeyId"],
