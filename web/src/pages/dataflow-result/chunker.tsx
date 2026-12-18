@@ -163,7 +163,9 @@ const ChunkerContainer = (props: IProps) => {
               <CheckboxSets
                 selectAllChunk={selectAllChunk}
                 removeChunk={handleRemoveChunk}
-                checked={selectedChunkIds.length === data.length}
+                checked={
+                  data.length > 0 && selectedChunkIds.length === data.length
+                }
                 selectedChunkIds={selectedChunkIds}
               />
             </div>
@@ -183,6 +185,7 @@ const ChunkerContainer = (props: IProps) => {
                     key={item.chunk_id}
                     editChunk={showChunkUpdatingModal}
                     checked={selectedChunkIds.some((x) => x === item.chunk_id)}
+                    selectionActive={selectedChunkIds.length > 0}
                     handleCheckboxClick={handleSingleCheckboxClick}
                     switchChunk={handleSwitchChunk}
                     clickChunkCard={handleChunkCardClick}
