@@ -393,9 +393,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Debug:                      req.Debug,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
-		// Keep the resolved document selection separate from the dataset IDs
-		// added to the engine filter. An empty selection admits no artifacts.
-		if req.Debug && includeDatasetProducts && (len(documentIDs) > 0 || len(metadataFilter) > 0) {
+		// Even without explicit filters, the caller may only see some documents.
+		// Use the readable IDs before adding dataset IDs to the engine filter.
+		if req.Debug && includeDatasetProducts {
 			retrievalReq.DebugSourceDocIDs = make(map[string]bool, len(docIDs))
 			for _, id := range docIDs {
 				if id != service.NoMatchDocIDSentinel {

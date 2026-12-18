@@ -175,15 +175,27 @@ func TestSearchDatasetsDebugCompilationScope(t *testing.T) {
 	}}
 	for _, tc := range []struct {
 		name                         string
-		docs                         []string
+		docs, otherOwner             []string
 		candidates, passing, dropped int
 	}{
-		{"unfiltered", nil, 5, 2, 3},
-		{"selected", []string{"selected"}, 2, 1, 1},
-		{"empty selection", []string{"missing"}, 0, 0, 0},
-		{"metadata miss", nil, 0, 0, 0},
+		{"unfiltered", nil, nil, 4, 2, 2},
+		{"selected", []string{"selected"}, nil, 2, 1, 1},
+		{"empty selection", []string{"missing"}, nil, 0, 0, 0},
+		{"metadata miss", nil, nil, 0, 0, 0},
+		{"partial readable scope", nil, []string{"other"}, 2, 1, 1},
+		{"no readable sources", nil, []string{"selected", "other"}, 0, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.otherOwner) > 0 {
+				setOwner := func(owner string) {
+					t.Helper()
+					if err := db.Model(&entity.Document{}).Where("id IN ?", tc.otherOwner).Update("user_id", owner).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				setOwner("user-2")
+				t.Cleanup(func() { setOwner("") })
+			}
 			req := service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{kb.ID}, DocumentIDs: tc.docs}
 			if tc.name == "metadata miss" {
 				req.MetadataCondition = map[string]any{"conditions": []any{

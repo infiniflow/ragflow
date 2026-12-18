@@ -2702,7 +2702,7 @@ With `"debug": true`, the following example shows the extra field inside `data`.
 
 - `candidates` counts chunks scored after document and engine filtering and removal of stale hits.
 - `after_threshold` counts scores at or above the effective post-scoring threshold. This threshold is zero when the vector weight is zero.
-- With a document or metadata selection, diagnostics count a dataset artifact only when its `source_doc_ids` intersect the selected readable documents. This applies to all three counts and the rejection list. Diagnostics do not change the result page.
+- Diagnostics count a dataset artifact only if at least one of its `source_doc_ids` is readable by the caller and matches any document or metadata filters. Artifacts without a readable source are excluded even when no filter is supplied. This applies to all three counts and the rejection list. Diagnostics do not change the result page.
 - `returned` counts in-scope chunks on the requested page after merging children into parents. In the example, two matching children share one parent.
 - `dropped_total` counts all candidates below the threshold. `dropped` lists up to 20 of them in descending score order, using the same score fields as returned chunks. Use `dataset_id` and `chunk_id` together to identify a rejection across datasets. Pagination and parent merging do not count as drops.
 
