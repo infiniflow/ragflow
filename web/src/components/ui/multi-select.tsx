@@ -116,7 +116,7 @@ function MultiCommandItem({
         <option.icon
           className={cn('mr-2 h-4 w-4 ', {
             'text-text-disabled': option.disabled,
-            'text-muted-foreground': !option.disabled,
+            'text-text-secondary': !option.disabled,
           })}
         />
       )}
@@ -646,7 +646,7 @@ export const MultiSelect = React.forwardRef<
           <WandSparkles
             className={cn(
               'cursor-pointer my-2 text-foreground bg-background w-3 h-3',
-              isAnimating ? '' : 'text-muted-foreground',
+              isAnimating ? '' : 'text-text-secondary',
             )}
             onClick={() => setIsAnimating(!isAnimating)}
           />
