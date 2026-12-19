@@ -106,9 +106,9 @@ func normalizeGeneralDelimiterValue(value any) ([]string, bool) {
 	case string:
 		return splitGeneralDelimiterString(value), true
 	case []string:
-		return append([]string(nil), value...), true
+		return normalizeDelimiterList(value), true
 	case []any:
-		return stringListFromAny(value), true
+		return normalizeDelimiterList(stringListFromAny(value)), true
 	default:
 		return nil, false
 	}
@@ -172,6 +172,10 @@ func (c *GeneralChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, input
 		local.param.ImageContextSize = 0
 		c = &local
 	}
+	// Record grouping reads the text before it is split, and figure offsets
+	// count its characters, so fold line endings before any strategy runs.
+	upstream.Chunks = normalizeItemNewlines(upstream.Chunks)
+	upstream.JSONResult = normalizeItemNewlines(upstream.JSONResult)
 	switch strategy {
 	case generalStrategyPDF:
 		return c.chunkPDF(ctx, db, upstream)

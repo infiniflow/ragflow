@@ -86,6 +86,15 @@ describe('parseDelimiterListForDisplay', () => {
     expect(got).toEqual(['##', '\n', '!']);
   });
 
+  it('folds CR to LF like the backend and drops the duplicates', () => {
+    const got = parseDelimiterListForDisplay(
+      ['`\r\n\r\n`', '`\n\n`', '\r', '\n'],
+      { keepBare: true },
+    );
+    expect(got.map((d) => d.raw)).toEqual(['\n\n', '\n']);
+    expect(got.map((d) => d.display)).toEqual(['↵↵', '↵']);
+  });
+
   it('strips the backticks from a wrapped row', () => {
     const got = parseDelimiterListForDisplay(['`##`', '`END`'], {
       keepBare: true,
