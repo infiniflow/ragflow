@@ -139,11 +139,9 @@ def test_list_sessions_raises_on_nonzero_response(monkeypatch):
 def test_session_module_error_paths_unit(monkeypatch):
     client = RAGFlow("token", "http://unit.invalid")
 
-    unknown_session = Session(client, {"id": "session-unknown", "chat_id": "chat-1"})
-    unknown_session._Session__session_type = "unknown"  # noqa: SLF001
-    with pytest.raises(Exception) as exception_info:
+    unknown_session = Session(client, {"id": "session-unknown"})
+    with pytest.raises(ValueError, match="chat_id or agent_id"):
         list(unknown_session.ask("hello", stream=False))
-    assert "Unknown session type" in str(exception_info.value)
 
     bad_json_session = Session(client, {"id": "session-bad-json", "chat_id": "chat-1"})
 
