@@ -605,9 +605,6 @@ export default {
       description: '助理描述',
       descriptionPlaceholder:
         '例如 你是一個專業的簡曆助手，隻能回答簡曆的問題。',
-      useKnowledgeGraph: '使用知識圖譜',
-      useKnowledgeGraph提示:
-        '它將檢索相關實體、關係和社區報告的描述，這將增強多跳和複雜問題的推理。',
       keyword: '關鍵字分析',
       keywordTip: `應用LLM分析使用者的問題，提取在相關性計算中需要強調的關鍵字。對於長查詢效果良好，但會增加回應時間。`,
       reasoning: '推理',
