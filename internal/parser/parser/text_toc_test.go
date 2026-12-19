@@ -90,6 +90,24 @@ func TestRemoveContentsTable(t *testing.T) {
 			},
 		},
 		{
+			name: "numeric prefix collision must not consume body text",
+			items: []map[string]any{
+				{"text": "Contents"},
+				{"text": "Chapter 1 Overview ..... 1"},
+				{"text": "Chapter 10 Results ..... 80"},
+				{"text": "Chapter 11 Index ..... 90"},
+				{"text": "1 Overview"},
+				{"text": "Important body"},
+				{"text": "Chapter 1 describes the introduction"},
+			},
+			eng: true,
+			want: []map[string]any{
+				{"text": "1 Overview"},
+				{"text": "Important body"},
+				{"text": "Chapter 1 describes the introduction"},
+			},
+		},
+		{
 			name: "English Contents heading + first TOC entry removed",
 			items: []map[string]any{
 				{"text": "Intro"},

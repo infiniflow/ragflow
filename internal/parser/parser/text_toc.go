@@ -28,6 +28,8 @@ import (
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
 var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
 
+var tocPageLeader = regexp.MustCompile(`\.{3,}\s*[0-9]+$`)
+
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 
 // whitespacePattern matches ASCII spaces and fullwidth space (U+3000)
@@ -132,10 +134,13 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 			if !ok {
 				continue
 			}
-			// A later entry such as "Chapter 10" must not match "Chapter 1".
+			// "Chapter 10" shares the prefix "Chapter 1". Skip only entries
+			// with a dotted page number, never prose before a later match.
 			last := prefix[len(prefix)-1]
 			if eng && last >= '0' && last <= '9' && len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
-				continue
+				for j < limit && tocPageLeader.MatchString(itemText(items[j])) {
+					j++
+				}
 			}
 			// Drop entries [i, j).
 			for k := i; k < j; k++ {
