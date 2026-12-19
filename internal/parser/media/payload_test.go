@@ -91,3 +91,39 @@ func TestSVGSniffDoesNotCopyPayload(t *testing.T) {
 		t.Fatalf("SVG sniff allocated %v times; want no payload copy", allocations)
 	}
 }
+
+func TestDetectImageMIMEAVIFAndCommentedSVG(t *testing.T) {
+	ftyp := func(major string, compatible ...string) []byte {
+		body := append([]byte("ftyp"+major+"\x00\x00\x00\x00"), []byte(joinBrands(compatible))...)
+		size := 4 + len(body)
+		return append([]byte{byte(size >> 24), byte(size >> 16), byte(size >> 8), byte(size)}, body...)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"avif major brand", ftyp("avif", "mif1", "miaf"), "image/avif"},
+		{"avif compatible brand", ftyp("mif1", "miaf", "avif"), "image/avif"},
+		{"avis sequence", ftyp("avis"), "image/avif"},
+		{"heic is not avif", ftyp("heic", "mif1"), ""},
+		{"mp4 is not avif", ftyp("isom", "mp41"), ""},
+		{"truncated ftyp", []byte("\x00\x00\x00\x18ftypav"), ""},
+		{"svg with leading comment", []byte(`<!-- chart --><svg xmlns="http://www.w3.org/2000/svg"/>`), "image/svg+xml"},
+		{"svg with bom and comments", []byte("\xef\xbb\xbf<!-- a -->\n<!-- b --> <svg/>"), "image/svg+xml"},
+		{"comment before non-svg root", []byte(`<!-- a --><html></html>`), ""},
+		{"unterminated comment", []byte(`<!-- a <svg/>`), ""},
+	} {
+		if got := DetectImageMIME(tc.data); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func joinBrands(brands []string) string {
+	out := ""
+	for _, b := range brands {
+		out += b
+	}
+	return out
+}

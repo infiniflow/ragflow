@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"io"
 	"net/http"
 	"strings"
@@ -153,13 +154,52 @@ func DetectImageMIME(data []byte) string {
 	if isSVGImage(data) {
 		return "image/svg+xml"
 	}
+	if isAVIFImage(data) {
+		return "image/avif"
+	}
 	return ""
+}
+
+// isAVIFImage recognizes an ISO base media file whose ftyp box lists the
+// "avif" or "avis" brand as its major or a compatible brand.
+func isAVIFImage(data []byte) bool {
+	if len(data) < 16 || string(data[4:8]) != "ftyp" {
+		return false
+	}
+	size := int(binary.BigEndian.Uint32(data[:4]))
+	if size == 1 || size < 16 {
+		return false
+	}
+	if size > len(data) {
+		size = len(data)
+	}
+	if isAVIFBrand(data[8:12]) {
+		return true
+	}
+	for i := 16; i+4 <= size; i += 4 {
+		if isAVIFBrand(data[i : i+4]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAVIFBrand(brand []byte) bool {
+	return string(brand) == "avif" || string(brand) == "avis"
 }
 
 func isSVGImage(data []byte) bool {
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if len(trimmed) > 1024 {
 		trimmed = trimmed[:1024]
+	}
+	// Skip leading XML comments, which may precede the root element.
+	for bytes.HasPrefix(trimmed, []byte("<!--")) {
+		end := bytes.Index(trimmed[4:], []byte("-->"))
+		if end < 0 {
+			return false
+		}
+		trimmed = bytes.TrimSpace(trimmed[4+end+3:])
 	}
 	if len(trimmed) >= 4 && bytes.EqualFold(trimmed[:4], []byte("<svg")) {
 		return true
