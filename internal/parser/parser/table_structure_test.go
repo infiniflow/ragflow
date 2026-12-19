@@ -112,6 +112,16 @@ func TestMarkdownParserPreservesWideTableWithShorterClosingRun(t *testing.T) {
 	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", "C", ""}, {"a`|bx", "y", "z``", "TAIL"}})
 }
 
+func TestMarkdownParserPreservesWideTableAfterSingleCellRow(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	md := "A | B\n---|---\na```x|b``\n1 | 2 | TAIL\n"
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", ""}, {"a`x|b", "", ""}, {"1", "2", "TAIL"}})
+}
+
 func TestMarkdownTableCellsAfterUnmatchedBackticks(t *testing.T) {
 	// Five ticks fall back to four, the escaped run leaves a pair,
 	// and the last opener falls back from two ticks to one.

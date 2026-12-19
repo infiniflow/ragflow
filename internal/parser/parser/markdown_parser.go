@@ -351,7 +351,8 @@ func parseWideMarkdownTable(data []byte) (ast.Node, []byte, int) {
 			next = len(data) - consumed - 1
 		}
 		line := string(data[consumed : consumed+next+1])
-		if !isMarkdownTableRow(line) {
+		// gomarkdown keeps body rows with any pipe, even one inside code.
+		if !strings.Contains(line, "|") {
 			break
 		}
 		lines = append(lines, line)
