@@ -24,12 +24,12 @@
 // # Deliberately non-uniform path folding
 //
 // resolveBucketAndPath intentionally differs per backend. The pre-migration
-// Python connectors (rag/utils/minio_conn.py and rag/utils/s3_conn.py, both
-// removed in #20289) folded object keys differently — minio only inserted
-// the logical bucket as a path segment in single-bucket mode, while s3
-// inserted it whenever a prefix was configured — and the Go ports preserved
-// each vendor's semantics so that keys written before the migration keep
-// resolving after it. The table below is the contract; do not "unify" it.
+// Python connectors (minio_conn and s3_conn) folded object keys differently —
+// minio only inserted the logical bucket as a path segment in single-bucket
+// mode, while s3 inserted it whenever a prefix was configured — and the Go
+// ports preserved each vendor's semantics so that keys written before the
+// migration keep resolving after it. The table below is the contract; do not
+// "unify" it.
 //
 //	                      | minio              | s3                  | oss
 //	----------------------+--------------------+---------------------+---------------------

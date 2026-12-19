@@ -713,7 +713,7 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 //   - mention_count_int
 //
 // Keeping this in one helper prevents the two variants' storage contracts from
-// diverging (review Major).
+// diverging.
 func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind string) error {
 	if kind != "" {
 		if err := doc.SetExtraValue("type_kwd", kind); err != nil {

@@ -1086,8 +1086,8 @@ func resolveGraphBucket(row map[string]interface{}, templateMeta map[string]map[
 		kindNorm := compilationTemplateKind(kindVal)
 		meta := templateMeta[tid]
 		// Only a unique kind match can substitute a missing template meta; an
-		// empty kindNorm must never match (review Major — the previous nil
-		// round-trip stored a nil entry that the kind-only loop then matched).
+		// empty kindNorm must never match (otherwise a nil entry could match
+		// the kind-only loop).
 		if meta == nil && kindNorm != "" {
 			kindMatches := []map[string]interface{}{}
 			for _, m := range templateMeta {

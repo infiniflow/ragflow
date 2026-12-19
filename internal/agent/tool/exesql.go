@@ -311,7 +311,7 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 	// metadata) before any driver dispatch — mirroring the
 	// `test_db_connection` endpoint guard. Connect to the validated,
 	// resolved public IP so a later DNS change cannot rebind the host
-	// to an internal address (mirrors agent/tools/exesql.py PR #15609).
+	// to an internal address (mirrors agent/tools/exesql.py).
 	safeHost, ssrfErr := ValidateDBHost(conn.Host)
 	if ssrfErr != nil {
 		return exesqlErrorResult(ssrfErr), ssrfErr
@@ -599,12 +599,12 @@ func exesqlMarshalResult(r *exesqlResult) (string, error) {
 // utf8mb4 charset — same trick the Python tool pulls in
 // `pymysql.connect(..., charset='utf8mb4')`.
 //
-// IPv6 safety: `ValidateDBHost` (PR #15609) can return a public IPv6
+// IPv6 safety: `ValidateDBHost` can return a public IPv6
 // literal (e.g. "2001:db8::1"). The MySQL driver requires bracketed
 // host:port for IPv6 — we route the MySQL/OceanBase paths through
 // net.JoinHostPort so an IPv6 host produces `tcp([2001:db8::1]:3306)`.
 //
-// Driver-specific format rules (PR review round 6, Major #4):
+// Driver-specific format rules:
 //   - mysql / oceanbase: `tcp(<host:port>)` URL form — host:port is
 //     a single bracketed value (JoinHostPort handles IPv6).
 //   - lib/pq: keyword=value DSN — `host=` and `port=` are DISTINCT

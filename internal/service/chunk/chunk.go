@@ -2317,7 +2317,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 	if req.TagKwd != nil {
 		// Only persist `tag_kwd` when the caller actually supplied it so untagged
-		// chunks do not carry an empty tag field at write time. See issue #20138.
+		// chunks do not carry an empty tag field at write time.
 		chunkData["tag_kwd"] = req.TagKwd
 	}
 	if tagFeas != nil {

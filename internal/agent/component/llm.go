@@ -935,7 +935,7 @@ func (c *LLMComponent) prepareChatRequest(
 	}
 	// Apply message fitting (trim to context window) after all
 	// prompt/history/sys.files augmentation and before invoking the
-	// LLM. Mirrors Python's message_fit_in in PR #16413. The budget is
+	// LLM. Mirrors Python's message_fit_in. The budget is
 	// the model's context window (content_length), resolved from the
 	// model config above — NOT the canvas max_tokens, which caps
 	// generation length only.

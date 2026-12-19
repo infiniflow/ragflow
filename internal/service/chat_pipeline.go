@@ -509,8 +509,8 @@ func (s *ChatPipelineService) AsyncChat(
 		}
 		modelMaxTokens := 8192
 		if llmModelConfig != nil {
-			// Treat max_tokens=0 as unset (default 8192) — mirrors
-			// PR #16413 Python fix: model_extra.get("max_tokens") or 8192
+			// Treat max_tokens=0 as unset (default 8192), matching
+			// Python's `model_extra.get("max_tokens") or 8192`.
 			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
 				modelMaxTokens = mt
 			}
