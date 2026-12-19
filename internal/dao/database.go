@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"reflect"
@@ -685,17 +684,6 @@ func quoteMetaDSNValue(v string) string {
 // registered with go-sql-driver/mysql.
 const customMySQLTLSConfig = "ragflow-mysql-custom"
 
-// Reserve the SQLite writer at BEGIN for read-write transactions. Otherwise
-// a worker can commit between a read and its dependent write, leaving a stale
-// WAL snapshot (SQLITE_BUSY_SNAPSHOT) that busy_timeout cannot fix.
-func buildSQLiteMetaDSN(path string) string {
-	// Escape URI delimiters without re-encoding existing %xx sequences.
-	// Otherwise an upgrade could open a different database.
-	file := strings.NewReplacer("?", "%3F", "#", "%23").Replace(filepath.ToSlash(path))
-	return "file:" + file +
-		"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
-}
-
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
 // database. `tls` is optional: managed MySQL offerings often require TLS
 // (issue #22714). The built-in modes are passed through verbatim; `custom`
@@ -897,7 +885,11 @@ func InitDB() error {
 		if err := registerSQLiteRegexp(); err != nil {
 			return fmt.Errorf("failed to register the SQLite REGEXP function: %w", err)
 		}
-		dialector = sqlite.Open(buildSQLiteMetaDSN(sqliteConfig.Path))
+		pool, err := openSQLiteMetaDB(sqliteConfig.Path)
+		if err != nil {
+			return fmt.Errorf("open sqlite metadata: %w", err)
+		}
+		dialector = &sqlite.Dialector{Conn: pool}
 		maxConnections = 6
 		staleTimeout = 0
 	default:

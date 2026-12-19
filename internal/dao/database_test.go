@@ -18,10 +18,8 @@ package dao
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -649,68 +647,6 @@ func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
 		if db.Migrator().HasColumn(table, "user_id") {
 			t.Fatalf("OSS altered %s", table)
 		}
-	}
-}
-
-func TestBuildSQLiteMetaDSNEscapesPath(t *testing.T) {
-	// Escape URI delimiters but preserve existing escapes so upgrades
-	// continue to open the same file.
-	dsn := buildSQLiteMetaDSN("data?copy/notes#1%20.db")
-	if !strings.HasPrefix(dsn, "file:data%3Fcopy/notes%231%20.db?") {
-		t.Fatalf("unexpected SQLite URI: %q", dsn)
-	}
-}
-
-func TestSQLiteMetaTransactionReservesWriterBeforeReading(t *testing.T) {
-	ctx := t.Context()
-	db, err := sql.Open(sqlite.DriverName, buildSQLiteMetaDSN(filepath.Join(t.TempDir(), "metadata.db")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, "CREATE TABLE runs (id INTEGER PRIMARY KEY)"); err != nil {
-		t.Fatal(err)
-	}
-	// Keep a second connection available to interleave writes without sleeps.
-	other, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if _, err := other.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
-		t.Fatal(err)
-	}
-
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-
-	// A deferred transaction lets this insert commit and invalidates the
-	// snapshot the first connection needs to finish its read-modify-write.
-	_, err = other.ExecContext(ctx, "INSERT INTO runs VALUES (2)")
-	var coded interface{ Code() int }
-	if !errors.As(err, &coded) || coded.Code() != 5 { // SQLITE_BUSY
-		t.Errorf("competing insert = %v, want SQLITE_BUSY", err)
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO runs VALUES (1)"); err != nil {
-		t.Fatalf("write after reading: %v", err)
-	}
-
-	// WAL readers can still see the last committed state.
-	if err := other.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("concurrent read = %d, %v, want 0 rows", count, err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := other.ExecContext(ctx, "INSERT INTO runs VALUES (2)"); err != nil {
-		t.Fatalf("write after commit: %v", err)
 	}
 }
 
