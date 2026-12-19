@@ -23,41 +23,12 @@ package dsl
 
 import "fmt"
 
-// ExtractComponentInputForm returns the input-form schema dict stored at
-// `dsl["components"][componentID]["obj"]["params"]["inputs"]`.
-//
-// This is the Go equivalent of the python
-// `Canvas.get_component_input_form(component_id)` method
-// which calls component.get_input_form(). For the Begin component,
-// that returns the live component's `_param.inputs`, initialised from
-// the raw DSL `obj.params.inputs`.
-//
-// Returns:
-//   - the form-schema dict if present and well-typed
-//   - ErrComponentNotFound if the componentID is missing from dsl
-//   - ErrMissingInputForm if the component exists but has no params.inputs
-//   - ErrMalformedDSL if the field is present but the wrong type
-//
-// Type errors (params or inputs is e.g. a list or a string) are NOT
-// collapsed into ErrMissingInputForm — they would mask a contract
-// violation in the DSL and let DebugComponent run against corrupt
-// data. CodeRabbit PR review #1 on PR #16403.
+// ExtractComponentInputForm returns the component's params.inputs. Malformed
+// params and inputs are errors, not missing forms.
 func ExtractComponentInputForm(dsl map[string]any, componentID string) (map[string]any, error) {
-	comp, err := navigateToComponent(dsl, componentID)
+	params, err := ExtractComponentParams(dsl, componentID)
 	if err != nil {
 		return nil, err
-	}
-	obj, ok := comp["obj"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%w: component %q has no obj", ErrMalformedDSL, componentID)
-	}
-	rawParams, exists := obj["params"]
-	if !exists || rawParams == nil {
-		return nil, fmt.Errorf("%w: component %q has no params.inputs", ErrMissingInputForm, componentID)
-	}
-	params, ok := rawParams.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%w: component %q params is not a dict", ErrMalformedDSL, componentID)
 	}
 	rawForm, exists := params["inputs"]
 	if !exists || rawForm == nil {
@@ -70,21 +41,18 @@ func ExtractComponentInputForm(dsl map[string]any, componentID string) (map[stri
 	return form, nil
 }
 
-// ExtractComponentParams returns the params map stored at
-// `dsl["components"][componentID]["obj"]["params"]`. The debug handler
-// uses this to build the inputs map for the runtime Component.Invoke
-// call. Type errors collapse to ErrMalformedDSL (CodeRabbit PR
-// review #1).
+// ExtractComponentParams returns params from either the stored obj or the
+// flat component emitted by NormalizeForCanvas.
 func ExtractComponentParams(dsl map[string]any, componentID string) (map[string]any, error) {
 	comp, err := navigateToComponent(dsl, componentID)
 	if err != nil {
 		return nil, err
 	}
-	obj, ok := comp["obj"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%w: component %q has no obj", ErrMalformedDSL, componentID)
+	_, fields := componentFields(comp)
+	if fields == nil {
+		return nil, fmt.Errorf("%w: component %q has no valid obj or flat name", ErrMalformedDSL, componentID)
 	}
-	rawParams, exists := obj["params"]
+	rawParams, exists := fields["params"]
 	if !exists || rawParams == nil {
 		return nil, nil
 	}
@@ -95,24 +63,31 @@ func ExtractComponentParams(dsl map[string]any, componentID string) (map[string]
 	return params, nil
 }
 
-// ExtractComponentName returns the component's class name (e.g.
-// "Begin", "LLM", "Retrieval") from `dsl["components"][componentID].
-// ["obj"]["component_name"]`. The runtime factory is keyed on this
-// name.
+// ExtractComponentName returns the class name used by the runtime factory.
 func ExtractComponentName(dsl map[string]any, componentID string) (string, error) {
 	comp, err := navigateToComponent(dsl, componentID)
 	if err != nil {
 		return "", err
 	}
-	obj, ok := comp["obj"].(map[string]any)
-	if !ok {
-		return "", fmt.Errorf("%w: component %q has no obj", ErrMalformedDSL, componentID)
-	}
-	name, _ := obj["component_name"].(string)
+	name, _ := componentFields(comp)
 	if name == "" {
-		return "", fmt.Errorf("%w: component %q has no component_name", ErrMalformedDSL, componentID)
+		return "", fmt.Errorf("%w: component %q has no component name", ErrMalformedDSL, componentID)
 	}
 	return name, nil
+}
+
+// componentFields reads the two component shapes accepted by the canvas
+// decoder. If obj is present it remains authoritative, including errors.
+func componentFields(comp map[string]any) (string, map[string]any) {
+	if raw, exists := comp["obj"]; exists {
+		fields, _ := raw.(map[string]any)
+		name, _ := fields["component_name"].(string)
+		return name, fields
+	}
+	if name, _ := comp["name"].(string); name != "" {
+		return name, comp
+	}
+	return "", nil
 }
 
 // navigateToComponent walks dsl["components"][componentID] and
@@ -131,8 +106,8 @@ func navigateToComponent(dsl map[string]any, componentID string) (map[string]any
 	if !ok {
 		for _, raw := range comps {
 			cm, _ := raw.(map[string]any)
-			obj, _ := cm["obj"].(map[string]any)
-			if nested := findAgentTool(obj, componentID); nested != nil {
+			name, fields := componentFields(cm)
+			if nested := findAgentTool(name, fields, componentID); nested != nil {
 				return map[string]any{"obj": nested}, nil
 			}
 		}
@@ -146,21 +121,22 @@ func navigateToComponent(dsl map[string]any, componentID string) (map[string]any
 }
 
 // findAgentTool follows the same params.tools nesting used to serialize Subagents.
-func findAgentTool(obj map[string]any, componentID string) map[string]any {
-	if obj["component_name"] != "Agent" {
+func findAgentTool(name string, fields map[string]any, componentID string) map[string]any {
+	if name != "Agent" {
 		return nil
 	}
-	params, _ := obj["params"].(map[string]any)
+	params, _ := fields["params"].(map[string]any)
 	tools, _ := params["tools"].([]any)
 	for _, raw := range tools {
 		tool, _ := raw.(map[string]any)
-		if tool["component_name"] != "Agent" {
+		childName, _ := tool["component_name"].(string)
+		if childName != "Agent" {
 			continue
 		}
 		if tool["id"] == componentID {
 			return tool
 		}
-		if nested := findAgentTool(tool, componentID); nested != nil {
+		if nested := findAgentTool(childName, tool, componentID); nested != nil {
 			return nested
 		}
 	}
