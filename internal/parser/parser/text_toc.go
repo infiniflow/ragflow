@@ -28,7 +28,7 @@ import (
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
 var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
 
-var tocPageLeader = regexp.MustCompile(`\.{3,}\s*[0-9]+$`)
+var numberedTOCEntry = regexp.MustCompile(`^([0-9]+)\b.*\.{3,}\s*[0-9]+$`)
 
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 
@@ -130,17 +130,13 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 			if !alive[j] {
 				continue
 			}
-			rest, ok := strings.CutPrefix(itemText(items[j]), prefix)
-			if !ok {
+			if !strings.HasPrefix(itemText(items[j]), prefix) {
 				continue
 			}
-			// "Chapter 10" shares the prefix "Chapter 1". Skip only entries
-			// with a dotted page number, never prose before a later match.
-			last := prefix[len(prefix)-1]
-			if eng && last >= '0' && last <= '9' && len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
-				for j < limit && tocPageLeader.MatchString(itemText(items[j])) {
-					j++
-				}
+			// "Chapter 10" shares the prefix "Chapter 1". Only move the
+			// boundary past numbered entries with a dotted page reference.
+			if eng {
+				j = skipNumberedTOCEntries(items, j, limit, prefix)
 			}
 			// Drop entries [i, j).
 			for k := i; k < j; k++ {
@@ -161,6 +157,35 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 	// backing array beyond the returned slice length.
 	clear(items[w:])
 	return items[:w]
+}
+
+func skipNumberedTOCEntries(items []map[string]any, start, limit int, prefix string) int {
+	label := strings.TrimRight(prefix, "0123456789")
+	if label == prefix {
+		return start
+	}
+	number := prefix[len(label):]
+	end := start
+	for i := start; i < limit; i++ {
+		text, ok := items[i]["text"].(string)
+		if !ok {
+			break
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		rest, ok := strings.CutPrefix(text, label)
+		if !ok {
+			break
+		}
+		match := numberedTOCEntry.FindStringSubmatch(rest)
+		if match == nil || match[1] == number {
+			break
+		}
+		end = i + 1
+	}
+	return end
 }
 
 // tocPrefix returns the TOC-entry prefix: first 3 chars for CJK,
