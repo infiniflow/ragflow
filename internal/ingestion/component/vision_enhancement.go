@@ -32,7 +32,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"go.uber.org/zap"
 
@@ -126,7 +125,6 @@ func hasCompleteExtractedTable(m map[string]any) bool {
 
 	totalCells := 0
 	nonEmptyCells := 0
-	nonSpaceRunes := 0
 	var textBuilder strings.Builder
 	for _, row := range td.Grid {
 		for _, cell := range row {
@@ -139,21 +137,13 @@ func hasCompleteExtractedTable(m map[string]any) bool {
 				continue
 			}
 			nonEmptyCells++
-			for _, r := range trimmed {
-				if !unicode.IsSpace(r) {
-					nonSpaceRunes++
-				}
-			}
 			if textBuilder.Len() > 0 {
 				textBuilder.WriteByte(' ')
 			}
 			textBuilder.WriteString(trimmed)
 		}
 	}
-	if totalCells == 0 || nonEmptyCells < 2 {
-		return false
-	}
-	if nonSpaceRunes < 10 && nonEmptyCells*2 < totalCells {
+	if totalCells == 0 || nonEmptyCells < 2 || nonEmptyCells*2 < totalCells {
 		return false
 	}
 	text := textBuilder.String()

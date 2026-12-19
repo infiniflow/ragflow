@@ -1633,6 +1633,21 @@ func TestHasCompleteExtractedTable(t *testing.T) {
 			{{Text: ""}, {Text: ""}, {Text: ""}},
 		},
 	}
+	sparseLongHeaders := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Metric"}, {Text: "Q1 Value"}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+		},
+	}
+	shortComplete := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "A"}, {Text: "B"}},
+			{{Text: "1"}, {Text: "2"}},
+		},
+	}
 	singleCell := &entity.TableData{
 		Grid: [][]entity.TableCell{{{Text: "Only one cell with plenty of characters"}}},
 	}
@@ -1670,10 +1685,12 @@ func TestHasCompleteExtractedTable(t *testing.T) {
 		{"empty cells", map[string]any{"doc_type_kwd": "table", "table": emptyGrid}, false},
 		{"single non-empty cell", map[string]any{"doc_type_kwd": "table", "table": singleCell}, false},
 		{"sparse low-density grid", map[string]any{"doc_type_kwd": "table", "table": sparse}, false},
+		{"sparse 3x3 grid with long headers", map[string]any{"doc_type_kwd": "table", "table": sparseLongHeaders}, false},
 		{"cid garbled table", map[string]any{"doc_type_kwd": "table", "table": cidGarbled}, false},
 		{"pua garbled table", map[string]any{"doc_type_kwd": "table", "table": puaGarbled}, false},
 		{"unmapped hash garbled table", map[string]any{"doc_type_kwd": "table", "table": unmappedHashGarbled}, false},
 		{"complete pointer table", map[string]any{"doc_type_kwd": "table", "table": complete}, true},
+		{"complete short-text 2x2 grid", map[string]any{"doc_type_kwd": "table", "table": shortComplete}, true},
 		{"complete value table", map[string]any{"doc_type_kwd": "table", "table": *complete}, true},
 		{"complete table with merged covered header spans", map[string]any{"doc_type_kwd": "table", "table": mergedHeader}, true},
 	}
@@ -1705,6 +1722,21 @@ func TestVisionEnhancement_PDFTableVisionModes(t *testing.T) {
 			{{Text: ""}, {Text: ""}, {Text: ""}},
 		},
 	}
+	sparseLongHeaderTable := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Metric"}, {Text: "Q1 Value"}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+		},
+	}
+	shortCompleteTable := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "A"}, {Text: "B"}},
+			{{Text: "1"}, {Text: "2"}},
+		},
+	}
 	garbledTable := &entity.TableData{
 		Grid: [][]entity.TableCell{
 			{{Text: "(cid:12) Header"}, {Text: "(cid:34) Value"}},
@@ -1731,6 +1763,7 @@ func TestVisionEnhancement_PDFTableVisionModes(t *testing.T) {
 		dispatched := parser.ParseResult{
 			JSON: parser.MapsToItems([]map[string]any{
 				{"doc_type_kwd": "table", "table": completeTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": shortCompleteTable, "positions": pdfPos},
 				{"doc_type_kwd": "table", "table": completeTable, "image": visionTestPNGBase64(t)},
 			}),
 		}
@@ -1756,6 +1789,7 @@ func TestVisionEnhancement_PDFTableVisionModes(t *testing.T) {
 			JSON: parser.MapsToItems([]map[string]any{
 				{"doc_type_kwd": "table", "table": emptyTable, "positions": pdfPos},
 				{"doc_type_kwd": "table", "table": sparseTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": sparseLongHeaderTable, "positions": pdfPos},
 				{"doc_type_kwd": "table", "table": garbledTable, "positions": pdfPos},
 				{"doc_type_kwd": "table", "positions": pdfPos},
 			}),
@@ -1767,8 +1801,8 @@ func TestVisionEnhancement_PDFTableVisionModes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
 		}
-		if !handled || len(invoker.images) != 4 {
-			t.Fatalf("handled=%v, VLM calls=%d, want 4 calls for empty/sparse/garbled/nil PDF tables", handled, len(invoker.images))
+		if !handled || len(invoker.images) != 5 {
+			t.Fatalf("handled=%v, VLM calls=%d, want 5 calls for empty/sparse/garbled/nil PDF tables", handled, len(invoker.images))
 		}
 	})
 
