@@ -482,11 +482,10 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 func decodeCTE(raw []byte, cte string) []byte {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "base64":
-		// Real-world MIME base64 is often line-wrapped (~76 chars per line).
-		// Remove all whitespace before decoding; base64.StdEncoding.DecodeString
-		// strictly rejects interior whitespace.
-		cleanRaw := bytes.ReplaceAll(raw, []byte("\n"), nil)
-		cleanRaw = bytes.ReplaceAll(cleanRaw, []byte("\r"), nil)
+		// DecodeString already ignores CR and LF. MIME also allows spaces
+		// and tabs around wrapped lines (RFC 2045, section 6.8).
+		cleanRaw := bytes.ReplaceAll(raw, []byte(" "), nil)
+		cleanRaw = bytes.ReplaceAll(cleanRaw, []byte("\t"), nil)
 		d, err := base64.StdEncoding.DecodeString(string(cleanRaw))
 		if err != nil {
 			return raw
