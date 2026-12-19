@@ -28,7 +28,6 @@ type QueryRewriteResult struct {
 }
 
 // queryRewritePromptTmpl is the system prompt template for query rewriting.
-// Matches Python: rag/graphrag/query_analyze_prompt.py::PROMPTS["minirag_query2kwd"]
 const queryRewritePromptTmpl = `---Role---
 
 You are a helpful assistant tasked with identifying both answer-type and low-level keywords in the user's query.
@@ -125,7 +124,7 @@ func BuildQueryRewritePrompt(question string, ty2entsJSON string) string {
 }
 
 // ParseQueryRewriteResponse parses the LLM response and returns structured keywords.
-// Handles JSON parsing with fallback logic matching Python's json_repair behavior.
+// Handles JSON parsing with fallback extraction from Markdown code blocks and embedded JSON objects.
 func ParseQueryRewriteResponse(response string) (*QueryRewriteResult, error) {
 	// Try direct JSON parsing first
 	result, err := tryParseJSON(response)
