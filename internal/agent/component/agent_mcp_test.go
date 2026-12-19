@@ -59,8 +59,14 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	pushComponentDB(t, db)
+	// The model endpoint this test builds is a loopback server, and the strict
+	// transport now dials exactly the addresses validation approved. Name that
+	// loopback address in the stub and let the guard accept a private host, so
+	// the request reaches the server the test started instead of a public
+	// address the stub invented.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup := common.LookupHost
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 	t.Cleanup(func() { common.LookupHost = lookup })
 	var dispatched atomic.Bool
 	const authToken = "ragflow-secret"
