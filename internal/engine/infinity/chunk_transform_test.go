@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -957,7 +958,12 @@ func TestTagKwdRoundTripsAsList(t *testing.T) {
 }
 
 // TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys covers #20500: parser
-// keys that are not columns (slide_number, __outline__) failed the whole batch.
+// keys that are not columns (__outline__) failed the whole batch. slide_number
+// is a declared mapping column since the #20500 fix, so it must reach the
+// insert like every other declared key. media_order is declared too, and the
+// PPTX parser writes it on the image rows, so the row below carries an image
+// through both production steps: a transform that dropped media_order would
+// otherwise not fail this regression test.
 func TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys(t *testing.T) {
 	outline := []map[string]interface{}{{"title": "Intro", "depth": 1}}
 	vector := []float64{0.1, 0.2}
@@ -965,6 +971,9 @@ func TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys(t *testing.T) {
 		transformChunkFields(map[string]interface{}{
 			"id": "c1", "content_with_weight": "slide text", "docnm_kwd": "deck.pptx",
 			"slide_number": 2, "q_1024_vec": vector, "legacy_col": "kept",
+		}, nil),
+		transformChunkFields(map[string]interface{}{
+			"id": "c3", "content_with_weight": "image text", "media_order": 3,
 		}, nil),
 		transformChunkFields(map[string]interface{}{
 			"id": "c2", "content_with_weight": "pdf text", "__outline__": outline,
@@ -981,7 +990,8 @@ func TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys(t *testing.T) {
 	}
 
 	want := []map[string]interface{}{
-		{"id": "c1", "content": "slide text", "docnm": "deck.pptx", "q_1024_vec": vector, "legacy_col": "kept"},
+		{"id": "c1", "content": "slide text", "docnm": "deck.pptx", "slide_number": 2, "q_1024_vec": vector, "legacy_col": "kept"},
+		{"id": "c3", "content": "image text", "media_order": 3},
 		{
 			"id": "c2", "content": "pdf text", "important_keywords": "a", "important_kwd_empty_count": 0,
 			"memory_id": "m1", "chunk_data": `{"k":"v"}`,
@@ -1255,5 +1265,65 @@ func TestBuildChunkTableNameDoesNotAppendTheMemoryIDTwice(t *testing.T) {
 	}
 	if got := buildChunkTableName("ragflow", "kb1"); got != "ragflow_kb1" {
 		t.Fatalf("chunk table = %q, want ragflow_kb1", got)
+	}
+}
+
+// TestDropUndeclaredFieldsHonorsSelectedMappingForOrdinals pins the custom
+// mapping behavior for the parser media ordinals: when the configured mapping
+// omits an ordinal, a table that lacks the column must not acquire it and the
+// excluded value must be dropped before the insert. Only ordinals the selected
+// mapping actually declares reach the table.
+func TestDropUndeclaredFieldsHonorsSelectedMappingForOrdinals(t *testing.T) {
+	tests := []struct {
+		name        string
+		mapping     string
+		wantKept    []string
+		wantDropped []string
+	}{
+		{
+			name:        "mapping omits both ordinals",
+			mapping:     `{"id": {"type": "varchar", "default": ""}}`,
+			wantDropped: []string{"slide_number", "media_order"},
+		},
+		{
+			name:        "mapping declares slide_number only",
+			mapping:     `{"slide_number": {"type": "integer", "default": 0}}`,
+			wantKept:    []string{"slide_number"},
+			wantDropped: []string{"media_order"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			confDir := filepath.Join(dir, "conf")
+			if err := os.MkdirAll(confDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(confDir, "custom_infinity_mapping.json"), []byte(tc.mapping), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("RAG_PROJECT_BASE", dir)
+
+			rows := []map[string]interface{}{
+				transformChunkFields(map[string]interface{}{
+					"id": "c1", "content_with_weight": "slide", "slide_number": 2, "media_order": 3,
+				}, nil),
+			}
+			engine := &Engine{mappingFileName: "custom_infinity_mapping.json"}
+			if err := engine.dropUndeclaredFields("ragflow_t_kb", rows, map[string]bool{"id": true, "content": true}); err != nil {
+				t.Fatalf("dropUndeclaredFields: %v", err)
+			}
+			for _, field := range tc.wantKept {
+				if _, ok := rows[0][field]; !ok {
+					t.Errorf("%s was dropped although the selected mapping declares it", field)
+				}
+			}
+			for _, field := range tc.wantDropped {
+				if _, ok := rows[0][field]; ok {
+					t.Errorf("%s survived although the selected mapping omits it", field)
+				}
+			}
+		})
 	}
 }

@@ -267,3 +267,57 @@ func TestNormalizeChunkKeepsChildrenListOnNewAndExistingTables(t *testing.T) {
 		t.Errorf("extra.children_kwd = %#v, want the list", extra["children_kwd"])
 	}
 }
+
+// conf/infinity_mapping.json declares the parser media ordinals slide_number
+// and media_order, so the shared chunk schema contract must accept them as
+// selectable optional columns. Existing tables do not gain them; their values
+// live in extra and are lifted on read under the same names.
+func TestMediaOrdinalColumnsAreSelectableAndStoredInExtra(t *testing.T) {
+	ordinals := []string{"slide_number", "media_order"}
+	columns := map[string]bool{}
+	for _, field := range ordinals {
+		if !validColumns("chunk")[field] {
+			t.Errorf("%q is declared in conf/infinity_mapping.json but is not a chunk column", field)
+		}
+		if !isOptionalChunkColumn(field) {
+			t.Errorf("%q must be additive so existing chunk tables fall back to extra", field)
+		}
+		if !chunkSelectionNeedsSchema([]string{field}) {
+			t.Errorf("selecting %q must consult the live schema", field)
+		}
+		if _, _, err := buildSelectFields([]string{field}, "chunk"); err != nil {
+			t.Errorf("selecting %q from a chunk table: %v", field, err)
+		}
+		if !chunkFieldInExtra(field, columns) {
+			t.Errorf("%q must read from extra when an existing table lacks the column", field)
+		}
+	}
+
+	document := map[string]interface{}{
+		"id": "chunk-1", "kb_id": "kb-1", "slide_number": 3, "media_order": 2,
+	}
+	normalized, err := normalizeChunk(document, columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range ordinals {
+		if _, ok := normalized[field]; ok {
+			t.Fatalf("%s was written to a column the table does not have", field)
+		}
+	}
+	var extra map[string]interface{}
+	if err := json.Unmarshal([]byte(normalized["extra"].(string)), &extra); err != nil {
+		t.Fatal(err)
+	}
+	if extra["slide_number"] != float64(3) || extra["media_order"] != float64(2) {
+		t.Fatalf("extra = %#v, want slide_number=3 and media_order=2", extra)
+	}
+
+	selection := &chunkExtraSelection{fields: map[string]bool{
+		"slide_number": true, "media_order": true,
+	}}
+	decoded := decodeLogicalRow(map[string]interface{}{"id": "chunk-1", "extra": normalized["extra"]}, "chunk", selection)
+	if decoded["slide_number"] != float64(3) || decoded["media_order"] != float64(2) {
+		t.Errorf("decoded ordinals = slide_number:%#v media_order:%#v, want 3 and 2", decoded["slide_number"], decoded["media_order"])
+	}
+}

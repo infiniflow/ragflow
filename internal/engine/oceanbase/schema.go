@@ -160,6 +160,10 @@ var additiveChunkColumns = []columnDefinition{
 	{"token_num", "INTEGER NULL"},
 	{"aliases", "ARRAY(VARCHAR(256)) NULL"},
 	{"aliases_flat_kwd", "VARCHAR(256) NULL"},
+	// Parser media ordinals declared by conf/infinity_mapping.json. They are
+	// additive so existing tables keep them in extra under the same names.
+	{"slide_number", "INTEGER NULL"},
+	{"media_order", "INTEGER NULL"},
 }
 
 var chunkColumns = append(append([]columnDefinition{}, baseChunkColumns...), additiveChunkColumns...)
