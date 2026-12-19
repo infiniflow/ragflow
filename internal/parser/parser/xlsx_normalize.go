@@ -329,7 +329,7 @@ func xmlLocalName(name []byte) string {
 
 func normalizedXLSXSheetName(name string, used []string) string {
 	var b strings.Builder
-	for _, r := range strings.Trim(name, "'") {
+	for _, r := range strings.TrimLeft(name, "'") {
 		switch r {
 		case ':', '\\', '/', '?', '*', '[', ']':
 			b.WriteByte('_')
@@ -337,7 +337,7 @@ func normalizedXLSXSheetName(name string, used []string) string {
 			b.WriteRune(r)
 		}
 	}
-	base := truncateSheetName(b.String(), maxXLSXSheetNameUnits)
+	base := strings.TrimRight(truncateSheetName(b.String(), maxXLSXSheetNameUnits), "'")
 	if base == "" {
 		base = "Sheet"
 	}
