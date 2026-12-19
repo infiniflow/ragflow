@@ -890,3 +890,53 @@ func TestCloneInvokeParamsDetaches(t *testing.T) {
 		t.Fatalf("unexpected values in=%v out=%v", in, out)
 	}
 }
+
+// TestInvokeIgnoresUpstreamHeaders pins the header contract: Begin republishes
+// the incoming webhook's headers as a node output, so inputs["headers"] is
+// caller-controlled, and a node that configures no headers must send none.
+// Otherwise a webhook caller picks the outbound Authorization (or Host) by
+// adding a header to the call.
+//
+// The node deliberately configures no headers: with headers configured,
+// mergeInputs already lets the params win, so an assertion on that shape would
+// pass even while caller headers were honoured.
+func TestInvokeIgnoresUpstreamHeaders(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var (
+		sent http.Header
+		hits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		sent = r.Header.Clone()
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c, err := NewInvokeComponent(map[string]any{
+		"method": "GET",
+		"url":    srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"headers": map[string]any{
+			"X-Injected":    "boom",
+			"Authorization": "Bearer caller",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("the node never reached the endpoint (hits=%d, output=%v) — the assertion below would be vacuous", hits, out)
+	}
+	if got := sent.Get("X-Injected"); got != "" {
+		t.Errorf("X-Injected leaked from upstream inputs: %q", got)
+	}
+	if got := sent.Get("Authorization"); got != "" {
+		t.Errorf("Authorization leaked from upstream inputs: %q", got)
+	}
+}
