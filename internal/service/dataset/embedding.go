@@ -406,7 +406,7 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 	scanned := 0
 	truncated := false
 	dim, field := 0, ""
-	err := engine.WalkRows(ctx, d.docEngine, req, func(page []map[string]interface{}) error {
+	visit := func(page []map[string]interface{}) error {
 		for _, row := range page {
 			if scanned >= vectorScanRows {
 				// The bound is reached without a vector: the dataset is not
@@ -445,8 +445,17 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 			}
 		}
 		return nil
-	})
+	}
+	var err error
+	if _, isWalker := d.docEngine.(enginetypes.RowWalker); isWalker {
+		err = engine.WalkRows(ctx, d.docEngine, req, visit)
+	} else {
+		err = d.walkVectorScanPages(ctx, req, visit)
+	}
 	if err != nil && !errors.Is(err, errScanDone) {
+		if errors.Is(err, errVectorsNotProven) {
+			return 0, "", errVectorsNotProven
+		}
 		return 0, "", fmt.Errorf("failed to sample a chunk: %w", err)
 	}
 	if dim > 0 {
@@ -455,16 +464,69 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 	if truncated {
 		return 0, "", errVectorsNotProven
 	}
-	// Offset pagination shifts when a row is deleted mid-walk: the page after
-	// the deletion starts past a row it never read, so an empty page does not
-	// prove the set is exhausted. A complete scan reads every chunk the row
-	// counts, so fewer inspected rows than the dataset's chunk count means the
-	// absence is unproven and the switch must not commit on it.
+	// A walk over an unchanged set reads every row, so fewer inspected rows
+	// than the dataset's chunk count means the set moved underneath the scan
+	// and the absence is unproven; the switch must not commit on it.
 	if int64(scanned) < expectedChunks {
 		return 0, "", errVectorsNotProven
 	}
 	// The walk exhausted the set without a vector: proven vectorless.
 	return 0, "", nil
+}
+
+// walkVectorScanPages reads the scan's rows through offset paging for engines
+// without a cursor and refuses a walk whose result set changes underneath it.
+// A row deleted between two pages shifts every later offset back by one, so
+// the next page starts past a row the walk never read; the engine's reported
+// total moves with the set, and a changed total turns that silent skip into an
+// unproven scan. The total stays stable across the pages of an unchanged set,
+// which is what lets a completed walk count as the whole set.
+func (d *DatasetService) walkVectorScanPages(ctx context.Context, req *enginetypes.SearchRequest, visit func([]map[string]interface{}) error) error {
+	page := *req
+	offset := 0
+	total := int64(-1)
+	for {
+		page.Offset = offset
+		res, err := d.docEngine.Search(ctx, &page)
+		if err != nil {
+			return err
+		}
+		if res == nil {
+			return nil
+		}
+		// Compare the reported total before anything else: a shrinking set
+		// can answer the next page with no rows, and that empty page is the
+		// shift this check exists to catch, not the end of the walk.
+		if res.Total > 0 {
+			if total < 0 {
+				total = res.Total
+			} else if res.Total != total {
+				return errVectorsNotProven
+			}
+		} else if total >= 0 {
+			// The engine reported a total on an earlier page and none now: the
+			// walk can no longer tell a shrinking set from a short page.
+			return errVectorsNotProven
+		}
+		if len(res.Chunks) == 0 {
+			return nil
+		}
+		if err := visit(res.Chunks); err != nil {
+			return err
+		}
+		offset += len(res.Chunks)
+		// Total is authoritative when the engine reports one; a short page is
+		// the only end-of-result signal the others give.
+		if res.Total > 0 {
+			if int64(offset) >= res.Total {
+				return nil
+			}
+			continue
+		}
+		if len(res.Chunks) < page.Limit {
+			return nil
+		}
+	}
 }
 
 func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tenantID, datasetID string, n int) ([]embeddingCheckSample, error) {

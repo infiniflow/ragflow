@@ -616,6 +616,40 @@ func TestCreateChunkStoreAcceptsExistingVectorDimension(t *testing.T) {
 	}
 }
 
+// When the table did not exist, this call creates it with the requested
+// dimension only. If the post-DDL check then fails, the still-bound model has
+// no vector column in the created table; the error must name that state so the
+// caller does not present the failed switch as a harmless retry.
+func TestCreateChunkStoreReportsBoundModelColumnMissingAfterFailedPostDDLCheck(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT 1 FROM information_schema.tables WHERE table_name = $1 AND table_schema = current_schema() LIMIT 1")).
+		WithArgs("ragflow_t1").
+		WillReturnRows(sqlmock.NewRows([]string{"?column?"}))
+	for _, stmt := range chunkTableDDL("ragflow_t1", 768) {
+		mock.ExpectExec(regexp.QuoteMeta(stmt)).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND table_schema = current_schema() AND column_name = $2 LIMIT 1")).
+		WithArgs("ragflow_t1", "q_768_vec").
+		WillReturnError(io.ErrUnexpectedEOF)
+
+	engine := &serenedbEngine{db: db}
+	err = engine.CreateChunkStore(context.Background(), "ragflow_t1", "kb-1", 768, "naive", "")
+	if err == nil || !strings.Contains(err.Error(), "previously bound model has no vector column") ||
+		!strings.Contains(err.Error(), "q_768_vec") {
+		t.Fatalf("CreateChunkStore = %v, want an error naming the bound model's missing vector column", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations: %v", err)
+	}
+}
+
 // Another dataset can create the shared table between the existence check and
 // the DDL with its own dimension: CREATE TABLE IF NOT EXISTS is then a no-op
 // and the requested column never appears. Preparation must notice that after

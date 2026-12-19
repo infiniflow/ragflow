@@ -223,6 +223,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	switchValidated := false
 	switchValidatedEmbdID := ""
 	switchValidatedChunkNum := int64(0)
+	switchValidatedChunkSeq := int64(0)
 	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
 		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
@@ -238,6 +239,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		switchValidated = true
 		switchValidatedEmbdID = kb.EmbdID
 		switchValidatedChunkNum = kb.ChunkNum
+		switchValidatedChunkSeq = kb.ChunkWriteSeq
 	}
 
 	preparedLanguage := ""
@@ -411,8 +413,12 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				// that reruns the preflight against the current row. A chunk write
 				// reserves its count before deriving and inserting its vector, so
 				// a changed count also covers a write that started after the scan
-				// and is about to store the old model's vector.
-				if !switchValidated || lockedKB.EmbdID != switchValidatedEmbdID || lockedKB.ChunkNum != switchValidatedChunkNum {
+				// and is about to store the old model's vector. The write sequence
+				// covers the case the count cannot see: a delete and a reservation
+				// that restore the count between the scan and this lock.
+				if !switchValidated || lockedKB.EmbdID != switchValidatedEmbdID ||
+					lockedKB.ChunkNum != switchValidatedChunkNum ||
+					lockedKB.ChunkWriteSeq != switchValidatedChunkSeq {
 					txCode = common.CodeServerError
 					return errors.New("dataset changed while the embedding model was being prepared; retry the request")
 				}
@@ -807,6 +813,19 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				// This request never wrote the binding, so a retry prepares the
 				// store again. Which model the row names by now is not stated: a
 				// concurrent update may have moved it since the transaction.
+				if chunkStoreHoldsOneDimension(d.docEngine) {
+					// The store keeps a single vector dimension, so a failed
+					// creation can leave it with the requested dimension only.
+					// The still-bound model then has no vector column to write
+					// to until a retry completes the switch; name that state.
+					bound := "the previously bound model"
+					if previousKB != nil && previousKB.EmbdID != "" {
+						bound = fmt.Sprintf("the still-bound model %s", previousKB.EmbdID)
+					}
+					return nil, common.CodeServerError, fmt.Errorf(
+						"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; the shared store keeps one vector dimension, so %s has no vector column in it until a retry completes the switch: %w",
+						storePlan.createEmbdID, bound, createErr)
+				}
 				return nil, common.CodeServerError, fmt.Errorf(
 					"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; retry the request to switch: %w",
 					storePlan.createEmbdID, createErr)

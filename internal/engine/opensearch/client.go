@@ -460,7 +460,28 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 		// even though the response could not be read.
 		return nil, fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
+	if attempts.Load() > 1 {
+		if hasErrs, ok := result["errors"].(bool); ok && hasErrs {
+			// Only a retried request reaches here after an earlier attempt
+			// failed: that attempt may have stored the rows this 200 response
+			// reports as rejected (for example an item-level 429), so the
+			// outcome is not known to be absent. A first-attempt rejection is
+			// definite and stays with the caller's item-error path, and a
+			// retried response without item errors is a successful write.
+			return nil, fmt.Errorf("bulk response reported item errors after %d attempts: %s: %w",
+				attempts.Load(), truncateBulkBody(respBody), types.ErrInsertOutcomeUnknown)
+		}
+	}
 	return result, nil
+}
+
+// truncateBulkBody bounds the response snippet carried in an error message.
+func truncateBulkBody(body []byte) string {
+	const maxBulkErrorBody = 512
+	if len(body) <= maxBulkErrorBody {
+		return string(body)
+	}
+	return string(body[:maxBulkErrorBody]) + "..."
 }
 
 // isRetriedBulkStatus reports whether the OpenSearch transport retries a

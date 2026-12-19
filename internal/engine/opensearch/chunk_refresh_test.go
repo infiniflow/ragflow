@@ -134,6 +134,58 @@ func TestInsertChunksMarksAnUnknownOutcome(t *testing.T) {
 	}
 }
 
+// A retried bulk request can answer HTTP 200 while reporting item-level
+// rejections (for example a 429): the first attempt may already have stored the
+// rows, so the write is not known to be absent. A first-attempt item rejection
+// is definite, and a retried response without item errors is a success.
+func TestInsertChunksBulkItemErrorAfterRetry(t *testing.T) {
+	const itemErrorBody = `{"took":1,"errors":true,"items":[{"index":{"_index":"ragflow_tenant","_id":"c1","status":429,"error":{"type":"es_rejected_execution_exception","reason":"rejected"}}}]}`
+	cases := []struct {
+		name        string
+		abortFirst  bool
+		body        string
+		wantErr     bool
+		wantUnknown bool
+		wantRetried bool
+	}{
+		{name: "retried_item_error_is_unknown", abortFirst: true, body: itemErrorBody, wantErr: true, wantUnknown: true, wantRetried: true},
+		{name: "first_attempt_item_error_is_definite", body: itemErrorBody, wantErr: true, wantUnknown: false, wantRetried: false},
+		{name: "retried_success_is_ok", abortFirst: true, body: bulkOKBody, wantErr: false, wantUnknown: false, wantRetried: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 && tc.abortFirst {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+
+			client, err := opensearch.NewClient(opensearch.Config{
+				Addresses: []string{server.URL},
+				Transport: &attemptCountingTransport{next: http.DefaultTransport},
+			})
+			if err != nil {
+				t.Fatalf("new opensearch client: %v", err)
+			}
+			engine := &Engine{client: client}
+			_, err = engine.InsertChunksNoRefresh(t.Context(), oneChunk(), "ragflow_tenant", "kb-1", "")
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Fatalf("InsertChunksNoRefresh error = %v, want error %v", err, tc.wantErr)
+			}
+			if got := errors.Is(err, types.ErrInsertOutcomeUnknown); got != tc.wantUnknown {
+				t.Fatalf("errors.Is(err, ErrInsertOutcomeUnknown) = %v, want %v (err = %v)", got, tc.wantUnknown, err)
+			}
+			if got := requests.Load() > 1; got != tc.wantRetried {
+				t.Fatalf("transport retried = %v after %d request(s), want %v", got, requests.Load(), tc.wantRetried)
+			}
+		})
+	}
+}
+
 // The default OpenSearch transport retries a bulk request on 502/503/504 and
 // on dropped connections, so a final retried status can follow an earlier
 // attempt that was applied. The adapter must report that outcome as unknown;

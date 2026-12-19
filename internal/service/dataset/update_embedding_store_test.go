@@ -1512,6 +1512,43 @@ func TestUpdateDatasetCreatesSingleDimensionStoreForRequestedModel(t *testing.T)
 	}
 }
 
+// A single-dimension store created for the requested model leaves the
+// still-bound model without a vector column when creation fails after the
+// table was written. The error must name that state instead of presenting the
+// failure as a plain retry.
+func TestUpdateDatasetReportsBoundModelColumnMissingWhenSingleDimensionStoreFails(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	rec := &recordingChunkStoreEngine{storeMissing: true, err: errors.New("serenedb: check vector column q_1024_vec: connection reset")}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = &singleDimensionChunkStoreEngine{recordingChunkStoreEngine: rec}
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 384, nil
+		}
+		return 1024, nil
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a server error", code, err)
+	}
+	if !strings.Contains(err.Error(), "the still-bound model BAAI/bge-large-zh-v1.5@Builtin has no vector column in it until a retry completes the switch") {
+		t.Fatalf("error %q does not report the bound model's missing vector column", err)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the previous model kept", kb.EmbdID)
+	}
+}
+
 // A still-bound model whose dimension cannot be probed cannot encode a chunk
 // anyway, so it must not block switching away from it: the switch proceeds and
 // the store is created for the new model alone.

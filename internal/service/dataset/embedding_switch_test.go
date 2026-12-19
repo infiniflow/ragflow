@@ -39,6 +39,8 @@ import (
 	"ragflow/internal/service"
 
 	"ragflow/internal/engine/types"
+
+	"gorm.io/gorm"
 )
 
 type embeddingCheckRoundTripper func(*http.Request) (*http.Response, error)
@@ -481,6 +483,130 @@ func TestValidateEmbeddingSwitchRejectsWhenTheScanSeesFewerChunksThanCounted(t *
 
 	svc := &DatasetService{docEngine: engine}
 	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(2), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected as unproven", code, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be proven safe") {
+		t.Fatalf("error %q does not explain that the switch is unproven", err)
+	}
+}
+
+// The chunk count alone cannot prove the vector state stayed still: a delete
+// followed by a reservation restores the count while the reserved write is
+// still about to store the old model's vector. The write sequence advances on
+// every reservation, so the locked check must ask for a retry here.
+func TestUpdateDatasetRetriesWhenADeleteAndReservationRestoreTheChunkCount(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Dataset")
+	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("chunk_num", 5).Error; err != nil {
+		t.Fatalf("seed chunk_num: %v", err)
+	}
+	stubDimensionProbe(t, 384, nil)
+
+	eng := &switchProbeEngine{chunk: chunkWithVector(384)}
+	eng.onGetChunk = func() {
+		// Delete one chunk and reserve another: the count returns to 5 while
+		// the reservation advances the write sequence.
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Updates(map[string]interface{}{
+				"chunk_num":       4,
+				"chunk_write_seq": gorm.Expr("chunk_write_seq + 1"),
+			}).Error; err != nil {
+			t.Fatalf("delete a chunk: %v", err)
+		}
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Updates(map[string]interface{}{
+				"chunk_num":       5,
+				"chunk_write_seq": gorm.Expr("chunk_write_seq + 1"),
+			}).Error; err != nil {
+			t.Fatalf("reserve a chunk: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+
+	embeddingModel := "big-384@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &embeddingModel})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a retry request", code, err)
+	}
+	if !strings.Contains(err.Error(), "retry the request") {
+		t.Fatalf("error %q does not ask for a retry", err)
+	}
+
+	var persisted entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&persisted).Error; err != nil {
+		t.Fatalf("load dataset: %v", err)
+	}
+	if persisted.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the binding kept until the reservation settles", persisted.EmbdID)
+	}
+}
+
+// shiftingTotalEngine answers pages from a fixed row set while reporting a
+// total that shrinks between pages, which is how offset paging sees a row
+// deleted mid-walk: the next offset starts past a row it never read.
+type shiftingTotalEngine struct {
+	fakeChatDocEngine
+	rows   []map[string]interface{}
+	totals []int64
+	calls  int
+}
+
+func (e *shiftingTotalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	total := e.totals[len(e.totals)-1]
+	if e.calls < len(e.totals) {
+		total = e.totals[e.calls]
+	}
+	e.calls++
+	start := req.Offset
+	if start > len(e.rows) {
+		start = len(e.rows)
+	}
+	end := len(e.rows)
+	if req.Limit > 0 && start+req.Limit < end {
+		end = start + req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end-start)
+	for _, row := range e.rows[start:end] {
+		id, _ := row["id"].(string)
+		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: hits, Total: total}, nil
+}
+
+func (e *shiftingTotalEngine) GetChunk(_ context.Context, _ string, chunkID string, _ []string) (interface{}, error) {
+	for _, row := range e.rows {
+		if row["id"] == chunkID {
+			return row, nil
+		}
+	}
+	return nil, nil
+}
+
+// Hidden parent rows are scanned but not counted in the dataset's chunk count.
+// If a delete shrinks the set between pages, the offset walk skips a row while
+// the scanned count still reaches the chunk count. The changed total must turn
+// that walk into an unproven scan instead of a vectorless verdict.
+func TestValidateEmbeddingSwitchRejectsWhenTheScanSetShrinksMidWalk(t *testing.T) {
+	rows := make([]map[string]interface{}, 0, 51)
+	rows = append(rows, map[string]interface{}{"id": "parent-1", "content_with_weight": "parent", "available_int": 0})
+	for i := 0; i < 50; i++ {
+		rows = append(rows, map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%02d", i),
+			"content_with_weight": "no vector",
+		})
+	}
+	// First page reports 51 rows (50 chunks + 1 hidden parent); the second
+	// reports 50 after a row was deleted. scanned reaches the 50 counted
+	// chunks either way, so only the total check can refuse the switch.
+	engine := &shiftingTotalEngine{rows: rows, totals: []int64{51, 50}}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(50), "big-1024@Builtin")
 	if err == nil || code != common.CodeDataError {
 		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected as unproven", code, err)
 	}

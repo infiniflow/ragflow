@@ -2691,8 +2691,9 @@ func (s *ChunkService) commitAddedChunk(docID, kbID, embdID string, tokenNum int
 		result := tx.Model(&entity.Knowledgebase{}).
 			Where("id = ? AND embd_id = ?", kbID, embdID).
 			Updates(map[string]interface{}{
-				"token_num": gorm.Expr("token_num + ?", tokenNum),
-				"chunk_num": gorm.Expr("chunk_num + ?", 1),
+				"token_num":       gorm.Expr("token_num + ?", tokenNum),
+				"chunk_num":       gorm.Expr("chunk_num + ?", 1),
+				"chunk_write_seq": gorm.Expr("chunk_write_seq + 1"),
 			})
 		if result.Error != nil {
 			return result.Error
@@ -2742,12 +2743,19 @@ func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNu
 			return fmt.Errorf("document not found")
 		}
 
+		kbUpdates := map[string]interface{}{
+			"token_num": gorm.Expr("token_num + ?", tokenNum),
+			"chunk_num": gorm.Expr("chunk_num + ?", chunkNum),
+		}
+		if chunkNum != 0 {
+			// A chunk reservation also advances the write sequence the model
+			// switch compares, so a delete and an add that restore the count
+			// still read as a change.
+			kbUpdates["chunk_write_seq"] = gorm.Expr("chunk_write_seq + 1")
+		}
 		result = tx.Model(&entity.Knowledgebase{}).
 			Where("id = ?", kbID).
-			Updates(map[string]interface{}{
-				"token_num": gorm.Expr("token_num + ?", tokenNum),
-				"chunk_num": gorm.Expr("chunk_num + ?", chunkNum),
-			})
+			Updates(kbUpdates)
 		if result.Error != nil {
 			return result.Error
 		}

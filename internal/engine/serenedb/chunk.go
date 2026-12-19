@@ -114,8 +114,15 @@ func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, dataset
 	// and the DDL with a different dimension: CREATE TABLE IF NOT EXISTS then
 	// succeeds without touching it. Verify the requested vector column after
 	// the DDL so the switch fails instead of committing to a table its inserts
-	// cannot use.
+	// cannot use. When the table did not exist before this call, a failed check
+	// leaves a table that was created with the requested dimension only, so the
+	// still-bound model has no vector column in it either; name that state in
+	// the error instead of reporting a bare column check failure.
 	if err := requireColumn(); err != nil {
+		if !exists {
+			return fmt.Errorf("%w: chunk store %s was created with %d-dimension vector columns only, so the previously bound model has no vector column in it until the switch is retried",
+				err, tableName, size)
+		}
 		return err
 	}
 	common.Info("SereneDB created chunk store", zap.String("table", tableName))
