@@ -97,6 +97,9 @@ func TestSQLiteMetadataReopensLegacyPath(t *testing.T) {
 		{"query", "workspace", "workspace", "?"},
 		{"fragment", "workspace", "workspace", "#"},
 		{"mixed", "work%20%oops", "work %oops", "#"},
+		{"nul", "work%00suffix", "work", "#"},
+		{"literal", "work%2500", "work%00", "#"},
+		{"parent", "missing%2F..%2Fwork", "work", "#"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

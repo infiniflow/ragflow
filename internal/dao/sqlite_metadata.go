@@ -38,13 +38,23 @@ var sqliteBusyPragma = fmt.Sprintf("busy_timeout(%d)", sqliteWriterTimeout.Milli
 
 var sqliteURIEscape = regexp.MustCompile(`%[[:xdigit:]]{2}`)
 
-// SQLite decodes each valid escape once, even next to a literal '%'.
-// Use the physical name for Stat only. The driver still takes the URI.
-func sqliteLocalPath(name string) string {
-	return sqliteURIEscape.ReplaceAllStringFunc(name, func(escape string) string {
+// SQLite stops the filename at %00 and decodes each valid escape once,
+// even next to a literal '%'. The driver still takes the original URI.
+func statSQLiteFile(name string) (os.FileInfo, error) {
+	name, _, _ = strings.Cut(name, "%00")
+	path := sqliteURIEscape.ReplaceAllStringFunc(name, func(escape string) string {
 		decoded, _ := url.PathUnescape(escape) // always a valid %HH
 		return decoded
 	})
+	// Let the OS resolve links before "..". SQLite also collapses a
+	// missing directory followed by "..", where Stat returns ENOENT.
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if clean := filepath.Clean(path); clean != path {
+			return os.Stat(clean)
+		}
+	}
+	return info, err
 }
 
 // A raw file: URI used to stop at the first '?' or '#'. A desktop upgrade
@@ -57,7 +67,7 @@ func sqliteMetaPath(path string) (string, error) {
 		return path, nil
 	}
 	legacy := path[:i]
-	info, err := os.Stat(sqliteLocalPath(legacy))
+	info, err := statSQLiteFile(legacy)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
 		return path, nil
 	}
@@ -83,7 +93,7 @@ func sqliteMetaPath(path string) (string, error) {
 	}
 	// Follow links as SQLite does. A second populated file could belong to
 	// a different store, but both would use the same persistent queue.
-	full, err := os.Stat(sqliteLocalPath(path))
+	full, err := statSQLiteFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return legacy, nil
 	}
