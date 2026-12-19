@@ -74,7 +74,7 @@
                                         "llm_id": "",
                                         "maxTokensEnabled": false,
                                         "max_retries": 3,
-                                        "max_rounds": 1,
+                                        "max_rounds": 3,
                                         "max_tokens": 4096,
                                         "mcp": [],
                                         "message_history_window_size": 12,
@@ -109,7 +109,7 @@
                                                     "include_domains": [],
                                                     "include_image_descriptions": false,
                                                     "include_images": false,
-                                                    "include_raw_content": true,
+                                                    "include_raw_content": false,
                                                     "max_results": 5,
                                                     "outputs": {
                                                         "formalized_content": {
@@ -473,7 +473,7 @@
                                 "llm_id": "",
                                 "maxTokensEnabled": false,
                                 "max_retries": 3,
-                                "max_rounds": 1,
+                                "max_rounds": 3,
                                 "max_tokens": 4096,
                                 "mcp": [],
                                 "message_history_window_size": 12,
@@ -508,7 +508,7 @@
                                             "include_domains": [],
                                             "include_image_descriptions": false,
                                             "include_images": false,
-                                            "include_raw_content": true,
+                                            "include_raw_content": false,
                                             "max_results": 5,
                                             "outputs": {
                                                 "formalized_content": {
