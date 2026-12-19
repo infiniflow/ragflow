@@ -500,6 +500,20 @@ func TestSwitchSelectedReplyWaitsForProducerWithExceptionRoute(t *testing.T) {
 		Upstream: []string{"sw"},
 	}
 	t.Run("switch and producer handlers", success)
+	// Only producer and reply are direct Switch targets. The producer
+	// supplies the selected reply through an ordinary intermediate node.
+	producer := c.Components["producer"]
+	producer.Downstream = []string{"middle"}
+	c.Components["producer"] = producer
+	c.Components["middle"] = CanvasComponent{
+		Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "{producer@content}"}},
+		Upstream: []string{"producer"}, Downstream: []string{"reply"},
+	}
+	c.Components["reply"] = CanvasComponent{
+		Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "result: {middle@content}"}},
+		Upstream: []string{"sw", "middle"},
+	}
+	t.Run("indirect producer", success)
 	t.Run("switch failure", func(t *testing.T) {
 		c.Components["sw"].Obj.Params["conditions"] = []any{map[string]any{
 			"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": "invalid"}},
@@ -509,10 +523,32 @@ func TestSwitchSelectedReplyWaitsForProducerWithExceptionRoute(t *testing.T) {
 		if got := state.Outputs["switchError"]["content"]; got != "switch failed" {
 			t.Errorf("exception reply = %v, want switch failed", got)
 		}
-		for _, id := range []string{"producer", "reply", "fallback"} {
+		for _, id := range []string{"producer", "middle", "reply", "fallback"} {
 			if _, ran := state.Outputs[id]; ran {
 				t.Errorf("%s ran on Switch failure", id)
 			}
 		}
 	})
+}
+
+func TestBranchTargetDependenciesStopAtAlternativeRoutes(t *testing.T) {
+	c := &Canvas{Components: map[string]CanvasComponent{
+		"reply":  {Upstream: []string{"sw", "middle", "handler"}},
+		"middle": {Upstream: []string{"source", "choice", "failing"}},
+		"source": {Upstream: []string{"sw"}},
+		"choice": {Obj: CanvasComponentObj{ComponentName: "Switch"}},
+		"failing": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{
+			"exception_method": "goto", "exception_goto": []any{"middle"},
+		}}},
+		"handler": {Upstream: []string{"other"}},
+	}}
+	normal := map[string]bool{"source": true, "choice": true, "failing": true, "other": true, "reply": true}
+	routes := map[string]map[string]bool{
+		"sw":     {"source": true, "choice": true, "failing": true, "other": true, "reply": true, "handler": true},
+		"choice": {"middle": true}, "failing": {"middle": true},
+	}
+	got := branchTargetDependencies(c, "sw", normal, routes)["reply"]
+	if len(got) != 1 || !got["source"] {
+		t.Errorf("reply dependencies = %v, want only source", got)
+	}
 }
