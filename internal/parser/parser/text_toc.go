@@ -18,6 +18,7 @@ package parser
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -28,7 +29,7 @@ import (
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
 var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
 
-var numberedTOCEntry = regexp.MustCompile(`^([0-9]+)\b.*\.{3,}\s*[0-9]+$`)
+var numberedTOCEntry = regexp.MustCompile(`^([0-9]+[A-Za-z]*)\b.*\.{3,}\s*([0-9]+)$`)
 
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 
@@ -164,7 +165,8 @@ func skipNumberedTOCEntries(items []map[string]any, start, limit int, prefix str
 	if label == prefix {
 		return start
 	}
-	number := prefix[len(label):]
+	first := prefix[len(label):]
+	previous, page := first, 0
 	end := start
 	for i := start; i < limit; i++ {
 		text, ok := items[i]["text"].(string)
@@ -180,9 +182,15 @@ func skipNumberedTOCEntries(items []map[string]any, start, limit int, prefix str
 			break
 		}
 		match := numberedTOCEntry.FindStringSubmatch(rest)
-		if match == nil || match[1] == number {
+		if match == nil || match[1] == first || match[1] == previous {
 			break
 		}
+		// A repeated chapter or a jump back in page numbers can be body text.
+		nextPage, err := strconv.Atoi(match[2])
+		if err != nil || nextPage < page {
+			break
+		}
+		previous, page = match[1], nextPage
 		end = i + 1
 	}
 	return end
