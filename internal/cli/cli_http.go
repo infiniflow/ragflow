@@ -521,6 +521,12 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "api_use_admin_server":
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "api_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "api_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "api_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	case "api_set_default_model":
 		return c.APISetDefaultModelCommand(commandCount, cmd)
 	case "api_reset_default_model":
@@ -642,7 +648,7 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.Logout()
 	case "ingestor_ping_server":
 		return c.PingServerByCommand(commandCount, cmd)
-	case "ingestor_show_version_command":
+	case "ingestor_show_version":
 		return c.IngestorShowVersionCommand(commandCount, cmd)
 	case "ingestor_set_log_level":
 		return c.IngestorSetLogLevelCommand(commandCount, cmd)
@@ -697,7 +703,7 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.Logout()
 	case "syncer_ping_server":
 		return c.PingServerByCommand(commandCount, cmd)
-	case "syncer_show_version_command":
+	case "syncer_show_version":
 		return c.SyncerShowVersionCommand(commandCount, cmd)
 	case "syncer_set_log_level":
 		return c.SyncerSetLogLevelCommand(commandCount, cmd)
@@ -735,6 +741,8 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	case "syncer_use_syncer_server":
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "syncer_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
