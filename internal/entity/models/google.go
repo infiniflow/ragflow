@@ -319,7 +319,7 @@ func googleFunctionResponse(content interface{}) map[string]any {
 	}
 }
 
-func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction *genai.Content) (*genai.GenerateContentConfig, error) {
+func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, systemInstruction *genai.Content) (*genai.GenerateContentConfig, error) {
 	cfg := &genai.GenerateContentConfig{SystemInstruction: systemInstruction}
 	if chatModelConfig != nil {
 		if chatModelConfig.Temperature != nil {
@@ -339,6 +339,9 @@ func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction 
 		if chatModelConfig.Stop != nil {
 			cfg.StopSequences = *chatModelConfig.Stop
 		}
+		if googleThinkingEnabled(chatModelConfig) && googleSupportsThinking(modelName) {
+			cfg.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: true}
+		}
 		if tools := googleTools(chatModelConfig.Tools); len(tools) > 0 {
 			cfg.Tools = tools
 			cfg.ToolConfig = &genai.ToolConfig{
@@ -347,10 +350,49 @@ func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction 
 		}
 	}
 
-	if cfg.SystemInstruction == nil && cfg.Temperature == nil && cfg.TopP == nil && cfg.MaxOutputTokens == 0 && len(cfg.StopSequences) == 0 && len(cfg.Tools) == 0 {
+	if cfg.SystemInstruction == nil && cfg.Temperature == nil && cfg.TopP == nil && cfg.MaxOutputTokens == 0 && len(cfg.StopSequences) == 0 && len(cfg.Tools) == 0 && cfg.ThinkingConfig == nil {
 		return nil, nil
 	}
 	return cfg, nil
+}
+
+// googleThinkingEnabled reports whether the caller asked for thinking. Image
+// models can return thought parts without it; those are not reasoning to show.
+func googleThinkingEnabled(chatModelConfig *ChatConfig) bool {
+	return chatModelConfig != nil && chatModelConfig.Thinking != nil && *chatModelConfig.Thinking
+}
+
+// googleSupportsThinking reports whether a Gemini model accepts thinkingConfig.
+// Gemini 1.x and 2.0 models reject it, except the 2.0 thinking experiments,
+// and so does gemini-2.5-flash-image.
+func googleSupportsThinking(modelName string) bool {
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	name = name[strings.LastIndex(name, "/")+1:]
+	if !strings.HasPrefix(name, "gemini-") {
+		return false
+	}
+	if strings.Contains(name, "thinking") {
+		return true
+	}
+	if name == "gemini-2.5-flash-image" || strings.HasPrefix(name, "gemini-2.5-flash-image-") {
+		return false
+	}
+	return !strings.HasPrefix(name, "gemini-1.") && !strings.HasPrefix(name, "gemini-2.0") && name != "gemini-pro" && name != "gemini-pro-vision"
+}
+
+// googleThoughtText joins the text of the parts Gemini marks as thoughts in the
+// first candidate. They arrive only when the request sets includeThoughts.
+func googleThoughtText(response *genai.GenerateContentResponse) string {
+	if response == nil || len(response.Candidates) == 0 || response.Candidates[0].Content == nil {
+		return ""
+	}
+	var thoughts strings.Builder
+	for _, part := range response.Candidates[0].Content.Parts {
+		if part != nil && part.Thought {
+			thoughts.WriteString(part.Text)
+		}
+	}
+	return thoughts.String()
 }
 
 func googleFunctionCallingMode(toolChoice *string) genai.FunctionCallingConfigMode {
@@ -499,7 +541,7 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	if err != nil {
 		return nil, err
 	}
-	generateContentConfig, err := googleGenerateContentConfig(chatModelConfig, systemInstruction)
+	generateContentConfig, err := googleGenerateContentConfig(modelName, chatModelConfig, systemInstruction)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +556,13 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	answer := response.Text()
 	recordResponseUsage(modelUsage, response.ResponseID, googleUsageFromMetadata(response.UsageMetadata), "chat")
 
-	return &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}, nil
+	chatResponse := &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}
+	if googleThinkingEnabled(chatModelConfig) {
+		if thoughts := googleThoughtText(response); thoughts != "" {
+			chatResponse.ReasonContent = &thoughts
+		}
+	}
+	return chatResponse, nil
 }
 
 // ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
@@ -546,7 +594,7 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	if err != nil {
 		return err
 	}
-	generateContentConfig, err := googleGenerateContentConfig(chatModelConfig, systemInstruction)
+	generateContentConfig, err := googleGenerateContentConfig(modelName, chatModelConfig, systemInstruction)
 	if err != nil {
 		return err
 	}
@@ -571,13 +619,11 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 
 		content := response.Text()
 
+		// response.Text() already skips thought parts, so only the parts
+		// Gemini flags as thoughts are reasoning.
 		var responseContent string
-		if chatModelConfig != nil && chatModelConfig.Thinking != nil && *chatModelConfig.Thinking {
-			if len(response.Candidates) > 0 &&
-				response.Candidates[0].Content != nil &&
-				len(response.Candidates[0].Content.Parts) > 0 {
-				responseContent = response.Candidates[0].Content.Parts[0].Text
-			}
+		if googleThinkingEnabled(chatModelConfig) {
+			responseContent = googleThoughtText(response)
 		}
 
 		if responseContent != "" {

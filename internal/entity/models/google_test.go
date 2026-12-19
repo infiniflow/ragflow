@@ -504,7 +504,7 @@ func TestGoogleSupportsUsableAction(t *testing.T) {
 
 func TestGoogleGenerateContentConfigConvertsTools(t *testing.T) {
 	toolChoice := "required"
-	cfg, err := googleGenerateContentConfig(&ChatConfig{
+	cfg, err := googleGenerateContentConfig("gemini-2.5-flash", &ChatConfig{
 		Tools: []map[string]interface{}{{
 			"type": "function",
 			"function": map[string]interface{}{
@@ -544,7 +544,7 @@ func TestGoogleGenerateContentConfigConvertsTools(t *testing.T) {
 
 func TestGoogleGenerateContentConfigRejectsMaxTokensOverflow(t *testing.T) {
 	overflow := int(math.MaxInt32) + 1
-	cfg, err := googleGenerateContentConfig(&ChatConfig{MaxTokens: &overflow}, nil)
+	cfg, err := googleGenerateContentConfig("gemini-2.5-flash", &ChatConfig{MaxTokens: &overflow}, nil)
 	if err == nil {
 		t.Fatalf("expected an error for max_tokens overflowing int32, got cfg = %#v", cfg)
 	}
@@ -553,7 +553,7 @@ func TestGoogleGenerateContentConfigRejectsMaxTokensOverflow(t *testing.T) {
 	}
 
 	maxInt32 := math.MaxInt32
-	cfg, err = googleGenerateContentConfig(&ChatConfig{MaxTokens: &maxInt32}, nil)
+	cfg, err = googleGenerateContentConfig("gemini-2.5-flash", &ChatConfig{MaxTokens: &maxInt32}, nil)
 	if err != nil {
 		t.Fatalf("googleGenerateContentConfig error = %v", err)
 	}
@@ -626,7 +626,7 @@ func TestGoogleSystemInstructionExtractedFromMessages(t *testing.T) {
 		t.Fatalf("systemInstruction second part text = %q", systemInstruction.Parts[1].Text)
 	}
 
-	cfg, err := googleGenerateContentConfig(nil, systemInstruction)
+	cfg, err := googleGenerateContentConfig("gemini-2.5-flash", nil, systemInstruction)
 	if err != nil {
 		t.Fatalf("googleGenerateContentConfig error = %v", err)
 	}
@@ -643,7 +643,7 @@ func TestGoogleSystemInstructionNilWhenNoSystemMessage(t *testing.T) {
 	if got != nil {
 		t.Fatalf("systemInstruction = %#v, want nil", got)
 	}
-	cfg, err := googleGenerateContentConfig(nil, nil)
+	cfg, err := googleGenerateContentConfig("gemini-2.5-flash", nil, nil)
 	if err != nil {
 		t.Fatalf("googleGenerateContentConfig error = %v", err)
 	}
