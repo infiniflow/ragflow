@@ -167,10 +167,11 @@ func (m *MCPToolAdapter) InvokableRun(ctx context.Context, argumentsInJSON strin
 		return "", nil
 	}
 	if res.IsError {
-		// Surface the structured tool error under a known prefix
-		// so the ReAct loop can route it as a tool-level error
-		// rather than a transport failure.
-		return "", fmt.Errorf("mcp tool %q returned isError: %s", m.mcpTool.Name, res.Text)
+		// MCP tool execution errors are model-visible results, not
+		// transport failures. Returning a Go error here would abort
+		// the ReAct loop before the model can correct its arguments
+		// or choose another tool.
+		return fmt.Sprintf("MCP tool %q failed (isError=true): %s", m.mcpTool.Name, res.Text), nil
 	}
 	return res.Text, nil
 }
