@@ -91,6 +91,23 @@ def test_meta_fields_rejects_non_dictionary_without_backend():
     rag.patch.assert_not_called()
 
 
+@pytest.mark.p2
+def test_update_document_refreshes_latest_ingestion_event():
+    rag = Mock()
+    document = Document(rag, {"dataset_id": "dataset-1", "id": "document-1"})
+    rag.patch.return_value.json.side_effect = [
+        {"code": 0, "data": {"ingestion_status": "FAILED", "latest_ingestion_event": {"id": 42, "message": "Parsing failed"}}},
+        {"code": 0, "data": {"ingestion_status": "RUNNING"}},
+    ]
+
+    document.update({"name": "first.txt"})
+    assert document.latest_ingestion_event.id == 42
+
+    document.update({"name": "second.txt"})
+    assert document.ingestion_status == "RUNNING"
+    assert document.latest_ingestion_event is None
+
+
 @pytest.mark.integration
 class TestDocumentParserSelection:
     @pytest.mark.p2

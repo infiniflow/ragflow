@@ -63,6 +63,8 @@ class Document(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
+        # PATCH omits the event when the current run has none.
+        self.latest_ingestion_event = None
         self._update_from_dict(self.rag, res.get("data", {}))
         return self
 
