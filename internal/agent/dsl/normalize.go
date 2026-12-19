@@ -475,6 +475,7 @@ var componentNameToNodeTypeMap = map[string]string{
 	"Agent":              "agentNode",
 	"Tool":               "toolNode",
 	"File":               "fileNode",
+	"MemoryMessage":      "messageNode",
 	"Parser":             "parserNode",
 	"Tokenizer":          "tokenizerNode",
 	"GeneralChunker":     "chunkerNode",

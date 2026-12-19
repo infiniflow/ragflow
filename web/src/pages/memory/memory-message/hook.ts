@@ -41,6 +41,16 @@ export const useFetchMemoryMessageList = () => {
     queryKey: [...queryKey, searchString, pagination],
     initialData: {} as IMessageTableProps,
     gcTime: 0,
+    refetchInterval: (query) => {
+      const status = query.state.data?.consolidation?.status;
+      // waiting is a queued pass parked behind extraction: still moving, so keep
+      // the view fresh instead of freezing it as if the pass were done.
+      return status === 'pending' ||
+        status === 'running' ||
+        status === 'waiting'
+        ? 4000
+        : false;
+    },
     queryFn: async () => {
       if (memoryBaseId) {
         const { data } = await getMemoryDetailById(memoryBaseId as string, {
@@ -62,6 +72,74 @@ export const useFetchMemoryMessageList = () => {
     searchString,
     pagination,
     setPagination,
+  };
+};
+
+// The displayed memory is `?id=` first, route param second; the action has to
+// resolve the same way, or a page opened with a query id consolidates a
+// different memory than the one on screen.
+const useDisplayedMemoryId = () => {
+  const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  return searchParams.get('id') || (id as string);
+};
+
+export const useConsolidationAction = () => {
+  const queryClient = useQueryClient();
+  const memoryId = useDisplayedMemoryId();
+  const { mutateAsync, isPending } = useMutation({
+    mutationKey: [MemoryApiAction.TriggerMemoryConsolidation],
+    mutationFn: async () => {
+      const res = await memoryService.triggerMemoryConsolidation({
+        memory_id: memoryId as string,
+      });
+      return res;
+    },
+    onSuccess: () => {
+      message.success(t('memory.messages.consolidationQueued'));
+      queryClient.invalidateQueries({
+        queryKey: [MemoryApiAction.FetchMemoryMessage],
+      });
+    },
+    onError: () => {
+      message.error(t('memory.messages.consolidationQueueFailed'));
+    },
+  });
+
+  return {
+    handleConsolidate: mutateAsync,
+    consolidating: isPending,
+  };
+};
+
+// useResetConsolidation clears the rows a failed pass marked and queues the memory
+// again. It is a separate action because a plain trigger keeps the marks, so the
+// same rows would fail and be skipped again.
+export const useResetConsolidation = () => {
+  const queryClient = useQueryClient();
+  const memoryId = useDisplayedMemoryId();
+  const { mutateAsync, isPending } = useMutation({
+    mutationKey: [MemoryApiAction.ResetMemoryConsolidation],
+    mutationFn: async () => {
+      const res = await memoryService.resetMemoryConsolidation({
+        memory_id: memoryId as string,
+      });
+      return res;
+    },
+    onSuccess: () => {
+      message.success(t('memory.messages.consolidationResetQueued'));
+      queryClient.invalidateQueries({
+        queryKey: [MemoryApiAction.FetchMemoryMessage],
+      });
+    },
+    onError: () => {
+      message.error(t('memory.messages.consolidationQueueFailed'));
+    },
+  });
+
+  return {
+    handleResetConsolidation: mutateAsync,
+    resetting: isPending,
   };
 };
 
