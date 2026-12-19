@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
@@ -370,4 +371,179 @@ func TestRewriteDuplicateTreeNamesCanceledContextSkipsLLM(t *testing.T) {
 			t.Errorf("products[%d] title = %v, want %q", i, got, want)
 		}
 	}
+}
+
+type blockingRenameChat struct {
+	started   chan<- struct{}
+	release   <-chan struct{}
+	responses map[string]string
+}
+
+func (c *blockingRenameChat) Chat(ctx context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	c.started <- struct{}{}
+	if c.release != nil {
+		<-c.release
+	} else {
+		<-ctx.Done()
+	}
+	title := extractPromptTitle(req.UserPrompt)
+	return &common.ChatResponse{Content: c.responses[title]}, nil
+}
+
+func TestRewriteDuplicateTreeNamesCanceledSubmitterEarlyReturnIsRaceFree(t *testing.T) {
+	t.Run("returns promptly before stuck workers finish", func(t *testing.T) {
+		previous := batchSubmitter
+		defer SetBatchSubmitter(previous)
+
+		var workerWG sync.WaitGroup
+		SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+			workerWG.Add(len(jobs))
+			for _, job := range jobs {
+				job := job
+				go func() {
+					defer workerWG.Done()
+					_ = job()
+				}()
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		chat := &blockingRenameChat{
+			started: started,
+			release: release,
+			responses: map[string]string{
+				"Alpha": `[{"id":"0","name":"Alpha One"},{"id":"1","name":"Alpha Two"}]`,
+				"Beta":  `[{"id":"0","name":"Beta One"},{"id":"1","name":"Beta Two"}]`,
+			},
+		}
+		products := []common.Product{
+			summaryProduct("Alpha", "alpha first"),
+			summaryProduct("Alpha", "alpha second"),
+			summaryProduct("Beta", "beta first"),
+			summaryProduct("Beta", "beta second"),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			rewriteDuplicateTreeNames(ctx, common.Deps{Chat: chat}, "llm-1", products)
+			close(done)
+		}()
+
+		for range 2 {
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				close(release)
+				cancel()
+				t.Fatal("timed out waiting for workers to start")
+			}
+		}
+		cancel()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("rewriteDuplicateTreeNames blocked waiting for stuck workers after cancel")
+		}
+
+		wantTitles := []string{"Alpha", "Alpha (2)", "Beta", "Beta (2)"}
+		for i, want := range wantTitles {
+			if got := products[i].Meta["title"]; got != want {
+				t.Errorf("products[%d] title = %v, want %q", i, got, want)
+			}
+		}
+
+		// Unblock in-flight workers after the caller has already returned;
+		// abandoned publications must be ignored without panicking or mutating products.
+		close(release)
+		workerWG.Wait()
+
+		for i, want := range wantTitles {
+			if got := products[i].Meta["title"]; got != want {
+				t.Errorf("products[%d] title mutated after return: got %v, want %q", i, got, want)
+			}
+		}
+	})
+
+	t.Run("concurrent late worker completion has no data race", func(t *testing.T) {
+		previous := batchSubmitter
+		defer SetBatchSubmitter(previous)
+
+		for range 20 {
+			var workerWG sync.WaitGroup
+			SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+				workerWG.Add(len(jobs))
+				for _, job := range jobs {
+					job := job
+					go func() {
+						defer workerWG.Done()
+						_ = job()
+					}()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+
+			started := make(chan struct{}, 2)
+			chat := &blockingRenameChat{
+				started: started,
+				responses: map[string]string{
+					"Alpha": `[{"id":"0","name":"Alpha One"},{"id":"1","name":"Alpha Two"}]`,
+					"Beta":  `[{"id":"0","name":"Beta One"},{"id":"1","name":"Beta Two"}]`,
+				},
+			}
+			products := []common.Product{
+				summaryProduct("Alpha", "alpha first"),
+				summaryProduct("Alpha", "alpha second"),
+				summaryProduct("Beta", "beta first"),
+				summaryProduct("Beta", "beta second"),
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				rewriteDuplicateTreeNames(ctx, common.Deps{Chat: chat}, "llm-1", products)
+				close(done)
+			}()
+
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					cancel()
+					t.Fatal("timed out waiting for workers to start")
+				}
+			}
+			// Canceling unblocks both the submitter and the workers concurrently,
+			// exposing any unsynchronized read/write under -race.
+			cancel()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("rewriteDuplicateTreeNames timed out after cancel")
+			}
+			workerWG.Wait()
+
+			seen := make(map[string]bool, len(products))
+			for i, p := range products {
+				title, _ := p.Meta["title"].(string)
+				if title == "" {
+					t.Fatalf("products[%d] ended with empty title", i)
+				}
+				if seen[title] {
+					t.Fatalf("duplicate title %q remained after uniqueness pass", title)
+				}
+				seen[title] = true
+				if !strings.HasPrefix(p.Content, title+"\n") {
+					t.Fatalf("products[%d] content = %q, want first line %q", i, p.Content, title)
+				}
+			}
+		}
+	})
 }

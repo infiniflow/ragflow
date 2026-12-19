@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 
@@ -54,8 +55,9 @@ func rewriteDuplicateTreeNames(ctx context.Context, deps common.Deps, llmID stri
 	}
 	sort.Strings(titles)
 	type titleGroup struct {
-		title string
-		idxs  []int
+		title        string
+		idxs         []int
+		descriptions []string
 	}
 	var work []titleGroup
 	for _, title := range titles {
@@ -64,47 +66,70 @@ func rewriteDuplicateTreeNames(ctx context.Context, deps common.Deps, llmID stri
 			continue
 		}
 		descSet := map[string]struct{}{}
-		for _, i := range idxs {
-			descSet[products[i].Content] = struct{}{}
+		descriptions := make([]string, len(idxs))
+		for pos, i := range idxs {
+			desc := products[i].Content
+			descSet[desc] = struct{}{}
+			descriptions[pos] = desc
 		}
 		if len(descSet) < 2 {
 			continue
 		}
-		work = append(work, titleGroup{title: title, idxs: idxs})
+		work = append(work, titleGroup{title: title, idxs: idxs, descriptions: descriptions})
 	}
 
 	if len(work) > 0 && ctx.Err() == nil {
-		groupRewrites := make([][]string, len(work))
+		var groupRewrites [][]string
 		if len(work) == 1 {
-			rewrites, err := fetchTitleGroupRewrites(ctx, deps, llmID, work[0].title, products, work[0].idxs)
+			rewrites, err := fetchTitleGroupRewrites(ctx, deps, llmID, work[0].title, work[0].descriptions)
 			if err != nil {
 				rfcommon.Warn("tree: duplicate title rewrite failed, keeping titles", zap.String("title", work[0].title), zap.Error(err))
 			} else {
-				groupRewrites[0] = rewrites
+				groupRewrites = [][]string{rewrites}
 			}
 		} else {
+			// WorkerPoolFuture.Wait returns immediately on cancellation without
+			// waiting for in-flight workers. Keep workers isolated to copied
+			// descriptions and gate result publication behind mu/abandoned.
+			var (
+				mu        sync.Mutex
+				abandoned bool
+			)
+			pending := make([][]string, len(work))
 			jobs := make([]func() error, len(work))
 			for g := range work {
 				g := g
-				group := work[g]
+				title := work[g].title
+				descriptions := work[g].descriptions
 				jobs[g] = func() error {
 					if ctx.Err() != nil {
 						return nil
 					}
-					rewrites, err := fetchTitleGroupRewrites(ctx, deps, llmID, group.title, products, group.idxs)
+					rewrites, err := fetchTitleGroupRewrites(ctx, deps, llmID, title, descriptions)
 					if err != nil {
-						rfcommon.Warn("tree: duplicate title rewrite failed, keeping titles", zap.String("title", group.title), zap.Error(err))
+						rfcommon.Warn("tree: duplicate title rewrite failed, keeping titles", zap.String("title", title), zap.Error(err))
 						return nil
 					}
-					groupRewrites[g] = rewrites
+					mu.Lock()
+					if !abandoned {
+						pending[g] = rewrites
+					}
+					mu.Unlock()
 					return nil
 				}
 			}
 			_ = runBatches(ctx, jobs)
+			mu.Lock()
+			abandoned = true
+			groupRewrites = pending
+			mu.Unlock()
 		}
 
 		// Apply rewrites on the caller goroutine in deterministic group order.
 		for g, group := range work {
+			if g >= len(groupRewrites) {
+				break
+			}
 			for pos, newTitle := range groupRewrites[g] {
 				if newTitle == "" {
 					continue
@@ -164,18 +189,17 @@ type renameOut struct {
 }
 
 // fetchTitleGroupRewrites asks the LLM for one distinct title per member of a
-// duplicate-title group and returns a slice aligned with idxs (empty entries
-// keep the existing title). It only reads products so multiple groups can run
-// concurrently without mutating shared state.
-func fetchTitleGroupRewrites(ctx context.Context, deps common.Deps, llmID, title string, products []common.Product, idxs []int) ([]string, error) {
+// duplicate-title group and returns a slice aligned with descriptions (empty
+// entries keep the existing title).
+func fetchTitleGroupRewrites(ctx context.Context, deps common.Deps, llmID, title string, descriptions []string) ([]string, error) {
 	type renameItem struct {
 		ID          string `json:"id"`
 		Description string `json:"description"`
 	}
 
-	items := make([]renameItem, 0, len(idxs))
-	for pos, i := range idxs {
-		items = append(items, renameItem{ID: strconv.Itoa(pos), Description: products[i].Content})
+	items := make([]renameItem, 0, len(descriptions))
+	for pos, desc := range descriptions {
+		items = append(items, renameItem{ID: strconv.Itoa(pos), Description: desc})
 	}
 	itemsJSON, err := json.Marshal(items)
 	if err != nil {
@@ -209,14 +233,14 @@ func fetchTitleGroupRewrites(ctx context.Context, deps common.Deps, llmID, title
 	if err := unmarshalRenames(resp.Content, &rewrites); err != nil {
 		return nil, err
 	}
-	resolved := make([]string, len(idxs))
+	resolved := make([]string, len(descriptions))
 	for _, r := range rewrites {
 		newTitle := strings.TrimSpace(r.Name)
 		if newTitle == "" {
 			continue
 		}
 		pos, convErr := strconv.Atoi(strings.TrimSpace(r.ID))
-		if convErr != nil || pos < 0 || pos >= len(idxs) {
+		if convErr != nil || pos < 0 || pos >= len(descriptions) {
 			// A hallucinated id must not touch an unrelated product.
 			continue
 		}
