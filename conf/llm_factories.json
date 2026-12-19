@@ -360,7 +360,7 @@
                     "is_tools": false
                 },
                 {
-                    "llm_name": "whisper-1",
+                    "llm_name": "gpt-transcribe",
                     "tags": "SPEECH2TEXT",
                     "max_tokens": 26214400,
                     "model_type": "speech2text",
