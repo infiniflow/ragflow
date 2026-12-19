@@ -97,14 +97,19 @@ def test_update_document_refreshes_latest_ingestion_event():
     document = Document(rag, {"dataset_id": "dataset-1", "id": "document-1"})
     rag.patch.return_value.json.side_effect = [
         {"code": 0, "data": {"ingestion_status": "FAILED", "latest_ingestion_event": {"id": 42, "message": "Parsing failed"}}},
-        {"code": 0, "data": {"ingestion_status": "RUNNING"}},
+        {"code": 102, "message": "document cannot be modified"},
+        {"code": 0, "data": {"ingestion_status": "FAILED"}},
     ]
 
     document.update({"name": "first.txt"})
     assert document.latest_ingestion_event.id == 42
 
+    with pytest.raises(Exception, match="document cannot be modified"):
+        document.update({"name": "rejected.txt"})
+    assert document.latest_ingestion_event.id == 42
+
     document.update({"name": "second.txt"})
-    assert document.ingestion_status == "RUNNING"
+    assert document.ingestion_status == "FAILED"
     assert document.latest_ingestion_event is None
 
 

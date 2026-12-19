@@ -63,7 +63,8 @@ class Document(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
-        # PATCH omits the event when the current run has none.
+        # The server omits missing or unavailable events. A cached event may
+        # belong to a previous run even when ingestion_status is unchanged.
         self.latest_ingestion_event = None
         self._update_from_dict(self.rag, res.get("data", {}))
         return self
