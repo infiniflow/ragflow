@@ -14,7 +14,23 @@
  *  limitations under the License.
  */
 
-import { getWebhookTraceStatus } from '../status';
+import { getTestWebhookTrace, getWebhookTraceStatus } from '../status';
+
+describe('getTestWebhookTrace', () => {
+  test('keeps test traces and ignores production traces', () => {
+    const trace = {
+      webhook_id: 'run-1',
+      events: [],
+      next_since_ts: 1,
+      finished: false,
+      is_test: true,
+    };
+
+    expect(getTestWebhookTrace(trace)).toBe(trace);
+    expect(getTestWebhookTrace({ ...trace, is_test: false })).toBeUndefined();
+    expect(getTestWebhookTrace()).toBeUndefined();
+  });
+});
 
 describe('getWebhookTraceStatus', () => {
   test('keeps loading and unfinished traces in the running state', () => {
