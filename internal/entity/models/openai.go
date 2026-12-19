@@ -562,6 +562,18 @@ func (o *OpenAIModel) newOpenAIASRRequest(ctx context.Context, modelName *string
 		return nil, "", fmt.Errorf("openai ASR URL suffix is required")
 	}
 
+	responseFormat := ""
+	if asrConfig != nil && asrConfig.Params != nil {
+		if value, ok := asrConfig.Params["response_format"].(string); ok {
+			responseFormat = value
+		}
+	}
+
+	// gpt-transcribe does not support SRT or VTT subtitle output.
+	if *modelName == "gpt-transcribe" && (responseFormat == "srt" || responseFormat == "vtt") {
+		return nil, "", fmt.Errorf("response format %q is not supported by model %q", responseFormat, *modelName)
+	}
+
 	url, err := o.baseModel.EndpointURL(apiConfig, o.baseModel.URLSuffix.ASR)
 	if err != nil {
 		return nil, "", err
@@ -588,20 +600,57 @@ func (o *OpenAIModel) newOpenAIASRRequest(ctx context.Context, modelName *string
 		return nil, "", fmt.Errorf("failed to write model field: %w", err)
 	}
 
-	responseFormat := ""
 	if asrConfig != nil && asrConfig.Params != nil {
-		if value, ok := asrConfig.Params["response_format"].(string); ok {
-			responseFormat = value
-		}
 		for key, value := range asrConfig.Params {
 			if stream && key == "stream" {
 				continue
 			}
+
+			if *modelName == "gpt-transcribe" {
+				fieldName := key
+
+				switch key {
+				case "language":
+					fieldName = "languages[]"
+				case "languages":
+					fieldName = "languages[]"
+				case "keywords":
+					fieldName = "keywords[]"
+				}
+
+				// Array-valued hints must be sent as repeated multipart fields.
+				if fieldName == "languages[]" || fieldName == "keywords[]" {
+					switch values := value.(type) {
+					case []interface{}:
+						for _, item := range values {
+							if err = writeOpenAIMultipartField(writer, fieldName, item); err != nil {
+								return nil, "", err
+							}
+						}
+						continue
+					case []string:
+						for _, item := range values {
+							if err = writer.WriteField(fieldName, item); err != nil {
+								return nil, "", fmt.Errorf("failed to write field %s: %w", fieldName, err)
+							}
+						}
+						continue
+					}
+				}
+
+				if err = writeOpenAIMultipartField(writer, fieldName, value); err != nil {
+					return nil, "", err
+				}
+				continue
+			}
+
+			// Preserve existing parameter handling for other models.
 			if err = writeOpenAIMultipartField(writer, key, value); err != nil {
 				return nil, "", err
 			}
 		}
 	}
+
 	if stream {
 		if err = writer.WriteField("stream", "true"); err != nil {
 			return nil, "", fmt.Errorf("failed to write stream field: %w", err)
