@@ -132,3 +132,103 @@ func TestIsGarbledByFontEncoding(t *testing.T) {
 		}
 	})
 }
+
+func TestLatin1InCJKRun(t *testing.T) {
+	t.Run("ActualText corruption — detected", func(t *testing.T) {
+		// Issue #22469: pdf_oxide re-encodes /ActualText through the current
+		// font, replacing common Han characters with Latin-1 letters.
+		corrupted := "谢国良是干ç么的，谢国良主要负责Ø项工作，日常负责ä务管理。"
+		if !Latin1InCJKRun(corrupted) {
+			t.Error("Latin-1 letters inside a CJK run should be detected")
+		}
+	})
+	t.Run("single hit suffices", func(t *testing.T) {
+		if !Latin1InCJKRun("一ç人") {
+			t.Error("a single sandwiched Latin-1 char is certain evidence and should be detected")
+		}
+	})
+	t.Run("mixed-script Latin words — not detected", func(t *testing.T) {
+		// Accented Latin letters in legitimate Latin words adjacent to CJK
+		// are fine: the corrupted char must sit INSIDE a Han run.
+		for _, s := range []string{
+			"中文 café 学习",
+			" naïve 海报",
+			"使用 Größe 版本",
+			"vis-à-vis 模式",
+		} {
+			if Latin1InCJKRun(s) {
+				t.Errorf("legitimate mixed-script text flagged: %q", s)
+			}
+		}
+	})
+	t.Run("CJK-adjacent math signs — not detected", func(t *testing.T) {
+		// ° ± × ÷ are legal in CJK prose next to figures and are excluded.
+		for _, s := range []string{
+			"温度 25°C 今天",
+			"面积 3×4 米",
+			"误差 5÷2 米",
+			"偏差 ±1 米",
+			"角度 90° 范围",
+		} {
+			if Latin1InCJKRun(s) {
+				t.Errorf("legitimate sign flagged: %q", s)
+			}
+		}
+	})
+	t.Run("plain CJK and pure Latin — not detected", func(t *testing.T) {
+		for _, s := range []string{
+			"谢国良是干什么的",
+			"a completely english page about nothing in particular",
+			"café crème und Größe",
+			"",
+		} {
+			if Latin1InCJKRun(s) {
+				t.Errorf("clean text flagged: %q", s)
+			}
+		}
+	})
+	t.Run("run boundaries — not detected", func(t *testing.T) {
+		// A Latin-1 char at the very start/end, or with only one CJK
+		// neighbour, lacks the sandwich shape.
+		for _, s := range []string{
+			"ç中文",  // no left neighbour
+			"中文ç",  // no right neighbour
+			"中aç文", // Latin letter on the left breaks the run
+			"中ça文", // Latin letter on the right breaks the run
+		} {
+			if Latin1InCJKRun(s) {
+				t.Errorf("non-sandwich shape flagged: %q", s)
+			}
+		}
+	})
+}
+
+func TestIsGarbledPageLatin1InCJKRun(t *testing.T) {
+	// A page whose text layer carries the #22469 corruption must be routed
+	// to OCR, including when OcrCanRepresent would otherwise keep it (the
+	// recogniser alphabet covers Latin+CJK, so the coverage gate passes).
+	corrupted := "谢国良是干ç么的，负责ä务管理。"
+	var chars []pdf.TextChar
+	for _, r := range corrupted {
+		chars = append(chars, pdf.TextChar{Text: string(r), FontName: "SimSun"})
+	}
+	// Pad to the 20-char page minimum with clean CJK context.
+	for len(chars) < 25 {
+		chars = append(chars, pdf.TextChar{Text: "测", FontName: "SimSun"})
+	}
+	if !IsGarbledPage(chars) {
+		t.Error("page with Latin-1-inside-CJK corruption should be flagged garbled")
+	}
+
+	// The same page without corruption stays clean.
+	var clean []pdf.TextChar
+	for _, r := range "谢国良是干什么的，负责事务管理，日常巡检设备运行状态并记录日志。" {
+		clean = append(clean, pdf.TextChar{Text: string(r), FontName: "SimSun"})
+	}
+	for len(clean) < 25 {
+		clean = append(clean, pdf.TextChar{Text: "测", FontName: "SimSun"})
+	}
+	if IsGarbledPage(clean) {
+		t.Error("clean CJK page should not be flagged garbled")
+	}
+}
