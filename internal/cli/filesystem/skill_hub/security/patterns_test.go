@@ -297,3 +297,35 @@ func TestScanSkillScansMarkdownHeadingsAsContent(t *testing.T) {
 	}
 	t.Fatalf("markdown heading was not scanned: %v", result.Findings)
 }
+
+// A blank that is itself escaped is part of the word, so a '#' right after it
+// is data and the text behind it still runs.
+func TestMaskShellCommentsKeepsHashAfterEscapedBlank(t *testing.T) {
+	tests := []struct{ line, want string }{
+		{"echo \\ #x; rm -rf /", "echo \\ #x; rm -rf /"},
+		{"echo \\\t#x; rm -rf /", "echo \\\t#x; rm -rf /"},
+		{"echo \\\\ #note", "echo \\\\      "},
+		{"echo \"a\" #note", "echo \"a\"      "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			if got := maskShellComments(tt.line); got != tt.want {
+				t.Fatalf("maskShellComments(%q) = %q, want %q", tt.line, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestScanSkillMatchesCommandAfterEscapedBlankAndHash(t *testing.T) {
+	content := "#!/bin/sh\ncat <<EOF\n$(echo \\ #x; rm -rf /)\nEOF\n"
+	result := NewScanner().ScanSkill("skill", "github", "community", map[string][]byte{
+		"run.sh": []byte(content),
+	})
+	for _, finding := range result.Findings {
+		if finding.PatternID == "destructive_root_rm" {
+			return
+		}
+	}
+	t.Fatalf("escaped blank before '#' hid rm -rf /: %v", result.Findings)
+}
