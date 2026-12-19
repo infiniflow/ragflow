@@ -22,6 +22,33 @@ from .base import Base
 logger = logging.getLogger(__name__)
 
 
+def _is_native_turn(kwargs) -> bool:
+    """Match the server: a request is a native turn once any turn option has a non-zero value.
+
+    Native turns reject legacy mode, while turn_view_version=0 or empty
+    client_message_id and config_version still make an ordinary request.
+    """
+    return bool(kwargs.get("turn_view_version") or kwargs.get("client_message_id") or kwargs.get("config_version"))
+
+
+def _merge_fallback_answer(previous: str, data: dict) -> str:
+    """Add one ordinary streamed chunk to the cumulative answer.
+
+    Ordinary chunks carry their own <think> markers, so joining them gives the
+    same text a legacy stream sends. The final chunk carries the whole answer;
+    when it leaves out the reasoning, the reasoning streamed so far is kept.
+    """
+    answer = data.get("answer") or ""
+    if not data.get("final"):
+        return previous + answer
+    if not answer:
+        return previous
+    think_end = previous.rfind("</think>")
+    if think_end >= 0 and "<think>" not in answer and "</think>" not in answer:
+        return previous[: think_end + len("</think>")] + answer
+    return answer
+
+
 class Session(Base):
     def __init__(self, rag, res_dict):
         self.id = None
@@ -78,6 +105,15 @@ class Session(Base):
             Additional fields forwarded verbatim to the completion endpoint
             (e.g. ``session_id``, ``files``, ``user_id``, ``custom_header``).
             See the HTTP API reference for the full list.
+
+        Notes
+        -----
+        A streamed chat answer is cumulative: each ``Message.content`` holds the
+        whole answer so far. When a chat request carries native turn options
+        (``turn_view_version``, ``client_message_id`` or ``config_version``) but
+        native turn views are off for the tenant, the server answers it as an
+        ordinary chat, and the answer is still yielded cumulatively. A stream
+        that the server does answer as a native turn is yielded as it arrives.
         """
         if inputs is not None:
             kwargs["inputs"] = inputs
@@ -104,6 +140,12 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")
 
         if stream:
+            # A native turn request is only answered as one when its first frame
+            # says so. Otherwise the server fell back to an ordinary stream of
+            # pieces, which is made cumulative here.
+            native_requested = self.__session_type == "chat" and _is_native_turn(kwargs)
+            fallback = None
+            answer_so_far = ""
             for line in res.iter_lines(decode_unicode=True):
                 if not line:
                     continue  # Skip empty lines
@@ -149,7 +191,16 @@ class Session(Base):
                         continue
                     yield message
                 else:
-                    yield self._structure_answer(json_data["data"])
+                    data = json_data["data"]
+                    if native_requested and isinstance(data, dict):
+                        if fallback is None:
+                            fallback = data.get("turn_view_version") != 1
+                            if fallback:
+                                logger.debug("Session.ask native turn answered as an ordinary stream session_id=%s", self.id)
+                        if fallback:
+                            answer_so_far = _merge_fallback_answer(answer_so_far, data)
+                            data = {**data, "answer": answer_so_far}
+                    yield self._structure_answer(data)
         else:
             try:
                 json_data = res.json()
@@ -189,9 +240,13 @@ class Session(Base):
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
-        json_data = {"question": question, "stream": stream, "session_id": self.id}
+        json_data = {"question": question, "stream": stream, "chat_id": self.chat_id, "session_id": self.id}
         json_data.update(kwargs)
-        res = self.post(f"/chats/{self.chat_id}/completions", json_data, stream=stream)
+        if stream and not _is_native_turn(kwargs):
+            # /chat/completions streams deltas by default. Legacy mode keeps each
+            # chunk's answer cumulative, as Session.ask has always returned it.
+            json_data.setdefault("legacy", True)
+        res = self.post("/chat/completions", json_data, stream=stream)
         return res
 
     def _ask_agent(self, question: str, stream: bool, **kwargs):
