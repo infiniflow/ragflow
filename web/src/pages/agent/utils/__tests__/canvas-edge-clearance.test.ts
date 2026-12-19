@@ -48,6 +48,90 @@ describe('pointsAroundCards', () => {
     expect(points?.[points.length - 1]).toEqual({ x: 520, y: 40 });
   });
 
+  it('separates two routes that would share one corridor', () => {
+    const nodes = [
+      card('source', 100, 40, 200, 80),
+      card('block', 360, 0, 200, 200),
+      card('upper', 700, 0, 200, 40),
+      card('lower', 700, 160, 200, 40),
+    ];
+    const edges = [
+      { id: 'a-edge', source: 'source', target: 'upper' },
+      { id: 'b-edge', source: 'source', target: 'lower' },
+    ];
+    const shared = {
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      sourceId: 'source',
+      nodes,
+      edges,
+    };
+    const upper = pointsAroundCards({
+      ...shared,
+      sourceX: 200,
+      sourceY: 80,
+      targetX: 600,
+      targetY: 20,
+      targetId: 'upper',
+      edgeId: 'a-edge',
+    });
+    const lower = pointsAroundCards({
+      ...shared,
+      sourceX: 200,
+      sourceY: 80,
+      targetX: 600,
+      targetY: 180,
+      targetId: 'lower',
+      edgeId: 'b-edge',
+    });
+    expect(upper).not.toBeNull();
+    expect(lower).not.toBeNull();
+    let sharedLength = 0;
+    for (let a = 1; a < (upper?.length ?? 0); a += 1) {
+      for (let b = 1; b < (lower?.length ?? 0); b += 1) {
+        const a1 = upper![a - 1];
+        const a2 = upper![a];
+        const b1 = lower![b - 1];
+        const b2 = lower![b];
+        if (Math.abs(a1.y - a2.y) < 0.6 && Math.abs(b1.y - b2.y) < 0.6) {
+          if (Math.abs(a1.y - b1.y) < 1.5) {
+            sharedLength += Math.max(
+              0,
+              Math.min(Math.max(a1.x, a2.x), Math.max(b1.x, b2.x)) -
+                Math.max(Math.min(a1.x, a2.x), Math.min(b1.x, b2.x)),
+            );
+          }
+        }
+      }
+    }
+    expect(sharedLength).toBeLessThan(8);
+  });
+
+  it('reroutes a curve whose start sits outside the card it crosses', () => {
+    const nodes = [
+      card('source', 100, 200, 200, 80),
+      card('block', 360, 40, 200, 80),
+      card('target', 700, 0, 200, 40),
+    ];
+    const points = pointsAroundCards({
+      sourceX: 200,
+      sourceY: 240,
+      targetX: 600,
+      targetY: 20,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      sourceId: 'source',
+      targetId: 'target',
+      nodes,
+    });
+    expect(points).not.toBeNull();
+    expect(
+      pathPointsHitBoxes(points ?? [], [
+        { left: 260, top: 40, right: 460, bottom: 120 },
+      ]),
+    ).toBe(false);
+  });
+
   it('keeps a clear curve as a curve', () => {
     const nodes = [card('source', 100, 0), card('target', 620, 200)];
     const points = pointsAroundCards({

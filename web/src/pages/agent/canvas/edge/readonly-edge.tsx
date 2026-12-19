@@ -19,6 +19,7 @@ import { BaseEdge, Edge, EdgeProps } from '@xyflow/react';
 import { memo, useMemo } from 'react';
 import useGraphStore from '../../store';
 import { resolveEdgePath } from '../../utils/canvas-edge-clearance';
+import { useClearanceEdges } from '../../utils/canvas-edge-lanes';
 
 // ReadonlyEdge renders an edge on the read-only canvas (e.g. the built-in
 // pipeline preview). It keeps the path, arrow marker and selection highlight
@@ -34,10 +35,12 @@ function InnerReadonlyEdge({
   style = {},
   markerEnd,
   selected,
+  id,
   source,
   target,
 }: EdgeProps<Edge>) {
   const nodes = useGraphStore((state) => state.nodes);
+  const edges = useClearanceEdges();
   const { path: edgePath } = useMemo(
     () =>
       resolveEdgePath({
@@ -50,8 +53,12 @@ function InnerReadonlyEdge({
         sourceId: source,
         targetId: target,
         nodes,
+        edgeId: id,
+        edges,
       }),
     [
+      edges,
+      id,
       nodes,
       source,
       sourcePosition,

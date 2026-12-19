@@ -99,6 +99,29 @@ describe('arrangeCanvas', () => {
     );
   });
 
+  it('places a shared message after every branch that reaches it', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 200),
+      card('short', Operator.Message, 400, 40),
+      card('mid', Operator.Message, 400, 240),
+      card('long', Operator.Message, 700, 240),
+      card('join', Operator.Message, 1000, 120),
+    ];
+    const edges = [
+      edge('switch', 'short', 'Case 1'),
+      edge('switch', 'mid', 'Case 2'),
+      edge('short', 'join'),
+      edge('mid', 'long'),
+      edge('long', 'join'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'Case 1' ? 20 : 80),
+    });
+    const join = byId(arranged, 'join');
+    expect(join.position.x).toBeGreaterThan(byId(arranged, 'short').position.x);
+    expect(join.position.x).toBeGreaterThan(byId(arranged, 'long').position.x);
+  });
+
   it('gives a nested switch band the height of its placed subtree', () => {
     const codes = [1, 2, 3, 4].map((index) =>
       card(`code-${index}`, Operator.Code, 1400, index * 40),

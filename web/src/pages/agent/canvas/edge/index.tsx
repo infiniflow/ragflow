@@ -18,6 +18,7 @@ import { BaseEdge, Edge, EdgeLabelRenderer, EdgeProps } from '@xyflow/react';
 import { memo, useMemo } from 'react';
 import useGraphStore from '../../store';
 import { resolveEdgePath } from '../../utils/canvas-edge-clearance';
+import { useClearanceEdges } from '../../utils/canvas-edge-lanes';
 
 import { useFetchAgent } from '@/hooks/use-agent-request';
 import { cn } from '@/lib/utils';
@@ -45,7 +46,12 @@ function InnerButtonEdge({
     (state) => state,
   );
   const nodes = useGraphStore((state) => state.nodes);
-  const { path: edgePath, labelX, labelY } = useMemo(
+  const edges = useClearanceEdges();
+  const {
+    path: edgePath,
+    labelX,
+    labelY,
+  } = useMemo(
     () =>
       resolveEdgePath({
         sourceX,
@@ -57,8 +63,12 @@ function InnerButtonEdge({
         sourceId: source,
         targetId: target,
         nodes,
+        edgeId: id,
+        edges,
       }),
     [
+      edges,
+      id,
       nodes,
       source,
       sourcePosition,

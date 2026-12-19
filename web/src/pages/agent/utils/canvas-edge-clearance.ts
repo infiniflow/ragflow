@@ -10,6 +10,7 @@ import { getBezierPath, Position } from '@xyflow/react';
 const Clearance = 10;
 const CornerRadius = 8;
 const OutsidePad = 28;
+const LaneGap = 10;
 
 type Point = { x: number; y: number };
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -35,6 +36,21 @@ type PathArgs = {
   sourceId: string;
   targetId: string;
   nodes: readonly ClearanceNode[];
+  edgeId?: string;
+  edges?: readonly ClearanceEdge[];
+};
+
+export type ClearanceEdge = {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  sourceX?: number;
+  sourceY?: number;
+  targetX?: number;
+  targetY?: number;
+  sourcePosition?: Side;
+  targetPosition?: Side;
 };
 
 function positive(value: number | null | undefined): number | undefined {
@@ -158,20 +174,32 @@ function curveOffChord(p0: Point, p1: Point, p2: Point, p3: Point): number {
 }
 
 function segmentHits(a: Point, b: Point, obstacles: readonly Box[]): boolean {
-  const minX = Math.min(a.x, b.x);
-  const maxX = Math.max(a.x, b.x);
-  const minY = Math.min(a.y, b.y);
-  const maxY = Math.max(a.y, b.y);
-  const horizontal = Math.abs(a.y - b.y) <= 0.01;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
   for (const box of obstacles) {
-    if (horizontal) {
-      if (a.y <= box.top || a.y >= box.bottom) continue;
-      if (maxX <= box.left || minX >= box.right) continue;
+    let start = 0;
+    let end = 1;
+    const clip = (direction: number, distance: number) => {
+      if (direction === 0) return distance >= 0;
+      const ratio = distance / direction;
+      if (direction < 0) {
+        if (ratio > end) return false;
+        if (ratio > start) start = ratio;
+      } else {
+        if (ratio < start) return false;
+        if (ratio < end) end = ratio;
+      }
+      return true;
+    };
+    if (
+      clip(-dx, a.x - box.left) &&
+      clip(dx, box.right - a.x) &&
+      clip(-dy, a.y - box.top) &&
+      clip(dy, box.bottom - a.y) &&
+      start <= end
+    ) {
       return true;
     }
-    if (a.x <= box.left || a.x >= box.right) continue;
-    if (maxY <= box.top || minY >= box.bottom) continue;
-    return true;
   }
   return false;
 }
@@ -312,7 +340,8 @@ function routePoints(
       const left = index * 2 + 1;
       const right = left + 1;
       let smallest = index;
-      if (left < heap.length && heap[left].f < heap[smallest].f) smallest = left;
+      if (left < heap.length && heap[left].f < heap[smallest].f)
+        smallest = left;
       if (right < heap.length && heap[right].f < heap[smallest].f) {
         smallest = right;
       }
@@ -395,8 +424,9 @@ function routePoints(
     if (
       prev &&
       last &&
-      (Math.abs(prev.x - last.x) < 0.01 && Math.abs(last.x - point.x) < 0.01 ||
-        Math.abs(prev.y - last.y) < 0.01 && Math.abs(last.y - point.y) < 0.01)
+      ((Math.abs(prev.x - last.x) < 0.01 &&
+        Math.abs(last.x - point.x) < 0.01) ||
+        (Math.abs(prev.y - last.y) < 0.01 && Math.abs(last.y - point.y) < 0.01))
     ) {
       compact[compact.length - 1] = point;
       continue;
@@ -468,6 +498,193 @@ function labelPoint(points: Point[]): Point {
   return points[points.length - 1] ?? points[0];
 }
 
+function bezierSamples(
+  source: Point,
+  sourcePosition: Side,
+  target: Point,
+  targetPosition: Side,
+): Point[] {
+  const c1 = controlPoint(
+    sourcePosition,
+    source.x,
+    source.y,
+    target.x,
+    target.y,
+  );
+  const c2 = controlPoint(
+    targetPosition,
+    target.x,
+    target.y,
+    source.x,
+    source.y,
+  );
+  const points: Point[] = [];
+  for (let step = 0; step <= 16; step += 1) {
+    const t = step / 16;
+    const u = 1 - t;
+    points.push({
+      x:
+        u * u * u * source.x +
+        3 * u * u * t * c1.x +
+        3 * u * t * t * c2.x +
+        t * t * t * target.x,
+      y:
+        u * u * u * source.y +
+        3 * u * u * t * c1.y +
+        3 * u * t * t * c2.y +
+        t * t * t * target.y,
+    });
+  }
+  return points;
+}
+
+function routesOverlap(
+  left: readonly Point[],
+  right: readonly Point[],
+): boolean {
+  for (let a = 1; a < left.length; a += 1) {
+    for (let b = 1; b < right.length; b += 1) {
+      const a1 = left[a - 1];
+      const a2 = left[a];
+      const b1 = right[b - 1];
+      const b2 = right[b];
+      const horizontal =
+        Math.abs(a1.y - a2.y) < 0.6 && Math.abs(b1.y - b2.y) < 0.6;
+      const vertical =
+        Math.abs(a1.x - a2.x) < 0.6 && Math.abs(b1.x - b2.x) < 0.6;
+      if (horizontal && Math.abs(a1.y - b1.y) < 1.5) {
+        const shared =
+          Math.min(Math.max(a1.x, a2.x), Math.max(b1.x, b2.x)) -
+          Math.max(Math.min(a1.x, a2.x), Math.min(b1.x, b2.x));
+        if (shared > 6) return true;
+      }
+      if (vertical && Math.abs(a1.x - b1.x) < 1.5) {
+        const shared =
+          Math.min(Math.max(a1.y, a2.y), Math.max(b1.y, b2.y)) -
+          Math.max(Math.min(a1.y, a2.y), Math.min(b1.y, b2.y));
+        if (shared > 6) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function shiftRoute(
+  points: Point[],
+  lane: number,
+  obstacles: readonly Box[],
+): Point[] {
+  if (lane <= 0 || points.length < 2) return points;
+  const gap = lane * LaneGap;
+  const attempts = [
+    points.map((point, index) =>
+      index === 0 || index === points.length - 1
+        ? point
+        : { x: point.x, y: point.y - gap },
+    ),
+    points.map((point, index) =>
+      index === 0 || index === points.length - 1
+        ? point
+        : { x: point.x, y: point.y + gap },
+    ),
+    points.map((point, index) =>
+      index === 0 || index === points.length - 1
+        ? point
+        : { x: point.x - gap, y: point.y },
+    ),
+    points.map((point, index) =>
+      index === 0 || index === points.length - 1
+        ? point
+        : { x: point.x + gap, y: point.y },
+    ),
+  ];
+  for (const attempt of attempts) {
+    if (!pathPointsHitBoxes(attempt, obstacles)) return attempt;
+  }
+  return points;
+}
+
+function estimatedRoute(
+  edge: ClearanceEdge,
+  nodes: readonly ClearanceNode[],
+): Point[] | null {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const source = byId.get(edge.source);
+  const target = byId.get(edge.target);
+  if (!source || !target) return null;
+  const sourceSize = nodeSize(source);
+  const targetSize = nodeSize(target);
+  const sourceOrigin = absoluteTopLeft(source, byId);
+  const targetOrigin = absoluteTopLeft(target, byId);
+  const tool =
+    edge.sourceHandle === 'tool' || edge.sourceHandle === 'agentBottom';
+  const sourcePoint =
+    edge.sourceX !== undefined && edge.sourceY !== undefined
+      ? { x: edge.sourceX, y: edge.sourceY }
+      : tool
+        ? {
+            x: sourceOrigin.left + sourceSize.width / 2,
+            y: sourceOrigin.top + sourceSize.height,
+          }
+        : {
+            x: sourceOrigin.left + sourceSize.width,
+            y: sourceOrigin.top + sourceSize.height / 2,
+          };
+  const targetPoint =
+    edge.targetX !== undefined && edge.targetY !== undefined
+      ? { x: edge.targetX, y: edge.targetY }
+      : tool
+        ? {
+            x: targetOrigin.left + targetSize.width / 2,
+            y: targetOrigin.top,
+          }
+        : {
+            x: targetOrigin.left,
+            y: targetOrigin.top + targetSize.height / 2,
+          };
+  const sourcePosition =
+    edge.sourcePosition ?? (tool ? Position.Bottom : Position.Right);
+  const targetPosition =
+    edge.targetPosition ?? (tool ? Position.Top : Position.Left);
+  const obstacles = cardBoxes(nodes, edge.source, edge.target);
+  if (
+    !bezierHits(
+      sourcePoint,
+      sourcePosition,
+      targetPoint,
+      targetPosition,
+      obstacles,
+    )
+  ) {
+    return bezierSamples(
+      sourcePoint,
+      sourcePosition,
+      targetPoint,
+      targetPosition,
+    );
+  }
+  return (
+    routePoints(sourcePoint, targetPoint, obstacles) ??
+    bezierSamples(sourcePoint, sourcePosition, targetPoint, targetPosition)
+  );
+}
+
+function separatedPoints(
+  points: Point[],
+  args: PathArgs,
+  obstacles: readonly Box[],
+): Point[] {
+  if (!args.edgeId || !args.edges || args.edges.length < 2) return points;
+  const ordered = [...args.edges].sort((a, b) => a.id.localeCompare(b.id));
+  let lane = 0;
+  for (const edge of ordered) {
+    if (edge.id === args.edgeId) break;
+    const other = estimatedRoute(edge, args.nodes);
+    if (other && routesOverlap(points, other)) lane += 1;
+  }
+  return shiftRoute(points, lane, obstacles);
+}
+
 export function resolveEdgePath({
   sourceX,
   sourceY,
@@ -478,6 +695,8 @@ export function resolveEdgePath({
   sourceId,
   targetId,
   nodes,
+  edgeId,
+  edges,
 }: PathArgs): { path: string; labelX: number; labelY: number } {
   const source = { x: sourceX, y: sourceY };
   const target = { x: targetX, y: targetY };
@@ -490,39 +709,59 @@ export function resolveEdgePath({
     targetY,
     targetPosition,
   });
-  if (
-    !bezierHits(source, sourcePosition, target, targetPosition, obstacles)
-  ) {
-    return { path: bezier, labelX: bezierX, labelY: bezierY };
-  }
-  const points = routePoints(source, target, obstacles);
-  if (!points || points.length < 2) {
+  const clear = !bezierHits(
+    source,
+    sourcePosition,
+    target,
+    targetPosition,
+    obstacles,
+  );
+  const base = clear
+    ? bezierSamples(source, sourcePosition, target, targetPosition)
+    : (routePoints(source, target, obstacles) ??
+      bezierSamples(source, sourcePosition, target, targetPosition));
+  const points = separatedPoints(
+    base,
+    {
+      sourceX,
+      sourceY,
+      targetX,
+      targetY,
+      sourcePosition,
+      targetPosition,
+      sourceId,
+      targetId,
+      nodes,
+      edgeId,
+      edges,
+    },
+    obstacles,
+  );
+  if (clear && points === base) {
     return { path: bezier, labelX: bezierX, labelY: bezierY };
   }
   const label = labelPoint(points);
   return { path: roundedPath(points), labelX: label.x, labelY: label.y };
 }
 
-export function pointsAroundCards({
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
-  sourceId,
-  targetId,
-  nodes,
-}: PathArgs): Point[] | null {
-  const source = { x: sourceX, y: sourceY };
-  const target = { x: targetX, y: targetY };
-  const obstacles = cardBoxes(nodes, sourceId, targetId);
+export function pointsAroundCards(args: PathArgs): Point[] | null {
+  const source = { x: args.sourceX, y: args.sourceY };
+  const target = { x: args.targetX, y: args.targetY };
+  const obstacles = cardBoxes(args.nodes, args.sourceId, args.targetId);
   if (
-    !bezierHits(source, sourcePosition, target, targetPosition, obstacles)
+    !bezierHits(
+      source,
+      args.sourcePosition,
+      target,
+      args.targetPosition,
+      obstacles,
+    )
   ) {
     return null;
   }
-  return routePoints(source, target, obstacles);
+  const routed = routePoints(source, target, obstacles);
+  if (!routed) return null;
+  return separatedPoints(routed, args, obstacles);
 }
 
 export function pathPointsHitBoxes(

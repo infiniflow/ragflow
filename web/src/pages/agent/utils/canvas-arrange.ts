@@ -699,8 +699,43 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
           layoutSwitch(target);
         }
       }
+    }
+    const reachCount = new Map<string, number>();
+    const reached = new Set<string>();
+    for (const handle of handles) {
+      for (const id of membersFrom(handle.id, handle.targets)) {
+        reachCount.set(id, (reachCount.get(id) ?? 0) + 1);
+        reached.add(id);
+      }
+    }
+    const ancestors = new Set<string>();
+    const ancestorStack = [switchId];
+    while (ancestorStack.length > 0) {
+      const current = ancestorStack.pop() as string;
+      for (const edge of edges) {
+        if (edge.target !== current || ancestors.has(edge.source)) continue;
+        ancestors.add(edge.source);
+        ancestorStack.push(edge.source);
+      }
+    }
+    const ownedHere = (id: string) => {
+      for (const edge of edges) {
+        if (edge.target !== id || edge.source === switchId) continue;
+        if (reached.has(edge.source) || ancestors.has(edge.source)) continue;
+        const owner = resolve(edge.source);
+        if (owner && reached.has(owner)) continue;
+        return false;
+      }
+      return true;
+    };
+    const joins = new Set(
+      [...reachCount.entries()]
+        .filter(([id, count]) => count >= 2 && ownedHere(id))
+        .map(([id]) => id),
+    );
+    for (const handle of handles) {
       const members = membersFrom(handle.id, handle.targets).filter(
-        (id) => !claimed.has(id),
+        (id) => !claimed.has(id) && !joins.has(id) && ownedHere(id),
       );
       if (members.length === 0) continue;
       const bandBlocks = new Map<string, Block>();
@@ -717,6 +752,10 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       cursor += band.height + NodeGap;
     }
     if (placed.length > 0) cursor -= NodeGap;
+    maxBandWidth = 0;
+    for (const band of placed) {
+      maxBandWidth = Math.max(maxBandWidth, band.block.width);
+    }
 
     const switchSize = cardSize(switchId);
     const stackHeight = Math.max(cursor, switchSize.height);
@@ -732,8 +771,42 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       }
     }
     separateAttachmentColumns(ctx, positions);
+    if (joins.size > 0) {
+      const joinLeft =
+        switchSize.width +
+        (maxBandWidth > 0 ? RankGap + maxBandWidth : 0) +
+        RankGap;
+      const joinIds = [...joins];
+      const joinBlock = layoutWithDagre(joinIds, edges, cardSize, blocks);
+      for (const id of joinIds) {
+        const local = joinBlock.positions.get(id);
+        const predYs: number[] = [];
+        for (const edge of edges) {
+          if (edge.target !== id) continue;
+          const pred = positions.get(edge.source);
+          if (pred) predYs.push(pred.y);
+        }
+        const joinSize = blocks.get(id) ?? cardSize(id);
+        const y =
+          predYs.length > 0
+            ? predYs.reduce((sum, value) => sum + value, 0) / predYs.length
+            : Math.max(0, (stackHeight - joinSize.height) / 2);
+        positions.set(id, {
+          x: joinLeft + (local?.x ?? joinSize.width / 2),
+          y,
+        });
+        claimed.add(id);
+      }
+    }
+    let blockWidth =
+      switchSize.width + (maxBandWidth > 0 ? RankGap + maxBandWidth : 0);
+    for (const id of joins) {
+      const pos = positions.get(id);
+      const joinSize = blocks.get(id) ?? cardSize(id);
+      if (pos) blockWidth = Math.max(blockWidth, pos.x + joinSize.width / 2);
+    }
     blocks.set(switchId, {
-      width: switchSize.width + (maxBandWidth > 0 ? RankGap + maxBandWidth : 0),
+      width: blockWidth,
       height: Math.max(stackHeight, occupiedHeight(ctx, positions)),
       positions,
     });
