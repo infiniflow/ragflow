@@ -29,7 +29,7 @@ import (
 // AssignColumn groups boxes into columns using the hybrid gap + KMeans
 // strategy that beats gap-only column detection on real documents.
 //
-// Decision per page (mirrors tool-py/diagnose_combined.py):
+// Decision per page:
 //  1. Geometric gap (whitespace gutter voting) finds candidate column
 //     separators. But "gap >= 2" is NOT blindly trusted:
 //     - If the resulting columns are NARROW (max column width <
@@ -60,22 +60,18 @@ func AssignColumn(boxes []pdf.TextBox) []pdf.TextBox {
 	result := make([]pdf.TextBox, len(boxes))
 	copy(result, boxes)
 
-	// Document-wide column majority, mirroring Python's _assign_column
-	// (pdf_parser.py:942 global_cols): per-page detectors (gap voting / balance
+	// Document-wide column majority: per-page detectors (gap voting / balance
 	// gate / 2D rescue) can mis-read indent-heavy single-column pages — e.g.
-	// 刑法's TOC and code-like pages, whose lines share a full-width right edge
-	// but start at staggered x0 (footnote 79, body 111, indents 144/176/270) —
-	// as 2-3 columns, which scrambles the reading order. Python sidesteps this
-	// by re-clustering EVERY page with the majority column count. Mirror that
-	// for the single-column majority: if most pages read as one column, the
-	// whole document reads as one column (ColID 0), so a few indent-staggered
-	// pages cannot break the flow. A multi-column majority keeps the per-page
-	// detector result (those documents are genuinely multi-column throughout).
-	// Deterministic majority matching Python's _assign_column global_cols
-	// (Counter(page_cols.values()).most_common(1)): the most frequent per-page
-	// column count wins; on a tie the FIRST page's count wins (Python keeps
-	// dict insertion order). Iterate in page order so the result never depends
-	// on Go map iteration order.
+	// TOC and code-like pages whose lines share a full-width right edge but
+	// start at staggered x0 — as 2-3 columns, which scrambles the reading
+	// order. When the document-wide majority is single-column, force the whole
+	// document to one column (ColID 0) so a few indent-staggered pages cannot
+	// break the flow. A multi-column majority keeps the per-page detector
+	// result (those documents are genuinely multi-column throughout).
+	//
+	// Tie-breaking is deterministic: the most frequent per-page column count
+	// wins, and on a tie the first-seen page's count wins. Iterate in page
+	// order so the result never depends on Go map iteration order.
 	type pageColumn struct {
 		k     int
 		cents []float64

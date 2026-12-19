@@ -48,7 +48,7 @@ var googleScholarNewlinePattern = regexp.MustCompile(`\n+`)
 
 // googleScholarParams is the JSON shape the model sends into InvokableRun.
 // All fields come from the canvas node form; only query is exposed to
-// the LLM via Info() (matching Python's meta — the LLM only sees query).
+// the LLM via Info().
 // Patents uses *bool so the zero value (nil) means "not set" → default
 // true (include patents). False means explicitly exclude patents.
 type googleScholarParams struct {
@@ -116,9 +116,8 @@ func NewGoogleScholarToolWithDefaults(h *HTTPHelper, defaults googleScholarParam
 }
 
 // Info returns the tool's metadata for the chat model.
-// Only query is exposed — matching Python's meta which does not
-// include top_n / sort_by / year_low / year_high / patents.
-// Those are canvas-form-only parameters passed by the component wrapper.
+// Only query is exposed; top_n / sort_by / year_low / year_high / patents
+// are canvas-form-only parameters passed by the component wrapper.
 func (g *GoogleScholarTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return BuildToolInfo(googleScholarToolName, googleScholarToolDescription, googleScholarParams{})
 }
