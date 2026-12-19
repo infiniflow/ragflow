@@ -533,6 +533,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 
+	validIdx, err = s.filterImageDescriptions(ctx, searchResult, validIdx)
+	if err != nil {
+		return nil, err
+	}
+
 	// A multi-dataset question can have disjoint vocabulary in each source.
 	// Promote the first qualifying hit per requested dataset before slicing.
 	if req.DiversifyDatasets {
@@ -611,7 +616,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		} else {
 			resultChunk["image_id"] = ""
 		}
-		if refs := entity.StoredChunkImageRefs(chunk); len(refs) > 0 {
+		if refs, source := entity.StoredChunkImages(chunk); source != "" {
+			resultChunk["source_image_id"] = source
+		} else if len(refs) > 0 {
 			resultChunk[entity.ChunkImageRefsKey] = refs
 		}
 		if v, ok := chunk["position_int"]; ok && v != nil {
@@ -1400,6 +1407,89 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 	return filters
 }
 
+const ImageDescriptionPrefix = "\nGenerated image description: "
+
+// ImageEvidence renders the ranked matches for tools that return plain text.
+func ImageEvidence(chunk map[string]any) string {
+	descriptions, _ := chunk["matched_image_descriptions"].([]string)
+	if len(descriptions) == 0 {
+		return ""
+	}
+	return ImageDescriptionPrefix + strings.Join(descriptions, ImageDescriptionPrefix)
+}
+
+// Check description candidates before paging so an unavailable passage
+// cannot displace a valid hit. Grouping rechecks ownership when reading the body.
+func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *RetrievalSearchResult, ranked []int) ([]int, error) {
+	type match struct{ doc, owner, image string }
+	pending := make(map[string]map[match]int)
+	rejected := make(map[int]bool)
+	for _, i := range ranked {
+		row := result.Field[result.IDs[i]]
+		if row["extra"] == nil {
+			continue
+		}
+		id := entity.SourceImageID(row)
+		if id == "" {
+			continue
+		}
+		rejected[i] = true
+		parent := common.FirstEngineString(row["mom_id"])
+		kb := common.FirstEngineString(row["kb_id"])
+		doc := common.FirstEngineString(row["doc_id"])
+		if kb == "" || doc == "" || parent == "" || common.FirstEngineString(row["content_with_weight"]) == "" {
+			continue
+		}
+		if pending[kb] == nil {
+			pending[kb] = make(map[match]int)
+		}
+		key := match{doc, parent, id}
+		if _, seen := pending[kb][key]; !seen {
+			pending[kb][key] = i
+		}
+	}
+	for kb, candidates := range pending {
+		owners := make(map[string]bool)
+		for key := range candidates {
+			owners[key.owner] = true
+		}
+		for ids := range slices.Chunk(slices.Collect(maps.Keys(owners)), 512) {
+			err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
+				IndexNames: result.IndexNames, KbIDs: []string{kb}, IncludeUnavailable: true,
+				SelectFields: []string{"id", "doc_id", "kb_id", "extra", "available_int", "chunk_order_int"},
+				Filter:       map[string]any{"id": ids},
+			}, func(rows []map[string]any) error {
+				for _, row := range rows {
+					if common.FirstEngineString(row["kb_id"]) != kb || disabledImageOwner(row) {
+						continue
+					}
+					key := match{doc: common.FirstEngineString(row["doc_id"]), owner: common.FirstEngineString(row["id"])}
+					for _, ref := range entity.StoredChunkImageRefs(row) {
+						key.image = ref.ImageID
+						if i, ok := candidates[key]; ok {
+							delete(rejected, i)
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, fmt.Errorf("check image owners: %w", err)
+			}
+		}
+	}
+	if len(rejected) == 0 {
+		return ranked, nil
+	}
+	return slices.DeleteFunc(ranked, func(i int) bool { return rejected[i] }), nil
+}
+
+func disabledImageOwner(row map[string]any) bool {
+	order, _ := common.GetInt(row["chunk_order_int"])
+	available, ok := common.GetInt(row["available_int"])
+	return ok && available == 0 && order < common.ParentChunkOrderBase
+}
+
 // RetrievalByChildren aggregates child chunks into parent chunks
 func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
 	return retrievalByChildren(chunks, tenantIDs, docEngine, ctx, false)
@@ -1423,44 +1513,40 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// Group child chunks by parent identity and document. The document scope is
 	// required both for new parent IDs and for safe fallback when reading legacy
 	// rows that used hash(mom) without document scope.
-	type childChunk struct {
-		chunk map[string]interface{}
-		order int
-	}
 	type parentKey struct {
 		momID string
 		docID string
 		kbID  string
 	}
-	type orderedChunk struct {
-		chunk map[string]interface{}
-		order int
-	}
-	momChunks := make(map[parentKey][]childChunk)
-	remaining := make([]orderedChunk, 0, len(chunks))
-	add := func(chunk map[string]interface{}, order int) {
-		remaining = append(remaining, orderedChunk{chunk: chunk, order: order})
-	}
+	// Store input positions so each owner occupies its earliest valid hit.
+	momChunks := make(map[parentKey][]int)
+	direct := make(map[parentKey]int)
+	remainingChunks := make([]map[string]any, len(chunks))
 
-	for order, ck := range chunks {
-		momID, ok := ck["mom_id"].(string)
-		if !ok || momID == "" {
-			add(ck, order)
-			continue
-		}
+	for i, ck := range chunks {
+		momID, _ := ck["mom_id"].(string)
 		kbID, _ := ck["kb_id"].(string)
 		docID, _ := ck["doc_id"].(string)
-		if docID == "" {
-			add(ck, order)
+		if momID == "" || docID == "" {
+			if ck["source_image_id"] != nil {
+				continue
+			}
+			if id, _ := ck["chunk_id"].(string); id != "" && ck[entity.ChunkImageRefsKey] != nil {
+				direct[parentKey{id, docID, kbID}] = i
+			}
+			remainingChunks[i] = ck
 			continue
 		}
 		key := parentKey{momID: momID, docID: docID, kbID: kbID}
-		momChunks[key] = append(momChunks[key], childChunk{chunk: ck, order: order})
+		momChunks[key] = append(momChunks[key], i)
 	}
 
+	compact := func() []map[string]any {
+		return slices.DeleteFunc(remainingChunks, func(hit map[string]any) bool { return hit == nil })
+	}
 	if len(momChunks) == 0 {
 		common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(chunks)))
-		return chunks
+		return compact()
 	}
 
 	// Fetch parent chunks and aggregate
@@ -1469,40 +1555,89 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	var parentFields []string
 	if engine.Type(docEngine) == engine.EngineInfinity {
 		// Infinity's default projection omits extra, where parent images live.
-		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra"}
+		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra", "available_int", "chunk_order_int"}
 	}
-	for key, childList := range momChunks {
+	for key, indices := range momChunks {
 		momID := key.momID
-		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
-			SelectFields:       parentFields,
-			IndexNames:         indexNames,
-			KbIDs:              []string{key.kbID},
-			Limit:              1,
-			IncludeUnavailable: true,
-			Filter: map[string]interface{}{
-				"id":     momID,
-				"doc_id": key.docID,
-			},
-		})
-		if err != nil {
-			common.Warn("Failed to get parent chunk", zap.String("momID", momID), zap.Error(err))
-			for _, child := range childList {
-				add(child.chunk, child.order)
+		var parentMap, group map[string]any
+		pos, found := direct[key]
+		if found {
+			parentMap = remainingChunks[pos]
+			group = maps.Clone(parentMap)
+		} else {
+			parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
+				SelectFields:       parentFields,
+				IndexNames:         indexNames,
+				KbIDs:              []string{key.kbID},
+				Limit:              1,
+				IncludeUnavailable: true,
+				Filter: map[string]interface{}{
+					"id":     momID,
+					"doc_id": key.docID,
+				},
+			})
+			if err != nil {
+				common.Warn("Failed to get parent chunk", zap.String("momID", momID), zap.Error(err))
+			}
+			if err != nil || parentResult == nil || len(parentResult.Chunks) == 0 {
+				for _, i := range indices {
+					if chunks[i]["source_image_id"] == nil {
+						remainingChunks[i] = chunks[i]
+					}
+				}
+				continue
+			}
+			parentMap = parentResult.Chunks[0]
+			group = map[string]any{
+				"chunk_id":            momID,
+				"doc_id":              key.docID,
+				"kb_id":               key.kbID,
+				"content_with_weight": parentMap["content_with_weight"],
+				"docnm_kwd":           parentMap["docnm_kwd"],
+				"positions":           parentMap["position_int"],
+				"image_id":            common.FirstEngineString(parentMap["img_id"]),
+				"doc_type_kwd":        common.FirstEngineString(parentMap["doc_type_kwd"]),
+			}
+		}
+		order, _ := common.GetInt(parentMap["chunk_order_int"])
+		hidden := order >= common.ParentChunkOrderBase
+		indices = attachImageMatches(group, parentMap, chunks, indices)
+		if len(indices) == 0 {
+			continue
+		}
+		first := indices[0]
+		if found {
+			remainingChunks[pos] = nil
+			first = min(first, pos)
+		}
+		remainingChunks[first] = group
+		childList := make([]map[string]any, 0, len(indices))
+		for _, i := range indices {
+			childList = append(childList, chunks[i])
+		}
+
+		// A visible passage competes with its descriptions as a single hit.
+		// Configured hidden parents keep the usual sibling aggregation.
+		if group["matched_image_descriptions"] != nil && !hidden {
+			best := childList[0]
+			score, _ := best["similarity"].(float64)
+			for _, child := range childList[1:] {
+				if v, ok := child["similarity"].(float64); ok && v > score {
+					best, score = child, v
+				}
+			}
+			if own, ok := group["similarity"].(float64); !ok || score > own {
+				for _, field := range []string{"similarity", "term_similarity", "vector_similarity", "vector", "content_ltks", "important_kwd"} {
+					group[field] = best[field]
+				}
 			}
 			continue
 		}
-		if parentResult == nil || len(parentResult.Chunks) == 0 {
-			for _, child := range childList {
-				add(child.chunk, child.order)
-			}
-			continue
-		}
-		parentMap := parentResult.Chunks[0]
 
 		// Calculate average similarity
 		simBuf := make([]float64, 0, len(childList))
 		for _, c := range childList {
-			if sim, ok := c.chunk["similarity"].(float64); ok {
+			if sim, ok := c["similarity"].(float64); ok {
 				simBuf = append(simBuf, sim)
 			}
 		}
@@ -1513,10 +1648,10 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			termSimBuf := simBuf[:0]
 			vectorSimBuf := make([]float64, 0, len(childList))
 			for _, c := range childList {
-				if sim, ok := c.chunk["term_similarity"].(float64); ok {
+				if sim, ok := c["term_similarity"].(float64); ok {
 					termSimBuf = append(termSimBuf, sim)
 				}
-				if sim, ok := c.chunk["vector_similarity"].(float64); ok {
+				if sim, ok := c["vector_similarity"].(float64); ok {
 					vectorSimBuf = append(vectorSimBuf, sim)
 				}
 			}
@@ -1527,7 +1662,7 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		// Collect content_ltks from children
 		var contentParts []string
 		for _, c := range childList {
-			if ltks, ok := c.chunk["content_ltks"].(string); ok {
+			if ltks, ok := c["content_ltks"].(string); ok {
 				contentParts = append(contentParts, ltks)
 			}
 		}
@@ -1536,7 +1671,7 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		// Collect important_kwd from children
 		allImportantKwd := []string{}
 		for _, c := range childList {
-			if kwd, ok := c.chunk["important_kwd"].([]interface{}); ok {
+			if kwd, ok := c["important_kwd"].([]interface{}); ok {
 				for _, k := range kwd {
 					if ks, ok := k.(string); ok {
 						allImportantKwd = append(allImportantKwd, ks)
@@ -1545,54 +1680,28 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			}
 		}
 
-		// Build aggregated chunk
-		docTypeKwd := ""
-		if v, ok := parentMap["doc_type_kwd"].(string); ok {
-			docTypeKwd = v
+		group["content_ltks"] = contentLTKS
+		group["important_kwd"] = allImportantKwd
+		group["similarity"], group["term_similarity"], group["vector_similarity"] = avgSim, avgTermSim, avgVectorSim
+		if hl := parentHighlight(parentMap, childList); hl != "" {
+			group["highlight"] = hl
 		}
-		imgID := parentMap["img_id"]
-		if imgID == nil || imgID == "" {
-			imgID = ""
-		}
-		aggregated := map[string]interface{}{
-			"chunk_id":            momID,
-			"content_ltks":        contentLTKS,
-			"content_with_weight": parentMap["content_with_weight"],
-			"doc_id":              parentMap["doc_id"],
-			"docnm_kwd":           parentMap["docnm_kwd"],
-			"kb_id":               parentMap["kb_id"],
-			"important_kwd":       allImportantKwd,
-			"image_id":            imgID,
-			"similarity":          avgSim,
-			"vector_similarity":   avgVectorSim,
-			"term_similarity":     avgTermSim,
-			"positions":           parentMap["position_int"],
-			"doc_type_kwd":        docTypeKwd,
-		}
-		if refs := entity.StoredChunkImageRefs(parentMap); len(refs) > 0 {
-			aggregated[entity.ChunkImageRefsKey] = refs
-		}
-		childMaps := make([]map[string]interface{}, 0, len(childList))
-		for _, child := range childList {
-			childMaps = append(childMaps, child.chunk)
-		}
-		if hl := parentHighlight(parentMap, childMaps); hl != "" {
-			aggregated["highlight"] = hl
-		}
-
-		add(aggregated, childList[0].order)
 		if engine.Type(docEngine) == engine.EngineOpenGauss {
-			aggregated["vector"] = openGaussParentVector(parentMap, childList[0].chunk["vector"])
+			group["vector"] = openGaussParentVector(parentMap, childList[0]["vector"])
 			continue
 		}
-		aggregated["vector"] = make([]float64, vectorSize)
+		if group["matched_image_descriptions"] != nil && childList[0]["vector"] != nil {
+			group["vector"] = childList[0]["vector"]
+			continue
+		}
+		group["vector"] = make([]float64, vectorSize)
 		// Get vector from first child if available
 	childVecLoop:
 		for _, c := range childList {
-			for k := range c.chunk {
+			for k := range c {
 				if strings.HasSuffix(k, "_vec") {
-					if vec, ok := c.chunk[k].([]float64); ok {
-						aggregated["vector"] = vec
+					if vec, ok := c[k].([]float64); ok {
+						group["vector"] = vec
 						vectorSize = len(vec)
 						break childVecLoop
 					}
@@ -1601,25 +1710,46 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 	}
 
-	if keepOrder {
-		sort.SliceStable(remaining, func(i, j int) bool {
-			return remaining[i].order < remaining[j].order
-		})
-	} else {
-		// Sort by similarity descending
-		sort.SliceStable(remaining, func(i, j int) bool {
-			simI, _ := remaining[i].chunk["similarity"].(float64)
-			simJ, _ := remaining[j].chunk["similarity"].(float64)
+	remainingChunks = compact()
+	if !keepOrder {
+		sort.SliceStable(remainingChunks, func(i, j int) bool {
+			simI, _ := remainingChunks[i]["similarity"].(float64)
+			simJ, _ := remainingChunks[j]["similarity"].(float64)
 			return simI > simJ
 		})
 	}
-
-	remainingChunks := make([]map[string]interface{}, 0, len(remaining))
-	for _, entry := range remaining {
-		remainingChunks = append(remainingChunks, entry.chunk)
-	}
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks
+}
+
+// Keep only matches belonging to the current owner. Retrieval rank and
+// document order are independent, so annotate each reference in place.
+func attachImageMatches(group, owner map[string]any, chunks []map[string]any, indices []int) []int {
+	refs := entity.DecodeChunkImageRefs(owner)
+	if len(refs) > 0 {
+		group[entity.ChunkImageRefsKey] = refs
+	}
+	disabled := disabledImageOwner(owner)
+	var descriptions []string
+	indices = slices.DeleteFunc(indices, func(index int) bool {
+		hit := chunks[index]
+		id, _ := hit["source_image_id"].(string)
+		if id == "" {
+			return false
+		}
+		text, _ := hit["content_with_weight"].(string)
+		i := slices.IndexFunc(refs, func(ref entity.ChunkImageRef) bool { return ref.ImageID == id })
+		if disabled || i < 0 || refs[i].MatchRank != 0 || text == "" {
+			return true
+		}
+		descriptions = append(descriptions, text)
+		refs[i].MatchRank = len(descriptions)
+		return false
+	})
+	if len(descriptions) > 0 {
+		group["matched_image_descriptions"] = descriptions
+	}
+	return indices
 }
 
 // A tenant table can contain vectors from several embedding models. Use the
