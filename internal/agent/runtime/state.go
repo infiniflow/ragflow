@@ -35,6 +35,7 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1140,11 +1141,8 @@ func step(cur any, key string) any {
 }
 
 func listPathValue[T any](list []T, key string) any {
-	var idx int
-	if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
-		return nil
-	}
-	if idx < 0 || idx >= len(list) {
+	idx, err := strconv.Atoi(key)
+	if err != nil || idx < 0 || idx >= len(list) {
 		return nil
 	}
 	return list[idx]

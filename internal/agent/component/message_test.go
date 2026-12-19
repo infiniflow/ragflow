@@ -118,12 +118,15 @@ func TestMessage_IndexesAgentToolCallsBeforeAndAfterCheckpoint(t *testing.T) {
 				t.Fatalf("content = %q, want %q", got, want)
 			}
 
-			_, err = message.Invoke(ctx, nil, map[string]any{
-				"text":   "Missing: {{Agent:review@tool_calls.5.name}}",
-				"stream": false,
-			})
-			if err == nil || !strings.Contains(err.Error(), "Agent:review@tool_calls.5.name") {
-				t.Fatalf("out-of-range index: want unresolved reference error, got %v", err)
+			for _, index := range []string{"5", "-1", "0abc"} {
+				ref := "Agent:review@tool_calls." + index + ".name"
+				_, err := message.Invoke(ctx, nil, map[string]any{
+					"text":   "Missing: {{" + ref + "}}",
+					"stream": false,
+				})
+				if err == nil || !strings.Contains(err.Error(), ref) {
+					t.Errorf("index %q: want unresolved reference error, got %v", index, err)
+				}
 			}
 		})
 	}
