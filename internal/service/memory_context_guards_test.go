@@ -242,7 +242,7 @@ func TestObservationQuotaIsScopedToThePage(t *testing.T) {
 	}
 
 	// A 4-row page at a 0.25 quota keeps one observation and defers the rest.
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, 4)
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25, "fact_pool_tokens": 4096}, 4)
 	if len(kept) != 12 {
 		t.Fatalf("rows = %d, want all 12 rows retained", len(kept))
 	}
@@ -287,7 +287,7 @@ func TestObservationQuotaRefillsPageWithFactsAndBlocksTailObservations(t *testin
 		{Row: guardRow(memoryObservationType, "obs-6"), Score: 0.2},
 	}
 
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, 4)
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25, "fact_pool_tokens": 4096}, 4)
 	if len(kept) != len(rows) {
 		t.Fatalf("kept = %d, want all %d rows", len(kept), len(rows))
 	}

@@ -588,6 +588,12 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 				common.Warn("memory: ordered topics unavailable: " + err.Error())
 			} else {
 				prefix.sequence = memoryTopicOutlines(topics, memoryTopicPageSessions)
+				if len(prefix.sequence) > 0 {
+					leads := s.searchMemorySessionLeads(ctx, memories, conditionDict, prefix.sequence)
+					if len(leads) > 0 {
+						attachSessionLeadExcerpts(prefix.sequence, leads, memorySessionLeadExcerptChars)
+					}
+				}
 			}
 		}
 	}
@@ -843,6 +849,123 @@ const memoryTopicPageSessions = 8
 // memoryTopicScanSessions bounds how many sessions searchMemoryTopics inspects so
 // long histories can still be strided from earliest to latest.
 const memoryTopicScanSessions = 32
+
+// memorySessionLeadExcerptChars bounds how much of a session's raw lead is
+// folded into its overview row. The raw row is a whole session transcript
+// (often >100k characters); bounded strided excerpts keep a timeline of the
+// session's opening, middle, and latest state without spending the model
+// context on verbatim turns.
+const memorySessionLeadExcerptChars = 3000
+
+// searchMemorySessionLeads reads one raw lead per overview session. It is a
+// generic overview source: the session's own transcript names the goals and
+// progression a whole-conversation question asks about, independent of any
+// question wording.
+func (s *MemoryService) searchMemorySessionLeads(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, outlines []*memoryFusionScore) []map[string]interface{} {
+	if len(outlines) == 0 {
+		return nil
+	}
+	scope := make(map[string]interface{}, len(conditionDict)+1)
+	for key, value := range conditionDict {
+		scope[key] = value
+	}
+	scope["message_type"] = []string{"raw"}
+	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
+	rows := make([]map[string]interface{}, 0, len(outlines))
+	seen := make(map[string]struct{}, len(outlines))
+	for _, outline := range outlines {
+		session := strings.TrimSpace(memoryStringParam(outline.Row["session_id"]))
+		if session == "" {
+			continue
+		}
+		if _, duplicate := seen[session]; duplicate {
+			continue
+		}
+		seen[session] = struct{}{}
+		narrowed := scopeWithSession(scope, session)
+		sessionRows, err := s.searchMemoryArm(ctx, memories, narrowed, nil, 1, orderBy)
+		if err != nil {
+			common.Warn("memory: session lead unavailable: " + err.Error())
+			continue
+		}
+		rows = append(rows, sessionRows...)
+	}
+	return rows
+}
+
+// memoryLeadExcerpt samples bounded pieces across a long session lead: the
+// opening states the session's goal, the tail its latest state, and the strided
+// middle blocks keep the path between them. This stays bounded regardless of
+// session length instead of injecting a whole verbatim transcript.
+func memoryLeadExcerpt(text string, limit int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if limit <= 0 || len(runes) == 0 {
+		return ""
+	}
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	const blockRunes = 300
+	blocks := limit / blockRunes
+	if blocks < 2 {
+		blocks = 2
+	}
+	if blocks > 12 {
+		blocks = 12
+	}
+	block := limit / blocks
+	if block < 1 {
+		block = 1
+	}
+	if block > len(runes) {
+		block = len(runes)
+	}
+	maxStart := len(runes) - block
+	var b strings.Builder
+	for i := 0; i < blocks; i++ {
+		pos := 0
+		if blocks > 1 {
+			pos = i * maxStart / (blocks - 1)
+		}
+		if i > 0 {
+			b.WriteString(" ... ")
+		}
+		b.WriteString(string(runes[pos : pos+block]))
+	}
+	return b.String()
+}
+
+// attachSessionLeadExcerpts appends a bounded session lead excerpt to its
+// overview outline, so broad questions see where each session started and ended
+// without extra page slots or a full verbatim transcript in the prompt.
+func attachSessionLeadExcerpts(outlines []*memoryFusionScore, leads []map[string]interface{}, limit int) {
+	bySession := make(map[string]string, len(leads))
+	for _, row := range leads {
+		session := strings.TrimSpace(memoryStringParam(row["session_id"]))
+		text := memoryLeadExcerpt(memoryStringParam(row["content"]), limit)
+		if session == "" || text == "" {
+			continue
+		}
+		if prev := bySession[session]; prev != "" {
+			bySession[session] = prev + "\n" + text
+		} else {
+			bySession[session] = text
+		}
+	}
+	for _, outline := range outlines {
+		session := strings.TrimSpace(memoryStringParam(outline.Row["session_id"]))
+		text := strings.TrimSpace(bySession[session])
+		if text == "" {
+			continue
+		}
+		body := strings.TrimSpace(memoryStringParam(outline.Row["content"]))
+		if body == "" {
+			outline.Row["content"] = text
+		} else {
+			outline.Row["content"] = body + "\n" + text
+		}
+	}
+}
 
 // memoryTopicOutlines aggregates each session's headline (TopicSeq=0) and
 // ordered subtopics into one compact outline row per session. It is a generic

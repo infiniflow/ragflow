@@ -1062,3 +1062,39 @@ func TestMemoryFetchLimitForValidityReachesPastTheOldCap(t *testing.T) {
 		t.Fatalf("deep page fetch = %d, want more than the old cap %d", got, maxMessageLimit)
 	}
 }
+
+func TestMemoryLeadExcerptSamplesTimelineWithinLimit(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("START")
+	for i := 0; i < 8000; i++ {
+		b.WriteByte(byte('a' + i%26))
+	}
+	b.WriteString("END")
+	out := memoryLeadExcerpt(b.String(), 1200)
+	if !strings.HasPrefix(out, "START") || !strings.HasSuffix(out, "END") {
+		t.Fatalf("excerpt must keep the opening and latest state: %q", out)
+	}
+	if len([]rune(out)) > 1200+100 {
+		t.Fatalf("excerpt length = %d, want near 1200", len([]rune(out)))
+	}
+	if strings.Count(out, " ... ") < 2 {
+		t.Fatalf("excerpt should sample across the timeline: %q", out)
+	}
+}
+
+func TestAttachSessionLeadExcerptsMatchesBySession(t *testing.T) {
+	outlines := []*memoryFusionScore{
+		{Row: map[string]interface{}{"session_id": "s1", "content": "outline-1"}},
+		{Row: map[string]interface{}{"session_id": "s2", "content": "outline-2"}},
+	}
+	leads := []map[string]interface{}{
+		{"session_id": "s1", "content": strings.Repeat("x", 100) + "lead-1"},
+	}
+	attachSessionLeadExcerpts(outlines, leads, 300)
+	if got := memoryStringParam(outlines[0].Row["content"]); !strings.Contains(got, "outline-1") || !strings.Contains(got, "lead-1") {
+		t.Fatalf("s1 content = %q, want outline and lead", got)
+	}
+	if got := memoryStringParam(outlines[1].Row["content"]); got != "outline-2" {
+		t.Fatalf("s2 content = %q, want outline unchanged", got)
+	}
+}
