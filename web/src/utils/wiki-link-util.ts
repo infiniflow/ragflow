@@ -33,43 +33,41 @@ export function parseWikiLinkHref(
   const normalized = href.trim();
   if (!normalized) return null;
 
+  // Match the route only in the path. The compiler emits explicit slugs
+  // verbatim, so a # or ? after the route can be part of the stored slug.
+  const [path] = normalized.split(/[?#]/, 1);
+  const suffix = normalized.slice(path.length).split(/[\s"']/, 1)[0];
+  const pageFromMatch = (match: RegExpMatchArray) => ({
+    pageType: match[1] as WikiPageType,
+    slug: match[2] + (path.endsWith(match[0]) ? suffix : ''),
+  });
+
   // Lexical's LinkNode renders scheme-less hrefs by prepending https://, so an
   // internal `artifact/{id}/{pageType}/{slug}` link surfaces in the DOM as
   // `https://artifact/{id}/{pageType}/{slug}` with a bogus "artifact" host.
   // Recognise that normalized form before rejecting URLs with a scheme.
-  const lexicalArtifactMatch = normalized.match(
+  const lexicalArtifactMatch = path.match(
     /^https?:\/\/artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']+)/i,
   );
   if (lexicalArtifactMatch) {
-    return {
-      pageType: lexicalArtifactMatch[1] as WikiPageType,
-      slug: lexicalArtifactMatch[2],
-    };
+    return pageFromMatch(lexicalArtifactMatch);
   }
 
   // Leave URLs with a scheme or authority to normal link navigation.
   if (/^(?:[a-z][a-z\d+.-]*:|[\\/]{2})/i.test(normalized)) return null;
 
   // Prefer the artifact/{datasetId}/{pageType}/{slug} form.
-  const artifactMatch = normalized.match(
+  const artifactMatch = path.match(
     /(?:^|\/)artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']+)/,
   );
   if (artifactMatch) {
-    return {
-      pageType: artifactMatch[1] as WikiPageType,
-      slug: artifactMatch[2],
-    };
+    return pageFromMatch(artifactMatch);
   }
 
   // Fallback to a plain {pageType}/{slug} form.
-  const simpleMatch = normalized.match(
-    /(?:^|\/)(entity|concept|topic)\/([^\s"']+)/,
-  );
+  const simpleMatch = path.match(/(?:^|\/)(entity|concept|topic)\/([^\s"']+)/);
   if (simpleMatch) {
-    return {
-      pageType: simpleMatch[1] as WikiPageType,
-      slug: simpleMatch[2],
-    };
+    return pageFromMatch(simpleMatch);
   }
 
   return null;

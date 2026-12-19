@@ -17,6 +17,28 @@
 import { parseWikiLinkHref } from './wiki-link-util';
 
 describe('parseWikiLinkHref', () => {
+  it.each([
+    ['artifact/dataset/concept/c#', 'c#'],
+    ['/artifact/dataset/concept/why?now', 'why?now'],
+    ['https://artifact/dataset/concept/c#', 'c#'],
+    ['concept/why?', 'why?'],
+  ])('preserves explicit slugs in %s', (href, slug) => {
+    expect(parseWikiLinkHref(href)).toEqual({ pageType: 'concept', slug });
+  });
+
+  it.each([
+    '#section/topic/other',
+    '/search?next=/entity/alice',
+    '/search?next=/artifact/dataset/topic/other',
+    'https://artifact/dataset?next=/topic/other',
+  ])('ignores wiki paths found only in the query or fragment of %s', (href) =>
+    expect(parseWikiLinkHref(href)).toBeNull(),
+  );
+
+  it('keeps encoded path characters intact', () => {
+    expect(parseWikiLinkHref('topic/a%23b%3Fc')?.slug).toBe('a%23b%3Fc');
+  });
+
   it('preserves nested typed slugs in artifact links', () => {
     expect(
       parseWikiLinkHref(
