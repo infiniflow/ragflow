@@ -664,11 +664,10 @@ func readEPUBChapter(r *zip.Reader, dir, href string) (*html.Node, string, strin
 		return nil, entry, "", err
 	}
 	decoded, enc := charset.DecodeToUTF8(raw, "application/xhtml+xml")
-	// Match quoted attributes before turning quote entities into delimiters.
-	source := normalizeEPUBSelfClosing(string(decoded))
-	source = epubSpaceEntity.ReplaceAllString(source, " ")
-	source = strings.NewReplacer("&lsquo;", "'", "&rsquo;", "'", "&ldquo;", "\"", "&rdquo;", "\"").Replace(source)
-	doc, err := html.Parse(strings.NewReader(source))
+	source := epubSpaceEntity.ReplaceAllString(string(decoded), " ")
+	// Keep quotes encoded so they cannot end an attribute before HTML parsing.
+	source = strings.NewReplacer("&lsquo;", "&#39;", "&rsquo;", "&#39;", "&ldquo;", "&#34;", "&rdquo;", "&#34;").Replace(source)
+	doc, err := html.Parse(strings.NewReader(normalizeEPUBSelfClosing(source)))
 	return doc, entry, enc, err
 }
 

@@ -549,6 +549,17 @@ func TestEPUBParser_SelfClosingRawTextKeepsFollowingContent(t *testing.T) {
 	}
 }
 
+func TestEPUBParser_SelfClosingStyleEntities(t *testing.T) {
+	for _, tag := range []string{`<style&#160;type="text/css"/>`, `<style title="a &rdquo;x=' >"/>`} {
+		res := parseTestEPUB(t, []epubTestChapter{
+			{name: "ch.xhtml", content: epubTestHTML(tag + "<p>After</p>")},
+		})
+		if res.Err != nil || !strings.Contains(epubTestText(res), "After") {
+			t.Errorf("text after %s lost: %q, err = %v", tag, epubTestText(res), res.Err)
+		}
+	}
+}
+
 // XHTML has no &nbsp; and EPUB tools often write numeric character
 // references; only a fixed list of named entities was decoded, so
 // "don&#8217;t" reached the index as written.
