@@ -687,6 +687,34 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       return [...members];
     };
 
+    const reachableFrom = (roots: string[]): string[] => {
+      const members = new Set<string>();
+      const queue = roots.flatMap((root) => {
+        const resolved = resolve(root);
+        return resolved ? [resolved] : [];
+      });
+      while (queue.length > 0) {
+        const id = queue.shift() as string;
+        if (members.has(id) || id === switchId) continue;
+        members.add(id);
+        const contained = blocks.get(id);
+        for (const edge of edges) {
+          const sourceIn =
+            edge.source === id ||
+            (contained?.positions.has(edge.source) ?? false);
+          if (!sourceIn) continue;
+          const targetIn =
+            edge.target === id ||
+            (contained?.positions.has(edge.target) ?? false);
+          if (contained && targetIn) continue;
+          const next = resolve(edge.target);
+          if (!next || members.has(next)) continue;
+          queue.push(next);
+        }
+      }
+      return [...members];
+    };
+
     let cursor = 0;
     let maxBandWidth = 0;
     const placed: Array<{ block: Block; top: number }> = [];
@@ -703,7 +731,7 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
     const reachCount = new Map<string, number>();
     const reached = new Set<string>();
     for (const handle of handles) {
-      for (const id of membersFrom(handle.id, handle.targets)) {
+      for (const id of reachableFrom(handle.targets)) {
         reachCount.set(id, (reachCount.get(id) ?? 0) + 1);
         reached.add(id);
       }
@@ -789,7 +817,10 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
         const joinSize = blocks.get(id) ?? cardSize(id);
         const y =
           predYs.length > 0
-            ? predYs.reduce((sum, value) => sum + value, 0) / predYs.length
+            ? Math.max(
+                predYs.reduce((sum, value) => sum + value, 0) / predYs.length,
+                Math.max(...predYs),
+              )
             : Math.max(0, (stackHeight - joinSize.height) / 2);
         positions.set(id, {
           x: joinLeft + (local?.x ?? joinSize.width / 2),

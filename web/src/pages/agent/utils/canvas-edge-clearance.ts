@@ -669,6 +669,22 @@ function estimatedRoute(
   );
 }
 
+function shiftUntilClear(
+  points: Point[],
+  earlier: readonly (readonly Point[])[],
+  obstacles: readonly Box[],
+): Point[] {
+  let current = points;
+  for (let lane = 1; lane <= 6; lane += 1) {
+    if (!earlier.some((route) => routesOverlap(current, route))) return current;
+    const shifted = shiftRoute(points, lane, obstacles);
+    if (shifted === points) continue;
+    if (!earlier.some((route) => routesOverlap(shifted, route))) return shifted;
+    current = shifted;
+  }
+  return current;
+}
+
 function separatedPoints(
   points: Point[],
   args: PathArgs,
@@ -676,13 +692,15 @@ function separatedPoints(
 ): Point[] {
   if (!args.edgeId || !args.edges || args.edges.length < 2) return points;
   const ordered = [...args.edges].sort((a, b) => a.id.localeCompare(b.id));
-  let lane = 0;
+  const earlier: Point[][] = [];
   for (const edge of ordered) {
     if (edge.id === args.edgeId) break;
     const other = estimatedRoute(edge, args.nodes);
-    if (other && routesOverlap(points, other)) lane += 1;
+    if (!other) continue;
+    const otherObstacles = cardBoxes(args.nodes, edge.source, edge.target);
+    earlier.push(shiftUntilClear(other, earlier, otherObstacles));
   }
-  return shiftRoute(points, lane, obstacles);
+  return shiftUntilClear(points, earlier, obstacles);
 }
 
 export function resolveEdgePath({

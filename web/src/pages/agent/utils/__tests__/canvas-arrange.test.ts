@@ -99,6 +99,25 @@ describe('arrangeCanvas', () => {
     );
   });
 
+  it('places a direct branch target after the other branch that also reaches it', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 160),
+      card('retrieval', Operator.Message, 400, 40),
+      card('transform', Operator.Message, 400, 220),
+    ];
+    const edges = [
+      edge('switch', 'retrieval', 'Case 1'),
+      edge('switch', 'transform', 'Else'),
+      edge('retrieval', 'transform'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'Case 1' ? 20 : 90),
+    });
+    expect(byId(arranged, 'transform').position.x).toBeGreaterThan(
+      byId(arranged, 'retrieval').position.x,
+    );
+  });
+
   it('places a shared message after every branch that reaches it', () => {
     const nodes = [
       card('switch', Operator.Switch, 100, 200),
@@ -336,8 +355,8 @@ describe('arrangeCanvas', () => {
     });
     const a = byId(arranged, 'a');
     const b = byId(arranged, 'b');
-    expect(a.position.y).toBeLessThan(b.position.y);
-    expect(bottom(a)).toBeLessThanOrEqual(b.position.y);
+    expect(b.position.x).toBeGreaterThan(a.position.x);
+    expect(b.position.y).toBeGreaterThanOrEqual(a.position.y);
   });
 
   it('keeps an inner switch order when the outer handle also reaches those cards', () => {
