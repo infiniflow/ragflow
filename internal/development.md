@@ -438,7 +438,9 @@ the HTTP boundary.
 
 To run an individual service, select exactly one of `--admin`, `--api`,
 `--ingestor`, `--syncer` or `--chatter`. Run `./bin/ragflow_server --migrate`
-before starting individual services; it applies database migrations and exits.
+before starting individual services, and again on every upgrade; it applies
+database migrations, updates the built-in agent templates, adds new default
+settings, and exits.
 The `--admin` mode also initializes the superuser. Standalone DeepDoc inference
 servers require the enterprise edition.
 

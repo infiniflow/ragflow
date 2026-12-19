@@ -32,6 +32,7 @@ import (
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -364,21 +365,8 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if err = dao.InitDB(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
-	allowNewerDatabase := serverType != common.ServerTypeMigrate && arguments.AllowNewerDatabase
-	needsMigration, err := migration.NeedsMigration(ctx, dao.DB, allowNewerDatabase)
-	if err != nil {
+	if err = prepareDatabase(ctx, dao.DB, serverType, arguments.AllowNewerDatabase); err != nil {
 		return err
-	}
-	requireMigration := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate
-	if needsMigration {
-		if !requireMigration {
-			return errors.New("database migration required. Run ragflow_server --migrate before starting")
-		}
-		err = migration.Migrate(ctx, dao.DB)
-		if err != nil {
-			return err
-		}
-		common.Info("Database migrations completed")
 	}
 	if serverType == common.ServerTypeMigrate {
 		return nil
@@ -525,6 +513,41 @@ func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bo
 		return nil
 	}
 	return cause
+}
+
+// prepareDatabase checks the metadata schema version, applies pending
+// migrations, and seeds the default settings and agent templates of this build.
+// Those change between releases without a schema version, so they are seeded even
+// when no migration is pending. Only the modes that own the database write to it.
+func prepareDatabase(ctx context.Context, db *gorm.DB, serverType common.ServerType, allowNewerDatabase bool) error {
+	ownsDatabase := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate
+	needsMigration, err := migration.NeedsMigration(ctx, db, allowNewerDatabase && serverType != common.ServerTypeMigrate)
+	if err != nil {
+		return err
+	}
+	if !ownsDatabase {
+		if needsMigration {
+			return errors.New("database migration required. Run ragflow_server --migrate before starting")
+		}
+		return nil
+	}
+	if needsMigration {
+		if err := migration.Migrate(ctx, db); err != nil {
+			return err
+		}
+		common.Info("Database migrations completed")
+	}
+	if err := dao.SeedSystemSettings(ctx, db); err != nil {
+		return fmt.Errorf("failed to seed system settings: %w", err)
+	}
+	if err := dao.SeedCanvasTemplates(ctx, db); err != nil {
+		if serverType == common.ServerTypeMigrate {
+			return fmt.Errorf("seed canvas templates: %w", err)
+		}
+		// The previous catalogue stays in place, so the server can still start.
+		common.Warn("Failed to seed canvas templates", zap.Error(err))
+	}
+	return nil
 }
 
 func startStandaloneService(ctx context.Context, fail func(error), cancel context.CancelFunc, wg *sync.WaitGroup, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices, mode string) error {
