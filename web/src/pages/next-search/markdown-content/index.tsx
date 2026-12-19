@@ -21,11 +21,22 @@ import { IReference, IReferenceChunk } from '@/interfaces/database/chat';
 import { getExtension } from '@/utils/document-util';
 import DOMPurify from 'dompurify';
 import { memo, useCallback, useEffect, useMemo } from 'react';
-import Markdown from 'react-markdown';
-import SyntaxHighlighter from 'react-syntax-highlighter';
-import rehypeKatex from 'rehype-katex';
+import {
+  MarkdownReferencePreview,
+  MarkdownReferenceRenderer,
+  MarkdownReferenceText,
+  MemoMarkdown,
+} from '@/components/markdown-content/reference-text';
+import {
+  MarkdownCode,
+  MarkdownPre,
+  MarkdownStreaming,
+} from '@/components/markdown-content/code';
 import rehypeRaw from 'rehype-raw';
-import { RehypeSanitizeAssistantMarkdown } from '@/constants/markdown-rehype-plugins';
+import {
+  RehypeKatex,
+  RehypeSanitizeAssistantMarkdown,
+} from '@/constants/markdown-rehype-plugins';
 import { visitParents } from 'unist-util-visit-parents';
 
 import { useTranslation } from 'react-i18next';
@@ -34,7 +45,6 @@ import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for
 
 import {
   currentReg,
-  decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
@@ -54,7 +64,6 @@ import {
 } from '@/components/ui/popover';
 import { useFetchDocumentThumbnailsByIds } from '@/hooks/use-document-request';
 import classNames from 'classnames';
-import { omit } from 'lodash';
 import pipe from 'lodash/fp/pipe';
 import reactStringReplace from 'react-string-replace';
 
@@ -72,10 +81,40 @@ const styles = {
 const getChunkIndex = (match: string) => parseCitationIndex(match);
 
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
+const rehypeWrapReference = () => {
+  return function wrapTextTransform(tree: any) {
+    visitParents(tree, 'text', (node, ancestors) => {
+      const latestAncestor = ancestors.at(-1);
+      if (
+        latestAncestor.tagName !== 'custom-typography' &&
+        latestAncestor.tagName !== 'code'
+      ) {
+        node.type = 'element';
+        node.tagName = 'custom-typography';
+        node.properties = {};
+        node.children = [{ type: 'text', value: node.value }];
+      }
+    });
+  };
+};
+
+const MarkdownRehypePlugins = [
+  rehypeRaw,
+  RehypeSanitizeAssistantMarkdown,
+  rehypeWrapReference,
+  RehypeKatex,
+];
+const markdownComponents = {
+  'custom-typography': MarkdownReferenceText,
+  pre: MarkdownPre,
+  code: MarkdownCode,
+} as any;
+
 const MarkdownContent = ({
   reference,
   clickDocumentButton,
   content,
+  loading,
 }: {
   content: string;
   loading: boolean;
@@ -129,23 +168,6 @@ const MarkdownContent = ({
     },
     [clickDocumentButton],
   );
-
-  const rehypeWrapReference = () => {
-    return function wrapTextTransform(tree: any) {
-      visitParents(tree, 'text', (node, ancestors) => {
-        const latestAncestor = ancestors.at(-1);
-        if (
-          latestAncestor.tagName !== 'custom-typography' &&
-          latestAncestor.tagName !== 'code'
-        ) {
-          node.type = 'element';
-          node.tagName = 'custom-typography';
-          node.properties = {};
-          node.children = [{ type: 'text', value: node.value }];
-        }
-      });
-    };
-  };
 
   const getReferenceInfo = useCallback(
     (chunkIndex: number) => {
@@ -262,7 +284,9 @@ const MarkdownContent = ({
               </span>
             </PopoverTrigger>
             <PopoverContent className="!w-fit">
-              {getPopoverContent(chunkIndex)}
+              <MarkdownReferencePreview
+                render={() => getPopoverContent(chunkIndex)}
+              />
             </PopoverContent>
           </Popover>
         );
@@ -280,50 +304,17 @@ const MarkdownContent = ({
       dir={dir}
       className="[&>section.think]:pl-[10px] [&>section.think]:text-[#8b8b8b] [&>section.think]:border-l-2 [&>section.think]:border-l-[#d5d3d3] [&>section.think]:mb-[10px] [&>section.think]:text-xs [&>blockquote]:pl-[10px] [&>blockquote]:border-l-4 [&>blockquote]:border-l-[#ccc] text-sm"
     >
-      <Markdown
-        rehypePlugins={[
-          rehypeRaw,
-          RehypeSanitizeAssistantMarkdown,
-          rehypeWrapReference,
-          rehypeKatex,
-        ]}
-        remarkPlugins={MarkdownRemarkPlugins}
-        components={
-          {
-            p: ({ children, ...props }: any) => <p {...props}>{children}</p>,
-            'custom-typography': ({ children }: { children: string }) =>
-              renderReference(children),
-            code(props: any) {
-              const { children, className, ...rest } = props;
-              const restProps = omit(rest, 'node');
-              const match = /language-(\w+)/.exec(className || '');
-              // Code content is literal for react-markdown, so the &lt;/&gt;
-              // entities restored by unescapeAngleBrackets survive parsing;
-              // decode them back.
-              const codeText = decodeAngleBracketEntities(String(children));
-              return match ? (
-                <SyntaxHighlighter
-                  {...restProps}
-                  PreTag="div"
-                  language={match[1]}
-                  wrapLongLines
-                >
-                  {codeText.replace(/\n$/, '')}
-                </SyntaxHighlighter>
-              ) : (
-                <code
-                  {...restProps}
-                  className={classNames(className, 'text-wrap')}
-                >
-                  {codeText}
-                </code>
-              );
-            },
-          } as any
-        }
-      >
-        {contentWithCursor}
-      </Markdown>
+      <MarkdownStreaming.Provider value={loading}>
+        <MarkdownReferenceRenderer.Provider value={renderReference}>
+          <MemoMarkdown
+            rehypePlugins={MarkdownRehypePlugins}
+            remarkPlugins={MarkdownRemarkPlugins}
+            components={markdownComponents}
+          >
+            {contentWithCursor}
+          </MemoMarkdown>
+        </MarkdownReferenceRenderer.Provider>
+      </MarkdownStreaming.Provider>
     </div>
   );
 };

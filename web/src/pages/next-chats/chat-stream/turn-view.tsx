@@ -108,7 +108,8 @@ const ProcessBlock = memo(function ProcessStep({
   turnId,
   reference,
   clickDocumentButton,
-}: { block: TurnBlock; turnId: string } & Pick<
+  streaming,
+}: { block: TurnBlock; turnId: string; streaming: boolean } & Pick<
   Props,
   'sessionId' | 'reference' | 'clickDocumentButton'
 >) {
@@ -226,6 +227,7 @@ const ProcessBlock = memo(function ProcessStep({
     <MarkdownContent
       structured
       loading={false}
+      streaming={streaming}
       content={block.text ?? ''}
       reference={reference}
       clickDocumentButton={clickDocumentButton}
@@ -340,6 +342,7 @@ export function ChatTurnView({
       turnId={turnId}
       sessionId={sessionId}
       block={block}
+      streaming={live}
       reference={reference}
       clickDocumentButton={clickDocumentButton}
     />

@@ -22,9 +22,11 @@ import {
   oneDark,
   oneLight,
 } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
-import { RehypeSanitizeAssistantMarkdown } from '@/constants/markdown-rehype-plugins';
+import {
+  RehypeKatex,
+  RehypeSanitizeAssistantMarkdown,
+} from '@/constants/markdown-rehype-plugins';
 
 import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for you
 
@@ -59,7 +61,7 @@ const HighLightMarkdown = ({
         rehypePlugins={[
           rehypeRaw,
           RehypeSanitizeAssistantMarkdown,
-          rehypeKatex,
+          RehypeKatex,
         ]}
         components={
           {

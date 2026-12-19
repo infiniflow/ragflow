@@ -163,8 +163,16 @@ describe('SingleChatBox conversation hydration', () => {
       mockUseGetChatSearchParams.mockReturnValue({ conversationId: id });
       const state = useChatStreamStore.getState();
       state.ensureSession(id, 'chat-id');
+      const earlier = {
+        id: 'server-id',
+        role: MessageType.Assistant,
+        content: 'Earlier answer.',
+      };
       state.patchSession(id, {
-        messages: [{ ...conversation.messages[0], turn_id: 'turn' }],
+        messages: [
+          { ...earlier, renderKey: 'assistant_client-id' },
+          { ...conversation.messages[0], turn_id: 'turn' },
+        ],
       });
       jest
         .mocked(fetchTurn)
@@ -178,6 +186,7 @@ describe('SingleChatBox conversation hydration', () => {
       jest
         .mocked(fetchSessionHistory)
         .mockResolvedValueOnce([
+          earlier,
           { role: MessageType.Assistant, id: 'answer', content: 'done' },
         ]);
       render(<SingleChatBox conversation={conversation} />);
@@ -185,9 +194,9 @@ describe('SingleChatBox conversation hydration', () => {
         await jest.advanceTimersByTimeAsync(2100);
       });
       expect(fetchTurn).toHaveBeenCalledTimes(2);
-      expect(
-        useChatStreamStore.getState().sessions[id].messages.at(-1)?.content,
-      ).toBe('done');
+      const recovered = useChatStreamStore.getState().sessions[id].messages;
+      expect(recovered.at(-1)?.content).toBe('done');
+      expect(recovered[0].renderKey).toBe('assistant_client-id');
     } finally {
       jest.useRealTimers();
     }

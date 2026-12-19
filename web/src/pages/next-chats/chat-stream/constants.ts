@@ -25,8 +25,8 @@ export const PrologueMessageIdPrefix = 'prologue_';
 // Minimum gap between two store writes while a stream is running. SSE chunks
 // arrive far faster than markdown can be re-rendered, and every write copies the
 // message list and re-renders the message item, so coalescing them cuts the cost
-// without any visible change to how the answer grows. The final chunk always
-// flushes immediately.
+// without any visible change to how the answer grows. Terminal state is
+// published before the stream is settled.
 export const AnswerFlushIntervalMs = 60;
 
 // Redux DevTools keeps a full state snapshot per action. Streaming dispatches one

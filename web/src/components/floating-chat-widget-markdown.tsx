@@ -42,31 +42,73 @@ import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
 import { InfoCircleOutlined } from '@ant-design/icons';
 import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
-import classNames from 'classnames';
 import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
-import { omit } from 'lodash';
 import pipe from 'lodash/fp/pipe';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import Markdown from 'react-markdown';
-import reactStringReplace from 'react-string-replace';
-import SyntaxHighlighter from 'react-syntax-highlighter';
 import {
-  oneDark,
-  oneLight,
-} from 'react-syntax-highlighter/dist/esm/styles/prism';
-import rehypeKatex from 'rehype-katex';
+  MarkdownReferencePreview,
+  MarkdownReferenceRenderer,
+  MarkdownReferenceText,
+  MemoMarkdown,
+} from './markdown-content/reference-text';
+import reactStringReplace from 'react-string-replace';
+import {
+  MarkdownCode,
+  MarkdownPre,
+  MarkdownStreaming,
+} from './markdown-content/code';
 import rehypeRaw from 'rehype-raw';
-import { RehypeSanitizeAssistantMarkdown } from '@/constants/markdown-rehype-plugins';
+import {
+  RehypeKatex,
+  RehypeSanitizeAssistantMarkdown,
+} from '@/constants/markdown-rehype-plugins';
 import { visitParents } from 'unist-util-visit-parents';
 import styles from './floating-chat-widget-markdown.module.less';
-import { useIsDarkTheme } from './theme-provider';
 import { Button } from './ui/button';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from './ui/hover-card';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
+function FloatingMarkdownCode(
+  props: React.ComponentProps<typeof MarkdownCode>,
+) {
+  return (
+    <MarkdownCode
+      {...props}
+      inlineClassName="text-xs bg-background-card px-1 py-0.5 rounded"
+    />
+  );
+}
+
 const getChunkKey = (match: string) => parseCitationIndex(match);
+
+const rehypeWrapReference = () => (tree: any) => {
+  visitParents(tree, 'text', (node, ancestors) => {
+    const latestAncestor = ancestors[ancestors.length - 1];
+    if (
+      latestAncestor.tagName !== 'custom-typography' &&
+      latestAncestor.tagName !== 'code'
+    ) {
+      node.type = 'element';
+      node.tagName = 'custom-typography';
+      node.properties = {};
+      node.children = [{ type: 'text', value: node.value }];
+    }
+  });
+};
+
+const MarkdownRehypePlugins = [
+  rehypeRaw,
+  RehypeSanitizeAssistantMarkdown,
+  rehypeWrapReference,
+  RehypeKatex,
+];
+const markdownComponents = {
+  'custom-typography': MarkdownReferenceText,
+  pre: MarkdownPre,
+  code: FloatingMarkdownCode,
+} as any;
 
 const FloatingChatWidgetMarkdown = ({
   reference,
@@ -83,7 +125,6 @@ const FloatingChatWidgetMarkdown = ({
   const { setDocumentIds, data: fileThumbnails } =
     useFetchDocumentThumbnailsByIds();
   const getDocumentUrl = useGetDocumentUrl();
-  const isDarkTheme = useIsDarkTheme();
 
   const contentWithCursor = useMemo(() => {
     const text = content === '' ? t('chat.searching') : content;
@@ -130,21 +171,6 @@ const FloatingChatWidgetMarkdown = ({
       },
     [clickDocumentButton],
   );
-
-  const rehypeWrapReference = () => (tree: any) => {
-    visitParents(tree, 'text', (node, ancestors) => {
-      const latestAncestor = ancestors[ancestors.length - 1];
-      if (
-        latestAncestor.tagName !== 'custom-typography' &&
-        latestAncestor.tagName !== 'code'
-      ) {
-        node.type = 'element';
-        node.tagName = 'custom-typography';
-        node.properties = {};
-        node.children = [{ type: 'text', value: node.value }];
-      }
-    });
-  };
 
   const getReferenceInfo = useCallback(
     (chunkKey: CitationKey) => {
@@ -325,7 +351,9 @@ const FloatingChatWidgetMarkdown = ({
                 collisionPadding={8}
                 className="max-h-[var(--radix-hover-card-content-available-height)]"
               >
-                {getPopoverContent(chunkKey)}
+                <MarkdownReferencePreview
+                  render={() => getPopoverContent(chunkKey)}
+                />
               </HoverCardContent>
             </HoverCardPrimitive.Portal>
           </HoverCard>
@@ -345,55 +373,18 @@ const FloatingChatWidgetMarkdown = ({
 
   return (
     <div className={styles['floating-chat-widget']} dir={dir}>
-      <Markdown
-        rehypePlugins={[
-          rehypeRaw,
-          RehypeSanitizeAssistantMarkdown,
-          rehypeWrapReference,
-          rehypeKatex,
-        ]}
-        remarkPlugins={MarkdownRemarkPlugins}
-        className="text-sm leading-relaxed space-y-2 prose-sm max-w-full"
-        components={
-          {
-            p: (props: any) => {
-              const { children, node, ...rest } = props;
-              void node;
-              return <p {...rest}>{children}</p>;
-            },
-            'custom-typography': ({ children }: { children: string }) =>
-              renderReference(children),
-            code(props: any) {
-              // oxlint-disable-next-line typescript/no-unused-vars
-              const { children, className, node, ...rest } = props;
-              const match = /language-(\w+)/.exec(className || '');
-              return match ? (
-                <SyntaxHighlighter
-                  {...omit(rest, 'inline')}
-                  PreTag="div"
-                  language={match[1]}
-                  style={isDarkTheme ? oneDark : oneLight}
-                  wrapLongLines
-                >
-                  {String(children).replace(/\n$/, '')}
-                </SyntaxHighlighter>
-              ) : (
-                <code
-                  {...rest}
-                  className={classNames(
-                    className,
-                    'text-wrap text-xs bg-gray-200 dark:bg-gray-700 px-1 py-0.5 rounded',
-                  )}
-                >
-                  {children}
-                </code>
-              );
-            },
-          } as any
-        }
-      >
-        {contentWithCursor}
-      </Markdown>
+      <MarkdownStreaming.Provider value={loading}>
+        <MarkdownReferenceRenderer.Provider value={renderReference}>
+          <MemoMarkdown
+            rehypePlugins={MarkdownRehypePlugins}
+            remarkPlugins={MarkdownRemarkPlugins}
+            className="text-sm leading-relaxed space-y-2 prose-sm max-w-full"
+            components={markdownComponents}
+          >
+            {contentWithCursor}
+          </MemoMarkdown>
+        </MarkdownReferenceRenderer.Provider>
+      </MarkdownStreaming.Provider>
     </div>
   );
 };
