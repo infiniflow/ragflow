@@ -168,9 +168,21 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 	}
 
 	// ── 6. Run conversion in background (fire-and-forget) ────────────────────
-	kbIDs := req.KbIDs
+	// Copy the dataset IDs so the background conversion does not share the
+	// request's slice.
+	kbIDs := append([]string(nil), req.KbIDs...)
 	go func() {
 		newCtx := context.WithoutCancel(ctx)
+		// Work runs off the request goroutine, outside gin's Recovery. A panic
+		// here would otherwise take down the whole process.
+		defer func() {
+			if r := recover(); r != nil {
+				common.Error("file2document.convertFiles panic",
+					fmt.Errorf("%v", r),
+					zap.Strings("file_ids", allFileIDs),
+					zap.Strings("kb_ids", kbIDs))
+			}
+		}()
 		if err := s.convertFiles(newCtx, allFileIDs, kbIDs, mode); err != nil {
 			common.Warn("file2document.convertFiles failed",
 				zap.Strings("file_ids", allFileIDs),
@@ -216,7 +228,10 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 	for _, fileID := range fileIDs {
 		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 		if err != nil {
-			common.Warn("convertFiles: GetByFileID failed", zap.String("fileID", fileID), zap.Error(err))
+			// Without the existing links the file would look unlinked and be
+			// added to datasets it is already in, so skip it.
+			common.Warn("convertFiles: GetByFileID failed, skipping file", zap.String("fileID", fileID), zap.Error(err))
+			continue
 		}
 
 		existingKBIDs := make(map[string]struct{})
