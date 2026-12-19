@@ -150,7 +150,7 @@ func addWorkflowInput(node *compose.WorkflowNode, source string, branched bool) 
 //  4. Falls back to an empty map when `_next` is absent, empty, or
 //     contains no whitelisted entries. eino treats an empty chosen
 //     set as "no successor". ScoredSwitch is the exception: an empty
-//     `_next` continues to every declared downstream child so a
+//     `_next` continues to every normal downstream child so a
 //     field-extraction run can still deliver its answers.
 func makeSwitchBranchCondition(endNodes map[string]bool, dependencySets ...map[string]map[string]bool) compose.GraphMultiBranchCondition[map[string]any] {
 	return makeBranchCondition(endNodes, nil, dependencySets...)
@@ -206,37 +206,39 @@ func makeBranchCondition(endNodes, fallback map[string]bool, dependencySets ...m
 	}
 }
 
-// branchTargetDependencies records direct-child dependencies so selecting a
-// target also activates its input producers. Control and exception targets are
-// alternative routes, but a producer with an error handler still supplies
-// its normal downstream consumers.
+// branchTargetDependencies finds sibling producers, including those connected
+// through ordinary intermediate nodes. Only direct branch targets can be
+// selected. Control and exception edges represent alternative routes.
 func branchTargetDependencies(c *Canvas, parent string, endNodes map[string]bool, routes map[string]map[string]bool) map[string]map[string]bool {
+	if len(endNodes) < 2 {
+		return nil
+	}
 	dependencies := make(map[string]map[string]bool)
-	var visit func(string, map[string]bool)
-	visit = func(target string, seen map[string]bool) {
-		comp, ok := c.Components[target]
-		if !ok {
-			return
-		}
-		for _, upstream := range comp.Upstream {
-			if upstream == parent || !endNodes[upstream] || seen[upstream] {
-				continue
-			}
-			if routes[upstream][target] {
-				source := c.Components[upstream].Obj
-				if isBranchableControl(source.ComponentName) || slices.Contains(exceptionTargets(source.Params), target) {
+	for target := range endNodes {
+		seen := map[string]bool{parent: true, target: true}
+		required := make(map[string]bool)
+		var visit func(string)
+		visit = func(node string) {
+			for _, upstream := range c.Components[node].Upstream {
+				if seen[upstream] || (routes[parent][upstream] && !endNodes[upstream]) {
 					continue
 				}
+				if routes[upstream][node] {
+					source := c.Components[upstream].Obj
+					if isBranchableControl(source.ComponentName) || slices.Contains(exceptionTargets(source.Params), node) {
+						continue
+					}
+				}
+				seen[upstream] = true
+				if endNodes[upstream] {
+					required[upstream] = true
+				}
+				visit(upstream)
 			}
-			seen[upstream] = true
-			visit(upstream, seen)
 		}
-	}
-	for target := range endNodes {
-		seen := make(map[string]bool)
-		visit(target, seen)
-		if len(seen) > 0 {
-			dependencies[target] = seen
+		visit(target)
+		if len(required) > 0 {
+			dependencies[target] = required
 		}
 	}
 	return dependencies
