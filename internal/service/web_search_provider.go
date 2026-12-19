@@ -36,7 +36,7 @@ import (
 
 // Providers, endpoints and clients are listed alphabetically by provider id
 // (anysearch, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity, querit,
-// search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has exactly
+// search1api, searchapi, serply, specstream, tapline, tavily, youcom) so a new provider has exactly
 // one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
@@ -54,6 +54,7 @@ const (
 	webSearchProviderSearchAPI  = "searchapi"
 	webSearchProviderSerply     = "serply"
 	webSearchProviderSpecStream = "specstream"
+	webSearchProviderTapline    = "tapline"
 	webSearchProviderTavily     = "tavily"
 	webSearchProviderYouCom     = "youcom"
 
@@ -71,6 +72,7 @@ const (
 	searchapiWebSearchEndpoint  = "https://www.searchapi.io/api/v1/search"
 	serplyWebSearchEndpoint     = "https://api.serply.io/v1/search/"
 	specstreamWebSearchEndpoint = "https://api.specstream.ai/v1/web-search"
+	taplineWebSearchEndpoint    = "https://api.tapline.sh/v1/brave-search/search"
 	// webSearchResultCount is how many hits every provider is asked for. Six
 	// keeps the web block in a prompt the size of one corpus chunk set — the
 	// point is to give the model something to cite, not to mirror a full SERP.
@@ -103,6 +105,7 @@ var (
 	searchapiWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	serplyWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
 	specstreamWebSearchHTTPClient = &http.Client{Timeout: 30 * time.Second}
+	taplineWebSearchHTTPClient    = &http.Client{Timeout: 30 * time.Second}
 	youComWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
 	// Tavily is reached from two call sites (the chat pipeline and the deep
 	// researcher) and they used different timeouts; keeping one client per
@@ -172,6 +175,8 @@ func resolveWebSearchProvider(promptConfig map[string]interface{}) *webSearchPro
 		apiKeyField = "serply_api_key"
 	case webSearchProviderSpecStream:
 		apiKeyField = "specstream_api_key"
+	case webSearchProviderTapline:
+		apiKeyField = "tapline_api_key"
 	case webSearchProviderTavily:
 		apiKeyField = "tavily_api_key"
 	case webSearchProviderYouCom:
@@ -328,6 +333,14 @@ func retrieveWebSearchWithTavily(
 			ctx,
 			specstreamWebSearchHTTPClient,
 			specstreamWebSearchEndpoint,
+			provider.APIKey,
+			question,
+		)
+	case webSearchProviderTapline:
+		return retrieveTaplineWebSearch(
+			ctx,
+			taplineWebSearchHTTPClient,
+			taplineWebSearchEndpoint,
 			provider.APIKey,
 			question,
 		)
@@ -1470,6 +1483,74 @@ func decodeSpecStreamWebSearchResults(responseBody []byte) ([]specstreamWebSearc
 	var results []specstreamWebSearchResult
 	if err := json.Unmarshal(resultsValue, &results); err != nil {
 		return nil, fmt.Errorf("specstream: response field sources must be an array: %w", err)
+	}
+	return results, nil
+}
+
+type taplineWebSearchResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+}
+
+func retrieveTaplineWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	parameters := url.Values{}
+	parameters.Set("query", query)
+
+	responseBody, err := webSearchRequest(ctx, client, http.MethodGet,
+		endpoint+"?"+parameters.Encode(), map[string]string{
+			"Accept":     "application/json",
+			"X-API-Key":  apiKey,
+			"User-Agent": "ragflow-web-search",
+		}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("tapline: %w", err)
+	}
+	results, err := decodeTaplineWebSearchResults(responseBody)
+	if err != nil {
+		return nil, err
+	}
+
+	hits := make([]webSearchHit, 0, len(results))
+	for _, result := range results {
+		hits = append(hits, webSearchHit{
+			Title:   result.Title,
+			URL:     result.URL,
+			Content: result.Description,
+		})
+	}
+	return webSearchPayload("tapline", hits), nil
+}
+
+// decodeTaplineWebSearchResults reads the ranked web hits. The response also
+// carries news, videos, places and answer cards; only results is a plain list
+// of pages with a description the model can quote.
+func decodeTaplineWebSearchResults(responseBody []byte) ([]taplineWebSearchResult, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(responseBody, &envelope); err != nil {
+		return nil, fmt.Errorf("tapline: decode response: %w", err)
+	}
+	if envelope == nil {
+		return nil, fmt.Errorf("tapline: response must be an object")
+	}
+
+	resultsValue, exists := envelope["results"]
+	if !exists {
+		return []taplineWebSearchResult{}, nil
+	}
+	if strings.TrimSpace(string(resultsValue)) == "null" {
+		return nil, fmt.Errorf("tapline: response field results must be an array")
+	}
+
+	var results []taplineWebSearchResult
+	if err := json.Unmarshal(resultsValue, &results); err != nil {
+		return nil, fmt.Errorf("tapline: response field results must be an array: %w", err)
 	}
 	return results, nil
 }
