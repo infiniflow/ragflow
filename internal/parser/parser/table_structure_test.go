@@ -102,11 +102,21 @@ func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
 	}
 }
 
+func TestMarkdownParserPreservesWideTableWithShorterClosingRun(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	md := "A | B | C\n---|---|---\na```|b``x|y|z``|TAIL\n"
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", "C", ""}, {"a`|bx", "y", "z``", "TAIL"}})
+}
+
 func TestMarkdownTableCellsAfterUnmatchedBackticks(t *testing.T) {
-	// The backslash escapes the first of three backticks. The other two
-	// still open a code span after the longer unmatched runs.
-	line := "a`````|b````|c\\```d|e``|tail"
-	want := []string{"a`````", "b````", "c\\```d|e``", "tail"}
+	// Five ticks fall back to four, the escaped run leaves a pair,
+	// and the last opener falls back from two ticks to one.
+	line := "a`````|b````|c\\```d|e``|f``|g`|tail"
+	want := []string{"a`````|b````", "c\\```d|e``", "f``|g`", "tail"}
 	if got := markdownTableCells(line); !reflect.DeepEqual(got, want) {
 		t.Fatalf("cells = %#v, want %#v", got, want)
 	}

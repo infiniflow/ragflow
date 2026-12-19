@@ -529,16 +529,13 @@ func isMarkdownTableSeparator(line string) bool {
 	return true
 }
 
-// Only runs longer than every later run can fail to find a closing marker.
-// Index them by end offset because an escape or a previous code span can
-// consume part of the opening run.
-func markdownBacktickLimits(line string, from int) map[int]int {
-	// Single backticks can only fail to match at the last one on the line.
-	if !strings.Contains(line[from:], "``") {
-		return nil
-	}
-	limits := make(map[int]int)
-	longest := 0
+// When the full opener has no match, gomarkdown retries shorter suffixes.
+// The first of the longest later runs closes the span. Scan backwards once
+// to find it and bound any subsequent searches on this line.
+func markdownBacktickFallback(line string, from int) (int, map[int]int) {
+	best := from - 1 // no later backtick: leave the opener literal
+	longest := 1     // a single backtick never needs a shorter retry
+	var limits map[int]int
 	for i := len(line) - 1; i >= from; i-- {
 		if line[i] != '`' {
 			continue
@@ -547,12 +544,19 @@ func markdownBacktickLimits(line string, from int) map[int]int {
 		for i > from && line[i-1] == '`' {
 			i--
 		}
-		if width := end - i; width > longest {
+		width := end - i
+		if width >= longest {
+			best = end - 1
+		}
+		if width > longest {
+			if limits == nil {
+				limits = make(map[int]int)
+			}
 			limits[end] = longest
 			longest = width
 		}
 	}
-	return limits
+	return best, limits
 }
 
 // Like gomarkdown, ignore escaped pipes and pipes inside inline code.
@@ -572,14 +576,14 @@ func markdownTableCells(line string) []string {
 			}
 			marker := line[i:end]
 			i = end - 1
-			if limit, ok := maxClosingRun[end]; ok && len(marker) > limit {
-				continue
+			// A backslash or a preceding span can consume part of a run.
+			if limit, ok := maxClosingRun[end]; ok {
+				marker = marker[:min(len(marker), limit)]
 			}
 			if close := strings.Index(line[end:], marker); close >= 0 {
 				i += close + len(marker)
-			} else if len(marker) > 1 && maxClosingRun == nil {
-				// Avoid rescanning the rest of the line for each shorter unmatched run.
-				maxClosingRun = markdownBacktickLimits(line, end)
+			} else if len(marker) > 1 {
+				i, maxClosingRun = markdownBacktickFallback(line, end)
 			}
 		case '|':
 			if i > 0 || start > 0 {
