@@ -102,7 +102,7 @@ func (s *DatasetArtifactService) hasDatasetStructureWithSourceAccess(ctx context
 		return false, nil
 	}
 	req := types.ChunkGroupRequest{
-		IndexName: wikiIndexName(tenantID),
+		IndexName: WikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter: map[string]any{
