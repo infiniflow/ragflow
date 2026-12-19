@@ -22,8 +22,18 @@ export const confluenceConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldConfluenceUsername'),
     name: 'config.credentials.confluence_username',
     type: FormFieldType.Text,
-    required: true,
     placeholder: 'Email or username',
+    dependencies: ['config.is_cloud'],
+    // Server/Data Center accepts a PAT alone, sent as a Bearer token.
+    customValidate: (val: string, formValues: any) => {
+      const isCloud = formValues?.config?.is_cloud !== false;
+      if (isCloud && !val?.trim()) {
+        return t('setting.dataSourceValidationFieldRequired', {
+          label: t('setting.dataSourceFieldConfluenceUsername'),
+        });
+      }
+      return true;
+    },
   },
   {
     label: t('setting.dataSourceFieldConfluenceAccessToken'),
