@@ -1889,3 +1889,152 @@ func TestListModelsDoesNotProvisionFromEnv(t *testing.T) {
 		t.Fatalf("listing models auto-created %d XiaomiOCR provider(s) from env; want 0", len(providers))
 	}
 }
+
+func TestDropProviderInstancesClearsDefaultDecisionModel(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-1").Update("model_type", int(entity.ModelTypeDecision)).Error; err != nil {
+		t.Fatalf("failed to mark model-1 as a decision model: %v", err)
+	}
+
+	activeStatus := "1"
+	unrelatedDefault := "other@default@OpenAI"
+	unrelatedDefaultID := "model-2"
+	for _, row := range []interface{}{
+		&entity.UserTenant{
+			ID: "user-tenant-2", UserID: "user-2", TenantID: "tenant-2", Role: "owner", InvitedBy: "user-2",
+			Status: &activeStatus, DecisionID: &unrelatedDefault, TenantDecisionID: &unrelatedDefaultID,
+		},
+		&entity.TenantModelProvider{ID: "provider-2", UserID: "user-2", TenantID: "tenant-2", ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: "instance-2", ProviderID: "provider-2", InstanceName: "default", APIKey: "sk-test", Status: "active", Extra: "{}"},
+		&entity.TenantModel{ID: "model-2", ProviderID: "provider-2", InstanceID: "instance-2", ModelName: "other", ModelType: int(entity.ModelTypeDecision), Status: "active"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("failed to seed %T: %v", row, err)
+		}
+	}
+
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	code, err := NewUserTenantService().SetModelSettings(ctx, &SetModelSettingsRequest{
+		Raw: map[string]interface{}{"tenant_decision_id": "model-1"},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SetModelSettings() = (%v, %v), want success", code, err)
+	}
+
+	var before entity.UserTenant
+	if err := db.Where("id = ?", "user-tenant-1").First(&before).Error; err != nil {
+		t.Fatalf("failed to load membership before deletion: %v", err)
+	}
+	if before.DecisionID == nil || *before.DecisionID != "gpt-test@default@OpenAI" || before.TenantDecisionID == nil || *before.TenantDecisionID != "model-1" {
+		t.Fatalf("seeded defaults = (%v, %v), want (gpt-test@default@OpenAI, model-1)", before.DecisionID, before.TenantDecisionID)
+	}
+
+	code, err = NewModelProviderService().DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("DropProviderInstances() = (%v, %v), want success", code, err)
+	}
+
+	var modelCount int64
+	if err := db.Model(&entity.TenantModel{}).Where("instance_id = ?", "instance-1").Count(&modelCount).Error; err != nil {
+		t.Fatalf("failed to count deleted models: %v", err)
+	}
+	if modelCount != 0 {
+		t.Fatalf("tenant_model rows for deleted instance = %d, want 0", modelCount)
+	}
+
+	var after entity.UserTenant
+	if err := db.Where("id = ?", "user-tenant-1").First(&after).Error; err != nil {
+		t.Fatalf("failed to load membership after deletion: %v", err)
+	}
+	if after.DecisionID != nil && *after.DecisionID != "" {
+		t.Errorf("decision_id = %q, want empty after its model was deleted", *after.DecisionID)
+	}
+	if after.TenantDecisionID != nil && *after.TenantDecisionID != "" {
+		t.Errorf("tenant_decision_id = %q, want empty after its model was deleted", *after.TenantDecisionID)
+	}
+
+	var unrelated entity.UserTenant
+	if err := db.Where("id = ?", "user-tenant-2").First(&unrelated).Error; err != nil {
+		t.Fatalf("failed to load unrelated membership: %v", err)
+	}
+	if unrelated.DecisionID == nil || *unrelated.DecisionID != unrelatedDefault || unrelated.TenantDecisionID == nil || *unrelated.TenantDecisionID != unrelatedDefaultID {
+		t.Errorf("unrelated defaults = (%v, %v), want (%q, %q)", unrelated.DecisionID, unrelated.TenantDecisionID, unrelatedDefault, unrelatedDefaultID)
+	}
+}
+
+func TestDeleteModelProviderClearsDefaultDecisionReferences(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatalf("failed to migrate chat table: %v", err)
+	}
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-1").Update("model_type", int(entity.ModelTypeDecision)).Error; err != nil {
+		t.Fatalf("failed to mark model-1 as a decision model: %v", err)
+	}
+
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	code, err := NewUserTenantService().SetModelSettings(ctx, &SetModelSettingsRequest{
+		Raw: map[string]interface{}{"tenant_decision_id": "model-1"},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SetModelSettings() = (%v, %v), want success", code, err)
+	}
+
+	modelRef := "gpt-test@default@OpenAI"
+	modelID := "model-1"
+	otherRef := "other@default@OpenAI"
+	otherID := "model-2"
+	for _, row := range []interface{}{
+		&entity.Chat{
+			ID: "chat-1", UserID: "user-1", TenantID: "user-1", LLMSetting: entity.JSONMap{},
+			PromptType: "simple", PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, DoRefer: "0",
+			DecisionID: &modelRef, TenantDecisionID: &modelID,
+		},
+		&entity.Chat{
+			ID: "chat-2", UserID: "user-1", TenantID: "user-1", LLMSetting: entity.JSONMap{},
+			PromptType: "simple", PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, DoRefer: "0",
+			DecisionID: &otherRef, TenantDecisionID: &otherID,
+		},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("failed to seed %T: %v", row, err)
+		}
+	}
+
+	code, err = NewModelProviderService().DeleteModelProvider(ctx, "OpenAI")
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("DeleteModelProvider() = (%v, %v), want success", code, err)
+	}
+
+	var membership entity.UserTenant
+	if err := db.Where("id = ?", "user-tenant-1").First(&membership).Error; err != nil {
+		t.Fatalf("failed to load membership: %v", err)
+	}
+	if membership.DecisionID != nil && *membership.DecisionID != "" {
+		t.Errorf("decision_id = %q, want empty after its model was deleted", *membership.DecisionID)
+	}
+	if membership.TenantDecisionID != nil && *membership.TenantDecisionID != "" {
+		t.Errorf("tenant_decision_id = %q, want empty after its model was deleted", *membership.TenantDecisionID)
+	}
+
+	var cleared, preserved entity.Chat
+	if err := db.Where("id = ?", "chat-1").First(&cleared).Error; err != nil {
+		t.Fatalf("failed to load chat-1: %v", err)
+	}
+	if cleared.DecisionID != nil && *cleared.DecisionID != "" {
+		t.Errorf("chat-1 decision_id = %q, want empty after its model was deleted", *cleared.DecisionID)
+	}
+	if cleared.TenantDecisionID != nil && *cleared.TenantDecisionID != "" {
+		t.Errorf("chat-1 tenant_decision_id = %q, want empty after its model was deleted", *cleared.TenantDecisionID)
+	}
+	if err := db.Where("id = ?", "chat-2").First(&preserved).Error; err != nil {
+		t.Fatalf("failed to load chat-2: %v", err)
+	}
+	if preserved.DecisionID == nil || *preserved.DecisionID != otherRef || preserved.TenantDecisionID == nil || *preserved.TenantDecisionID != otherID {
+		t.Errorf("chat-2 defaults = (%v, %v), want (%q, %q)", preserved.DecisionID, preserved.TenantDecisionID, otherRef, otherID)
+	}
+}
