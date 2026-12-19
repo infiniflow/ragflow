@@ -36,6 +36,9 @@ func TestSplitNameCounter(t *testing.T) {
 		{"报告(12)", "报告", 12, true},
 		{"(3)", "", 3, true},
 		{"test()", "test()", 0, false},
+		{"report(2023)", "report(2023)", 0, false},
+		{"report(999)", "report", 999, true},
+		{"report(1000)", "report(1000)", 0, false},
 	}
 	for _, tc := range cases {
 		base, count, ok := splitNameCounter(tc.stem)
@@ -66,6 +69,7 @@ func TestUniqueName_CounterContinuation(t *testing.T) {
 		{"topic", map[string]bool{"topic": true, "topic(1)": true}, "topic(2)"},
 		{"topic(1)", map[string]bool{"topic(1)": true}, "topic(2)"},
 		{"topic(2)", map[string]bool{"topic(2)": true, "topic(3)": true}, "topic(4)"},
+		{"topic(2023)", map[string]bool{"topic(2023)": true}, "topic(2023)(1)"},
 	}
 	for _, tc := range cases {
 		taken := tc.taken
@@ -102,6 +106,8 @@ func TestUniqueFileName_PreservesExtension(t *testing.T) {
 		{"report.pdf", map[string]bool{"report.pdf": true, "report(1).pdf": true}, "report(2).pdf"},
 		{"report(1).pdf", map[string]bool{"report(1).pdf": true}, "report(2).pdf"},
 		{"archive.tar.gz", map[string]bool{"archive.tar.gz": true}, "archive.tar(1).gz"},
+		// A year in parentheses is part of the name, not an upload counter.
+		{"report(2023).pdf", map[string]bool{"report(2023).pdf": true}, "report(2023)(1).pdf"},
 	}
 	for _, tc := range cases {
 		taken := tc.taken
@@ -112,6 +118,20 @@ func TestUniqueFileName_PreservesExtension(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("UniqueFileName(%q) = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestUniqueFileName_ContinuesPastCounterThreshold(t *testing.T) {
+	const name = "report(999).pdf"
+	const want = "report(1001).pdf"
+	got, err := UniqueFileName(name, len(want), func(candidate string) (bool, error) {
+		return candidate == name || candidate == "report(1000).pdf", nil
+	})
+	if err != nil {
+		t.Fatalf("UniqueFileName(%q) error: %v", name, err)
+	}
+	if got != want {
+		t.Fatalf("UniqueFileName(%q) = %q, want %q", name, got, want)
 	}
 }
 
