@@ -39,6 +39,10 @@ const (
 	// alive between requests. Every request refreshes it, so it only bounds how
 	// long a stalled walk may be resumed.
 	allRowsScrollKeepAlive = time.Minute
+	// scrollCloseTimeout bounds the detached cursor release: a server that
+	// sends headers and then stalls the body must not keep the walk pending
+	// after it already has its answer.
+	scrollCloseTimeout = 5 * time.Second
 )
 
 // scrollResponse is a search response plus the cursor scroll continues from.
@@ -155,7 +159,12 @@ func closeOnExit(ctx context.Context, closeScroll func(context.Context, string),
 	if scrollID == "" || closeScroll == nil {
 		return
 	}
-	closeScroll(context.WithoutCancel(ctx), scrollID)
+	// WithoutCancel keeps the release alive after the walk was cancelled, but
+	// it also drops the caller's deadline. Give the release its own bound so a
+	// stalled clear cannot hold the caller past the walk's result.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scrollCloseTimeout)
+	defer cancel()
+	closeScroll(cleanupCtx, scrollID)
 }
 
 // scrollOpen issues the first request of a walk, which both returns the first

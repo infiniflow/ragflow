@@ -19,18 +19,27 @@ package serenedb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/types"
 
 	"github.com/lib/pq"
 	"go.uber.org/zap"
 )
 
 const defaultVectorSize = 1024
+
+var _ types.SingleDimensionChunkStore = (*serenedbEngine)(nil)
+
+// ChunkStoreSingleDimension reports that the tenant shares one chunk table
+// whose vector columns are fixed at creation: a second dimension cannot be
+// added to it.
+func (e *serenedbEngine) ChunkStoreSingleDimension() bool { return true }
 
 // chunkTableDDL returns the statements that create a chunk table, its scored
 // dictionary, and the hybrid inverted index (text columns + normalized vector
@@ -67,10 +76,54 @@ func chunkTableDDL(tableName string, vectorSize int) []string {
 // no-op for later datasets.
 func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
 	tableName := chunkTableName(baseName)
-	for _, stmt := range chunkTableDDL(tableName, vectorSize) {
+	size := vectorSize
+	if size <= 0 {
+		size = defaultVectorSize
+	}
+	exists, err := e.tableExists(ctx, tableName)
+	if err != nil {
+		return fmt.Errorf("serenedb: check chunk store %s: %w", tableName, err)
+	}
+	column := rawVectorColumn(size)
+	requireColumn := func() error {
+		present, err := e.columnExists(ctx, tableName, column)
+		if err != nil {
+			return fmt.Errorf("serenedb: check vector column %s: %w", column, err)
+		}
+		if !present {
+			return fmt.Errorf("serenedb: chunk store %s has no %s column for %d-dimension vectors", tableName, column, size)
+		}
+		return nil
+	}
+	if exists {
+		// The tenant shares one table and CREATE TABLE IF NOT EXISTS cannot add
+		// a dimension to it, so report the missing vector column now instead of
+		// returning success for a store that will reject the new model's
+		// inserts. The inverted index also names the normalized column, so
+		// extending the table is an engine-level change, not a DDL patch here.
+		if err := requireColumn(); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range chunkTableDDL(tableName, size) {
 		if err := e.exec(ctx, stmt); err != nil {
 			return fmt.Errorf("serenedb: create chunk store %s: %w", tableName, err)
 		}
+	}
+	// Another dataset can create the shared table between the existence check
+	// and the DDL with a different dimension: CREATE TABLE IF NOT EXISTS then
+	// succeeds without touching it. Verify the requested vector column after
+	// the DDL so the switch fails instead of committing to a table its inserts
+	// cannot use. When the table did not exist before this call, a failed check
+	// leaves a table that was created with the requested dimension only, so the
+	// still-bound model has no vector column in it either; name that state in
+	// the error instead of reporting a bare column check failure.
+	if err := requireColumn(); err != nil {
+		if !exists {
+			return fmt.Errorf("%w: chunk store %s was created with %d-dimension vector columns only, so the previously bound model has no vector column in it until the switch is retried",
+				err, tableName, size)
+		}
+		return err
 	}
 	common.Info("SereneDB created chunk store", zap.String("table", tableName))
 	return nil
@@ -267,10 +320,23 @@ func (e *serenedbEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	for _, g := range groups {
 		query, args := buildUpsert(tableName, g.cols, g.rows)
 		if err := e.exec(ctx, query, args...); err != nil {
-			return nil, fmt.Errorf("serenedb: insert into %s: %w", tableName, err)
+			return nil, fmt.Errorf("serenedb: insert into %s: %w", tableName, classifyInsertError(err))
 		}
 	}
 	return []string{}, nil
+}
+
+// classifyInsertError marks an execution error as an unknown insert outcome
+// unless the server answered with a rejection. A *pq.Error is the server
+// refusing the statement; any other error - a dropped connection, a timeout
+// after the request was sent - leaves the outcome open, because the rows may
+// already be committed.
+func classifyInsertError(err error) error {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrInsertOutcomeUnknown, err)
 }
 
 // buildUpsert renders a multi-row INSERT ... ON CONFLICT (id) DO UPDATE for one
