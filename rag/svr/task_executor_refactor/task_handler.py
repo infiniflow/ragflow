@@ -610,6 +610,14 @@ class TaskHandler:
             ):
                 return
             task_time_cost = timer() - task_start_ts
+            if ctx.failure_signaled:
+                # The parser reported a hard failure (progress -1) during this
+                # run and produced no chunks. Keep that state: writing 1.0 here
+                # reports a failed single-task parse as DONE with zero chunks
+                # (infiniflow/ragflow#18013). The message above is already
+                # appended, so the log keeps the parser's error.
+                ctx.recording_context.record("task_status", "failed")
+                return
             ctx.recording_context.record("task_status", "completed")
             ctx.progress_cb(prog=1.0, msg=f"Task done ({task_time_cost:.2f}s)")
             return
