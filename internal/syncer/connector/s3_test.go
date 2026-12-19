@@ -510,3 +510,30 @@ func newTestS3Connector(t *testing.T, objects []s3Object) *S3Connector {
 	}
 	return connector
 }
+
+// TestS3SemanticIdentifierUsesBasename verifies that the document name is
+// always the basename of the S3 key, not a path with slashes replaced by
+// underscores or " / ". A key like A/B/test.txt must produce "test.txt"
+// regardless of whether the connector prefix is set or empty, so that
+// syncing the same object after an upgrade does not create a duplicate document.
+func TestS3SemanticIdentifierUsesBasename(t *testing.T) {
+	cases := []struct {
+		key      string
+		wantName string
+	}{
+		{"A/B/test.txt", "test.txt"},
+		{"test.txt", "test.txt"},
+		{"deep/path/to/file.pdf", "file.pdf"},
+	}
+	for _, tc := range cases {
+		obj := s3Object{Key: tc.key}
+		doc, ok := newS3SourceDocument("sid", obj, false, nil)
+		if !ok {
+			t.Errorf("key %q: newS3SourceDocument returned false", tc.key)
+			continue
+		}
+		if doc.SemanticIdentifier != tc.wantName {
+			t.Errorf("key %q: SemanticIdentifier = %q, want %q", tc.key, doc.SemanticIdentifier, tc.wantName)
+		}
+	}
+}
