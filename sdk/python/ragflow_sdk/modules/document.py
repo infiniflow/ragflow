@@ -42,6 +42,7 @@ class Document(Base):
         self.chunk_count = 0
         self.progress = 0.0
         self.progress_msg = ""
+        self.latest_ingestion_event = None
         self.process_begin_at = None
         self.process_duration = 0.0
         self.ingestion_status = ""
