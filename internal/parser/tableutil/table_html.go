@@ -30,6 +30,26 @@ import (
 	"ragflow/internal/entity"
 )
 
+// A table inside a cell does not wrap its row. Stop at the first table or
+// row tag, ignoring markup in comments and attribute values.
+func needsTableWrapper(s string) bool {
+	tokens := html.NewTokenizer(strings.NewReader(s))
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return false
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, _ := tokens.TagName()
+			switch string(name) {
+			case "table":
+				return false
+			case "tr":
+				return true
+			}
+		}
+	}
+}
+
 // ParseTableHTML extracts a structured TableData from table markup. It mirrors
 // the legacy chunker behaviour (html_rows.go tableRowsWithHeader): each <tr>
 // becomes one row, each direct <td>/<th> one cell, a row carrying a <th> cell
@@ -44,8 +64,7 @@ import (
 // is identical to the legacy Rows, so CellTexts (the consumer view) is
 // unchanged.
 func ParseTableHTML(s string) (*entity.TableData, error) {
-	lower := strings.ToLower(s)
-	if strings.Contains(lower, "<tr") && !strings.Contains(lower, "<table") {
+	if needsTableWrapper(s) {
 		s = "<table>" + s + "</table>"
 	}
 	doc, err := html.Parse(strings.NewReader(s))
