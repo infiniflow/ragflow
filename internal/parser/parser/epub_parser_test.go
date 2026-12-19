@@ -565,6 +565,7 @@ func TestEPUBParser_SelfClosingMarkupInRawText(t *testing.T) {
 		{name: "ch.xhtml", content: epubTestHTML(
 			`<script><![CDATA[const tag = '<script src="a>b"/>'; hidden();]]></script>` +
 				`<svg><text><![CDATA[A > <title media="a>b"/> Z]]></text></svg>` +
+				`<svg><title>Legend<style/></title><text>Chart</text></svg>` +
 				`<xmp>&ldquo;hello&rdquo;</xmp>`)},
 	})
 	if res.Err != nil {

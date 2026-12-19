@@ -355,33 +355,39 @@ func normalizeEPUBMarkup(source string) string {
 	z := html.NewTokenizer(strings.NewReader(source))
 	z.AllowCDATA(true)
 	var out strings.Builder
-	start, offset := 0, 0
+	start, offset, svgDepth := 0, 0, 0
 	for kind := z.Next(); kind != html.ErrorToken; kind = z.Next() {
 		pos := offset
 		offset += len(z.Raw())
 		raw := source[pos:offset]
-		switch kind {
-		case html.TextToken:
-			if !strings.Contains(raw, "quo;") {
-				continue
+		if kind == html.TextToken {
+			if strings.Contains(raw, "quo;") {
+				out.WriteString(source[start:pos])
+				out.WriteString(epubTextQuotes.Replace(raw))
+				start = offset
 			}
-			out.WriteString(source[start:pos])
-			out.WriteString(epubTextQuotes.Replace(raw))
-		case html.SelfClosingTagToken:
-			name, _ := z.TagName()
-			switch string(name) {
-			case "script", "style", "title", "textarea":
+			continue
+		}
+		name, _ := z.TagName()
+		switch string(name) {
+		case "svg":
+			if kind == html.StartTagToken {
+				svgDepth++
+			} else if kind == html.EndTagToken && svgDepth > 0 {
+				svgDepth--
+			}
+		case "script", "style", "title", "textarea":
+			if kind == html.SelfClosingTagToken {
 				z.NextIsNotRawText()
 				out.WriteString(source[start:pos])
 				out.WriteString(strings.TrimSuffix(raw, "/>"))
 				out.WriteString("></" + string(name) + ">")
-			default:
-				continue
+				start = offset
+			} else if svgDepth > 0 && string(name) == "title" {
+				// Like html.Parse, read markup inside an SVG title.
+				z.NextIsNotRawText()
 			}
-		default:
-			continue
 		}
-		start = offset
 	}
 	if start == 0 {
 		return source
