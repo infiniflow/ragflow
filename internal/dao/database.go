@@ -1063,9 +1063,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	if err = MigrateChatChannelConversations(ctx, db); err != nil {
 		return err
 	}
-	if err = SeedSystemSettings(ctx, db); err != nil {
-		return fmt.Errorf("failed to seed system settings: %w", err)
-	}
 	// Conversation lists filter by dialog and usually order by update time.
 	for _, table := range []string{"conversation", "api_4_conversation"} {
 		indexName := "idx_" + table + "_dialog_updated"
@@ -1078,12 +1075,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	// Older databases may still need this column after legacy schema convergence.
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
-	}
-	// Seed built-in agent templates so the Go backend can serve the
-	// "create agent from template" catalogue without relying on Python-side
-	// initialization.
-	if err = SeedCanvasTemplates(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
 	}
 	return nil
 }
