@@ -343,14 +343,37 @@ func resolveEPUBEntry(baseDir, ref string) (string, bool) {
 
 var epubSpaceEntity = regexp.MustCompile(`&(?:nbsp|#0*160|#[xX]0*[aA]0);`)
 
-// epubSelfClosingRawText matches a self-closing non-void XHTML element whose
-// content HTML parsers treat as raw text. HTML5 parsing turns <script src="x"/>
-// into an unclosed start tag, so the rest of the chapter becomes script text
-// and the walker drops it. Restoring the end tag keeps the chapter body.
-var epubSelfClosingRawText = regexp.MustCompile(`(?is)<(script|style|title|textarea)(\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?/>`)
-
+// HTML treats <script src="x"/> as an open script and swallows the rest
+// of the chapter. Expand real XHTML tags, leaving tag-like text alone.
 func normalizeEPUBSelfClosing(source string) string {
-	return epubSelfClosingRawText.ReplaceAllString(source, "<$1$2></$1>")
+	if !strings.Contains(source, "/>") {
+		return source
+	}
+	z := html.NewTokenizer(strings.NewReader(source))
+	var out strings.Builder
+	start, offset := 0, 0
+	for kind := z.Next(); kind != html.ErrorToken; kind = z.Next() {
+		size := len(z.Raw())
+		offset += size
+		if kind != html.SelfClosingTagToken {
+			continue
+		}
+		tag := z.Token()
+		switch tag.Data {
+		case "script", "style", "title", "textarea":
+			z.NextIsNotRawText()
+			out.WriteString(source[start : offset-size])
+			tag.Type = html.StartTagToken
+			out.WriteString(tag.String())
+			out.WriteString("</" + tag.Data + ">")
+			start = offset
+		}
+	}
+	if start == 0 {
+		return source
+	}
+	out.WriteString(source[start:])
+	return out.String()
 }
 
 // extractEPUBTextItems reads chapters in spine order and preserves their blocks.
@@ -665,9 +688,9 @@ func readEPUBChapter(r *zip.Reader, dir, href string) (*html.Node, string, strin
 	}
 	decoded, enc := charset.DecodeToUTF8(raw, "application/xhtml+xml")
 	source := epubSpaceEntity.ReplaceAllString(string(decoded), " ")
-	// Keep quotes encoded so they cannot end an attribute before HTML parsing.
-	source = strings.NewReplacer("&lsquo;", "&#39;", "&rsquo;", "&#39;", "&ldquo;", "&#34;", "&rdquo;", "&#34;").Replace(source)
-	doc, err := html.Parse(strings.NewReader(normalizeEPUBSelfClosing(source)))
+	source = normalizeEPUBSelfClosing(source)
+	source = strings.NewReplacer("&lsquo;", "'", "&rsquo;", "'", "&ldquo;", "\"", "&rdquo;", "\"").Replace(source)
+	doc, err := html.Parse(strings.NewReader(source))
 	return doc, entry, enc, err
 }
 

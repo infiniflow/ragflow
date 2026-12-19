@@ -560,6 +560,21 @@ func TestEPUBParser_SelfClosingStyleEntities(t *testing.T) {
 	}
 }
 
+func TestEPUBParser_SelfClosingMarkupInRawText(t *testing.T) {
+	res := parseTestEPUB(t, []epubTestChapter{
+		{name: "ch.xhtml", content: epubTestHTML(
+			`<script><![CDATA[const tag = '<script src="a>b"/>'; hidden();]]></script>` +
+				`<xmp>&ldquo;hello&rdquo;</xmp>`)},
+	})
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	text := epubTestText(res)
+	if strings.Contains(text, "hidden") || !strings.Contains(text, `"hello"`) {
+		t.Errorf("unexpected raw text: %q", text)
+	}
+}
+
 // XHTML has no &nbsp; and EPUB tools often write numeric character
 // references; only a fixed list of named entities was decoded, so
 // "don&#8217;t" reached the index as written.
