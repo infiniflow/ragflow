@@ -623,8 +623,17 @@ func (e *Engine) SearchMetadata(ctx context.Context, req *types.SearchMetadataRe
 
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
+		// Shared parser: callers that need an explicit stored `id` sort mark it
+		// with AscStored("id"), so the sort is not dropped on this path.
 		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
 		if len(sort) > 0 {
+			// SearchMetadata always targets one index, so — like Search — it
+			// can resolve the sortable form of `id` for its target: indices
+			// created before the keyword dynamic template covered `id` map it
+			// as `text` with an `id.keyword` sub-field, where a direct `id`
+			// sort fails with a fielddata error. Rewrite those entries to
+			// `id.keyword`.
+			sort = rewriteIDSortEntries(sort, e.idSortFieldFor(ctx, indexName))
 			queryBody["sort"] = sort
 		}
 	}
