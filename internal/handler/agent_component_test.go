@@ -30,6 +30,7 @@ import (
 	"gorm.io/gorm"
 
 	_ "ragflow/internal/agent/component" // registers the production factory
+	"ragflow/internal/agent/dsl"
 	agentruntime "ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -82,7 +83,17 @@ func beginCanvas() *entity.UserCanvas {
 // ---------- GetComponentInputForm ----------
 
 func TestGetComponentInputForm_HappyPath(t *testing.T) {
+	testGetBeginInputForm(t, beginCanvas())
+}
+
+func TestGetComponentInputForm_NormalizedDSL(t *testing.T) {
 	cv := beginCanvas()
+	cv.DSL = dsl.NormalizeForCanvas(cv.DSL)
+	testGetBeginInputForm(t, cv)
+}
+
+func testGetBeginInputForm(t *testing.T, cv *entity.UserCanvas) {
+	t.Helper()
 	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
 
 	c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
