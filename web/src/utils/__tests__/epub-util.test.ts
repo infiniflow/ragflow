@@ -58,6 +58,27 @@ function utf16Chapter(text: string, littleEndian: boolean): Uint8Array {
 }
 
 describe('normalizeEpubEncoding', () => {
+  it('leaves a widely spaced declaration without encoding unchanged', async () => {
+    const text = `<?xml${' '.repeat(16000)}version="1.0"?><html/>`;
+    const input = await createArchive(new TextEncoder().encode(text));
+    expect(await normalizeEpubEncoding(input)).toBe(input);
+  });
+
+  it.each([' ', ' '.repeat(210)])(
+    'updates the actual declaration regardless of spacing (case %#)',
+    async (space) => {
+      const body = '<html><body data-encoding="UTF-8">中文</body></html>';
+      const prefix = `<?xml version="1.0"${space}encoding="`;
+      const input = await createArchive(
+        utf16Chapter(`${prefix}UTF-16"?>${body}`, true),
+      );
+      const zip = await JSZip.loadAsync(await normalizeEpubEncoding(input));
+      expect(await zip.file(ChapterPath)!.async('string')).toBe(
+        `${prefix}UTF-8"?>${body}`,
+      );
+    },
+  );
+
   it.each([
     '',
     '<?xml version="1.0"?>',
@@ -109,6 +130,17 @@ describe('normalizeEpubEncoding', () => {
     expect(await zip.file(ChapterPath)!.async('string')).toBe(
       '<?xml version="1.0" encoding="UTF-8"?><html><body>中文</body></html>',
     );
+  });
+
+  it.each([
+    '<?xml version="1.0" encoding = \'utf-8\'?>',
+    '<?xml-stylesheet href="style.css?encoding=GBK"?>',
+    '<?xml-stylesheet type="text/css" encoding="GBK"?>',
+  ])('leaves UTF-8 content intact for %s', async (prefix) => {
+    const input = await createArchive(
+      new TextEncoder().encode(prefix + '<html/>'),
+    );
+    expect(await normalizeEpubEncoding(input)).toBe(input);
   });
 
   it('returns the original archive when text entries are already UTF-8', async () => {
