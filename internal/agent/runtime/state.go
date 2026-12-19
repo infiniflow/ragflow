@@ -1131,15 +1131,31 @@ func step(cur any, key string) any {
 		}
 		return nil
 	case []any:
-		var idx int
-		if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
+		idx, ok := listIndex(key, len(v))
+		if !ok {
 			return nil
 		}
-		if idx < 0 || idx >= len(v) {
+		return v[idx]
+	case []map[string]any:
+		// Live component outputs such as Agent tool_calls keep this typed
+		// shape until a checkpoint round-trip turns it into []any.
+		idx, ok := listIndex(key, len(v))
+		if !ok {
 			return nil
 		}
 		return v[idx]
 	default:
 		return nil
 	}
+}
+
+func listIndex(key string, n int) (int, bool) {
+	var idx int
+	if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
+		return 0, false
+	}
+	if idx < 0 || idx >= n {
+		return 0, false
+	}
+	return idx, true
 }
