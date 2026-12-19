@@ -48,11 +48,10 @@ var (
 	leadingZeroRe = regexp.MustCompile(`^[+-]?0\d+$`)
 )
 
-// xlsxCell mirrors Python's _coerce_excel_cell_type: convert cell text
-// to a native numeric type when it is safe, so Excel stores real number
-// cells instead of text. Values with leading zeros ("00123") stay text
-// to avoid losing information, and thousand separators ("1,234.5")
-// are stripped before numeric detection.
+// xlsxCell converts cell text to a native numeric type when it is safe,
+// so that amounts remain usable in calculations. Values with leading zeros
+// ("00123") stay text, and thousand separators ("1,234.5") are stripped
+// before numeric detection.
 func xlsxCell(cell string) any {
 	value := strings.TrimSpace(cell)
 	if value == "" {
@@ -67,7 +66,11 @@ func xlsxCell(cell string) any {
 	}
 	if intRe.MatchString(candidate) {
 		if n, err := strconv.Atoi(candidate); err == nil {
-			return n
+			// Excel numbers have 15 significant decimal digits and use binary64.
+			digits := strings.TrimRight(strings.TrimLeft(candidate, "+-0"), "0")
+			if len(digits) <= 15 && int(float64(n)) == n {
+				return n
+			}
 		}
 		return cell
 	}
