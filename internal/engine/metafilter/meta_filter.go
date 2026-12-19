@@ -18,6 +18,7 @@ package metafilter
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -91,6 +92,13 @@ func (e *UnsupportedMetaFilterError) Error() string {
 type TranslatedFilter struct {
 	Must    []map[string]interface{}
 	MustNot []map[string]interface{}
+
+	// name is how the index reports that this branch matched a hit, set when
+	// the plan is built. storedDate is the stored value this branch's verdict
+	// has to be checked against, set only for a date range pinned to an
+	// instant: see stored_date.go.
+	name       string
+	storedDate *storedDateCheck
 }
 
 // ToClauses converts to ES clauses
@@ -132,9 +140,22 @@ func (p *MetaFilterPushdownPlan) ToQuery(kbIDs []string) map[string]interface{} 
 		}
 	}
 
+	// The branches are named only when a verdict has to be checked against a
+	// stored value: naming them always would change every push-down query for
+	// the sake of the one case that reads the hits back.
+	named := p.needsStoredDates()
 	var flatClauses []map[string]interface{}
 	for _, t := range p.translated {
 		clauses := t.ToClauses()
+		if named && len(clauses) > 0 {
+			// One bool per branch, whatever the clause inside is: `_name` sits
+			// in a different place in every query type, and a branch the index
+			// cannot name is a branch whose verdict cannot be corrected.
+			clauses = []map[string]interface{}{{"bool": map[string]interface{}{
+				"_name":  t.name,
+				"filter": clauses,
+			}}}
+		}
 		flatClauses = append(flatClauses, clauses...)
 	}
 
@@ -166,15 +187,28 @@ func (p *MetaFilterPushdownPlan) ToQuery(kbIDs []string) map[string]interface{} 
 // MetaFilterTranslator translates filter clauses to ES DSL
 type MetaFilterTranslator struct {
 	prefix string
+	kinds  FieldKindResolver
 }
 
 // NewMetaFilterTranslator creates a new translator
-func NewMetaFilterTranslator() *MetaFilterTranslator {
-	return &MetaFilterTranslator{prefix: metaFieldsPrefix}
+func NewMetaFilterTranslator(options ...TranslatorOption) *MetaFilterTranslator {
+	t := &MetaFilterTranslator{prefix: metaFieldsPrefix}
+	for _, option := range options {
+		option(t)
+	}
+	return t
 }
 
 func (t *MetaFilterTranslator) fieldName(key string) string {
 	return t.prefix + "." + key
+}
+
+// kindOf is how the index mapped a field, unknown when nobody told us.
+func (t *MetaFilterTranslator) kindOf(fieldPath string) FieldKind {
+	if t.kinds == nil {
+		return FieldKindUnknown
+	}
+	return t.kinds(fieldPath)
 }
 
 // Translate translates a single filter dict into ES bool clauses
@@ -200,14 +234,65 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 			if strings.TrimSpace(v) == "" {
 				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires a non-empty value", op), FilterClause: flt}
 			}
+			// A membership spelled out as text can name no value at all - " , "
+			// - which the list form is already refused for. It has to be
+			// refused here too: the in-memory filter reads such a value as
+			// matching no document, while a clause built from no members
+			// excludes nothing under "not in", and excluding nothing selects
+			// every document that has the field.
+			if setOps[op] && len(namedMembers(v)) == 0 {
+				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires at least one value", op), FilterClause: flt}
+			}
 		case []interface{}:
 			if len(v) == 0 {
 				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires at least one value", op), FilterClause: flt}
+			}
+			if setOps[op] {
+				for _, member := range v {
+					if scalarMember(member) {
+						continue
+					}
+					// The metadata condition validator refuses a member that
+					// is not a scalar, and the in-memory filter reads one as
+					// the empty string, which no stored value is. A clause
+					// built from its rendered form - "[a]" - would select a
+					// document that stores that text, so the whole condition
+					// is refused here too.
+					return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires scalar members", op), FilterClause: flt}
+				}
 			}
 		}
 	}
 
 	fieldPath := t.fieldName(key)
+	kind := t.kindOf(fieldPath)
+	if exactMatchOps[op] && conditionHoldsACalendarDay(flt, op) {
+		switch {
+		case kind == FieldKindUnknown:
+			// Any clause we could build here looks definitive and is a guess:
+			// on `.keyword` a date-typed field matches nothing, on the field
+			// itself a numeric one fails the whole request, and a field two
+			// indices type differently answers for one of them and silently
+			// drops the other's documents.
+			return nil, decline("field %s holds a calendar day but its type is unknown", fieldPath)
+		case kind == FieldKindDate && op == "in" && !everyMemberIsAnInstant(value, kind):
+			// A date field holds instants, so a member the engine cannot
+			// compare as one selects nothing here, while the filter this
+			// stands in for compares the stored metadata as text and can
+			// still name a document by it. The clause would answer for the
+			// members it covers and that partial answer would be reported as
+			// definitive, so the whole condition goes back to the in-memory
+			// filter.
+			return nil, decline("%s on a date field %s names a member that is not an instant", op, fieldPath)
+		case kind == FieldKindDate && negatedOps[op]:
+			// A date field indexes an instant, so a stored 2026-04-23T00:00:00
+			// is the same point as the day and is excluded with it - while the
+			// in-memory filter, which compares a day only against a stored
+			// day, keeps that document. Excluding too much cannot be repaired
+			// after the search: the document never reaches us.
+			return nil, decline("%s on a date field %s cannot exclude a day without excluding that day's midnight", op, fieldPath)
+		}
+	}
 
 	switch op {
 	case "empty":
@@ -215,15 +300,15 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 	case "not empty":
 		return t.translateNotEmpty(fieldPath), nil
 	case "=":
-		return t.translateEqual(fieldPath, value, flt), nil
+		return t.translateEqual(fieldPath, value, flt, kind), nil
 	case "≠":
-		return t.translateNotEqual(fieldPath, value, flt), nil
+		return t.translateNotEqual(fieldPath, value, flt, kind), nil
 	case ">", "<", "≥", "≤":
 		return t.translateRange(fieldPath, op, value, flt), nil
 	case "in":
-		return t.translateIn(fieldPath, value, flt), nil
+		return t.translateIn(fieldPath, value, flt, kind), nil
 	case "not in":
-		return t.translateNotIn(fieldPath, value, flt), nil
+		return t.translateNotIn(fieldPath, value, flt, kind), nil
 	case "contains":
 		return t.translateContains(fieldPath, value, flt), nil
 	case "not contains":
@@ -268,31 +353,64 @@ func (t *MetaFilterTranslator) translateNotEmpty(fieldPath string) *TranslatedFi
 	}
 }
 
-func (t *MetaFilterTranslator) translateEqual(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
-	return &TranslatedFilter{
-		Must: []map[string]interface{}{equalClause(fieldPath, value, flt)},
+func (t *MetaFilterTranslator) translateEqual(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
+	coerced := coerceScalar(value, flt)
+	translated := &TranslatedFilter{
+		Must: []map[string]interface{}{equalClause(fieldPath, value, flt, kind)},
 	}
+	if instantCompared(coerced, kind) {
+		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, values: comparableTexts(coerced), fold: true}
+	}
+	return translated
 }
 
-func (t *MetaFilterTranslator) translateNotEqual(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateNotEqual(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{equalClause(fieldPath, value, flt)},
+		MustNot: []map[string]interface{}{equalClause(fieldPath, value, flt, kind)},
 	}
 }
 
 // equalClause builds the exact-match clause. Booleans and date-shaped values
 // (declared time fields, or strings Elasticsearch maps as dates dynamically)
 // are matched on the field itself: their mapping has no keyword sub-field.
-func equalClause(fieldPath string, value interface{}, flt map[string]interface{}) map[string]interface{} {
+//
+// Where the mapping has been read and says the field holds instants, a
+// calendar day is compared as the instant it names and the stored value
+// decides whether the candidate really is that day; the shape of the value is
+// only guessed at when the mapping has nothing to say.
+func equalClause(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) map[string]interface{} {
 	if _, ok := value.(bool); ok {
 		return map[string]interface{}{"term": map[string]interface{}{fieldPath: value}}
 	}
 	coerced := coerceScalar(value, flt)
-	if s, ok := coerced.(string); ok && (metaFieldTypeFromFilter(flt) == common.MetadataTypeTime || isDateShaped(s)) {
+	if day, pinned := pointRangeDay(coerced, kind); pinned {
+		return dateEquals(fieldPath, day)
+	}
+	if s, ok := coerced.(string); ok && comparedOnTheFieldItself(s, flt, kind) {
 		return map[string]interface{}{"term": map[string]interface{}{fieldPath: s}}
 	}
 	return termOrMatch(fieldPath, coerced)
+}
+
+// comparedOnTheFieldItself reports whether a value belongs on the field rather
+// than on its `.keyword` sub-field.
+//
+// The mapping decides wherever it has been read. A field that holds instants
+// compares an operand the engine can parse as an instant. A field the mapping
+// types as a number or as text keeps `.keyword`: a date-shaped operand sent to
+// a numeric field is rejected with a 400, which costs the push-down for the
+// whole filter, and on a text field the field itself is analysed and matches
+// no whole day. Only an unread mapping leaves the declared type and the
+// value's own shape to decide.
+func comparedOnTheFieldItself(text string, flt map[string]interface{}, kind FieldKind) bool {
+	switch kind {
+	case FieldKindDate:
+		return parsesAsInstant(text)
+	case FieldKindUnknown:
+		return metaFieldTypeFromFilter(flt) == common.MetadataTypeTime || isDateShaped(text)
+	}
+	return false
 }
 
 func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
@@ -306,18 +424,34 @@ func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value
 	}
 }
 
-func (t *MetaFilterTranslator) translateIn(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateIn(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	members := csvOrList(value, flt)
-	return &TranslatedFilter{
-		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, flt)},
+	translated := &TranslatedFilter{
+		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, flt, kind)},
 	}
+	// A member pinned to an instant is what makes the clause select more than
+	// the condition asks for, but every member is a value that satisfies it:
+	// a document storing this day's midnight is selected by the day's range
+	// and named by the membership, and the in-memory filter keeps it.
+	var pinned bool
+	var values []string
+	for _, member := range namedMembers(value) {
+		if instantCompared(member, kind) {
+			pinned = true
+		}
+		values = append(values, comparableTexts(member)...)
+	}
+	if pinned {
+		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, values: values}
+	}
+	return translated
 }
 
-func (t *MetaFilterTranslator) translateNotIn(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateNotIn(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	members := csvOrList(value, flt)
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, flt)},
+		MustNot: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, flt, kind)},
 	}
 }
 
@@ -353,29 +487,27 @@ func (t *MetaFilterTranslator) translateEndWith(fieldPath string, value interfac
 	}
 }
 
-// BuildMetaFilterQuery translates filters and renders ES query body
-func BuildMetaFilterQuery(filters []map[string]interface{}, logic string, kbIDs []string) (map[string]interface{}, error) {
-	plan, err := planPushdown(filters, logic)
-	if err != nil {
-		return nil, err
-	}
-	return plan.ToQuery(kbIDs), nil
-}
-
-// PlanPushdown translates every filter and builds a composed plan
-func planPushdown(filters []map[string]interface{}, logic string) (*MetaFilterPushdownPlan, error) {
+// PlanPushdown translates every filter and builds a composed plan. The plan
+// renders the query, names the fields the search has to return and reads the
+// hits back, so a caller cannot render one and read the other.
+func PlanPushdown(filters []map[string]interface{}, logic string, options ...TranslatorOption) (*MetaFilterPushdownPlan, error) {
 	if logic != "and" && logic != "or" {
 		return nil, fmt.Errorf("unsupported logic %q", logic)
 	}
 
-	translator := NewMetaFilterTranslator()
+	translator := NewMetaFilterTranslator(options...)
 	plan := &MetaFilterPushdownPlan{Logic: logic}
 	for _, flt := range filters {
 		translated, err := translator.Translate(flt)
 		if err != nil {
-			common.Warn("plan_pushdown failed", zap.String("error", err.Error()))
+			// A decline is a decision, not a failure: the caller logs it and
+			// falls back.
+			if !errors.Is(err, ErrPushdownDeclined) {
+				common.Warn("plan_pushdown failed", zap.String("error", err.Error()))
+			}
 			return nil, err
 		}
+		translated.name = branchName(len(plan.translated))
 		plan.translated = append(plan.translated, translated)
 	}
 	return plan, nil
@@ -402,44 +534,59 @@ func IsPushdownSupported(filters []map[string]interface{}) bool {
 // callers can distinguish a definitive zero-match result from nil, which
 // means the response shape was unusable.
 func ExtractDocIDs(esResponse map[string]interface{}) []string {
-	hitsRoot, ok := esResponse["hits"].(map[string]interface{})
-	if !ok {
+	hits, count, usable := searchHits(esResponse)
+	if !usable {
 		return nil
 	}
-
-	rawHits, ok := hitsRoot["hits"].([]interface{})
-	if !ok {
-		return nil
-	}
-
-	if len(rawHits) == 0 {
+	if count == 0 {
 		return []string{}
 	}
 	var docIDs []string
-	for _, hit := range rawHits {
-		hitMap, ok := hit.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		docID := ""
-		if id, ok := hitMap["_id"].(string); ok {
-			docID = id
-		} else {
-			source, _ := hitMap["_source"].(map[string]interface{})
-			if source != nil {
-				if id, ok := source["id"].(string); ok {
-					docID = id
-				} else if docID, ok = source["doc_id"].(string); ok {
-					// already set
-				}
-			}
-		}
-		if docID != "" {
+	for _, hit := range hits {
+		if docID := docIDOfHit(hit); docID != "" {
 			docIDs = append(docIDs, docID)
 		}
 	}
-
 	return docIDs
+}
+
+// searchHits is the hit list of a search response: the hits it could read,
+// how many the response itself reported, and whether its shape was usable at
+// all. The count is the response's own, because a hit that cannot be read is
+// not the same answer as a response that carries no hits.
+func searchHits(response map[string]interface{}) ([]map[string]interface{}, int, bool) {
+	hitsRoot, ok := response["hits"].(map[string]interface{})
+	if !ok {
+		return nil, 0, false
+	}
+	rawHits, ok := hitsRoot["hits"].([]interface{})
+	if !ok {
+		return nil, 0, false
+	}
+	hits := make([]map[string]interface{}, 0, len(rawHits))
+	for _, hit := range rawHits {
+		if hitMap, ok := hit.(map[string]interface{}); ok {
+			hits = append(hits, hitMap)
+		}
+	}
+	return hits, len(rawHits), true
+}
+
+// docIDOfHit is the document id of one hit: the index's own id, or the id the
+// document stores, which is what a search that returns only `_source` has.
+func docIDOfHit(hit map[string]interface{}) string {
+	if id, ok := hit["_id"].(string); ok {
+		return id
+	}
+	source, _ := hit["_source"].(map[string]interface{})
+	if source == nil {
+		return ""
+	}
+	if id, ok := source["id"].(string); ok {
+		return id
+	}
+	id, _ := source["doc_id"].(string)
+	return id
 }
 
 func metaFieldTypeFromFilter(flt map[string]interface{}) string {
@@ -521,6 +668,30 @@ func coerceString(value interface{}, flt map[string]interface{}) string {
 
 // csvOrList handles in/not in values
 func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
+	members := namedMembers(value)
+	if len(members) == 0 {
+		return nil
+	}
+
+	// Normalize strings to lowercase
+	result := make([]interface{}, len(members))
+	for i, m := range members {
+		if s, ok := m.(string); ok {
+			result[i] = strings.ToLower(s)
+		} else {
+			result[i] = m
+		}
+	}
+
+	return result
+}
+
+// namedMembers are a membership's members as the condition spelled them, read
+// from a list, a JSON array or a comma-separated string. csvOrList lowercases
+// what it returns, for terms that are matched case-insensitively anyway; a
+// stored value is compared against the spelling instead, because the
+// in-memory filter's membership test is case-sensitive.
+func namedMembers(value interface{}) []interface{} {
 	if value == nil {
 		return nil
 	}
@@ -545,7 +716,7 @@ func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
 			for p := range parts {
 				trimmed := strings.TrimSpace(p)
 				if trimmed != "" {
-					members = append(members, strings.ToLower(trimmed))
+					members = append(members, trimmed)
 				}
 			}
 		}
@@ -553,21 +724,17 @@ func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
 		members = []interface{}{v}
 	}
 
-	if len(members) == 0 {
-		return nil
-	}
-
-	// Normalize strings to lowercase
-	result := make([]interface{}, len(members))
+	// A new slice: the list may be the caller's own filter value, which this
+	// must not rewrite.
+	spelled := make([]interface{}, len(members))
 	for i, m := range members {
 		if s, ok := m.(string); ok {
-			result[i] = strings.ToLower(strings.TrimSpace(s))
-		} else {
-			result[i] = m
+			spelled[i] = strings.TrimSpace(s)
+			continue
 		}
+		spelled[i] = m
 	}
-
-	return result
+	return spelled
 }
 
 // keywordPath returns .keyword sub-field path
@@ -575,21 +742,19 @@ func keywordPath(fieldPath string) string {
 	return fieldPath + ".keyword"
 }
 
-// termOrMatch creates exact-match clause
+// termOrMatch matches a value exactly on `.keyword`, case-insensitively, or on
+// the field itself when the value is not a string. It is the clause for a
+// field whose mapping does not call for another one; where the mapping says
+// the field holds instants, equalClause and termsStringOrNumeric compare the
+// value as an instant instead.
 func termOrMatch(fieldPath string, value interface{}) map[string]interface{} {
-	if s, ok := value.(string); ok {
+	s, ok := value.(string)
+	if !ok {
 		return map[string]interface{}{
-			"term": map[string]interface{}{
-				keywordPath(fieldPath): map[string]interface{}{
-					"value":            s,
-					"case_insensitive": true,
-				},
-			},
+			"term": map[string]interface{}{fieldPath: value},
 		}
 	}
-	return map[string]interface{}{
-		"term": map[string]interface{}{fieldPath: value},
-	}
+	return keywordTerm(fieldPath, s)
 }
 
 // jsonNumber keeps a member that already is a JSON number as-is.
@@ -629,7 +794,7 @@ func setMemberString(value interface{}) string {
 // termsStringOrNumeric builds the in/not in query: numeric fields compare
 // numerically, everything else as a string (plus the numeric term when the
 // member already is a JSON number).
-func termsStringOrNumeric(fieldPath string, members []interface{}, flt map[string]interface{}) map[string]interface{} {
+func termsStringOrNumeric(fieldPath string, members []interface{}, flt map[string]interface{}, kind FieldKind) map[string]interface{} {
 	numberField := metaFieldTypeFromFilter(flt) == common.MetadataTypeNumber
 
 	if numberField {
@@ -668,7 +833,16 @@ func termsStringOrNumeric(fieldPath string, members []interface{}, flt map[strin
 			continue
 		}
 		text := setMemberString(m)
-		if metaFieldTypeFromFilter(flt) == common.MetadataTypeTime || isDateShaped(text) {
+		// Where the mapping says the field holds instants, a calendar day is
+		// compared as the instant it names rather than as the text of a day,
+		// and the stored value decides whether the candidate really is that
+		// day. Everything else keeps the clause this build already chose from
+		// the declared type and the value's shape.
+		if day, pinned := pointRangeDay(text, kind); pinned {
+			shouldClauses = append(shouldClauses, dateEquals(fieldPath, day))
+			continue
+		}
+		if comparedOnTheFieldItself(text, flt, kind) {
 			shouldClauses = append(shouldClauses, map[string]interface{}{
 				"term": map[string]interface{}{fieldPath: strings.TrimSpace(fmt.Sprintf("%v", m))},
 			})

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -84,6 +85,11 @@ func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error
 	if !ok || !acknowledged {
 		return fmt.Errorf("metadata index creation not acknowledged")
 	}
+
+	// A fresh index under a name the cache has already answered for: its
+	// mapping starts over, so what was read about the previous one is wrong
+	// rather than stale.
+	e.metaFieldKinds.Forget(indexName)
 
 	return nil
 }
@@ -790,10 +796,29 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		indexNames = append(indexNames, indexName)
 	}
 
+	// A clause whose answer depends on how the field is typed - a day compared
+	// for equality, which is an instant on a date field and text on a keyword
+	// one - is built from the mapping. Every other clause is built the same way
+	// whatever the mapping says, so an ordinary filter never pays for the
+	// mapping and never loses the push-down when it cannot be read.
+	var options []metafilter.TranslatorOption
+	if decisive := metafilter.FieldsNeedingMapping(conditions); len(decisive) > 0 {
+		fieldKinds, err := e.metaFieldKindResolver(ctx, indexNames, decisive)
+		if err != nil {
+			common.Warn("FilterDocIdsByMetaPushdown: failed to read the metadata mapping", zap.Strings("indices", indexNames), zap.Error(err))
+		} else {
+			options = append(options, metafilter.WithFieldKinds(fieldKinds))
+		}
+	}
+
 	// Build the filter query using the full meta_filter logic
-	queryBody, err := metafilter.BuildMetaFilterQuery(conditions, logic, kbIDs)
+	plan, err := metafilter.PlanPushdown(conditions, logic, options...)
 	if err != nil {
-		common.Debug("FilterDocIdsByMetaPushdown: build query failed", zap.String("error", err.Error()))
+		if errors.Is(err, metafilter.ErrPushdownDeclined) {
+			common.Debug("FilterDocIdsByMetaPushdown: declined", zap.Error(err))
+		} else {
+			common.Debug("FilterDocIdsByMetaPushdown: build query failed", zap.String("error", err.Error()))
+		}
 		return nil
 	}
 
@@ -801,12 +826,13 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 	// exact (ES otherwise caps the tracked total at 10,000 with relation=gte,
 	// which would let overflow slip through undetected).
 	requestBody := make(map[string]interface{})
-	for k, v := range queryBody {
+	for k, v := range plan.ToQuery(kbIDs) {
 		requestBody[k] = v
 	}
 	requestBody["size"] = metaPushdownMaxSize
 	requestBody["track_total_hits"] = true
-	requestBody["_source"] = []string{"id"}
+	// The id, plus any field whose stored value a branch's verdict depends on.
+	requestBody["_source"] = plan.SourceFields()
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(requestBody); err != nil {
@@ -834,15 +860,9 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	// Extract doc IDs before the cap check so we can use uniqueDocIDs to
-	// detect silent truncation when the ES total isn't available.
-	docIDs := metafilter.ExtractDocIDs(result)
-	if docIDs == nil {
-		// nil is the engine's "push-down not viable" signal; a successful
-		// query with no hits is a definitive empty result.
-		docIDs = []string{}
-	}
-	uniqueDocIDs := esoscommon.DedupeStrings(docIDs)
+	// Doc IDs come out before the cap check, so silent truncation can still be
+	// detected from the slice itself when the reported total is unavailable.
+	uniqueDocIDs := esoscommon.DedupeStrings(metafilter.ExtractDocIDs(result))
 
 	// Detect silent truncation: the push-down is a fast path, not the
 	// system of record. If the query matched more than metaPushdownMaxSize
@@ -872,7 +892,21 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	return docIDs
+	// The cap is judged above on the index's own total, before anything is
+	// dropped here: a truncated result does not become definitive because we
+	// pruned it.
+	verified, err := plan.VerifiedDocIDs(result)
+	if err != nil {
+		common.Warn("FilterDocIdsByMetaPushdown: the hits could not be judged, falling back to in-memory",
+			zap.Strings("kbIDs", kbIDs), zap.Error(err))
+		return nil
+	}
+	// A result the verification empties is as definitive as a search that
+	// matched nothing: the query ran, every hit was judged, and no document
+	// survived. nil is this method's "push-down not viable" signal, so the
+	// empty answer has to be an empty slice, or the caller scans the whole
+	// metadata set in memory for a filter that is already answered.
+	return verified
 }
 
 // docMetaTypedFieldsBody pins numeric metadata fields on indices that predate
