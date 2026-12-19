@@ -639,6 +639,8 @@ A `Document` object contains the following attributes:
 - `source_type`: The source type of the document. Defaults to `"local"`.
 - `type`: Type or category of the document. Defaults to `""`. Reserved for future use.
 - `created_by`: `string` The creator of the document. Defaults to `""`.
+- `create_time`, `update_time`: Creation and last update times in Unix milliseconds. Each defaults to `0`.
+- `create_date`, `update_date`: Corresponding date strings as returned by the server. Each defaults to `""`.
 - `size`: `int` The document size in bytes. Defaults to `0`.
 - `token_count`: `int` The number of tokens in the document. Defaults to `0`.
 - `chunk_count`: `int` The number of chunks in the document. Defaults to `0`.
