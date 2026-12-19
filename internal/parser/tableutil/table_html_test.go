@@ -166,7 +166,11 @@ func TestParseTableHTMLBareTrWrapped(t *testing.T) {
 
 func TestParseTableHTMLBareRowWithNestedTable(t *testing.T) {
 	const row = `<tr><td>outer<table><tr><td>inner</td></tr></table></td><td>next</td></tr>`
-	for _, prefix := range []string{"", "<!-- <table> -->"} {
+	for _, prefix := range []string{
+		"",
+		"<!-- <table> -->",
+		"<template><table></table></template>",
+	} {
 		td := mustParse(t, prefix+row)
 		assertRowsEqual(t, td.CellTexts(), [][]string{{"outerinner", "next"}})
 	}

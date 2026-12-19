@@ -30,21 +30,29 @@ import (
 	"ragflow/internal/entity"
 )
 
-// A table inside a cell does not wrap its row. Stop at the first table or
-// row tag, ignoring markup in comments and attribute values.
+// A table inside a cell does not wrap its row. Look for the first visible
+// table or row tag. The tokenizer skips raw text, but enters templates.
 func needsTableWrapper(s string) bool {
 	tokens := html.NewTokenizer(strings.NewReader(s))
+	templates := 0
 	for {
 		switch tokens.Next() {
 		case html.ErrorToken:
 			return false
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+			if string(name) == "template" && templates > 0 {
+				templates--
+			}
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, _ := tokens.TagName()
 			switch string(name) {
-			case "table":
-				return false
-			case "tr":
-				return true
+			case "template":
+				templates++
+			case "table", "tr":
+				if templates == 0 {
+					return string(name) == "tr"
+				}
 			}
 		}
 	}
