@@ -858,7 +858,8 @@ func kosa8ErrorFrom(resp *http.Response) error {
 	if apiErr.Message == "" {
 		apiErr.Message = strings.TrimSpace(string(raw))
 		if len(apiErr.Message) > 500 {
-			apiErr.Message = apiErr.Message[:500]
+			// Slicing can land mid-rune; keep the error text valid UTF-8.
+			apiErr.Message = strings.ToValidUTF8(apiErr.Message[:500], "")
 		}
 	}
 	return apiErr
