@@ -1101,7 +1101,7 @@ func (s *ChatPipelineService) AsyncChat(
 		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
 		// Image evidence is optional. Leave the final user turn intact even
 		// when message fitting uses a smaller window than the model limit.
-		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+graph.NumTokensFromString(question+attachments))
+		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+tokenizer.NumTokensFromString(question+attachments))
 		knowledges = s.kbPrompt(kbinfos, budget, evidenceBudget)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
@@ -2992,16 +2992,10 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 		cnt += "\n└── Content:\n"
 		cnt += c
-<<<<<<< HEAD
 		result = append(result, cnt)
-
 		usedTokenCount += tokenizer.NumTokensFromString(cnt)
-=======
-		usedTokenCount += graph.NumTokensFromString(cnt)
 		descriptions, _ := ck["matched_image_descriptions"].([]string)
-		result = append(result, cnt)
 		evidence = append(evidence, descriptions)
->>>>>>> 88158ef590 (feat(ingestion): index VLM image descriptions as searchable child chunks)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
