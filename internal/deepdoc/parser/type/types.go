@@ -146,6 +146,9 @@ type TextBox struct {
 	// "not annotated".
 	HasTableAnnotations bool
 	R                   int
+	// TableOwner identifies the selected grid on this page, even after
+	// layout reorders the boxes. Zero means no verified grid owns the box.
+	TableOwner int `json:"-"`
 	// IsOCR marks a box produced by an OCR pass (ocrDetectAndRecognize /
 	// ocrMergeChars), as opposed to one built from embedded PDF chars
 	// (CharsToBoxes). It scopes OCR-only post-processing (see layout.Dedup*)
@@ -174,6 +177,8 @@ type Position struct {
 	Right       float64
 	Top         float64
 	Bottom      float64
+	// TableOwner travels with source positions when pages are joined.
+	TableOwner int `json:"-"`
 }
 
 // Section represents a text segment with its spatial position on a PDF page.

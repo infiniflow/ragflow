@@ -76,7 +76,7 @@ func Dehyphenate(boxes []pdf.TextBox) []pdf.TextBox {
 // canDehyphenate reports whether prev ends in a broken-hyphen marker and curr
 // is the next line continuing the same word.
 func canDehyphenate(prev, curr pdf.TextBox) bool {
-	if prev.PageNumber != curr.PageNumber {
+	if prev.PageNumber != curr.PageNumber || prev.TableOwner != curr.TableOwner {
 		return false
 	}
 	if prev.ColID != curr.ColID {
