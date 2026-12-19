@@ -15,7 +15,9 @@
  */
 
 import { useTheme } from '@/components/theme-provider';
+import { Button } from '@/components/ui/button';
 import {
+  RAGFlowTooltip,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -32,7 +34,7 @@ import {
   ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { NotebookPen } from 'lucide-react';
+import { AlignHorizontalSpaceAround, NotebookPen } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatSheet } from '../chat/chat-sheet';
@@ -49,6 +51,7 @@ import { useIsPipeline } from '../hooks/use-is-pipeline';
 import { hasPipelineNextOperators } from '../utils/pipeline-connection';
 import { useSelectCanvasData, useValidateConnection } from '../hooks';
 import { useAddNode } from '../hooks/use-add-node';
+import { useArrangeCanvas } from '../hooks/use-arrange-canvas';
 import { useBeforeDelete } from '../hooks/use-before-delete';
 import { useCacheChatLog } from '../hooks/use-cache-chat-log';
 import { useConnectionDrag } from '../hooks/use-connection-drag';
@@ -134,6 +137,26 @@ export const nodeTypes: NodeTypes = {
 const edgeTypes = {
   buttonEdge: ButtonEdge,
 };
+
+function CanvasTidyButton({ readOnly }: { readOnly: boolean }) {
+  const { t } = useTranslation();
+  const tidy = useArrangeCanvas(readOnly);
+  if (readOnly) return null;
+  return (
+    <RAGFlowTooltip tooltip={t('flow.tidyUp')} asChild>
+      <Button
+        variant="static"
+        size="auto"
+        type="button"
+        className="react-flow__controls-button border-0 bg-transparent p-0 size-4 text-text-primary hover:bg-bg-base-hover hover:text-text-primary focus-visible:bg-bg-base-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-primary active:bg-bg-base-active"
+        onClick={tidy}
+        aria-label={t('flow.tidyUp')}
+      >
+        <AlignHorizontalSpaceAround className="!fill-none" />
+      </Button>
+    </RAGFlowTooltip>
+  );
+}
 
 // ReadonlyEdgeTypes swaps ButtonEdge for ReadonlyEdge on the read-only canvas.
 // The mapping covers both the persisted edge `type: 'buttonEdge'` in DSL graph
@@ -435,6 +458,7 @@ function AgentCanvas({
                   </Tooltip>
                 </ControlButton>
               )}
+              <CanvasTidyButton readOnly={readOnly} />
             </Controls>
           </ReactFlow>
           {!readOnly && visible && (
