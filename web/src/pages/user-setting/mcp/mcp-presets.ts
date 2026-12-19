@@ -43,6 +43,13 @@ export const McpServerPresets: McpServerPreset[] = [
     apiKeyUrl: 'https://aimlapi.com/app/keys',
     icon: 'llm/aimlapi',
   },
+  {
+    id: 'health-vietnam',
+    label: 'Health Vietnam',
+    name: 'health-vietnam',
+    url: 'https://healthvietnam.com/mcp',
+    server_type: ServerType.StreamableHttp,
+  },
 ];
 
 export function getMcpServerPreset(id: string) {
