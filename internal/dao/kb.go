@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 
 	"strconv"
 	"strings"
@@ -260,6 +261,19 @@ func (dao *KnowledgebaseDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB,
 	return dao.ListByQuery(ctx, query, ownerIDs, pageNumber, itemsPerPage, terms, keywords, parserID, name)
 }
 
+// Owner options group by user_id across workspaces. Only fall back to the
+// owner's team name if the caller has joined it. The dataset's own tenant
+// may be different for each of the owner's datasets.
+const datasetOwnerLabel = `COALESCE(NULLIF(TRIM(owner.nickname), ''), NULLIF(TRIM(owner_team.name), ''), knowledgebase.user_id)`
+
+func joinDatasetOwner(ctx context.Context, query *gorm.DB) *gorm.DB {
+	return query.Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
+		Joins(`LEFT JOIN tenant AS owner_team ON owner_team.id = knowledgebase.user_id
+			AND owner_team.status = ? AND owner_team.id IN (
+				SELECT tenant_id FROM user_tenant WHERE user_id = ? AND status = ?
+			)`, string(entity.StatusValid), permission.UserIDFromContext(ctx), entity.TenantMembershipStatusJoined)
+}
+
 // ListByQuery lists knowledge bases using an already-scoped base query. The
 // caller can apply a permission.QueryScope before calling this method, keeping
 // authorization filtering in the same SQL query as count and pagination.
@@ -270,18 +284,7 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
-	query = query.WithContext(ctx).
-		Select(`knowledgebase.id, knowledgebase.avatar, knowledgebase.user_id, knowledgebase.created_by, knowledgebase.name,
-		knowledgebase.language, knowledgebase.description, knowledgebase.tenant_id,
-		knowledgebase.permission, knowledgebase.doc_num, knowledgebase.token_num,
-		knowledgebase.chunk_num, knowledgebase.similarity_threshold,
-		knowledgebase.vector_similarity_weight, knowledgebase.parser_id, knowledgebase.parser_config,
-		knowledgebase.pagerank, knowledgebase.embd_id,
-		knowledgebase.tenant_embd_id, knowledgebase.pipeline_id, knowledgebase.pipeline_version_id,
-		owner.nickname, tenant.avatar as tenant_avatar, knowledgebase.update_time`).
-		Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
-		Joins("LEFT JOIN user AS tenant ON knowledgebase.tenant_id = tenant.id").
-		Where("knowledgebase.status = ?", string(entity.StatusValid))
+	query = query.WithContext(ctx).Where("knowledgebase.status = ?", string(entity.StatusValid))
 
 	if len(ownerIDs) > 0 {
 		query = query.Where("knowledgebase.user_id IN ?", ownerIDs)
@@ -310,6 +313,18 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 		return nil, 0, err
 	}
 
+	// Keep the display-only joins out of the count query.
+	query = joinDatasetOwner(ctx, query).
+		Select(`knowledgebase.id, knowledgebase.avatar, knowledgebase.user_id, knowledgebase.created_by, knowledgebase.name,
+		knowledgebase.language, knowledgebase.description, knowledgebase.tenant_id,
+		knowledgebase.permission, knowledgebase.doc_num, knowledgebase.token_num,
+		knowledgebase.chunk_num, knowledgebase.similarity_threshold,
+		knowledgebase.vector_similarity_weight, knowledgebase.parser_id, knowledgebase.parser_config,
+		knowledgebase.pagerank, knowledgebase.embd_id,
+		knowledgebase.tenant_embd_id, knowledgebase.pipeline_id, knowledgebase.pipeline_version_id,
+		` + datasetOwnerLabel + ` AS nickname, tenant.avatar as tenant_avatar, knowledgebase.update_time`).
+		Joins("LEFT JOIN user AS tenant ON knowledgebase.tenant_id = tenant.id")
+
 	if pageNumber > 0 && itemsPerPage > 0 {
 		offset := (pageNumber - 1) * itemsPerPage
 		if err := query.Offset(offset).Limit(itemsPerPage).Scan(&kbs).Error; err != nil {
@@ -328,11 +343,10 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 func (dao *KnowledgebaseDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.DatasetOwnerFilter, error) {
 	owners := make([]*entity.DatasetOwnerFilter, 0)
 
-	err := query.WithContext(ctx).Model(&entity.Knowledgebase{}).
-		Select("knowledgebase.user_id as id, owner.nickname as label, COUNT(knowledgebase.id) as count").
-		Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
+	err := joinDatasetOwner(ctx, query.WithContext(ctx).Model(&entity.Knowledgebase{})).
+		Select("knowledgebase.user_id as id, "+datasetOwnerLabel+" as label, COUNT(knowledgebase.id) as count").
 		Where("knowledgebase.status = ?", string(entity.StatusValid)).
-		Group("knowledgebase.user_id, owner.nickname").
+		Group("knowledgebase.user_id, owner.nickname, owner_team.name").
 		Scan(&owners).Error
 
 	return owners, err

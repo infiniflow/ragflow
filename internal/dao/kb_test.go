@@ -42,8 +42,8 @@ func setupKBTestDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.UserTenant{}); err != nil {
-		t.Fatalf("failed to migrate user_tenant: %v", err)
+	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.Tenant{}); err != nil {
+		t.Fatalf("failed to migrate tenant tables: %v", err)
 	}
 
 	return db
