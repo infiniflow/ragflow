@@ -251,6 +251,22 @@ describe('MarkdownContent citations', () => {
     expect(screen.queryByTestId('popover')).toBeNull();
   });
 
+  it('keeps the answer out of the think block when the reasoning has a "<" (#23551)', () => {
+    const { container } = render(
+      <MarkdownContent
+        content={
+          '<think>Check whether U<Ue holds first.</think>\n\nThe limit is 90 μm.'
+        }
+        loading={false}
+        reference={undefined}
+      />,
+    );
+
+    expect(container.textContent).toBe(
+      '<details class="think"><summary>chat.thought</summary>Check whether U&lt;Ue holds first.</details>\n\nThe limit is 90 μm.',
+    );
+  });
+
   it('downloads artifacts marked as attachments instead of opening their blob', async () => {
     const request = jest.requireMock('@/utils/request').default as jest.Mock;
     const { downloadFileFromBlob } = jest.requireMock('@/utils/file-util');
