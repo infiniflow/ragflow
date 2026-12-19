@@ -81,17 +81,24 @@ func TestMarkdownParserPreservesInlineHTMLTable(t *testing.T) {
 
 func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
 	p, _ := NewMarkdownParser(GoMarkdown)
-	for _, tc := range []struct{ header, want string }{
-		{"Symbol \\|", "Symbol |"},
-		{"Path C:\\", "Path C:\\"},
-		{"Path C:\\\\|", "Path C:\\"},
+	for _, tc := range []struct {
+		header string
+		want   []string
+	}{
+		{"Symbol \\|", []string{"Name", "Symbol |", "", ""}},
+		{"Path C:\\", []string{"Name", "Path C:\\", "", ""}},
+		{"Path C:\\\\|", []string{"Name", "Path C:\\", "", ""}},
+		{"Symbol `a|b` \\|", []string{"Name", "Symbol a|b |", "", ""}},
+		{"Team | Symbol \\|", []string{"Name", "Team", "Symbol |", ""}},
 	} {
-		md := "Name | " + tc.header + "\n---|---\nOwner | team | TAIL\n"
-		res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
-		if res.Err != nil || len(res.JSON) != 1 {
-			t.Fatalf("result = %+v", res)
-		}
-		requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"Name", tc.want, ""}, {"Owner", "team", "TAIL"}})
+		t.Run(tc.header, func(t *testing.T) {
+			md := "Name | " + tc.header + "\n---|---\nOwner | team | year | TAIL\n"
+			res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+			if res.Err != nil || len(res.JSON) != 1 {
+				t.Fatalf("result = %+v", res)
+			}
+			requireTableRows(t, res.JSON[0].ToMap(), [][]string{tc.want, {"Owner", "team", "year", "TAIL"}})
+		})
 	}
 }
 

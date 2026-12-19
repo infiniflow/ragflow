@@ -469,9 +469,9 @@ func balanceTableColumns(tableLines []string) []string {
 	}
 	cells := func(line string) int { return len(markdownTableCells(line)) }
 
-	head := cells(tableLines[0])
-	widest := head
-	for _, line := range tableLines[1:] {
+	head, sep := cells(tableLines[0]), cells(tableLines[1])
+	widest := max(head, sep)
+	for _, line := range tableLines[2:] {
 		if n := cells(line); n > widest {
 			widest = n
 		}
@@ -479,11 +479,13 @@ func balanceTableColumns(tableLines []string) []string {
 	if widest <= head {
 		return tableLines
 	}
-	add := widest - head
 
 	out := make([]string, len(tableLines))
 	copy(out, tableLines)
-	pad := func(line string, separator bool) string {
+	pad := func(line string, add int, separator bool) string {
+		if add == 0 {
+			return line
+		}
 		nl := ""
 		if strings.HasSuffix(line, "\n") {
 			nl, line = "\n", strings.TrimRight(line, "\n")
@@ -500,8 +502,8 @@ func balanceTableColumns(tableLines []string) []string {
 		}
 		return line + strings.Repeat(cell, add) + nl
 	}
-	out[0] = pad(out[0], false)
-	out[1] = pad(out[1], true)
+	out[0] = pad(out[0], widest-head, false)
+	out[1] = pad(out[1], widest-sep, true)
 	return out
 }
 
@@ -527,25 +529,16 @@ func isMarkdownTableSeparator(line string) bool {
 	return true
 }
 
-// markdownTableCells follows the Markdown library's table-row rules: only
-// a code span at the start of a cell can hide its internal pipes.
+// Like gomarkdown, ignore escaped pipes and pipes inside inline code.
 func markdownTableCells(line string) []string {
 	line = strings.TrimSpace(line)
 	var cells []string
 	start := 0
-	atCellStart := true
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
-		case ' ':
-			continue
 		case '\\':
 			i++
-			atCellStart = false
 		case '`':
-			if !atCellStart {
-				continue
-			}
-			atCellStart = false
 			end := i + 1
 			for end < len(line) && line[end] == '`' {
 				end++
@@ -561,9 +554,6 @@ func markdownTableCells(line string) []string {
 				cells = append(cells, line[start:i])
 			}
 			start = i + 1
-			atCellStart = true
-		default:
-			atCellStart = false
 		}
 	}
 	if start == 0 {
