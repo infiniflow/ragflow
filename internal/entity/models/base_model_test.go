@@ -208,6 +208,7 @@ func TestIsRequestRejected(t *testing.T) {
 		{"429 rate limited", &APIStatusError{Status: http.StatusTooManyRequests}, false},
 		{"500 server error", &APIStatusError{Status: http.StatusInternalServerError}, false},
 		{"503 unavailable", &APIStatusError{Status: http.StatusServiceUnavailable}, false},
+		{"rerank token policy", fmt.Errorf("rerank failed: %w", ErrRerankTokenLimitPolicy), true},
 		{"wrapped 400", fmt.Errorf("rerank failed: %w", &APIStatusError{Status: 400}), true},
 	}
 	for _, tc := range cases {
