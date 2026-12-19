@@ -347,7 +347,7 @@ var epubSpaceEntity = regexp.MustCompile(`&(?:nbsp|#0*160|#[xX]0*[aA]0);`)
 // content HTML parsers treat as raw text. HTML5 parsing turns <script src="x"/>
 // into an unclosed start tag, so the rest of the chapter becomes script text
 // and the walker drops it. Restoring the end tag keeps the chapter body.
-var epubSelfClosingRawText = regexp.MustCompile(`(?is)<(script|style|title|textarea)(\s[^<>]*?)?\s*/>`)
+var epubSelfClosingRawText = regexp.MustCompile(`(?is)<(script|style|title|textarea)(\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?/>`)
 
 func normalizeEPUBSelfClosing(source string) string {
 	return epubSelfClosingRawText.ReplaceAllString(source, "<$1$2></$1>")
