@@ -493,8 +493,10 @@ func balanceTableColumns(tableLines []string) []string {
 			cell = "---|"
 		}
 		line = strings.TrimRight(line, " \t")
-		if !strings.HasSuffix(line, "|") {
-			line += "|"
+		before, pipe := strings.CutSuffix(line, "|")
+		if !pipe || (len(before)-len(strings.TrimRight(before, "\\")))%2 != 0 {
+			// A trailing backslash must not escape the separator we add.
+			line += " |"
 		}
 		return line + strings.Repeat(cell, add) + nl
 	}
