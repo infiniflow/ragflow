@@ -93,16 +93,17 @@ def test_create_rejects_unsupported_sdk_arguments(sdk, http, unsupported):
     "filters,expected_query",
     [
         ({}, {"page": ["1"], "page_size": ["50"]}),
+        ({"tenant_id": None}, {"page": ["1"], "page_size": ["50"]}),
         (
-            {"page": 2, "page_size": 1, "tenant_id": "tenant-1", "memory_type": "raw", "storage_type": "table", "keywords": "sdk memory"},
-            {"page": ["2"], "page_size": ["1"], "tenant_id": ["tenant-1"], "memory_type": ["raw"], "storage_type": ["table"], "keywords": ["sdk memory"]},
+            {"page": 2, "page_size": 1, "tenant_id": "owner-1", "memory_type": "raw", "storage_type": "table", "keywords": "sdk memory"},
+            {"page": ["2"], "page_size": ["1"], "owner_ids": ["owner-1"], "memory_type": ["raw"], "storage_type": ["table"], "keywords": ["sdk memory"]},
         ),
         (
-            {"tenant_id": ["tenant-1", "tenant-2"], "memory_type": ["raw", "episodic"]},
-            {"page": ["1"], "page_size": ["50"], "tenant_id": ["tenant-1", "tenant-2"], "memory_type": ["raw", "episodic"]},
+            {"tenant_id": ["owner-1", "owner-2"], "memory_type": ["raw", "episodic"]},
+            {"page": ["1"], "page_size": ["50"], "owner_ids": ["owner-1", "owner-2"], "memory_type": ["raw", "episodic"]},
         ),
     ],
-    ids=["defaults", "all-filters", "repeated-filter-keys"],
+    ids=["defaults", "no-owner", "all-filters", "repeated-filter-keys"],
 )
 def test_list_query_and_response_mapping(sdk, http, filters, expected_query):
     http.return_value.json.return_value = {
@@ -124,9 +125,19 @@ def test_list_query_and_response_mapping(sdk, http, filters, expected_query):
     assert request.body is None
 
 
+def test_list_preserves_owner_id_separately_from_tenant(sdk, http):
+    row = {"id": "memory-id", "user_id": "owner-1", "tenant_id": "tenant-1"}
+    http.return_value.json.return_value = {"code": 0, "data": {"memory_list": [row], "total_count": 1}}
+
+    memory = sdk.list_memory()["memory_list"][0]
+
+    assert memory.user_id == "owner-1"
+    assert memory.tenant_id == "tenant-1"
+
+
 @pytest.mark.parametrize("operation", ["update", "get_config"])
 def test_configuration_hydrates_server_values(sdk, http, operation):
-    memory = Memory(sdk, {"id": "memory-id"})
+    memory = Memory(sdk, {"id": "memory-id", "user_id": "owner-1"})
     updates = {
         "name": "persisted-name",
         "avatar": "data:image/png;base64,aGVsbG8=",

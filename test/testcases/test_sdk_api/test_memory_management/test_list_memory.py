@@ -118,13 +118,13 @@ def test_get_config_invalid_memory_id_raises(client):
 
 
 @pytest.mark.parametrize("multiple", [False, True])
-def test_tenant_filter(client, memory_group, multiple):
+def test_owner_filter(client, memory_group, multiple):
     prefix, memories = memory_group
-    tenant = memories[0].tenant_id
-    result = client.list_memory(keywords=prefix, tenant_id=[tenant, uuid4().hex] if multiple else tenant)
+    owner = memories[0].user_id or memories[0].tenant_id
+    result = client.list_memory(keywords=prefix, tenant_id=[owner, uuid4().hex] if multiple else owner)
     assert ids(result) == {memory.id for memory in memories}
     assert result["total_count"] == len(memories)
-    assert all(memory.tenant_id == tenant for memory in result["memory_list"])
+    assert all((memory.user_id or memory.tenant_id) == owner for memory in result["memory_list"])
     absent = client.list_memory(keywords=prefix, tenant_id=uuid4().hex)
     assert ids(absent) == set()
     assert absent["total_count"] == 0

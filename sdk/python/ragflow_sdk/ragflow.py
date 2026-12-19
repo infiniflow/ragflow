@@ -358,13 +358,13 @@ class RAGFlow:
             raise Exception(res["message"])
         return Memory(self, res["data"])
 
-    def list_memory(self, page: int = 1, page_size: int = 50, tenant_id: str | list[str] = None, memory_type: str | list[str] = None, storage_type: str = None, keywords: str = None) -> dict:
+    def list_memory(self, page: int = 1, page_size: int = 50, tenant_id: str | list[str] | None = None, memory_type: str | list[str] = None, storage_type: str = None, keywords: str = None) -> dict:
         res = self.get(
             "/memories",
             {
                 "page": page,
                 "page_size": page_size,
-                "tenant_id": tenant_id,
+                "owner_ids": tenant_id,
                 "memory_type": memory_type,
                 "storage_type": storage_type,
                 "keywords": keywords,
