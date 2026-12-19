@@ -170,6 +170,7 @@ func TestParseTableHTMLBareRowWithNestedTable(t *testing.T) {
 		"",
 		"<!-- <table> -->",
 		"<template><table></table></template>",
+		"<svg><template/></svg>",
 	} {
 		td := mustParse(t, prefix+row)
 		assertRowsEqual(t, td.CellTexts(), [][]string{{"outerinner", "next"}})

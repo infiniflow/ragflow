@@ -30,34 +30,6 @@ import (
 	"ragflow/internal/entity"
 )
 
-// A table inside a cell does not wrap its row. Look for the first visible
-// table or row tag. The tokenizer skips raw text, but enters templates.
-func needsTableWrapper(s string) bool {
-	tokens := html.NewTokenizer(strings.NewReader(s))
-	templates := 0
-	for {
-		switch tokens.Next() {
-		case html.ErrorToken:
-			return false
-		case html.EndTagToken:
-			name, _ := tokens.TagName()
-			if string(name) == "template" && templates > 0 {
-				templates--
-			}
-		case html.StartTagToken, html.SelfClosingTagToken:
-			name, _ := tokens.TagName()
-			switch string(name) {
-			case "template":
-				templates++
-			case "table", "tr":
-				if templates == 0 {
-					return string(name) == "tr"
-				}
-			}
-		}
-	}
-}
-
 // ParseTableHTML extracts a structured TableData from table markup. It mirrors
 // the legacy chunker behaviour (html_rows.go tableRowsWithHeader): each <tr>
 // becomes one row, each direct <td>/<th> one cell, a row carrying a <th> cell
@@ -72,7 +44,9 @@ func needsTableWrapper(s string) bool {
 // is identical to the legacy Rows, so CellTexts (the consumer view) is
 // unchanged.
 func ParseTableHTML(s string) (*entity.TableData, error) {
-	if needsTableWrapper(s) {
+	// Give bare rows a table context even if a cell contains a table.
+	// The HTML parser closes this wrapper when it sees a top-level table.
+	if strings.Contains(strings.ToLower(s), "<tr") {
 		s = "<table>" + s + "</table>"
 	}
 	doc, err := html.Parse(strings.NewReader(s))
