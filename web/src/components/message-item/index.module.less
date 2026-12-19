@@ -15,72 +15,56 @@
  */
 
 .messageItem {
-  padding: 24px 0;
+  padding: 14px 0;
+
   .messageItemSection {
-    display: inline-block;
-  }
-  .messageItemSectionLeft {
-    width: 80%;
-  }
-  .messageItemContent {
-    display: inline-flex;
-    gap: 20px;
+    display: flex;
     width: 100%;
     min-width: 0;
   }
+
+  .messageItemSectionLeft {
+    justify-content: flex-start;
+  }
+
+  .messageItemSectionRight {
+    justify-content: flex-end;
+  }
+
+  .messageItemContent {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    width: 100%;
+    min-width: 0;
+  }
+
   .messageItemContentReverse {
     flex-direction: row-reverse;
+    width: auto;
+    max-width: min(82%, 680px);
   }
 
   .messageTextBase() {
-    padding: 6px 10px;
-    border-radius: 8px;
+    border-radius: 10px;
     & > p {
       margin: 0;
     }
   }
+
   .messageText {
     .chunkText();
     .messageTextBase();
-    // background-color: #e6f4ff;
+    padding: 2px 0;
     word-break: break-word;
-  }
-  .messageTextDark {
-    .chunkText();
-    .messageTextBase();
-    padding: 0;
-    word-break: break-word;
-    :global(details.think) {
-      color: rgb(166, 166, 166);
-      border-inline-start-color: rgb(78, 78, 86);
-
-      summary {
-        color: rgb(140, 140, 140);
-        &:hover {
-          color: rgb(180, 180, 180);
-        }
-      }
-    }
-    :global(details.retrieving) {
-      color: rgb(166, 166, 166);
-      border-inline-start-color: rgb(60, 100, 90);
-
-      summary {
-        color: rgb(120, 170, 155);
-        &:hover {
-          color: rgb(150, 200, 185);
-        }
-      }
-    }
   }
 
   .messageUserText {
     .chunkText();
     .messageTextBase();
-    background-color: rgba(255, 255, 255, 0.3);
     word-break: break-word;
-    text-align: justify;
   }
+
   .messageEmpty {
     width: 300px;
   }
@@ -95,5 +79,5 @@
 }
 
 .messageItemRight {
-  text-align: end;
+  text-align: start;
 }
