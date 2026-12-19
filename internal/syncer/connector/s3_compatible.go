@@ -258,7 +258,7 @@ func (c *S3CompatibleConnector) sourceID(key string) string {
 }
 
 func (c *S3CompatibleConnector) sourceDocument(sourceID string, object s3Object) (SourceDocument, bool) {
-	return newS3SourceDocument(sourceID, object, c.prefix, c.allowImages, nil)
+	return newS3SourceDocument(sourceID, object, c.allowImages, nil)
 }
 
 func validateS3CompatibleAddressingStyle(addressingStyle string) error {

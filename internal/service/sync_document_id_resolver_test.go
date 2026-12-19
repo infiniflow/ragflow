@@ -26,7 +26,7 @@ type resolverFingerprintStore struct {
 	fingerprints map[string]string
 }
 
-func (s resolverFingerprintStore) GetSyncStatesByIDs(context.Context, string, string, []string) (map[string]SyncState, error) {
+func (s resolverFingerprintStore) GetSyncStatesByIDs(_ context.Context, _, _ string, _ []string) (map[string]SyncState, error) {
 	states := make(map[string]SyncState, len(s.fingerprints))
 	for id, fingerprint := range s.fingerprints {
 		states[id] = SyncState{Fingerprint: fingerprint}

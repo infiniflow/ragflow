@@ -396,7 +396,7 @@ func (c *S3Connector) sourceID(key string) string {
 }
 
 func (c *S3Connector) sourceDocument(sourceID string, object s3Object) (SourceDocument, bool) {
-	return newS3SourceDocument(sourceID, object, c.prefix, c.allowImages, map[string]any{
+	return newS3SourceDocument(sourceID, object, c.allowImages, map[string]any{
 		"url": s3ConsoleURL(c.region, c.bucketName, object.Key),
 	})
 }
@@ -550,7 +550,7 @@ func readS3Body(body io.Reader, key string, sizeThreshold int64) ([]byte, error)
 	return data, nil
 }
 
-func newS3SourceDocument(sourceID string, object s3Object, prefix string, allowImages bool, metadata map[string]any) (SourceDocument, bool) {
+func newS3SourceDocument(sourceID string, object s3Object, allowImages bool, metadata map[string]any) (SourceDocument, bool) {
 	if object.Key == "" || strings.HasSuffix(object.Key, "/") || (!allowImages && object.isImage()) {
 		return SourceDocument{}, false
 	}
@@ -559,7 +559,7 @@ func newS3SourceDocument(sourceID string, object s3Object, prefix string, allowI
 	fetchKey := utility.MustJSON(fetch)
 	return SourceDocument{
 		SourceID:           sourceID,
-		SemanticIdentifier: s3SemanticIdentifier(prefix, object.Key, fileName),
+		SemanticIdentifier: fileName,
 		Extension:          strings.ToLower(filepath.Ext(fileName)),
 		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: object.Size},
 		UpdatedAt:          object.LastModified,
@@ -567,17 +567,6 @@ func newS3SourceDocument(sourceID string, object s3Object, prefix string, allowI
 		Metadata:           metadata,
 		Fingerprint:        normalizedS3ETag(object.ETag),
 	}, true
-}
-
-func s3SemanticIdentifier(prefix, key, fileName string) string {
-	relativePath := key
-	if prefix != "" {
-		relativePath = strings.TrimPrefix(key, prefix)
-	}
-	if relativePath == "" {
-		return fileName
-	}
-	return strings.ReplaceAll(relativePath, "/", " / ")
 }
 
 func (o s3Object) isImage() bool {
