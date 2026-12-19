@@ -58,6 +58,11 @@ function toDisplay(raw: string): string {
   return out;
 }
 
+/** Match backend: \r\n → \n, then standalone \r → \n. */
+function normalizeNewlines(value: string): string {
+  return value.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+}
+
 /**
  * Parse the delimiter field into a deduplicated, longest-first list that
  * matches backend `parse_delimiter_field` semantics. Display glyphs are
@@ -70,8 +75,7 @@ export function parseDelimitersForDisplay(
 ): ParsedDelimiter[] {
   if (!value) return [];
 
-  // Match backend: \r\n → \n, then standalone \r → \n.
-  const normalizedValue = value.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  const normalizedValue = normalizeNewlines(value);
 
   const result: ParsedDelimiter[] = [];
   const seen = new Set<string>();
@@ -102,7 +106,7 @@ export function parseDelimitersForDisplay(
  * where each row is already one delimiter.
  *
  * A backtick-wrapped row contributes its inner text; any other non-empty row is
- * one delimiter exactly as typed (multi-character included) when `keepBare` is
+ * one delimiter (multi-character included, CR folded to LF) when `keepBare` is
  * true. `keepBare` is false for the Python flow TokenChunker, which only
  * activates backtick-wrapped entries. Mirrors the backend list compiler:
  * deduplicated, longest-first.
@@ -122,8 +126,9 @@ export function parseDelimiterListForDisplay(
     result.push({ raw, display: toDisplay(raw) });
   };
 
-  for (const value of values) {
-    if (!value) continue;
+  for (const row of values) {
+    if (!row) continue;
+    const value = normalizeNewlines(row);
     if (value.length >= 2 && value.startsWith('`') && value.endsWith('`')) {
       push(value.slice(1, -1));
       continue;

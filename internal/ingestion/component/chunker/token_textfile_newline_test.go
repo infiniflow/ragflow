@@ -50,9 +50,8 @@ func TestTokenChunkerTextFileKeepsNewlines(t *testing.T) {
 }
 
 // TestTokenChunkerTextFileNormalizesCRLF covers the same fallback on a Windows
-// document. The path bypasses chunkFromItem, so it normalizes line endings
-// itself; without that the pieces — kept verbatim since this change — would
-// carry "\r" into the chunk text.
+// document. The pieces are kept verbatim, so without normalized line endings
+// they would carry "\r" into the chunk text.
 func TestTokenChunkerTextFileNormalizesCRLF(t *testing.T) {
 	out := invokeTokenChunks(t, map[string]any{
 		"chunk_token_size": 512,
