@@ -622,3 +622,30 @@ func TestMessage_MissingAttachmentIsOptional(t *testing.T) {
 // readability at the test call sites (also defined in begin_test.go).
 // Same package → same symbol; defining it twice is a compile error,
 // so the canonical declaration lives in begin_test.go.
+
+// Agent writes tool_calls as []map[string]any. A downstream Message must
+// index into it in the same run, not only after a checkpoint restore turns
+// it into []any.
+func TestMessage_ResolvesLiveAgentToolCallIndex(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	state := canvas.NewCanvasState("run-tool-calls", "task-tool-calls")
+	state.SetVar("Agent:review", "tool_calls", []map[string]any{
+		{"id": "call_1", "type": "function", "name": "lookup", "arguments": `{"q":"x"}`},
+	})
+	ctx := withStateForTest(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, map[string]any{"text": "tool={{Agent:review@tool_calls.0.name}}", "stream": false})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := out["content"].(string); got != "tool=lookup" {
+		t.Errorf("content = %q, want %q", got, "tool=lookup")
+	}
+
+	for _, ref := range []string{"Agent:review@tool_calls.1.name", "Agent:review@tool_calls.0abc.name"} {
+		_, err = c.Invoke(ctx, nil, map[string]any{"text": "{{" + ref + "}}", "stream": false})
+		if err == nil || err.Error() != "Can't find variable: '"+ref+"'" {
+			t.Errorf("%s: error = %v, want missing-variable error", ref, err)
+		}
+	}
+}
