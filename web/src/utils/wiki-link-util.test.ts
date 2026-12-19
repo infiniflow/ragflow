@@ -17,6 +17,26 @@
 import { parseWikiLinkHref } from './wiki-link-util';
 
 describe('parseWikiLinkHref', () => {
+  it.each([
+    'entity/person/Alice#bio',
+    '/artifact/dataset/entity/person/Alice?view=full#bio',
+    'https://artifact/dataset/entity/person/Alice#bio',
+  ])('uses only the path for the page slug in %s', (href) => {
+    expect(parseWikiLinkHref(href)).toEqual({
+      pageType: 'entity',
+      slug: 'person/Alice',
+    });
+  });
+
+  it.each(['#section/topic/other', '/search?next=/entity/alice'])(
+    'ignores wiki paths found only in the query or fragment of %s',
+    (href) => expect(parseWikiLinkHref(href)).toBeNull(),
+  );
+
+  it('keeps encoded path characters intact', () => {
+    expect(parseWikiLinkHref('topic/a%23b%3Fc')?.slug).toBe('a%23b%3Fc');
+  });
+
   it('preserves nested typed slugs in artifact links', () => {
     expect(
       parseWikiLinkHref(

@@ -30,7 +30,8 @@ export type WikiPageType = 'concept' | 'entity' | 'topic';
 export function parseWikiLinkHref(
   href: string,
 ): { pageType: WikiPageType; slug: string } | null {
-  const normalized = href.trim();
+  // Only the path identifies a wiki page. Leave encoded delimiters in slugs.
+  const [normalized] = href.trim().split(/[?#]/, 1);
   if (!normalized) return null;
 
   // Lexical's LinkNode renders scheme-less hrefs by prepending https://, so an
