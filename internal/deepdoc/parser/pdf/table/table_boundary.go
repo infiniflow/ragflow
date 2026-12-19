@@ -103,22 +103,36 @@ func pageColumnDividers(table pdf.TableItem, region pdf.Position) []float64 {
 	if table.Scale <= 0 {
 		return nil
 	}
-	var columns []pdf.TSRCell
-	for _, cell := range table.Cells {
-		if cell.Label == "table column" && cell.X1 > cell.X0 {
-			columns = append(columns, cell)
-		}
-	}
+	columns := tableColumnCells(table.Cells)
 	if len(columns) == 0 {
 		return nil
 	}
-	slices.SortFunc(columns, func(a, b pdf.TSRCell) int {
-		return cmp.Compare(a.X0, b.X0)
-	})
 	dividers := make([]float64, 0, max(0, len(columns)-1))
 	for i := 1; i < len(columns); i++ {
 		x := ((columns[i-1].X1+columns[i].X0)/2 + table.CropOffX) / table.Scale
 		dividers = append(dividers, (x-region.Left)/(region.Right-region.Left))
 	}
 	return dividers
+}
+
+func tableColumnCells(cells []pdf.TSRCell) []pdf.TSRCell {
+	var columns []pdf.TSRCell
+	for _, cell := range cells {
+		if cell.Label == "table column" && cell.X1 > cell.X0 {
+			columns = append(columns, cell)
+		}
+	}
+	slices.SortFunc(columns, func(a, b pdf.TSRCell) int {
+		return cmp.Compare(a.X0, b.X0)
+	})
+	return columns
+}
+
+func tableColumnCenters(cells []pdf.TSRCell) []float64 {
+	columns := tableColumnCells(cells)
+	centers := make([]float64, len(columns))
+	for i, column := range columns {
+		centers[i] = (column.X0 + column.X1) / 2
+	}
+	return centers
 }
