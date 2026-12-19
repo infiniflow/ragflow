@@ -215,12 +215,14 @@ func branchTargetDependencies(c *Canvas, parent string, endNodes map[string]bool
 	}
 	dependencies := make(map[string]map[string]bool)
 	for target := range endNodes {
+		// A node first reached via an ordering edge can be needed on
+		// another path. Only a required visit supersedes both kinds.
 		seen := map[string]bool{parent: true, target: true}
 		required := make(map[string]bool)
-		var visit func(string)
-		visit = func(node string) {
+		var visit func(string, bool)
+		visit = func(node string, needed bool) {
 			for _, upstream := range c.Components[node].Upstream {
-				if seen[upstream] || (routes[parent][upstream] && !endNodes[upstream]) {
+				if routes[parent][upstream] && !endNodes[upstream] {
 					continue
 				}
 				if routes[upstream][node] {
@@ -229,17 +231,51 @@ func branchTargetDependencies(c *Canvas, parent string, endNodes map[string]bool
 						continue
 					}
 				}
-				seen[upstream] = true
-				if endNodes[upstream] {
+				// An edge from a Message only orders execution. Follow it
+				// looking for explicit references, but activate the path
+				// only when the selected node actually needs an output.
+				activate := needed || (node == target && !messageEdgeIsOrderingOnly(c, upstream)) ||
+					referencesOutput(c.Components[target].Obj.Params, upstream)
+				if wasNeeded, visited := seen[upstream]; visited && (wasNeeded || !activate) {
+					continue
+				}
+				seen[upstream] = activate
+				if activate && endNodes[upstream] {
 					required[upstream] = true
 				}
-				visit(upstream)
+				visit(upstream, activate)
 			}
 		}
-		visit(target)
+		visit(target, false)
 		if len(required) > 0 {
 			dependencies[target] = required
 		}
 	}
 	return dependencies
+}
+
+// referencesOutput checks both bare DSL inputs and references in templates.
+func referencesOutput(value any, id string) bool {
+	switch v := value.(type) {
+	case string:
+		if strings.HasPrefix(v, id+"@") {
+			return true
+		}
+		for _, ref := range ExtractRefs(v) {
+			if strings.HasPrefix(ref, id+"@") {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, field := range v {
+			if referencesOutput(field, id) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, func(item any) bool { return referencesOutput(item, id) })
+	case []string:
+		return slices.ContainsFunc(v, func(item string) bool { return referencesOutput(item, id) })
+	}
+	return false
 }

@@ -514,6 +514,24 @@ func TestSwitchSelectedReplyWaitsForProducerWithExceptionRoute(t *testing.T) {
 		Upstream: []string{"sw", "middle"},
 	}
 	t.Run("indirect producer", success)
+	c.Components["middle"].Obj.Params["text"] = "ready"
+	t.Run("referenced literal middle", success)
+	delete(c.Components["reply"].Obj.Params, "text")
+	c.Components["reply"].Obj.Params["content"] = []any{"result: {producer@content}"}
+	t.Run("reference across middle", success)
+
+	c.Components["reply"].Obj.Params["content"] = []any{"selected"}
+	t.Run("ordering only", func(t *testing.T) {
+		state := invoke(t)
+		if got := state.Outputs["reply"]["content"]; got != "selected" {
+			t.Errorf("reply = %v, want selected", got)
+		}
+		for _, id := range []string{"producer", "middle", "fallback", "switchError"} {
+			if _, ran := state.Outputs[id]; ran {
+				t.Errorf("%s ran for a literal reply", id)
+			}
+		}
+	})
 	t.Run("switch failure", func(t *testing.T) {
 		c.Components["sw"].Obj.Params["conditions"] = []any{map[string]any{
 			"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": "invalid"}},
