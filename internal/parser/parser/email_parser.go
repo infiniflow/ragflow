@@ -474,6 +474,8 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 	return strings.Join(textParts, "\n"), strings.Join(htmlParts, "\n"), attachments
 }
 
+var nonBase64Re = regexp.MustCompile(`[^A-Za-z0-9+/=]+`)
+
 // isAttachmentPart checks whether a multipart part should be treated as
 // an attachment (Content-Disposition starts with "attachment"). Mirrors
 // Python's check in _email().
@@ -482,11 +484,11 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 func decodeCTE(raw []byte, cte string) []byte {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "base64":
-		// DecodeString already ignores CR and LF. MIME also allows spaces
-		// and tabs around wrapped lines (RFC 2045, section 6.8).
-		cleanRaw := bytes.ReplaceAll(raw, []byte(" "), nil)
-		cleanRaw = bytes.ReplaceAll(cleanRaw, []byte("\t"), nil)
-		d, err := base64.StdEncoding.DecodeString(string(cleanRaw))
+		d, err := base64.StdEncoding.AppendDecode(nil, raw)
+		if err != nil {
+			// RFC 2045 section 6.8 ignores characters outside the base64 alphabet.
+			d, err = base64.StdEncoding.AppendDecode(d[:0], nonBase64Re.ReplaceAll(raw, nil))
+		}
 		if err != nil {
 			return raw
 		}
