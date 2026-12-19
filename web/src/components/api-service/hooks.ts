@@ -35,12 +35,22 @@ export const useOperateApiKey = (idKey: string, dialogId?: string) => {
   const { createToken, loading: creatingLoading } = useCreateSystemToken();
   const { data: tokenList, loading: listLoading } = useFetchSystemTokenList();
   const [createdToken, setCreatedToken] = useState('');
+  const [createdKeyId, setCreatedKeyId] = useState('');
 
   const showDeleteConfirm = useShowDeleteConfirm();
 
   const onRemoveToken = (keyId: string) => {
     showDeleteConfirm({
-      onOk: () => removeToken(keyId),
+      onOk: async () => {
+        const result = await removeToken(keyId);
+        // Drop the one-time token panel once the key it belongs to is gone,
+        // so a revoked credential is never left on screen to copy.
+        if (keyId === createdKeyId) {
+          setCreatedToken('');
+          setCreatedKeyId('');
+        }
+        return result;
+      },
     });
   };
 
@@ -49,6 +59,9 @@ export const useOperateApiKey = (idKey: string, dialogId?: string) => {
     const token = created?.token;
     if (typeof token === 'string' && token) {
       setCreatedToken(token);
+      setCreatedKeyId(
+        typeof created?.key_id === 'string' ? created.key_id : '',
+      );
     }
   }, [createToken, idKey, dialogId]);
 

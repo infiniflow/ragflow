@@ -47,6 +47,7 @@ describe('useOperateApiKey', () => {
       key_id: 'key-1',
       token: 'ragflow-full-created-token',
     });
+    removeToken.mockResolvedValue(0);
     jest
       .mocked(useRemoveSystemToken)
       .mockReturnValue({ removeToken, loading: false } as never);
@@ -93,5 +94,33 @@ describe('useOperateApiKey', () => {
 
     expect(showDeleteConfirm).toHaveBeenCalledTimes(1);
     expect(removeToken).toHaveBeenCalledWith('key-1');
+  });
+
+  it('clears the created token only after deleting its key', async () => {
+    showDeleteConfirm.mockImplementation(
+      ({ onOk }: { onOk: () => Promise<unknown> }) => {
+        void onOk();
+      },
+    );
+    const { result } = renderHook(() => useOperateApiKey('dialog_id'));
+
+    await act(async () => {
+      await result.current.createToken();
+    });
+    expect(result.current.createdToken).toBe('ragflow-full-created-token');
+
+    await act(async () => {
+      result.current.removeToken('other-key');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.createdToken).toBe('ragflow-full-created-token');
+
+    await act(async () => {
+      result.current.removeToken('key-1');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.createdToken).toBe('');
   });
 });
