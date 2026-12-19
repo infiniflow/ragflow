@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"ragflow/internal/cli/filesystem"
+	"ragflow/internal/utility"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -287,6 +288,14 @@ func parseFilesystemArgs(input string) []string {
 	return args
 }
 
+// truncateSearchField truncates s to max runes plus an ellipsis when it exceeds max runes.
+func truncateSearchField(s string, max int) string {
+	if utf8.RuneCountInString(s) > max {
+		return utility.TruncateRunes(s, max-3) + "..."
+	}
+	return s
+}
+
 // printFilesystemResult prints the result of a filesystem command
 func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesystem.CommandType, format OutputFormat, limit int) {
 	if result == nil {
@@ -381,13 +390,8 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 			fmt.Printf("%-70s  %-50s  %-10s\n", "CONTENT", "PATH", "SCORE")
 			for i, sr := range results {
 				content := strings.Join(strings.Fields(sr.Content), " ")
-				if len(content) > 70 {
-					content = content[:67] + "..."
-				}
-				displayPath := sr.Path
-				if len(displayPath) > 50 {
-					displayPath = displayPath[:47] + "..."
-				}
+				content = truncateSearchField(content, 70)
+				displayPath := truncateSearchField(sr.Path, 50)
 				scoreStr := "-"
 				if sr.Score > 0 {
 					scoreStr = fmt.Sprintf("%.4f", sr.Score)
@@ -408,13 +412,8 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 			fmt.Println(sep)
 			for i, sr := range results {
 				content := strings.Join(strings.Fields(sr.Content), " ")
-				if len(content) > 70 {
-					content = content[:67] + "..."
-				}
-				displayPath := sr.Path
-				if len(displayPath) > 50 {
-					displayPath = displayPath[:47] + "..."
-				}
+				content = truncateSearchField(content, 70)
+				displayPath := truncateSearchField(sr.Path, 50)
 				scoreStr := "-"
 				if sr.Score > 0 {
 					scoreStr = fmt.Sprintf("%.4f", sr.Score)
