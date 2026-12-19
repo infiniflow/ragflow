@@ -24,6 +24,7 @@ package canvas
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/cloudwego/eino/compose"
@@ -195,8 +196,9 @@ func makeBranchCondition(endNodes map[string]bool, fallbackAll bool, dependencyS
 }
 
 // branchTargetDependencies records direct-child dependencies so selecting a
-// target also activates its input producers. A second runtime route into
-// that target is an alternate way to reach it, not a required input.
+// target also activates its input producers. Control and exception targets are
+// alternative routes, but a producer with an error handler still supplies
+// its normal downstream consumers.
 func branchTargetDependencies(c *Canvas, parent string, endNodes map[string]bool, routes map[string]map[string]bool) map[string]map[string]bool {
 	dependencies := make(map[string]map[string]bool)
 	var visit func(string, map[string]bool)
@@ -206,8 +208,14 @@ func branchTargetDependencies(c *Canvas, parent string, endNodes map[string]bool
 			return
 		}
 		for _, upstream := range comp.Upstream {
-			if upstream == parent || !endNodes[upstream] || seen[upstream] || routes[upstream][target] {
+			if upstream == parent || !endNodes[upstream] || seen[upstream] {
 				continue
+			}
+			if routes[upstream][target] {
+				source := c.Components[upstream].Obj
+				if isBranchableControl(source.ComponentName) || slices.Contains(exceptionTargets(source.Params), target) {
+					continue
+				}
 			}
 			seen[upstream] = true
 			visit(upstream, seen)
