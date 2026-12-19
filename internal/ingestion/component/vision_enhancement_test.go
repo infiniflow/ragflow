@@ -1575,3 +1575,342 @@ func TestSlideVisionMixedUseReusedImageEvaluatesEachSlideIndependently(t *testin
 		t.Errorf("exercise slide item lost media_ref: %#v", ex["media_ref"])
 	}
 }
+
+type staticVisionImageCropper struct {
+	payload string
+}
+
+func (staticVisionImageCropper) Prepare(context.Context, map[string]any) error { return nil }
+
+func (c staticVisionImageCropper) Crop(context.Context, map[string]any) (*visionImage, error) {
+	return &visionImage{VLMData: c.payload, VLMDataValidated: true}, nil
+}
+
+func (staticVisionImageCropper) Close() error { return nil }
+
+func TestPDFTableVisionMode(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want string
+	}{
+		{"unset defaults to fallback", "", pdfTableVisionFallback},
+		{"explicit fallback", "fallback", pdfTableVisionFallback},
+		{"always case insensitive with spaces", "  ALWAYS ", pdfTableVisionAlways},
+		{"never", "never", pdfTableVisionNever},
+		{"unknown value falls back", "unexpected", pdfTableVisionFallback},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvVisionEnhancePDFTables, tc.env)
+			if got := pdfTableVisionMode(); got != tc.want {
+				t.Fatalf("pdfTableVisionMode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHasCompleteExtractedTable(t *testing.T) {
+	complete := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Metric"}, {Text: "Q1 Value"}},
+			{{Text: "Revenue"}, {Text: "1,250,000"}},
+		},
+	}
+	mergedHeader := &entity.TableData{
+		HeaderRows: 2,
+		Grid: [][]entity.TableCell{
+			{{Text: "Quarter", RowSpan: 2}, {Text: "Financials", ColSpan: 2}, {Covered: true, OriginRow: 0, OriginCol: 1}},
+			{{Covered: true, OriginRow: 0, OriginCol: 0}, {Text: "Revenue"}, {Text: "Margin"}},
+			{{Text: "2026 Q1"}, {Text: "1,250"}, {Text: "34%"}},
+		},
+	}
+	sparse := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "A"}, {Text: ""}, {Text: ""}},
+			{{Text: ""}, {Text: "B"}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+		},
+	}
+	sparseLongHeaders := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Metric"}, {Text: "Q1 Value"}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+		},
+	}
+	shortComplete := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "A"}, {Text: "B"}},
+			{{Text: "1"}, {Text: "2"}},
+		},
+	}
+	singleCell := &entity.TableData{
+		Grid: [][]entity.TableCell{{{Text: "Only one cell with plenty of characters"}}},
+	}
+	emptyGrid := &entity.TableData{
+		Grid: [][]entity.TableCell{{{Text: ""}, {Text: "   "}}},
+	}
+	cidGarbled := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "(cid:12) Header"}, {Text: "(cid:34) Value"}},
+			{{Text: "Row One"}, {Text: "Row Two"}},
+		},
+	}
+	puaGarbled := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "\uE001\uE002\uE003\uE004"}, {Text: "\uE005\uE006\uE007\uE008"}},
+			{{Text: "\uE009\uE00A\uE00B\uE00C"}, {Text: "\uE00D\uE00E\uE00F\uE010"}},
+		},
+	}
+	unmappedHashGarbled := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "### Header"}, {Text: "Normal Column"}},
+			{{Text: "Alpha Value"}, {Text: "Beta Value"}},
+		},
+	}
+
+	cases := []struct {
+		name string
+		item map[string]any
+		want bool
+	}{
+		{"nil item", nil, false},
+		{"image item ignored even with table payload", map[string]any{"doc_type_kwd": "image", "table": complete}, false},
+		{"missing table payload", map[string]any{"doc_type_kwd": "table"}, false},
+		{"nil table pointer", map[string]any{"doc_type_kwd": "table", "table": (*entity.TableData)(nil)}, false},
+		{"empty cells", map[string]any{"doc_type_kwd": "table", "table": emptyGrid}, false},
+		{"single non-empty cell", map[string]any{"doc_type_kwd": "table", "table": singleCell}, false},
+		{"sparse low-density grid", map[string]any{"doc_type_kwd": "table", "table": sparse}, false},
+		{"sparse 3x3 grid with long headers", map[string]any{"doc_type_kwd": "table", "table": sparseLongHeaders}, false},
+		{"cid garbled table", map[string]any{"doc_type_kwd": "table", "table": cidGarbled}, false},
+		{"pua garbled table", map[string]any{"doc_type_kwd": "table", "table": puaGarbled}, false},
+		{"unmapped hash garbled table", map[string]any{"doc_type_kwd": "table", "table": unmappedHashGarbled}, false},
+		{"complete pointer table", map[string]any{"doc_type_kwd": "table", "table": complete}, true},
+		{"complete short-text 2x2 grid", map[string]any{"doc_type_kwd": "table", "table": shortComplete}, true},
+		{"complete value table", map[string]any{"doc_type_kwd": "table", "table": *complete}, true},
+		{"complete table with merged covered header spans", map[string]any{"doc_type_kwd": "table", "table": mergedHeader}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasCompleteExtractedTable(tc.item); got != tc.want {
+				t.Fatalf("hasCompleteExtractedTable() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVisionEnhancement_PDFTableVisionModes(t *testing.T) {
+	pdfPos := [][]any{{[]any{1}, 50.0, 300.0, 200.0, 400.0}}
+	completeTable := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Metric"}, {Text: "Q1 Value"}},
+			{{Text: "Revenue"}, {Text: "1,250,000"}},
+		},
+	}
+	emptyTable := &entity.TableData{
+		Grid: [][]entity.TableCell{{{Text: ""}, {Text: ""}}},
+	}
+	sparseTable := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "A"}, {Text: ""}, {Text: ""}},
+			{{Text: ""}, {Text: "B"}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+		},
+	}
+	sparseLongHeaderTable := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Metric"}, {Text: "Q1 Value"}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+			{{Text: ""}, {Text: ""}, {Text: ""}},
+		},
+	}
+	shortCompleteTable := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "A"}, {Text: "B"}},
+			{{Text: "1"}, {Text: "2"}},
+		},
+	}
+	garbledTable := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "(cid:12) Header"}, {Text: "(cid:34) Value"}},
+			{{Text: "Row 1"}, {Text: "Row 2"}},
+		},
+	}
+
+	installCropper := func(t *testing.T) {
+		t.Helper()
+		payload := visionTestPNGBase64(t)
+		origFactory := visionImageCropperFactory
+		visionImageCropperFactory = func(context.Context, *gorm.DB, map[string]any) (visionImageCropper, error) {
+			return staticVisionImageCropper{payload: payload}, nil
+		}
+		t.Cleanup(func() { visionImageCropperFactory = origFactory })
+	}
+
+	t.Run("default fallback skips complete electronic PDF table", func(t *testing.T) {
+		t.Setenv(common.EnvVisionEnhancePDFTables, "")
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		installCropper(t)
+
+		dispatched := parser.ParseResult{
+			JSON: parser.MapsToItems([]map[string]any{
+				{"doc_type_kwd": "table", "table": completeTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": shortCompleteTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": completeTable, "image": visionTestPNGBase64(t)},
+			}),
+		}
+		_, handled, err := maybeDispatchVisionEnhancement(
+			t.Context(), dao.DB, utility.FileTypePDF, dispatched,
+			map[string]any{"tenant_id": "t1"}, visionSettings{}, progress.Window{},
+		)
+		if err != nil {
+			t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+		}
+		if handled || len(invoker.images) != 0 {
+			t.Fatalf("handled=%v, VLM calls=%d, want complete electronic PDF tables skipped", handled, len(invoker.images))
+		}
+	})
+
+	t.Run("fallback enhances empty sparse garbled and nil PDF tables", func(t *testing.T) {
+		t.Setenv(common.EnvVisionEnhancePDFTables, pdfTableVisionFallback)
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		installCropper(t)
+
+		dispatched := parser.ParseResult{
+			JSON: parser.MapsToItems([]map[string]any{
+				{"doc_type_kwd": "table", "table": emptyTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": sparseTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": sparseLongHeaderTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "table": garbledTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "positions": pdfPos},
+			}),
+		}
+		_, handled, err := maybeDispatchVisionEnhancement(
+			t.Context(), dao.DB, utility.FileTypePDF, dispatched,
+			map[string]any{"tenant_id": "t1"}, visionSettings{}, progress.Window{},
+		)
+		if err != nil {
+			t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+		}
+		if !handled || len(invoker.images) != 5 {
+			t.Fatalf("handled=%v, VLM calls=%d, want 5 calls for empty/sparse/garbled/nil PDF tables", handled, len(invoker.images))
+		}
+	})
+
+	t.Run("image and equation items always enhanced in every mode", func(t *testing.T) {
+		for _, mode := range []string{"", pdfTableVisionFallback, pdfTableVisionAlways, pdfTableVisionNever} {
+			t.Run("mode_"+mode, func(t *testing.T) {
+				t.Setenv(common.EnvVisionEnhancePDFTables, mode)
+				invoker := &visionEnhanceCaptureInvoker{}
+				swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+				installCropper(t)
+
+				dispatched := parser.ParseResult{
+					JSON: parser.MapsToItems([]map[string]any{
+						{"doc_type_kwd": "image", "layout": "figure", "positions": pdfPos},
+						{"doc_type_kwd": "image", "layout": "equation", "positions": pdfPos},
+					}),
+				}
+				_, handled, err := maybeDispatchVisionEnhancement(
+					t.Context(), dao.DB, utility.FileTypePDF, dispatched,
+					map[string]any{"tenant_id": "t1"}, visionSettings{}, progress.Window{},
+				)
+				if err != nil {
+					t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+				}
+				if !handled || len(invoker.images) != 2 {
+					t.Fatalf("mode=%q: handled=%v, VLM calls=%d, want 2 for figure+equation", mode, handled, len(invoker.images))
+				}
+			})
+		}
+	})
+
+	t.Run("non-PDF complete tables stay enhanced in every mode", func(t *testing.T) {
+		for _, fileType := range []utility.FileType{utility.FileTypeDOCX, utility.FileTypeHTML} {
+			for _, mode := range []string{"", pdfTableVisionFallback, pdfTableVisionNever} {
+				t.Run(string(fileType)+"_"+mode, func(t *testing.T) {
+					t.Setenv(common.EnvVisionEnhancePDFTables, mode)
+					invoker := &visionEnhanceCaptureInvoker{}
+					swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+
+					dispatched := parser.ParseResult{
+						JSON: parser.MapsToItems([]map[string]any{{
+							"doc_type_kwd": "table",
+							"table":        completeTable,
+							"image":        visionTestPNGBase64(t),
+						}}),
+					}
+					_, handled, err := maybeDispatchVisionEnhancement(
+						t.Context(), dao.DB, fileType, dispatched,
+						map[string]any{"tenant_id": "t1"}, visionSettings{}, progress.Window{},
+					)
+					if err != nil {
+						t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+					}
+					if !handled || len(invoker.images) != 1 {
+						t.Fatalf("fileType=%s mode=%q: handled=%v, VLM calls=%d, want 1", fileType, mode, handled, len(invoker.images))
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("always mode restores VLM for complete PDF table", func(t *testing.T) {
+		t.Setenv(common.EnvVisionEnhancePDFTables, pdfTableVisionAlways)
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		installCropper(t)
+
+		dispatched := parser.ParseResult{
+			JSON: parser.MapsToItems([]map[string]any{{
+				"doc_type_kwd": "table",
+				"table":        completeTable,
+				"positions":    pdfPos,
+			}}),
+		}
+		res, handled, err := maybeDispatchVisionEnhancement(
+			t.Context(), dao.DB, utility.FileTypePDF, dispatched,
+			map[string]any{"tenant_id": "t1"}, visionSettings{}, progress.Window{},
+		)
+		if err != nil {
+			t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+		}
+		if !handled || len(invoker.images) != 1 || len(res.JSON) != 2 {
+			t.Fatalf("handled=%v, VLM calls=%d, items=%d, want 1 VLM call and trailing table note", handled, len(invoker.images), len(res.JSON))
+		}
+	})
+
+	t.Run("never mode skips all PDF tables", func(t *testing.T) {
+		t.Setenv(common.EnvVisionEnhancePDFTables, pdfTableVisionNever)
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		installCropper(t)
+
+		dispatched := parser.ParseResult{
+			JSON: parser.MapsToItems([]map[string]any{
+				{"doc_type_kwd": "table", "table": completeTable, "positions": pdfPos},
+				{"doc_type_kwd": "table", "positions": pdfPos},
+				{"doc_type_kwd": "table", "image": visionTestPNGBase64(t)},
+			}),
+		}
+		_, handled, err := maybeDispatchVisionEnhancement(
+			t.Context(), dao.DB, utility.FileTypePDF, dispatched,
+			map[string]any{"tenant_id": "t1"}, visionSettings{}, progress.Window{},
+		)
+		if err != nil {
+			t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+		}
+		if handled || len(invoker.images) != 0 {
+			t.Fatalf("handled=%v, VLM calls=%d, want all PDF tables skipped in never mode", handled, len(invoker.images))
+		}
+	})
+}
