@@ -28,9 +28,9 @@ jest.mock('@/components/layout-recognize-form-field', () => ({
 }));
 
 jest.mock('./common-form-fields', () => ({
-  TwoColumnCheckFormField: () => null,
-  RmdirFormField: () => null,
-  RemoveHeaderFooterFormField: () => null,
+  TwoColumnCheckFormField: () => <span>multi column</span>,
+  RmdirFormField: () => <span>remove toc</span>,
+  RemoveHeaderFooterFormField: () => <span>remove header footer</span>,
   ParserMethodFormField: () => <span>parser method</span>,
   LanguageFormField: () => <span>language</span>,
   TcadpFormFields: () => null,
@@ -42,7 +42,7 @@ jest.mock('./use-set-initial-language', () => ({
 
 jest.mock('./dynamic-page-range', () => ({ DynamicPageRange: () => null }));
 
-function Fixture({ parseMethod }: { parseMethod: string }) {
+function Fixture({ parseMethod }: { parseMethod?: string }) {
   const form = useForm({
     defaultValues: {
       setups: [{ fileFormat: FileType.PDF, parse_method: parseMethod }],
@@ -64,5 +64,33 @@ describe('PdfFormFields language control', () => {
   it('keeps the language field for other parsers', () => {
     render(<Fixture parseMethod="Docling" />);
     expect(screen.getByText('language')).toBeInTheDocument();
+  });
+});
+
+describe('PdfFormFields DeepDoc-only controls', () => {
+  it.each([['deepdoc'], ['DeepDOC'], [''], [undefined]])(
+    'offers multi-column, TOC and header/footer switches for DeepDoc (%p)',
+    (parseMethod) => {
+      render(<Fixture parseMethod={parseMethod} />);
+      expect(screen.getByText('multi column')).toBeInTheDocument();
+      expect(screen.getByText('remove toc')).toBeInTheDocument();
+      expect(screen.getByText('remove header footer')).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ['Plain Text'],
+    ['mineru'],
+    ['Docling'],
+    ['OpenDataLoader'],
+    ['somark'],
+    ['TCADP Parser'],
+    ['MonkeyOCRv2'],
+    ['some-vlm@OpenAI'],
+  ])('hides the no-op switches for %p', (parseMethod) => {
+    render(<Fixture parseMethod={parseMethod} />);
+    expect(screen.queryByText('multi column')).not.toBeInTheDocument();
+    expect(screen.queryByText('remove toc')).not.toBeInTheDocument();
+    expect(screen.queryByText('remove header footer')).not.toBeInTheDocument();
   });
 });
