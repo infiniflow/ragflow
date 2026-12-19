@@ -311,14 +311,14 @@ func TestVertexAIChatUsesSharedGeminiConversion(t *testing.T) {
 		ApiKey:  vertexAPIKey(t, "project-1", "europe-west1", testServiceAccountJSON(t, tokenServer.URL+"/token")),
 		BaseURL: &baseURL,
 	}
-	resp, err := model.ChatWithMessages(t.Context(), "gemini-2.5-flash", []Message{{Role: "user", Content: "hello"}}, apiConfig, nil, nil)
+	resp, err := model.ChatWithMessages(t.Context(), "gemini-3.8-flash", []Message{{Role: "user", Content: "hello"}}, apiConfig, nil, nil)
 	if err != nil {
 		t.Fatalf("chat: %v", err)
 	}
 	if resp.Answer == nil || *resp.Answer != "bonjour" {
 		t.Fatalf("answer = %v, want bonjour", resp.Answer)
 	}
-	wantPath := "/v1beta1/projects/project-1/locations/europe-west1/publishers/google/models/gemini-2.5-flash:generateContent"
+	wantPath := "/v1beta1/projects/project-1/locations/europe-west1/publishers/google/models/gemini-3.8-flash:generateContent"
 	if gotPath != wantPath {
 		t.Fatalf("path = %q, want %q", gotPath, wantPath)
 	}
@@ -331,7 +331,7 @@ func TestVertexAIListModelsReturnsCatalog(t *testing.T) {
 		Name: vertexAIProviderName,
 		Models: []*Model{
 			{Name: "gemini-embedding-2", ModelTypes: []string{"embedding"}},
-			{Name: "gemini-2.5-flash", ModelTypes: []string{"chat"}},
+			{Name: "gemini-3.8-flash", ModelTypes: []string{"chat"}},
 		},
 	}}})
 
@@ -341,7 +341,7 @@ func TestVertexAIListModelsReturnsCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list models: %v", err)
 	}
-	if len(listed) != 2 || listed[0].Name != "gemini-embedding-2" || listed[1].Name != "gemini-2.5-flash" {
+	if len(listed) != 2 || listed[0].Name != "gemini-embedding-2" || listed[1].Name != "gemini-3.8-flash" {
 		t.Fatalf("listed = %+v, want the two catalog models", listed)
 	}
 }

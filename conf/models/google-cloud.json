@@ -14,16 +14,7 @@
       "max_batch_size": 100
     },
     {
-      "name": "gemini-embedding-001",
-      "max_tokens": 2048,
-      "max_dimension": 3072,
-      "model_types": [
-        "embedding"
-      ],
-      "max_batch_size": 100
-    },
-    {
-      "name": "gemini-2.5-pro",
+      "name": "gemini-4-hydrogen",
       "context_length": 1048576,
       "max_output": 65536,
       "model_types": [
@@ -39,7 +30,7 @@
       }
     },
     {
-      "name": "gemini-2.5-flash",
+      "name": "gemini-4-neon",
       "context_length": 1048576,
       "max_output": 65536,
       "model_types": [
@@ -55,7 +46,55 @@
       }
     },
     {
-      "name": "gemini-2.5-flash-lite",
+      "name": "gemini-4-carbon",
+      "context_length": 1048576,
+      "max_output": 32768,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      },
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gemini-3.8-flash",
+      "context_length": 1048576,
+      "max_output": 65536,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      },
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gemini-3.5-flash",
+      "context_length": 1048576,
+      "max_output": 65536,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      },
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gemini-3.5-flash-lite",
       "context_length": 1048576,
       "max_output": 65536,
       "model_types": [
@@ -71,15 +110,21 @@
     "thinking": {
       "default_value": true,
       "supported_models": [
-        "gemini-2.5-pro",
-        "gemini-2.5-flash"
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash"
       ]
     },
     "reasoning_effort": {
       "default_value": "high",
       "supported_modes": [
-        "gemini-2.5-pro",
-        "gemini-2.5-flash"
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash"
       ]
     }
   }
