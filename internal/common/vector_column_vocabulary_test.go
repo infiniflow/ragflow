@@ -59,7 +59,10 @@ func TestNoInlineVectorColumnVocabulary(t *testing.T) {
 			return nil
 		}
 		// The canonical helper is the single allowed definition site.
-		if strings.HasSuffix(path, "/common/vector_column.go") {
+		// Slash-normalized: WalkDir yields "" separators on Windows, and a
+		// suffix check on the raw path let the guard accuse the very file it
+		// whitelists.
+		if strings.HasSuffix(filepath.ToSlash(path), "/common/vector_column.go") {
 			return nil
 		}
 		data, err := os.ReadFile(path)
