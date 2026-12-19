@@ -35,6 +35,7 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1149,9 +1150,10 @@ func step(cur any, key string) any {
 	}
 }
 
+// listIndex parses the whole key, so "0abc" is not read as index 0.
 func listIndex(key string, n int) (int, bool) {
-	var idx int
-	if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
+	idx, err := strconv.Atoi(key)
+	if err != nil {
 		return 0, false
 	}
 	if idx < 0 || idx >= n {

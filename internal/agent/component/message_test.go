@@ -642,8 +642,10 @@ func TestMessage_ResolvesLiveAgentToolCallIndex(t *testing.T) {
 		t.Errorf("content = %q, want %q", got, "tool=lookup")
 	}
 
-	_, err = c.Invoke(ctx, nil, map[string]any{"text": "{{Agent:review@tool_calls.1.name}}", "stream": false})
-	if err == nil || err.Error() != "Can't find variable: 'Agent:review@tool_calls.1.name'" {
-		t.Errorf("out-of-range index error = %v, want missing-variable error", err)
+	for _, ref := range []string{"Agent:review@tool_calls.1.name", "Agent:review@tool_calls.0abc.name"} {
+		_, err = c.Invoke(ctx, nil, map[string]any{"text": "{{" + ref + "}}", "stream": false})
+		if err == nil || err.Error() != "Can't find variable: '"+ref+"'" {
+			t.Errorf("%s: error = %v, want missing-variable error", ref, err)
+		}
 	}
 }
