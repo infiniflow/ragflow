@@ -164,6 +164,19 @@ func TestParseTableHTMLBareTrWrapped(t *testing.T) {
 	assertRowsEqual(t, td.CellTexts(), [][]string{{"a", "b"}})
 }
 
+func TestParseTableHTMLBareRowWithNestedTable(t *testing.T) {
+	const row = `<tr><td>outer<table><tr><td>inner</td></tr></table></td><td>next</td></tr>`
+	for _, prefix := range []string{
+		"",
+		"<!-- <table> -->",
+		"<template><table></table></template>",
+		"<svg><template/></svg>",
+	} {
+		td := mustParse(t, prefix+row)
+		assertRowsEqual(t, td.CellTexts(), [][]string{{"outerinner", "next"}})
+	}
+}
+
 // A huge colspan on one row drives the grid width up, but each row's backing
 // slice must be sized to its OWN column count, not the whole-table width.
 // buildGrid used to pre-allocate every row to the full table width, so a small
