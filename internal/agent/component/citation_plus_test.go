@@ -73,3 +73,29 @@ func TestCitationPlusPrompt_SkipsEmptyFields(t *testing.T) {
 		t.Errorf("expected only valid source; got ids=%v", ids)
 	}
 }
+
+func TestCitationPlusPromptWithInstructions(t *testing.T) {
+	sources := []prompts.CitationSource{{ID: "0", Content: "English chunk"}}
+
+	renderedDefault, _ := prompts.CitationPlusPrompt(sources)
+	if !strings.Contains(renderedDefault, "original language") {
+		t.Error("expected citation prompt to instruct preserving the original language and formatting")
+	}
+	if strings.Contains(renderedDefault, "<original_instructions>") {
+		t.Error("did not expect <original_instructions> when no agent instructions are provided")
+	}
+
+	renderedBlank, _ := prompts.CitationPlusPromptWithInstructions(sources, "   \n\t ")
+	if strings.Contains(renderedBlank, "<original_instructions>") {
+		t.Error("did not expect <original_instructions> for whitespace-only instructions")
+	}
+
+	agentRules := "Always answer in Traditional Chinese and preserve Markdown image links."
+	renderedWithRules, ids := prompts.CitationPlusPromptWithInstructions(sources, "  "+agentRules+"  ")
+	if len(ids) != 1 || ids[0] != "0" {
+		t.Fatalf("ids=%v, want [0]", ids)
+	}
+	if !strings.Contains(renderedWithRules, "<original_instructions>\n"+agentRules+"\n</original_instructions>") {
+		t.Errorf("rendered prompt missing <original_instructions> block: %q", renderedWithRules)
+	}
+}

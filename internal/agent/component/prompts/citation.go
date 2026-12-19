@@ -53,6 +53,7 @@ const citationPlusTemplate = `You are an agent for adding correct citations to t
 You are given a piece of text within [ID:<ID>] tags, which was generated based on the provided sources.
 However, the sources are not cited in the [ID:<ID>].
 Your task is to enhance user trust by generating correct, appropriate citations for this report.
+Keep the given text in its original language, wording, structure, and formatting (including Markdown links and images); only insert appropriate [ID:<ID>] citation tags without rewriting or translating it.
 
 {{ example }}
 
@@ -68,6 +69,14 @@ Your task is to enhance user trust by generating correct, appropriate citations 
 // prompt plus the list of chunk IDs that were injected (used by the
 // caller to verify the LLM only cited within the supplied set).
 func CitationPlusPrompt(sources []CitationSource) (rendered string, ids []string) {
+	return CitationPlusPromptWithInstructions(sources, "")
+}
+
+// CitationPlusPromptWithInstructions renders the citation-grounding prompt
+// and, when originalInstructions is non-empty, appends it inside an
+// <original_instructions> block so the agent's language, persona, and
+// formatting constraints remain active during citation grounding.
+func CitationPlusPromptWithInstructions(sources []CitationSource, originalInstructions string) (rendered string, ids []string) {
 	var srcBuf strings.Builder
 	ids = make([]string, 0, len(sources))
 	for _, s := range sources {
@@ -80,6 +89,9 @@ func CitationPlusPrompt(sources []CitationSource) (rendered string, ids []string
 	out := citationPlusTemplate
 	out = strings.Replace(out, "{{ example }}", CitationPrompt(), 1)
 	out = strings.Replace(out, "{{ sources }}", srcBuf.String(), 1)
+	if trimmed := strings.TrimSpace(originalInstructions); trimmed != "" {
+		out += "\n<original_instructions>\n" + trimmed + "\n</original_instructions>\n"
+	}
 	return out, ids
 }
 
