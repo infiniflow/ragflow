@@ -201,6 +201,43 @@ def test_agent_session_preserves_non_stream_reference_chunks(monkeypatch, caplog
 
 
 @pytest.mark.p2
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        pytest.param({}, id="absent"),
+        pytest.param({"usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5, "calls": 1}}, id="usage"),
+        pytest.param({"structured": {"Agent:node-1": {"items": [{"name": "李伟", "score": 0}], "rag": False}}}, id="structured"),
+        pytest.param(
+            {"usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}, "structured": {"Agent:node-1": {}, "Agent:node-2": [1, {"ok": True}]}},
+            id="both-zero-usage",
+        ),
+        pytest.param({"usage": {}, "structured": {}}, id="empty-objects"),
+    ],
+)
+def test_agent_session_preserves_non_stream_metadata(monkeypatch, metadata):
+    session = Session(None, {"id": "session-agent", "agent_id": "agent-1"})
+    chunks = [{"id": "chunk-1", "content": "source"}]
+    answer = {"content": "answer", "reference": {"chunks": chunks}, **metadata}
+    event = {"event": "message_end", "message_id": "message-id", "data": answer}
+    response = _DummyJsonResponse({"code": 0, "data": event})
+    monkeypatch.setattr(session, "post", lambda *_args, **_kwargs: response)
+
+    (message,) = session.ask("question", stream=False)
+
+    assert (message.id, message.content, message.role, message.reference) == ("message-id", "answer", "assistant", chunks)
+    if "usage" in metadata:
+        assert message.usage.to_json() == metadata["usage"]
+    if "structured" in metadata:
+        assert message.structured == metadata["structured"]
+    serialized = message.to_json()
+    for key in ("usage", "structured"):
+        assert hasattr(message, key) == (key in metadata)
+        assert (key in serialized) == (key in metadata)
+        if key in metadata:
+            assert serialized[key] == metadata[key]
+
+
+@pytest.mark.p2
 def test_agent_session_streams_all_message_references_without_duplicate_content(monkeypatch):
     first_chunk = {"id": "chunk-1", "content": "first source"}
     second_chunk = {"id": "chunk-2", "content": "second source"}
