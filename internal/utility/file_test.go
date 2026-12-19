@@ -39,6 +39,7 @@ func TestGetFileType_ImageExtensions(t *testing.T) {
 		{"ico", "icon.ico", FileTypeVISUAL},
 		{"avif", "image.avif", FileTypeVISUAL},
 		{"heic", "photo.heic", FileTypeVISUAL},
+		{"heic uppercase", "IMG_1234.HEIC", FileTypeVISUAL},
 		{"apng", "animation.apng", FileTypeVISUAL},
 
 		// Capitalised extension should still match.
@@ -54,6 +55,9 @@ func TestGetFileType_ImageExtensions(t *testing.T) {
 			got := GetFileType(tc.filename)
 			if got != tc.want {
 				t.Errorf("GetFileType(%q) = %q, want %q", tc.filename, got, tc.want)
+			}
+			if got := FilenameType(tc.filename); got != tc.want {
+				t.Errorf("FilenameType(%q) = %q, want %q", tc.filename, got, tc.want)
 			}
 		})
 	}
