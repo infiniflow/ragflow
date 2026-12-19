@@ -29,7 +29,7 @@ import (
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
 var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
 
-var numberedTOCEntry = regexp.MustCompile(`^([0-9]+[A-Za-z]*)\b.*\.{3,}\s*([0-9]+)$`)
+var numberedTOCEntry = regexp.MustCompile(`^([0-9][0-9A-Za-z.-]*)\b.*\.{3,}\s*([0-9]+)$`)
 
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 

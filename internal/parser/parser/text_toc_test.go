@@ -95,6 +95,7 @@ func TestRemoveContentsTable(t *testing.T) {
 				{"text": "Contents"},
 				{"text": "Chapter 1 Overview ..... 1"},
 				{"text": "Chapter 10 Results ..... 80"},
+				{"text": "Chapter 10.1 Details ..... 81"},
 				{"text": ""},
 				{"text": "Chapter 11 Index ..... 90"},
 				{"text": "Chapter 11 describes values 1 ... 10"},
