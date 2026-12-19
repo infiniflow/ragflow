@@ -261,7 +261,8 @@ func (n *NatsEngine) SubscribeSyncerTasks(ctx context.Context, handler func(comm
 	}
 
 	consumeCtx, err := consumer.Consume(func(msg jetstream.Msg) {
-		handler(NewNatsMessageHandle(msg))
+		// The syncer's push consumer has no delivery limit to read.
+		handler(NewNatsMessageHandle(msg, 0))
 	})
 	if err != nil {
 		return err
