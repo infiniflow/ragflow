@@ -30,7 +30,6 @@ package service
 import (
 	"context"
 	"ragflow/internal/engine"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -386,11 +385,6 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	}
 	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, validity, question, semanticDenseExpr, threshold, 0, params)
 	prefix.capAutoBudget(topN, 0, len(candidates))
-	if len(prefix.rules) > 0 {
-		candidates = excludeMemoryRowsByKey(candidates, prefix.rules)
-		tail = excludeMemoryRowsByKey(tail, prefix.rules)
-	}
-
 	// Deduct prefix channel slots before shaping the candidate page so prepending
 	// rule, transcript, entity, or topic rows never slices tail date buckets or
 	// observations off the end of the returned page.
@@ -415,6 +409,17 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		// conflict instead of quoting only the half that ranked first.
 		candidates = pairMemoryConflicts(candidates, factLimit)
 		trace.fused("conflict_pairing", candidates)
+		// A page that carries paired conflicting statements must lead with the
+		// facts themselves. Supplement session outlines would otherwise compete
+		// with the two sides of the conflict for the model's attention.
+		if len(prefix.sequence) > 0 {
+			for i := 0; i < factLimit && i < len(candidates); i++ {
+				if memoryStringParam(candidates[i].Row["conflict_of"]) != "" {
+					prefix.sequence = nil
+					break
+				}
+			}
+		}
 		// The guard can backfill from the entire pool, including the unranked
 		// tail, while the expensive reranking and page shaping stay bounded.
 		candidates = append(candidates, tail...)
@@ -425,10 +430,6 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	candidates = append(candidates, tail...)
 
 	page := candidates
-	if len(prefix.rules) > 0 {
-		page = append(prefix.rules, page...)
-		trace.fused("after_rules", page)
-	}
 	if len(prefix.transcript) > 0 {
 		// A retrieved raw passage may not fit in the answer context. Keep its
 		// facts until the actual context has been assembled.
@@ -440,9 +441,6 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		trace.fused("after_entities", page)
 	}
 	if len(prefix.sequence) > 0 {
-		// Appended onto the page, not onto the fusion: a channel placed ahead
-		// of this block (the verbatim transcript) would be dropped when the
-		// page was rebuilt from `candidates`.
 		page = append(prefix.sequence, page...)
 		trace.fused("after_topics", page)
 	}
@@ -467,23 +465,20 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
-// memoryPrefixChannels holds non-fact rows (topics, entity names, verbatim
-// transcript passages) and protected standing user rules prepended ahead of the
-// ranked facts.
+// memoryPrefixChannels holds non-fact rows (explicitly requested topic/entity
+// channels and verbatim transcript passages) placed ahead of the ranked facts.
 type memoryPrefixChannels struct {
-	rules            []*memoryFusionScore
 	transcript       []*memoryFusionScore
 	entities         []*memoryFusionScore
 	sequence         []*memoryFusionScore
 	transcriptRaw    []map[string]interface{}
-	explicitRules    bool
 	explicitRaw      bool
 	explicitEntities bool
 	explicitTopics   bool
 }
 
 func (p *memoryPrefixChannels) count() int {
-	return len(p.sequence) + len(p.entities) + len(p.transcript) + len(p.rules)
+	return len(p.sequence) + len(p.entities) + len(p.transcript)
 }
 
 // capAutoBudget keeps auto-selected prefix channels from crowding out fact
@@ -500,9 +495,6 @@ func (p *memoryPrefixChannels) capAutoBudget(topN, offset, candidateCount int) {
 	}
 	if p.explicitEntities {
 		explicitCount += len(p.entities)
-	}
-	if p.explicitRules {
-		explicitCount += len(p.rules)
 	}
 	if p.explicitRaw {
 		explicitCount += len(p.transcript)
@@ -522,12 +514,6 @@ func (p *memoryPrefixChannels) capAutoBudget(topN, offset, candidateCount int) {
 			p.entities = p.entities[:autoBudget]
 		}
 		autoBudget -= len(p.entities)
-	}
-	if !p.explicitRules {
-		if len(p.rules) > autoBudget {
-			p.rules = p.rules[:autoBudget]
-		}
-		autoBudget -= len(p.rules)
 	}
 	if !p.explicitRaw && len(p.transcript) > autoBudget {
 		if autoBudget <= 0 {
@@ -549,65 +535,16 @@ func wrapMemoryChannelRows(rows []map[string]interface{}) []*memoryFusionScore {
 	return wrapped
 }
 
-func wrapMemoryRuleRows(rows []map[string]interface{}) []*memoryFusionScore {
-	if len(rows) == 0 {
-		return nil
-	}
-	wrapped := make([]*memoryFusionScore, 0, len(rows))
-	for _, row := range rows {
-		wrapped = append(wrapped, &memoryFusionScore{
-			Row:  row,
-			Arms: []string{"rule"},
-		})
-	}
-	return wrapped
-}
-
-func excludeMemoryRowsByKey(rows, excluded []*memoryFusionScore) []*memoryFusionScore {
-	if len(rows) == 0 || len(excluded) == 0 {
-		return rows
-	}
-	drop := make(map[string]struct{}, len(excluded))
-	for _, entry := range excluded {
-		if key := memoryRowKey(entry.Row); key != "" {
-			drop[key] = struct{}{}
-		}
-	}
-	if len(drop) == 0 {
-		return rows
-	}
-	kept := make([]*memoryFusionScore, 0, len(rows))
-	for _, entry := range rows {
-		if key := memoryRowKey(entry.Row); key != "" {
-			if _, ok := drop[key]; ok {
-				continue
-			}
-		}
-		kept = append(kept, entry)
-	}
-	return kept
-}
-
 // fetchMemoryPrefixChannels reads the channel rows that relevance arms cannot
 // reliably rank onto a fact page (standing user rules, transcript, entity names,
 // and ordered aspects).
 func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, denseExpr *enginetypes.MatchDenseExpr, threshold float64, offset int, params map[string]interface{}) memoryPrefixChannels {
 	var prefix memoryPrefixChannels
-	var ruleQuota int
-	ruleQuota, prefix.explicitRules = memoryRuleQuotaFor(question, params, offset)
-	if ruleQuota > 0 && offset == 0 {
-		if rules, err := s.searchMemoryRules(ctx, memories, conditionDict, validity, question, denseExpr, ruleQuota); err != nil {
-			common.Warn("memory: standing rule channel unavailable: " + err.Error())
-		} else {
-			prefix.rules = wrapMemoryRuleRows(rules)
-		}
-	}
 
-	rawQuota := memoryRawQuotaFor(question, params, offset)
+	rawQuota := memoryRawQuotaFor(params, offset)
 	_, prefix.explicitRaw = params["raw_quota"]
 	if rawQuota > 0 && offset == 0 {
-		preferChunks := !(memorySummaryIntent(question) || memoryOrderingIntent(question)) || prefix.explicitRaw
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, preferChunks); err != nil {
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
 		} else if len(raw) > 0 {
 			if len(raw) > rawQuota {
@@ -618,367 +555,63 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 		}
 	}
 
-	var entityQuota int
-	entityQuota, prefix.explicitEntities = memoryEntityQuotaFor(question, params, offset)
-	if entityQuota > 0 && offset == 0 {
-		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
-			common.Warn("memory: entity channel unavailable: " + err.Error())
-		} else {
-			prefix.entities = wrapMemoryChannelRows(entities)
+	if _, explicit := params["entity_quota"]; explicit && offset == 0 {
+		prefix.explicitEntities = true
+		entityQuota := memoryEntityQuotaParam(params)
+		if entityQuota > 0 {
+			if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
+				common.Warn("memory: entity channel unavailable: " + err.Error())
+			} else {
+				prefix.entities = wrapMemoryChannelRows(entities)
+			}
 		}
 	}
 
-	_, prefix.explicitTopics = params["topic_quota"]
-	if quota := memoryTopicQuotaFor(question, params, offset); quota > 0 {
-		scanSessions := memoryTopicScanSessions
-		if prefix.explicitTopics && quota > scanSessions {
-			scanSessions = quota
-		}
-		summaryTopics := !prefix.explicitTopics && memorySummaryIntent(question)
-		limit := memorySessionTopicMaxRows * scanSessions
-		if summaryTopics {
-			limit = (memorySessionTopicMaxRows + 1) * scanSessions
-		}
-		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
-			common.Warn("memory: ordered topics unavailable: " + err.Error())
-		} else if prefix.explicitTopics {
-			prefix.sequence = memoryTopicPage(topics, quota)
-		} else if summaryTopics {
-			prefix.sequence = memoryTopicOutlines(topics, quota)
+	if offset == 0 {
+		if _, explicit := params["topic_quota"]; explicit {
+			prefix.explicitTopics = true
+			quota := memoryTopicQuotaParam(params)
+			if quota > 0 {
+				scanSessions := memoryTopicScanSessions
+				if quota > scanSessions {
+					scanSessions = quota
+				}
+				if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, memorySessionTopicMaxRows*scanSessions); err != nil {
+					common.Warn("memory: ordered topics unavailable: " + err.Error())
+				} else {
+					prefix.sequence = memoryTopicPage(topics, quota)
+				}
+			}
 		} else {
-			prefix.sequence = memoryTopicHeadlines(topics, quota)
+			scanSessions := memoryTopicScanSessions
+			if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, (memorySessionTopicMaxRows+1)*scanSessions); err != nil {
+				common.Warn("memory: ordered topics unavailable: " + err.Error())
+			} else {
+				prefix.sequence = memoryTopicOutlines(topics, memoryTopicPageSessions)
+				if len(prefix.sequence) > 0 {
+					leads := s.searchMemorySessionLeads(ctx, memories, conditionDict, prefix.sequence)
+					if len(leads) > 0 {
+						attachSessionLeadExcerpts(prefix.sequence, leads, memorySessionLeadExcerptChars)
+					}
+				}
+			}
 		}
 	}
 	return prefix
 }
 
-const (
-	memoryRuleDefaultQuota = 4
-	memoryRuleScanLimit    = 96
-	memoryRuleCueQuery     = "prefer prefers preferred preference preferences " +
-		"instruct instructs instructed requires require " +
-		"always never whenever format formatted formatting " +
-		"avoid avoids dislike dislikes allergic allergy " +
-		"requested wants 偏好 规则 要求 指令 总是 从不 避免 格式"
-)
+// memoryTranscriptQuota is the generic share of an ordinary page given to
+// verbatim transcript passages. It is a source budget, not a query-intent rule.
+const memoryTranscriptQuota = 6
 
-var (
-	memoryRuleAdviceQuestion = regexp.MustCompile(`(?i)(` +
-		`\bhow\s+(should|would|can|could|do)\s+i\b` +
-		`|\b(can|could|would)\s+you\s+(please\s+)?(suggest|recommend|advise|help\s+me|draft|write|create|plan|outline|prepare|design|provide\s+(me\s+)?(with\s+)?(some\s+)?(tips|advice|recommendations|suggestions|guidance|a\s+plan|a\s+guide|a\s+list\s+of|examples))\b` +
-		`|\bwhat\s+[^?]{0,60}\b(do\s+you\s+(recommend|suggest)|would\s+you\s+(recommend|suggest)|should\s+i|do\s+i\s+need\s+to)\b` +
-		`|\b(recommend|suggest)\s+(some|a|an|me|us|the\s+best)\b` +
-		`|\b(any\s+)?(advice|recommendations?|suggestions?|tips)\s+(for|on|about|to)\b` +
-		`|(怎么|如何|建议|推荐|帮我|规划|安排)` +
-		`)`)
-	memoryRuleScheduleQuestion = regexp.MustCompile(`(?i)(` +
-		`\bwhen\s+(is|was|are|were)\s+(my|our|the\s+next|the\s+upcoming)\b[^?]{0,60}\b(meeting|meetings|appointment|appointments|call|calls|session|sessions|schedule|event|events|deadline|deadlines|interview|class|trip|flight|checkup|consultation)\b` +
-		`|(什么时候|几点|哪天).{0,20}(会议|日程|预约|截止|安排)` +
-		`)`)
-	memoryRuleNonUserRow      = regexp.MustCompile(`(?i)(^(the\s+)?(assistant|ai|agent|model|bot|chatbot|system)\b|^illustrative\s+example\b|\bthe\s+(assistant|agent)\s+(recommended|suggested|provided|gave|explained)\b|\bthe\s+agent's\b)`)
-	memoryRuleDirectSignal    = regexp.MustCompile(`(?i)\b(prefer|prefers|preferred|preference|preferences|dislike|dislikes|hate|hates|allergic|allergy|instruct|instructs|instructed|requires|require\s+that)\b|(偏好|喜好|不喜欢|总是|从不|不要|避免|要求|指令|规则|必须|格式)`)
-	memoryRuleFrequencyCue    = regexp.MustCompile(`(?i)\b(always|never|whenever|every\s+time|by\s+default)\b`)
-	memoryRuleActionContext   = regexp.MustCompile(`(?i)\b(user|prefer|instruct|require|request|requested|want|wants|include|included|use|format|formatted|provide|avoid|ask|asks|asked)\b`)
-	memoryRuleConditionalWant = regexp.MustCompile(`(?i)\b(requested|requests|wants|want)\b.*\b(when|whenever|always|never|format|formatted|formatting|include|included|less\s+than|at\s+least|no\s+more\s+than|instead\s+of|without|only)\b`)
-	memoryRuleTokenPattern    = regexp.MustCompile(`[a-z0-9]+|[\p{Han}]`)
-	memoryRuleStopTokens      = map[string]struct{}{
-		"the": {}, "user": {}, "they": {}, "their": {}, "them": {},
-		"she": {}, "her": {}, "him": {}, "his": {}, "that": {}, "this": {},
-		"when": {}, "whenever": {}, "about": {}, "with": {}, "for": {}, "and": {},
-		"from": {}, "into": {}, "ask": {}, "asks": {}, "asked": {}, "should": {},
-		"always": {}, "wants": {}, "want": {}, "prefers": {}, "prefer": {},
-		"requires": {}, "instructed": {}, "instructs": {}, "requested": {},
-	}
-)
-
-func memoryRuleIntent(question string) bool {
-	question = strings.TrimSpace(question)
-	if question == "" || memorySummaryIntent(question) || memoryOrderingIntent(question) {
-		return false
-	}
-	return memoryRuleAdviceQuestion.MatchString(question) || memoryRuleScheduleQuestion.MatchString(question)
-}
-
-func memoryRuleQuotaParam(params map[string]interface{}) int {
-	if value, ok := memoryGuardParam(params, "rule_quota"); ok && value > 0 {
-		return int(value)
-	}
-	return 0
-}
-
-func memoryRuleQuotaFor(question string, params map[string]interface{}, offset int) (int, bool) {
-	if _, explicit := params["rule_quota"]; explicit {
-		return memoryRuleQuotaParam(params), true
-	}
-	if offset != 0 || !memoryRuleIntent(question) {
-		return 0, false
-	}
-	return memoryRuleDefaultQuota, false
-}
-
-func isStandingUserRule(row map[string]interface{}) bool {
-	if row == nil {
-		return false
-	}
-	if strings.TrimSpace(memoryStringParam(row["invalid_at"])) != "" {
-		return false
-	}
-	kind := strings.ToLower(strings.TrimSpace(memoryStringParam(row["message_type"])))
-	if kind != "memory_facts" && kind != memoryObservationType {
-		return false
-	}
-	statement := memoryDuplicateStatement(memoryStringParam(row["content"]), kind == "memory_facts")
-	if statement == "" || memoryRuleNonUserRow.MatchString(statement) {
-		return false
-	}
-	if memoryRuleDirectSignal.MatchString(statement) {
-		return true
-	}
-	if memoryRuleFrequencyCue.MatchString(statement) && memoryRuleActionContext.MatchString(statement) {
-		return true
-	}
-	return memoryRuleConditionalWant.MatchString(statement)
-}
-
-func memoryRuleScope(conditionDict map[string]interface{}) (map[string]interface{}, bool) {
-	allowed := []string{"memory_facts", memoryObservationType}
-	if existing := splitFilterValues(conditionDict["message_type"]); len(existing) > 0 {
-		filtered := make([]string, 0, 2)
-		for _, item := range existing {
-			lower := strings.ToLower(strings.TrimSpace(item))
-			if lower == "memory_facts" || lower == memoryObservationType {
-				filtered = append(filtered, lower)
-			}
-		}
-		if len(filtered) == 0 {
-			return nil, false
-		}
-		allowed = filtered
-	}
-	return memoryScopeWithMessageTypes(conditionDict, allowed), true
-}
-
-func memoryRuleContentTokens(statement string) map[string]struct{} {
-	raw := memoryRuleTokenPattern.FindAllString(strings.ToLower(statement), -1)
-	tokens := make(map[string]struct{}, len(raw))
-	for _, tok := range raw {
-		if len(tok) < 3 && tok[0] < 128 {
-			continue
-		}
-		if _, stop := memoryRuleStopTokens[tok]; stop {
-			continue
-		}
-		tokens[tok] = struct{}{}
-	}
-	return tokens
-}
-
-func memoryRuleNearDuplicate(a, b map[string]struct{}) bool {
-	smaller := len(a)
-	if len(b) < smaller {
-		smaller = len(b)
-	}
-	if smaller < 3 {
-		return false
-	}
-	overlap := 0
-	for tok := range a {
-		if _, ok := b[tok]; ok {
-			overlap++
-		}
-	}
-	return overlap*100 >= smaller*65
-}
-
-func dedupMemoryRuleRows(rows []map[string]interface{}, quota int) []map[string]interface{} {
-	if len(rows) == 0 || quota <= 0 {
-		return nil
-	}
-	type keptRule struct {
-		statement string
-		tokens    map[string]struct{}
-		fact      bool
-	}
-	seenID := make(map[string]struct{}, len(rows))
-	keptMeta := make([]keptRule, 0, min(len(rows), quota))
-	out := make([]map[string]interface{}, 0, min(len(rows), quota))
-	for _, row := range rows {
-		if id := memoryRowKey(row); id != "" {
-			if _, ok := seenID[id]; ok {
-				continue
-			}
-			seenID[id] = struct{}{}
-		}
-		kind := strings.ToLower(strings.TrimSpace(memoryStringParam(row["message_type"])))
-		fact := kind == "memory_facts"
-		statementKey := strings.ToLower(strings.TrimSpace(memoryDuplicateStatement(memoryStringParam(row["content"]), fact)))
-		tokens := memoryRuleContentTokens(statementKey)
-		duplicateIdx := -1
-		exactMatch := false
-		for i, prior := range keptMeta {
-			if statementKey != "" && prior.statement == statementKey {
-				duplicateIdx = i
-				exactMatch = true
-				break
-			}
-			if memoryRuleNearDuplicate(tokens, prior.tokens) {
-				duplicateIdx = i
-				break
-			}
-		}
-		if duplicateIdx >= 0 {
-			if exactMatch && fact && !keptMeta[duplicateIdx].fact {
-				out[duplicateIdx] = row
-				keptMeta[duplicateIdx].fact = true
-			}
-			continue
-		}
-		if len(out) >= quota {
-			continue
-		}
-		out = append(out, row)
-		keptMeta = append(keptMeta, keptRule{statement: statementKey, tokens: tokens, fact: fact})
-	}
-	return out
-}
-
-// searchMemoryRules recalls active standing user preferences/instructions via a
-// two-step cue-fetch + question-relevance pass, reusing the semantic arm's
-// dense vector with similarity=0 so low-overlap rules still rank onto the page.
-func (s *MemoryService) searchMemoryRules(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, denseExpr *enginetypes.MatchDenseExpr, quota int) ([]map[string]interface{}, error) {
-	if quota <= 0 {
-		return nil, nil
-	}
-	ruleScope, ok := memoryRuleScope(conditionDict)
-	if !ok {
-		return nil, nil
-	}
-	raw, err := s.searchMemoryArm(ctx, memories, ruleScope, []interface{}{memoryMessageTextExpr(memoryRuleCueQuery, 0)}, memoryRuleScanLimit, nil)
-	if err != nil {
-		return nil, err
-	}
-	filtered := make([]map[string]interface{}, 0, len(raw))
-	ids := make([]int64, 0, len(raw))
-	seenID := make(map[int64]struct{}, len(raw))
-	for _, row := range raw {
-		if validity.active() && !validity.matches(row) {
-			continue
-		}
-		if !isStandingUserRule(row) {
-			continue
-		}
-		filtered = append(filtered, row)
-		if id := memoryMessageIDSortKey(row["message_id"]); id >= 0 {
-			if _, dup := seenID[id]; !dup {
-				seenID[id] = struct{}{}
-				ids = append(ids, id)
-			}
-		}
-	}
-	if len(filtered) == 0 {
-		return nil, nil
-	}
-	ranked := filtered
-	if len(ids) > 1 {
-		idScope := memoryScopeWithMessageIDs(ruleScope, ids)
-		var rankExpr interface{}
-		if denseExpr != nil {
-			cloned := *denseExpr
-			cloned.TopN = len(ids)
-			cloned.ExtraOptions = map[string]interface{}{"similarity": 0.0}
-			rankExpr = &cloned
-		} else if strings.TrimSpace(question) != "" {
-			rankExpr = memoryMessageTextExpr(question, 0)
-		}
-		if rankExpr != nil {
-			if scored, rankErr := s.searchMemoryArm(ctx, memories, idScope, []interface{}{rankExpr}, len(ids), nil); rankErr == nil && len(scored) > 0 {
-				ranked = append(scored, filtered...)
-			}
-		}
-	}
-	return dedupMemoryRuleRows(ranked, quota), nil
-}
-
-func memoryEntityQuotaFor(question string, params map[string]interface{}, offset int) (int, bool) {
-	if _, explicit := params["entity_quota"]; explicit {
-		return memoryEntityQuotaParam(params), true
-	}
-	if offset != 0 || !memoryYesNoIntent(question) {
-		return 0, false
-	}
-	return memoryYesNoEntityQuota, false
-}
-
-// memorySummaryQuestion matches a question that asks for the whole conversation
-// rather than a fact out of it. The transcript is what answers it: measured on
-// BEAM, forty fact rows scored 0.666 on the rubric and the same page with three
-// session transcripts scored 0.831. A fact question does not want a transcript —
-// it dilutes the page — so the quota is applied by intent, not by default.
-var (
-	// Only explicit summary wording. A phrase like "across our conversations"
-	// reads like a summary but is how a multi-session question is asked, and
-	// giving that question the transcript instead of the facts costs it its
-	// evidence (measured: multi-session reasoning 0.700 -> 0.463 when the
-	// broader pattern was matched).
-	memorySummaryQuestion  = regexp.MustCompile(`(?i)(summar|overview|recap|comprehensive)`)
-	memoryOrderingQuestion = regexp.MustCompile(`(?i)\b(chronologic(al(ly)?)?|in\s+(what|which)\s+order|the\s+order\s+in\s+which|order\s+of\s+(events|topics|steps)|sequence\s+of|timeline)\b`)
-)
-
-func memorySummaryIntent(question string) bool {
-	question = strings.TrimSpace(question)
-	if question == "" || memoryOrderingQuestion.MatchString(question) {
-		return false
-	}
-	return memorySummaryQuestion.MatchString(question)
-}
-
-// memorySummaryRawQuota bounds whole sessions on summary and ordering pages.
-const memorySummaryRawQuota = memoryTopicPageSessions
-
-// memoryPassageRawQuota is how much of an ordinary page the transcript takes.
-// Six chunks is about eighteen thousand characters, which fits beside the fact
-// rows instead of replacing them (measured page growth: 9.2k -> 9.6k).
-const memoryPassageRawQuota = 6
-
-// memoryYesNoQuestion matches a question that opens with an auxiliary verb. The
-// shape alone is not enough: "Can you list the order in which ..." opens the same
-// way and is an ordering question, so an enumeration is excluded before the
-// yes/no page is chosen. Measured: a yes/no page answers contradiction best, and
-// an enumeration wants the passages.
-var (
-	memoryYesNoQuestion = regexp.MustCompile(`(?i)^\s*(have|has|had|did|do|does|is|are|was|were|am|can|could|will|would|should|shall|may|might)\b`)
-	// "tell me about" and "describe" open with an auxiliary verb too, and they are
-	// the shape of a question about something the memory may not hold — the one
-	// kind that must keep a facts-only page, because a page of names reads as
-	// evidence to a model that should have said so.
-	memoryEnumerationQuestion = regexp.MustCompile(`(?i)\b(list|enumerate|walk me through|name (?:all|each)|how many|tell me about|describe|what do you know)\b`)
-)
-
-// memoryYesNoIntent reports whether the question is answered with a yes or a no.
-func memoryYesNoIntent(question string) bool {
-	question = strings.TrimSpace(question)
-	if question == "" || !memoryYesNoQuestion.MatchString(question) {
-		return false
-	}
-	return !memoryEnumerationQuestion.MatchString(question) && !memoryOrderingQuestion.MatchString(question)
-}
-
-func memoryRawQuotaFor(question string, params map[string]interface{}, offset int) int {
+func memoryRawQuotaFor(params map[string]interface{}, offset int) int {
 	if _, explicit := params["raw_quota"]; explicit {
 		return memoryRawQuotaParam(params)
 	}
 	if offset != 0 {
 		return 0
 	}
-	// Summary first: "Can you summarize ..." opens with a yes/no auxiliary and is
-	// not a yes/no question.
-	if memorySummaryIntent(question) || memoryOrderingIntent(question) {
-		return memorySummaryRawQuota
-	}
-	if memoryYesNoIntent(question) {
-		return 0
-	}
-	return memoryPassageRawQuota
+	return memoryTranscriptQuota
 }
 
 // memoryEntityQuotaParam reads `entity_quota`: how many of the page's rows the
@@ -990,14 +623,6 @@ func memoryEntityQuotaParam(params map[string]interface{}) int {
 	}
 	return 0
 }
-
-// memoryYesNoEntityQuota is how many entity rows a yes/no question spends. It is
-// deliberately absent: two hundred-question runs measured the entity channel as a
-// wash (contradiction +0.100 then +0.025, abstention -0.200 both times), and a
-// yes/no question cannot be told from the abstention question that shares its
-// shape — "have I ever used X" is both. The channel stays available through the
-// `entity_quota` parameter and spends nothing by default.
-const memoryYesNoEntityQuota = 0
 
 // searchMemoryEntities reads the memory's entity rows by type.
 //
@@ -1059,10 +684,6 @@ func (s *MemoryService) memorySessions(ctx context.Context, memories []*entity.M
 
 // memoryTranscriptSessionCap bounds how many sessions one transcript read covers.
 const memoryTranscriptSessionCap = 6
-
-// memorySummarySessionCap bounds how many sessions a summary scan inspects
-// before strided sampling down to limit.
-const memorySummarySessionCap = 32
 
 func groupMemoryRowsBySession(rows []map[string]interface{}) ([]string, map[string][]map[string]interface{}) {
 	bySession := make(map[string][]map[string]interface{}, 4)
@@ -1136,33 +757,10 @@ func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[str
 	return page
 }
 
-func (s *MemoryService) searchSummaryRawSessions(ctx context.Context, memories []*entity.Memory, baseScope map[string]interface{}, limit int, orderBy *enginetypes.OrderByExpr) ([]map[string]interface{}, error) {
-	sessions := s.memorySessions(ctx, memories, baseScope, memorySummarySessionCap)
-	if len(sessions) <= limit {
-		return s.searchMemoryArm(ctx, memories, baseScope, nil, limit, orderBy)
-	}
-	sampled := sampleStridedStrings(sessions, limit)
-	rows := make([]map[string]interface{}, 0, len(sampled))
-	for _, session := range sampled {
-		sessionRows, err := s.searchMemoryArm(ctx, memories, scopeWithSession(baseScope, session), nil, 1, orderBy)
-		if err != nil {
-			common.Warn("memory: summary raw read for one session failed: " + err.Error())
-			continue
-		}
-		rows = append(rows, sessionRows...)
-	}
-	return rows, nil
-}
-
-func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int, preferChunks bool) ([]map[string]interface{}, error) {
+func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int) ([]map[string]interface{}, error) {
 	scope := make(map[string]interface{}, len(conditionDict)+1)
 	for key, value := range conditionDict {
 		scope[key] = value
-	}
-	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
-	if !preferChunks {
-		scope["message_type"] = []string{"raw"}
-		return s.searchSummaryRawSessions(ctx, memories, scope, limit, orderBy)
 	}
 	// One read per session, because chunks are stored oldest first: a single
 	// read spends its whole limit on the earliest session (measured: twelve
@@ -1204,32 +802,7 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 
 // memoryTopicQuotaParam reads `topic_quota`: how many of the page's rows the
 // caller is willing to spend on the ordered-aspect sequence. 0 keeps the page
-// exactly as it was (relevance only).
-// memoryTopicQuotaFor resolves how many of the page's rows the ordered-aspect
-// sequence may take.
-//
-// An explicit `topic_quota` wins. Otherwise an ordering question gets one line
-// per session: measured on BEAM, those rows are what lifts event ordering from
-// 0.527 to 0.607 on the rubric, and they cannot win a place on their own — a
-// topic line carries none of the question's keywords, so every arm ranks it
-// below the fusion depth. A fact question keeps the page it had.
-func memoryTopicQuotaFor(question string, params map[string]interface{}, offset int) int {
-	if _, explicit := params["topic_quota"]; explicit {
-		return memoryTopicQuotaParam(params)
-	}
-	if offset != 0 || !(memoryOrderingIntent(question) || memorySummaryIntent(question)) {
-		return 0
-	}
-	return memoryOrderingTopicQuota
-}
-
-// memoryOrderingTopicQuota caps auto-selected session headlines on an ordering page.
-const memoryOrderingTopicQuota = memoryTopicPageSessions
-
-func memoryOrderingIntent(question string) bool {
-	return memoryOrderingQuestion.MatchString(strings.TrimSpace(question))
-}
-
+// relevance-only.
 func memoryTopicQuotaParam(params map[string]interface{}) int {
 	if value, ok := memoryGuardParam(params, "topic_quota"); ok && value > 0 {
 		return int(value)
@@ -1277,27 +850,127 @@ const memoryTopicPageSessions = 8
 // long histories can still be strided from earliest to latest.
 const memoryTopicScanSessions = 32
 
-// memoryTopicHeadlines picks one TopicSeq=0 headline per session (up to quota
-// sessions, strided across the full timeline when sessions exceed quota).
-func memoryTopicHeadlines(rows []map[string]interface{}, quota int) []*memoryFusionScore {
-	if quota <= 0 || len(rows) == 0 {
+// memorySessionLeadExcerptChars bounds how much of a session's raw lead is
+// folded into its overview row. The raw row is a whole session transcript
+// (often >100k characters); bounded strided excerpts keep a timeline of the
+// session's opening, middle, and latest state without spending the model
+// context on verbatim turns.
+const memorySessionLeadExcerptChars = 3000
+
+// searchMemorySessionLeads reads one raw lead per overview session. It is a
+// generic overview source: the session's own transcript names the goals and
+// progression a whole-conversation question asks about, independent of any
+// question wording.
+func (s *MemoryService) searchMemorySessionLeads(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, outlines []*memoryFusionScore) []map[string]interface{} {
+	if len(outlines) == 0 {
 		return nil
 	}
-	order, bySession := groupMemoryRowsBySession(rows)
-	order = sampleStridedStrings(order, quota)
-	page := make([]*memoryFusionScore, 0, len(order))
-	for _, session := range order {
-		sessionRows := bySession[session]
-		if len(sessionRows) > 0 {
-			page = append(page, &memoryFusionScore{Row: sessionRows[0]})
+	scope := make(map[string]interface{}, len(conditionDict)+1)
+	for key, value := range conditionDict {
+		scope[key] = value
+	}
+	scope["message_type"] = []string{"raw"}
+	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
+	rows := make([]map[string]interface{}, 0, len(outlines))
+	seen := make(map[string]struct{}, len(outlines))
+	for _, outline := range outlines {
+		session := strings.TrimSpace(memoryStringParam(outline.Row["session_id"]))
+		if session == "" {
+			continue
+		}
+		if _, duplicate := seen[session]; duplicate {
+			continue
+		}
+		seen[session] = struct{}{}
+		narrowed := scopeWithSession(scope, session)
+		sessionRows, err := s.searchMemoryArm(ctx, memories, narrowed, nil, 1, orderBy)
+		if err != nil {
+			common.Warn("memory: session lead unavailable: " + err.Error())
+			continue
+		}
+		rows = append(rows, sessionRows...)
+	}
+	return rows
+}
+
+// memoryLeadExcerpt samples bounded pieces across a long session lead: the
+// opening states the session's goal, the tail its latest state, and the strided
+// middle blocks keep the path between them. This stays bounded regardless of
+// session length instead of injecting a whole verbatim transcript.
+func memoryLeadExcerpt(text string, limit int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if limit <= 0 || len(runes) == 0 {
+		return ""
+	}
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	const blockRunes = 300
+	blocks := limit / blockRunes
+	if blocks < 2 {
+		blocks = 2
+	}
+	if blocks > 12 {
+		blocks = 12
+	}
+	block := limit / blocks
+	if block < 1 {
+		block = 1
+	}
+	if block > len(runes) {
+		block = len(runes)
+	}
+	maxStart := len(runes) - block
+	var b strings.Builder
+	for i := 0; i < blocks; i++ {
+		pos := 0
+		if blocks > 1 {
+			pos = i * maxStart / (blocks - 1)
+		}
+		if i > 0 {
+			b.WriteString(" ... ")
+		}
+		b.WriteString(string(runes[pos : pos+block]))
+	}
+	return b.String()
+}
+
+// attachSessionLeadExcerpts appends a bounded session lead excerpt to its
+// overview outline, so broad questions see where each session started and ended
+// without extra page slots or a full verbatim transcript in the prompt.
+func attachSessionLeadExcerpts(outlines []*memoryFusionScore, leads []map[string]interface{}, limit int) {
+	bySession := make(map[string]string, len(leads))
+	for _, row := range leads {
+		session := strings.TrimSpace(memoryStringParam(row["session_id"]))
+		text := memoryLeadExcerpt(memoryStringParam(row["content"]), limit)
+		if session == "" || text == "" {
+			continue
+		}
+		if prev := bySession[session]; prev != "" {
+			bySession[session] = prev + "\n" + text
+		} else {
+			bySession[session] = text
 		}
 	}
-	return page
+	for _, outline := range outlines {
+		session := strings.TrimSpace(memoryStringParam(outline.Row["session_id"]))
+		text := strings.TrimSpace(bySession[session])
+		if text == "" {
+			continue
+		}
+		body := strings.TrimSpace(memoryStringParam(outline.Row["content"]))
+		if body == "" {
+			outline.Row["content"] = text
+		} else {
+			outline.Row["content"] = body + "\n" + text
+		}
+	}
 }
 
 // memoryTopicOutlines aggregates each session's headline (TopicSeq=0) and
-// ordered subtopics (TopicSeq=1..N) into one compact outline row per session
-// for summary queries without expanding the slot budget.
+// ordered subtopics into one compact outline row per session. It is a generic
+// conversation overview channel, available to every query without question
+// wording rules.
 func memoryTopicOutlines(rows []map[string]interface{}, quota int) []*memoryFusionScore {
 	if quota <= 0 || len(rows) == 0 {
 		return nil
@@ -1310,7 +983,18 @@ func memoryTopicOutlines(rows []map[string]interface{}, quota int) []*memoryFusi
 		if len(sessionRows) == 0 {
 			continue
 		}
-		ordered := append([]map[string]interface{}(nil), sessionRows...)
+		// Mock/legacy sources can return non-topic rows when asked for topics;
+		// only real topic rows form an outline.
+		usable := sessionRows[:0]
+		for _, row := range sessionRows {
+			if memoryStringParam(row["message_type"]) == memoryTopicsMessageType && strings.TrimSpace(memoryStringParam(row["content"])) != "" {
+				usable = append(usable, row)
+			}
+		}
+		if len(usable) == 0 {
+			continue
+		}
+		ordered := append([]map[string]interface{}(nil), usable...)
 		sort.SliceStable(ordered, func(i, j int) bool {
 			return decodeMemoryRowMeta(ordered[i]["meta"]).TopicSeq < decodeMemoryRowMeta(ordered[j]["meta"]).TopicSeq
 		})
