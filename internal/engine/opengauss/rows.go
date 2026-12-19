@@ -89,6 +89,11 @@ func (e *Engine) decodeLogicalRow(row map[string]interface{}, kind, preferredVec
 	var selectedVector string
 	var selectedNonzero bool
 	for rawColumn, value := range row {
+		// Merge keys live only in the physical row. An explicit extra object
+		// may contain a user key with exactly the same name.
+		if kind == "chunk" && strings.HasPrefix(rawColumn, ".sort") {
+			continue
+		}
 		column := rawColumn
 		if kind == "memory" {
 			if vectorColumnPattern.MatchString(column) {
@@ -136,6 +141,17 @@ func (e *Engine) decodeLogicalRow(row map[string]interface{}, kind, preferredVec
 		}
 		result[column] = value
 	}
+	if kind == "chunk" {
+		if extra, ok := result["extra"].(map[string]any); ok {
+			for k, v := range extra {
+				if isChunkExtension(k) && !isResultScore(k) {
+					if _, exists := result[k]; !exists {
+						result[k] = v
+					}
+				}
+			}
+		}
+	}
 	return result
 }
 
@@ -169,7 +185,13 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
 		if isText && strings.HasPrefix(strings.TrimSpace(text), "{") {
 			var decoded interface{}
-			if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+			if kind == "chunk" && column == "extra" {
+				dec := json.NewDecoder(strings.NewReader(text))
+				dec.UseNumber()
+				if err := dec.Decode(&decoded); err == nil {
+					return decoded
+				}
+			} else if err := json.Unmarshal([]byte(text), &decoded); err == nil {
 				return decoded
 			}
 		}

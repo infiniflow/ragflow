@@ -106,7 +106,12 @@ var chunkColumns = []columnDefinition{
 	{"raptor_kwd", "text", "''"},
 	{"raptor_layer_int", "integer", "0"},
 	{"metadata", "text", "''"},
-	{"extra", "text", "''"},
+	{"extra", "jsonb", "'{}'::jsonb"},
+	{"inlinks_int", "bigint", ""},
+	{"outlinks_int", "bigint", ""},
+	{"compilation_template_ids", "text", "''"},
+	{"source_doc_ids", "text", "''"},
+	{"source_chunk_ids", "text", "''"},
 	{"chunk_order_int", "integer", "0"},
 	{"compile_kwd", "text", "''"},
 	{"toc_kwd", "text", "''"},
@@ -329,8 +334,8 @@ func (e *Engine) ensureDynamicColumns(ctx context.Context, tableName, kind strin
 			continue
 		}
 		def := columnDefinition{name: field, typeSQL: "text", defaultSQL: "''"}
-		if kind == "chunk" && (field == "outlinks_int" || field == "inlinks_int") {
-			def = columnDefinition{name: field, typeSQL: "bigint"}
+		if kind == "chunk" {
+			return fmt.Errorf("unpacked chunk extension %q", field)
 		}
 		if err := e.ensureColumn(ctx, tableName, def); err != nil {
 			return err

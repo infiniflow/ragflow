@@ -85,10 +85,82 @@ func fieldKeyword(field string) bool {
 	return strings.HasSuffix(field, "_kwd") && field != "docnm_kwd" && field != "knowledge_graph_kwd"
 }
 
+var fixedChunkFields = func() map[string]bool {
+	fields := make(map[string]bool, len(chunkColumns))
+	for _, c := range chunkColumns {
+		fields[c.name] = true
+	}
+	return fields
+}()
+
+func isChunkExtension(name string) bool {
+	return !fixedChunkFields[name] && !vectorColumnPattern.MatchString(name)
+}
+
+func isResultScore(name string) bool {
+	return name == "_score" || name == "SCORE" || name == "SIMILARITY"
+}
+
+// Merge explicit extra first so top-level fields win, as in the GaussDB adapter.
+func chunkExtensions(doc map[string]any) (map[string]any, error) {
+	out := map[string]any{}
+	if v := doc["extra"]; v != nil {
+		var raw []byte
+		switch t := v.(type) {
+		case string:
+			raw = []byte(t)
+		default:
+			b, err := json.Marshal(t)
+			if err != nil {
+				return nil, err
+			}
+			raw = b
+		}
+		if len(raw) > 0 {
+			dec := json.NewDecoder(strings.NewReader(string(raw)))
+			dec.UseNumber()
+			if !json.Valid(raw) {
+				return nil, fmt.Errorf("invalid extra JSON")
+			}
+			if err := dec.Decode(&out); err != nil || out == nil {
+				return nil, fmt.Errorf("extra must be a JSON object")
+			}
+		}
+	}
+	for k, v := range doc {
+		if isChunkExtension(k) {
+			if err := validateIdentifier(k); err != nil {
+				return nil, err
+			}
+			out[k] = v
+		}
+	}
+	for k := range out {
+		if isResultScore(k) {
+			return nil, fmt.Errorf("opengauss: reserved score field %q", k)
+		}
+	}
+	return out, nil
+}
+
 // normalizeChunk encodes both predefined and dynamic chunk columns.
 func (e *Engine) normalizeChunk(document map[string]interface{}) (map[string]interface{}, error) {
 	result := make(map[string]interface{}, len(document))
+	extensions, err := chunkExtensions(document)
+	if err != nil {
+		return nil, err
+	}
+	if len(extensions) > 0 || document["extra"] != nil {
+		data, err := json.Marshal(extensions)
+		if err != nil {
+			return nil, err
+		}
+		result["extra"] = string(data)
+	}
 	for key, value := range document {
+		if key == "extra" || isChunkExtension(key) {
+			continue
+		}
 		encoded, err := e.encodeUpdateValue("chunk", key, value)
 		if err != nil {
 			return nil, fmt.Errorf("encode %s: %w", key, err)

@@ -4315,6 +4315,24 @@ func scopeChatSQL(sqlText string, docEngine engine.DocEngine, kbs []*entity.Know
 		table := "ragflow_" + kb.TenantID
 		datasets[table] = append(datasets[table], kb.ID)
 	}
+	// Keep logical report fields scoped to their tenant's table, including
+	// when an aggregate WHERE clause is reused to fetch citations.
+	if mapped, ok := docEngine.(interface {
+		ScopeChatSQLWithFields(string, map[string][]string, map[string]map[string]bool) (string, bool)
+	}); ok {
+		fields := make(map[string]map[string]bool)
+		for _, kb := range kbs {
+			table := "ragflow_" + kb.TenantID
+			if fields[table] == nil {
+				fields[table] = make(map[string]bool)
+			}
+			fm, _ := kb.ParserConfig["field_map"].(map[string]any)
+			for key := range fm {
+				fields[table][key] = true
+			}
+		}
+		return mapped.ScopeChatSQLWithFields(sqlText, datasets, fields)
+	}
 	return scoper.ScopeChatSQL(sqlText, datasets)
 }
 

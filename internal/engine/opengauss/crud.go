@@ -19,6 +19,7 @@ package opengauss
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -266,6 +267,51 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[strin
 		setParts, setArgs, err = keywordUpdates(newValue, columns)
 		if err != nil {
 			return err
+		}
+	}
+	if kind == "chunk" {
+		newValue = maps.Clone(newValue)
+		patch := map[string]any{}
+		for k, v := range newValue {
+			if k != "add" && k != "remove" && isChunkExtension(k) {
+				patch[k] = v
+				delete(newValue, k)
+			}
+		}
+		supplied, replaceExtra := newValue["extra"]
+		if replaceExtra {
+			patch["extra"] = supplied
+			delete(newValue, "extra")
+		}
+		expr := "COALESCE(extra,'{}'::jsonb)"
+		removeField, _ := newValue["remove"].(string)
+		removeExtraKey := removeField != "" && isChunkExtension(removeField)
+		if len(patch) > 0 {
+			obj, err := chunkExtensions(patch)
+			if err != nil {
+				return err
+			}
+			encoded, err := json.Marshal(obj)
+			if err != nil {
+				return err
+			}
+			setArgs = append(setArgs, string(encoded))
+			// An explicit extra assignment replaces the object. Top-level
+			// extensions alone patch individual keys without clearing siblings.
+			param := fmt.Sprintf("$%d::jsonb", len(setArgs))
+			if replaceExtra {
+				expr = param
+			} else {
+				expr += " || " + param
+			}
+		}
+		if removeExtraKey {
+			delete(newValue, "remove")
+			setArgs = append(setArgs, removeField)
+			expr = fmt.Sprintf("(%s) - $%d::text", expr, len(setArgs))
+		}
+		if len(patch) > 0 || removeExtraKey {
+			setParts = append(setParts, "extra = "+expr)
 		}
 	}
 	for _, rawKey := range slices.Sorted(maps.Keys(newValue)) {
