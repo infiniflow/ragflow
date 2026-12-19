@@ -102,6 +102,31 @@ func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
 	}
 }
 
+func TestMarkdownTableCellsAfterUnmatchedBackticks(t *testing.T) {
+	// The backslash escapes the first of three backticks. The other two
+	// still open a code span after the longer unmatched runs.
+	line := "a`````|b````|c\\```d|e``|tail"
+	want := []string{"a`````", "b````", "c\\```d|e``", "tail"}
+	if got := markdownTableCells(line); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cells = %#v, want %#v", got, want)
+	}
+}
+
+func BenchmarkMarkdownTableCellsUnmatchedBackticks(b *testing.B) {
+	var row strings.Builder
+	for n := 512; n > 0; n-- {
+		row.WriteByte('x')
+		row.WriteString(strings.Repeat("`", n))
+	}
+	row.WriteString("|tail")
+	line := row.String()
+	b.SetBytes(int64(len(line)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		markdownTableCells(line)
+	}
+}
+
 func TestMarkdownParserPreservesWideTableWithInlineHeaderAndReference(t *testing.T) {
 	p, _ := NewMarkdownParser(GoMarkdown)
 	res := p.ParseWithResult(t.Context(), "table.md", []byte("<b>Field</b> | Value\n---|---\nOwner | [team][ref] | TAIL\n\n[ref]: https://example.org\n"))

@@ -529,10 +529,37 @@ func isMarkdownTableSeparator(line string) bool {
 	return true
 }
 
+// Only runs longer than every later run can fail to find a closing marker.
+// Index them by end offset because an escape or a previous code span can
+// consume part of the opening run.
+func markdownBacktickLimits(line string, from int) map[int]int {
+	// Single backticks can only fail to match at the last one on the line.
+	if !strings.Contains(line[from:], "``") {
+		return nil
+	}
+	limits := make(map[int]int)
+	longest := 0
+	for i := len(line) - 1; i >= from; i-- {
+		if line[i] != '`' {
+			continue
+		}
+		end := i + 1
+		for i > from && line[i-1] == '`' {
+			i--
+		}
+		if width := end - i; width > longest {
+			limits[end] = longest
+			longest = width
+		}
+	}
+	return limits
+}
+
 // Like gomarkdown, ignore escaped pipes and pipes inside inline code.
 func markdownTableCells(line string) []string {
 	line = strings.TrimSpace(line)
 	var cells []string
+	var maxClosingRun map[int]int
 	start := 0
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
@@ -544,10 +571,15 @@ func markdownTableCells(line string) []string {
 				end++
 			}
 			marker := line[i:end]
+			i = end - 1
+			if limit, ok := maxClosingRun[end]; ok && len(marker) > limit {
+				continue
+			}
 			if close := strings.Index(line[end:], marker); close >= 0 {
-				i = end + close + len(marker) - 1
-			} else {
-				i = end - 1
+				i += close + len(marker)
+			} else if len(marker) > 1 && maxClosingRun == nil {
+				// Avoid rescanning the rest of the line for each shorter unmatched run.
+				maxClosingRun = markdownBacktickLimits(line, end)
 			}
 		case '|':
 			if i > 0 || start > 0 {
