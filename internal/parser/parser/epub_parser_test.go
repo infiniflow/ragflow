@@ -550,7 +550,7 @@ func TestEPUBParser_SelfClosingRawTextKeepsFollowingContent(t *testing.T) {
 }
 
 func TestEPUBParser_SelfClosingStyleEntities(t *testing.T) {
-	for _, tag := range []string{`<style&#160;type="text/css"/>`, `<style title="a &rdquo;x=' >"/>`} {
+	for _, tag := range []string{`<style&#160;type="text/css"/>`, `<style title="a &rdquo;x=' >"/>`, `<style title="a &rdquo;x=' >"></style>`} {
 		res := parseTestEPUB(t, []epubTestChapter{
 			{name: "ch.xhtml", content: epubTestHTML(tag + "<p>After</p>")},
 		})
@@ -564,13 +564,14 @@ func TestEPUBParser_SelfClosingMarkupInRawText(t *testing.T) {
 	res := parseTestEPUB(t, []epubTestChapter{
 		{name: "ch.xhtml", content: epubTestHTML(
 			`<script><![CDATA[const tag = '<script src="a>b"/>'; hidden();]]></script>` +
+				`<svg><text><![CDATA[A > <title media="a>b"/> Z]]></text></svg>` +
 				`<xmp>&ldquo;hello&rdquo;</xmp>`)},
 	})
 	if res.Err != nil {
 		t.Fatal(res.Err)
 	}
 	text := epubTestText(res)
-	if strings.Contains(text, "hidden") || !strings.Contains(text, `"hello"`) {
+	if strings.Contains(text, "hidden") || !strings.Contains(text, `"hello"`) || !strings.Contains(text, `<title media="a>b"/>`) {
 		t.Errorf("unexpected raw text: %q", text)
 	}
 }
