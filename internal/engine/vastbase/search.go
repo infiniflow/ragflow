@@ -127,7 +127,16 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			continue
 		}
 		kind := tableKind(tableName, req.KbIDs...)
-		output := buildSearchOutput(req.SelectFields, kind, columns, scored, hiddenSortFields)
+		fields := req.SelectFields
+		if len(fields) == 0 && kind == "chunk" && !scored && req.IncludeUnavailable {
+			parentID, _ := req.Filter["id"].(string)
+			docID, _ := req.Filter["doc_id"].(string)
+			if parentID != "" && docID != "" {
+				// Promote the matched child to the stored passage and its inline images.
+				fields = []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int", "extra", "available_int", "chunk_order_int"}
+			}
+		}
+		output := buildSearchOutput(fields, kind, columns, scored, hiddenSortFields)
 		if len(output) == 0 {
 			continue
 		}
