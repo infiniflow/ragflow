@@ -490,7 +490,13 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	if err != nil {
 		return nil, err
 	}
+	return googleGenerateContent(ctx, client, modelName, messages, chatModelConfig, modelUsage)
+}
 
+// googleGenerateContent runs a non-streaming chat on a genai client. It is
+// shared by the Gemini and Google Cloud (Vertex AI) drivers, which differ
+// only in how the client is configured.
+func googleGenerateContent(ctx context.Context, client *genai.Client, modelName string, messages []Message, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	contents := googleChatContents(messages)
 	if len(contents) == 0 {
 		return nil, fmt.Errorf("gemini: no conversational message after excluding system messages")
@@ -537,7 +543,13 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	if err != nil {
 		return err
 	}
+	return googleGenerateContentStream(ctx, client, modelName, messages, chatModelConfig, modelUsage, sender)
+}
 
+// googleGenerateContentStream runs a streaming chat on a genai client and
+// forwards answer and thinking text to sender. It is shared by the Gemini
+// and Google Cloud (Vertex AI) drivers.
+func googleGenerateContentStream(ctx context.Context, client *genai.Client, modelName string, messages []Message, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	contents := googleChatContents(messages)
 	if len(contents) == 0 {
 		return fmt.Errorf("gemini: no conversational message after excluding system messages")
@@ -644,13 +656,7 @@ func (g *GoogleModel) Embed(ctx context.Context, modelName *string, request Embe
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
 	}
 
-	var cfg *genai.EmbedContentConfig
-	if embeddingConfig != nil && embeddingConfig.Dimension > 0 {
-		dim := int32(embeddingConfig.Dimension)
-		cfg = &genai.EmbedContentConfig{OutputDimensionality: &dim}
-	}
-
-	resp, err := client.Models.EmbedContent(ctx, *modelName, contents, cfg)
+	resp, err := client.Models.EmbedContent(ctx, *modelName, contents, googleEmbedContentConfig(embeddingConfig))
 	if err != nil {
 		return nil, fmt.Errorf("failed to embed content: %w", err)
 	}
@@ -661,17 +667,30 @@ func (g *GoogleModel) Embed(ctx context.Context, modelName *string, request Embe
 
 	result := make([]EmbeddingData, len(resp.Embeddings))
 	for i, emb := range resp.Embeddings {
-		vec := make([]float64, len(emb.Values))
-		for j, v := range emb.Values {
-			vec[j] = float64(v)
-		}
 		result[i] = EmbeddingData{
-			Embedding: vec,
+			Embedding: float32sToFloat64s(emb.Values),
 			Index:     i,
 		}
 	}
 
 	return result, nil
+}
+
+// googleEmbedContentConfig requests the configured output dimension, if any.
+func googleEmbedContentConfig(embeddingConfig *EmbeddingConfig) *genai.EmbedContentConfig {
+	if embeddingConfig == nil || embeddingConfig.Dimension <= 0 {
+		return nil
+	}
+	dim := int32(embeddingConfig.Dimension)
+	return &genai.EmbedContentConfig{OutputDimensionality: &dim}
+}
+
+func float32sToFloat64s(values []float32) []float64 {
+	vec := make([]float64, len(values))
+	for i, v := range values {
+		vec[i] = float64(v)
+	}
+	return vec
 }
 
 func (g *GoogleModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {

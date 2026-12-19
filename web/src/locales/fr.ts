@@ -1367,11 +1367,13 @@ Applicable lorsque vous avez besoin que le LLM résume le document entier.
       addGoogleProjectID: 'ID du projet',
       GoogleProjectIDMessage: 'Veuillez saisir votre ID projet',
       addGoogleServiceAccountKey:
-        "Clé du compte de service (laissez vide si vous utilisez les identifiants par défaut de l'application)",
+        'Clé du compte de service (fichier de clé JSON, brut ou en base64)',
       GoogleServiceAccountKeyMessage:
-        'Veuillez saisir la clé du compte de service Google Cloud en format base64',
+        'Veuillez coller la clé JSON du compte de service, brute ou encodée en base64',
       addGoogleRegion: 'Région Google Cloud',
       GoogleRegionMessage: 'Veuillez saisir la région Google Cloud',
+      GoogleRegionTip:
+        "Localisation Vertex AI. eu (multi-région Union européenne, par défaut) garantit un traitement ML dans les États membres de l'UE ; l'endpoint global n'offre aucune garantie de résidence des données.",
       modelProvidersWarn: `Veuillez ajouter d'abord à la fois un modèle d'embedding et un LLM dans <b>Paramètres > Fournisseurs de modèles</b>. Ensuite, définissez-les dans 'Définir les modèles par défaut'.`,
       apiVersion: 'Version API',
       apiVersionMessage: "Veuillez saisir la version de l'API",

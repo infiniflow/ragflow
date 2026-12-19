@@ -52,6 +52,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewSiliconflowModel(baseURL, urlSuffix), nil
 	case "gemini":
 		return NewGoogleModel(baseURL, urlSuffix), nil
+	case "google cloud":
+		return NewVertexAIModel(baseURL, urlSuffix), nil
 	case "tongyi-qianwen":
 		return NewAliyunModel(baseURL, urlSuffix), nil
 	case "volcengine":

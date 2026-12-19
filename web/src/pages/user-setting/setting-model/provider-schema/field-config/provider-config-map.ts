@@ -40,6 +40,20 @@ const buildMineruApiKey = (values: Record<string, any>) => {
 export const SCALEWAY_BASE_URL_TEMPLATE =
   'https://api.scaleway.ai/<project_id>/v1';
 
+// Vertex AI locations. "eu" is the EU multi-region, the only European
+// location where Google commits to EU-only ML processing for Gemini
+// embedding models. The field also accepts any other location ID.
+const GOOGLE_CLOUD_DEFAULT_REGION = 'eu';
+const GOOGLE_CLOUD_REGION_OPTIONS = [
+  { label: 'eu (European Union multi-region)', value: 'eu' },
+  { label: 'us (United States multi-region)', value: 'us' },
+  { label: 'global', value: 'global' },
+  { label: 'europe-west1 (Belgium)', value: 'europe-west1' },
+  { label: 'europe-west3 (Frankfurt)', value: 'europe-west3' },
+  { label: 'europe-west4 (Netherlands)', value: 'europe-west4' },
+  { label: 'europe-west9 (Paris)', value: 'europe-west9' },
+];
+
 /**
  * Factory configuration mapping table
  * key: LLMFactory value
@@ -218,9 +232,12 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
       {
         name: 'google_region',
         label: 'addGoogleRegion',
-        type: FormFieldType.Text,
+        type: 'inputSelect',
         required: true,
         placeholder: 'GoogleRegionMessage',
+        tooltip: 'GoogleRegionTip',
+        defaultValue: GOOGLE_CLOUD_DEFAULT_REGION,
+        options: GOOGLE_CLOUD_REGION_OPTIONS,
         shouldRender: 'hideWhenInstanceExists',
         validation: { message: 'GoogleRegionMessage' },
       },
@@ -254,7 +271,7 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
     }),
     echoTransform: (instance) => ({
       google_project_id: instance.google_project_id ?? '',
-      google_region: instance.google_region ?? '',
+      google_region: instance.google_region || GOOGLE_CLOUD_DEFAULT_REGION,
       google_service_account_key: instance.google_service_account_key ?? '',
     }),
   },

@@ -216,3 +216,23 @@ describe('provider instance submit transforms', () => {
     }
   });
 });
+
+describe('Google Cloud provider configuration', () => {
+  const config = ProviderConfigMap[LLMFactory.GoogleCloud];
+
+  it('defaults the Vertex AI location to the EU multi-region', () => {
+    const region = config.fields.find(
+      (field) => field.name === 'google_region',
+    );
+    expect(region).toMatchObject({ type: 'inputSelect', defaultValue: 'eu' });
+    expect(region?.options?.map((option) => option.value)).toEqual(
+      expect.arrayContaining(['eu', 'us', 'global']),
+    );
+  });
+
+  it('echoes eu for an instance saved without a region', () => {
+    expect(config.echoTransform?.({ google_project_id: 'p' })).toMatchObject({
+      google_region: 'eu',
+    });
+  });
+});
