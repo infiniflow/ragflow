@@ -1373,7 +1373,7 @@ Applicable lorsque vous avez besoin que le LLM résume le document entier.
       addGoogleRegion: 'Région Google Cloud',
       GoogleRegionMessage: 'Veuillez saisir la région Google Cloud',
       GoogleRegionTip:
-        "Localisation Vertex AI. eu (multi-région Union européenne, par défaut) garantit un traitement ML dans les États membres de l'UE ; l'endpoint global n'offre aucune garantie de résidence des données.",
+        'Localisation Vertex AI. global (par défaut) donne accès à tous les modèles Gemini mais sans garantie de résidence des données. Avec une multi-région (eu, us) ou une région, vérifiez les engagements de résidence de Google pour chaque modèle : le traitement peut ne pas rester dans la région ou le pays choisi. La disponibilité des modèles varie selon la localisation.',
       modelProvidersWarn: `Veuillez ajouter d'abord à la fois un modèle d'embedding et un LLM dans <b>Paramètres > Fournisseurs de modèles</b>. Ensuite, définissez-les dans 'Définir les modèles par défaut'.`,
       apiVersion: 'Version API',
       apiVersionMessage: "Veuillez saisir la version de l'API",

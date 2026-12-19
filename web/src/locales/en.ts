@@ -2715,7 +2715,7 @@ Example: Virtual Hosted Style`,
       addGoogleRegion: 'Google Cloud Region',
       GoogleRegionMessage: 'Please input Google Cloud Region',
       GoogleRegionTip:
-        'Vertex AI location. eu (European Union multi-region, default) keeps ML processing inside EU member states; the global endpoint gives no data residency guarantee.',
+        'Vertex AI location. global (default) serves every Gemini model but gives no data residency guarantee. With a multi-region (eu, us) or a region, check the residency commitments Google gives for each model: processing may not stay in the selected region or country. Model availability varies by location.',
       modelProvidersWarn: `Please add both embedding model and LLM in <b>Settings > Model providers</b> first. Then, set them in 'Set default models'.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'Please input API version',

@@ -21,11 +21,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"ragflow/internal/common"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"cloud.google.com/go/auth"
 	"cloud.google.com/go/auth/credentials"
@@ -37,11 +40,14 @@ import (
 const (
 	// vertexAIProviderName is the provider name in conf/models/google-cloud.json.
 	vertexAIProviderName = "Google Cloud"
-	// VertexAIDefaultLocation is the EU multi-region: Google commits to
-	// keeping ML processing inside EU member states for requests sent there.
-	VertexAIDefaultLocation = "eu"
-	// vertexAIConnectionCheckModel is embedded once by CheckConnection.
-	vertexAIConnectionCheckModel = "gemini-embedding-2"
+	// VertexAIDefaultLocation is the global endpoint, which serves every
+	// Gemini model, including those not yet released in regional locations.
+	// Deployments that need data residency pick a multi-region ("eu", "us")
+	// or a region instead.
+	VertexAIDefaultLocation = "global"
+	// vertexListTimeout bounds ListModels and CheckConnection: one listing
+	// call plus one countTokens probe per candidate model.
+	vertexListTimeout = 90 * time.Second
 	// vertexEmbedConcurrency bounds the parallel embedContent calls of one
 	// Embed request. Vertex AI accepts a single text per embedContent call
 	// for Gemini embedding models.
@@ -135,20 +141,74 @@ func decodeVertexServiceAccountKey(value string) ([]byte, error) {
 	return nil, fmt.Errorf("vertex ai: google_service_account_key must be a service account JSON key, raw or base64-encoded")
 }
 
-// vertexCredentialsCache keeps one *auth.Credentials per service account key
-// so the OAuth access token is reused across requests instead of being
-// fetched again for every call.
-var vertexCredentialsCache sync.Map // sha256(key JSON) -> *auth.Credentials
+// vertexCredentialsCache keeps the parsed credentials of recently used
+// service account keys so the OAuth access token is reused across requests
+// instead of being fetched for every call. Entries expire after
+// vertexCredentialsTTL and the cache holds at most vertexCredentialsCacheSize
+// keys, so a rotated or deleted key does not stay in memory for the life of
+// the process. Entries are keyed by the SHA-256 of the whole key file: only a
+// caller holding the same key can reach an entry.
+var vertexCredentialsCache = struct {
+	sync.Mutex
+	entries map[[sha256.Size]byte]vertexCredentialsEntry
+}{entries: map[[sha256.Size]byte]vertexCredentialsEntry{}}
+
+type vertexCredentialsEntry struct {
+	creds   *auth.Credentials
+	expires time.Time
+}
+
+const (
+	vertexCredentialsTTL       = 30 * time.Minute
+	vertexCredentialsCacheSize = 128
+)
+
+// vertexGoogleTokenURI is the only token endpoint a service account key may
+// name: the signed JWT assertion is sent to it.
+const vertexGoogleTokenURI = "https://oauth2.googleapis.com/token"
+
+// vertexTrustedTokenURI reports whether a token_uri may receive the service
+// account's JWT assertion. Tests replace it to reach local fake servers.
+var vertexTrustedTokenURI = func(uri string) bool { return uri == vertexGoogleTokenURI }
+
+// vertexTrustedEndpoint reports whether a URL may receive the service
+// account's OAuth bearer token: HTTPS on a googleapis.com host. Tests replace
+// it to reach local fake servers.
+var vertexTrustedEndpoint = func(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && (host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com"))
+}
 
 func (v *VertexAIModel) vertexCredentials(serviceAccountJSON []byte) (*auth.Credentials, error) {
 	cacheKey := sha256.Sum256(serviceAccountJSON)
-	if cached, ok := vertexCredentialsCache.Load(cacheKey); ok {
-		return cached.(*auth.Credentials), nil
+	now := time.Now()
+	vertexCredentialsCache.Lock()
+	if entry, ok := vertexCredentialsCache.entries[cacheKey]; ok {
+		if now.Before(entry.expires) {
+			vertexCredentialsCache.Unlock()
+			return entry.creds, nil
+		}
+		delete(vertexCredentialsCache.entries, cacheKey)
+	}
+	vertexCredentialsCache.Unlock()
+
+	var meta struct {
+		Type     string `json:"type"`
+		TokenURI string `json:"token_uri"`
+	}
+	if err := json.Unmarshal(serviceAccountJSON, &meta); err != nil {
+		return nil, fmt.Errorf("vertex ai: invalid service account key: not a JSON object")
+	}
+	if meta.Type != "service_account" {
+		return nil, fmt.Errorf("vertex ai: invalid service account key: type must be service_account")
+	}
+	if meta.TokenURI != "" && !vertexTrustedTokenURI(meta.TokenURI) {
+		return nil, fmt.Errorf("vertex ai: invalid service account key: token_uri must be %s", vertexGoogleTokenURI)
 	}
 	// Only service_account keys are accepted: other credential types
 	// (external_account, impersonation) make the library call URLs taken
-	// from the submitted JSON. The token exchange goes through the SSRF-safe
-	// client because token_uri also comes from that JSON.
+	// from the submitted JSON. The token exchange also goes through the
+	// SSRF-safe client.
 	creds, err := credentials.NewCredentialsFromJSON(credentials.ServiceAccount, serviceAccountJSON, &credentials.DetectOptions{
 		Scopes: []string{vertexAIScope},
 		Client: v.baseModel.httpClient,
@@ -156,23 +216,69 @@ func (v *VertexAIModel) vertexCredentials(serviceAccountJSON []byte) (*auth.Cred
 	if err != nil {
 		return nil, fmt.Errorf("vertex ai: invalid service account key: %w", err)
 	}
-	actual, _ := vertexCredentialsCache.LoadOrStore(cacheKey, creds)
-	return actual.(*auth.Credentials), nil
+
+	vertexCredentialsCache.Lock()
+	defer vertexCredentialsCache.Unlock()
+	if entry, ok := vertexCredentialsCache.entries[cacheKey]; ok && now.Before(entry.expires) {
+		return entry.creds, nil
+	}
+	if len(vertexCredentialsCache.entries) >= vertexCredentialsCacheSize {
+		evictVertexCredentials(now)
+	}
+	expires := now.Add(vertexCredentialsTTL)
+	vertexCredentialsCache.entries[cacheKey] = vertexCredentialsEntry{creds: creds, expires: expires}
+	time.AfterFunc(vertexCredentialsTTL, func() {
+		vertexCredentialsCache.Lock()
+		defer vertexCredentialsCache.Unlock()
+		// The key may have been cached again since: leave a newer entry.
+		if entry, ok := vertexCredentialsCache.entries[cacheKey]; ok && entry.expires.Equal(expires) {
+			delete(vertexCredentialsCache.entries, cacheKey)
+		}
+	})
+	return creds, nil
+}
+
+// evictVertexCredentials drops expired entries and, if the cache is still
+// full, the entry closest to expiry. The caller holds the cache lock.
+func evictVertexCredentials(now time.Time) {
+	var oldestKey [sha256.Size]byte
+	var oldest time.Time
+	for key, entry := range vertexCredentialsCache.entries {
+		if !now.Before(entry.expires) {
+			delete(vertexCredentialsCache.entries, key)
+			continue
+		}
+		if oldest.IsZero() || entry.expires.Before(oldest) {
+			oldest, oldestKey = entry.expires, key
+		}
+	}
+	if len(vertexCredentialsCache.entries) >= vertexCredentialsCacheSize {
+		delete(vertexCredentialsCache.entries, oldestKey)
+	}
 }
 
 // clientConfig builds the genai configuration for Vertex AI. The SDK
-// derives the endpoint from the location (aiplatform.eu.rep.googleapis.com
-// for "eu"); a base URL set on the provider instance replaces it, e.g. for a
-// Private Service Connect endpoint.
+// derives the endpoint from the location (aiplatform.googleapis.com for
+// "global", aiplatform.eu.rep.googleapis.com for "eu"); a base URL set on the
+// provider instance replaces it, e.g. for a Private Service Connect endpoint.
 func (v *VertexAIModel) clientConfig(apiConfig *APIConfig) (*genai.ClientConfig, error) {
 	key, serviceAccountJSON, err := parseVertexAIKey(*apiConfig.ApiKey)
 	if err != nil {
 		return nil, err
 	}
-	creds, err := v.vertexCredentials(serviceAccountJSON)
+	baseURL, err := v.baseURL(apiConfig)
 	if err != nil {
 		return nil, err
 	}
+	cachedCreds, err := v.vertexCredentials(serviceAccountJSON)
+	if err != nil {
+		return nil, err
+	}
+	// httptransport.NewClient writes to the credentials it is given, so each
+	// request gets its own copy. The copies share one token provider, which
+	// keeps the access token cached across requests.
+	requestCreds := *cachedCreds
+	creds := &requestCreds
 	httpClient, err := httptransport.NewClient(&httptransport.Options{
 		Credentials:      creds,
 		BaseRoundTripper: v.baseModel.httpClient.Transport,
@@ -186,18 +292,29 @@ func (v *VertexAIModel) clientConfig(apiConfig *APIConfig) (*genai.ClientConfig,
 		Location:    key.Region,
 		Credentials: creds,
 		HTTPClient:  httpClient,
-		HTTPOptions: genai.HTTPOptions{BaseURL: v.baseURL(apiConfig)},
+		HTTPOptions: genai.HTTPOptions{BaseURL: baseURL},
 	}, nil
 }
 
 // baseURL returns the base URL set on the provider instance, or "" to let
 // the SDK derive the regional endpoint from the location.
-func (v *VertexAIModel) baseURL(apiConfig *APIConfig) string {
+func (v *VertexAIModel) baseURL(apiConfig *APIConfig) (string, error) {
 	baseURL, err := v.baseModel.GetBaseURL(apiConfig)
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	return strings.TrimSpace(baseURL)
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		return "", nil
+	}
+	// Every request carries the service account's OAuth token, so a base
+	// URL override must stay on Google's API hosts (regional or Private
+	// Service Connect endpoints under googleapis.com).
+	parsed, err := url.Parse(baseURL)
+	if err != nil || !vertexTrustedEndpoint(parsed) {
+		return "", fmt.Errorf("vertex ai: base URL must be an https://*.googleapis.com endpoint")
+	}
+	return baseURL, nil
 }
 
 func (v *VertexAIModel) newClient(ctx context.Context, apiConfig *APIConfig) (*genai.Client, error) {
@@ -231,23 +348,137 @@ func vertexEmbedTexts(ctx context.Context, texts []string, embedOne func(context
 	return result, nil
 }
 
-// vertexCatalogModels returns the models declared in
-// conf/models/google-cloud.json. Vertex AI has no per-project listing of the
-// Gemini models a location serves, so the catalog is the model list.
-func vertexCatalogModels() []ListModelResponse {
-	pm := GetProviderManager()
-	if pm == nil {
-		return nil
+// vertexListModels returns the models RAGFlow can serve that are available
+// in the client's location. Vertex AI has no per-location model listing, so
+// it lists the Google publisher models (a location-independent catalog) with
+// listClient and then probes each candidate with a free countTokens call in
+// the configured location: a model the location does not serve answers 404
+// and is left out. Types and limits come from conf/models/google-cloud.json
+// when the model is listed there, otherwise from the model name.
+func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]ListModelResponse, error) {
+	var candidates []string
+	pageToken := ""
+	for {
+		page, err := listClient.Models.List(ctx, &genai.ListModelsConfig{QueryBase: genai.Ptr(true), PageToken: pageToken})
+		if err != nil {
+			return nil, fmt.Errorf("vertex ai: list models: %w", err)
+		}
+		for _, model := range page.Items {
+			if name := vertexModelID(model.Name); vertexServesModel(name) {
+				candidates = append(candidates, name)
+			}
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
 	}
-	provider := pm.FindProvider(vertexAIProviderName)
-	if provider == nil {
-		return nil
+
+	available := make([]bool, len(candidates))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(vertexEmbedConcurrency)
+	for i, name := range candidates {
+		group.Go(func() error {
+			ok, err := vertexModelAvailable(groupCtx, client, name)
+			available[i] = ok
+			return err
+		})
 	}
-	items := make([]ModelListItem, 0, len(provider.Models))
-	for _, model := range provider.Models {
-		items = append(items, ModelListItem{ID: model.Name, OwnedBy: vertexAIProviderName})
+	if err := group.Wait(); err != nil {
+		return nil, err
 	}
-	return ParseListModel(ModelList{Models: items})
+
+	items := make([]ModelListItem, 0, len(candidates))
+	for i, name := range candidates {
+		if available[i] {
+			items = append(items, ModelListItem{ID: name, OwnedBy: vertexAIProviderName})
+		}
+	}
+	return vertexDriverModels(finalizeGoogleModelList(ParseListModel(ModelList{Models: items}))), nil
+}
+
+// vertexDriverTypes are the model types this driver implements: chat and
+// vision through generateContent, embedding through embedContent.
+var vertexDriverTypes = map[string]bool{"chat": true, "vision": true, "image2text": true, "vlm": true, "embedding": true}
+
+// vertexDriverModels keeps only the types the driver can call. A gemini-*
+// model whose types are all unsupported (ASR, TTS, image generation) is
+// dropped, because every call to it would fail.
+func vertexDriverModels(list []ListModelResponse) []ListModelResponse {
+	kept := make([]ListModelResponse, 0, len(list))
+	for _, item := range list {
+		types := make([]string, 0, len(item.ModelTypes))
+		for _, t := range item.ModelTypes {
+			if vertexDriverTypes[strings.ToLower(t)] {
+				types = append(types, t)
+			}
+		}
+		if len(types) == 0 {
+			continue
+		}
+		item.ModelTypes = types
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+// vertexModelAvailable reports whether the client's location serves the
+// model. 404 NOT_FOUND and FAILED_PRECONDITION (a retired model, or one not
+// enabled for the project or location) mean it cannot be used here.
+// Authentication and permission failures are returned, because they mean the
+// credentials, project or API enablement are wrong rather than the model.
+// Other answers (a model that does not support countTokens, rate limiting)
+// keep the model listed.
+func vertexModelAvailable(ctx context.Context, client *genai.Client, name string) (bool, error) {
+	_, err := client.Models.CountTokens(ctx, name, []*genai.Content{genai.NewContentFromText("ping", genai.RoleUser)}, nil)
+	if err == nil {
+		return true, nil
+	}
+	var apiErr genai.APIError
+	if !errors.As(err, &apiErr) {
+		return false, fmt.Errorf("vertex ai: check model %s: %w", name, err)
+	}
+	if apiErr.Status == "FAILED_PRECONDITION" {
+		return false, nil
+	}
+	switch apiErr.Code {
+	case 404:
+		return false, nil
+	case 401, 403:
+		return false, fmt.Errorf("vertex ai: check model %s: %w", name, err)
+	default:
+		return true, nil
+	}
+}
+
+// vertexModelID turns "publishers/google/models/gemini-2.5-flash" into the
+// model ID used in requests ("gemini-2.5-flash").
+func vertexModelID(name string) string {
+	name = strings.TrimSpace(name)
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return name
+}
+
+// vertexServesModel keeps the model families the driver can call:
+// generateContent (gemini-*) and embedContent (gemini-embedding-*,
+// text-embedding-*, text-multilingual-embedding-*). Imagen, Veo, Chirp and
+// other Model Garden entries are skipped, and so are the Gemini image
+// generation and Live API variants, which the name-based type inference would
+// otherwise list as chat models.
+func vertexServesModel(name string) bool {
+	for _, part := range strings.Split(name, "-") {
+		if part == "image" || part == "live" {
+			return false
+		}
+	}
+	for _, prefix := range []string{"gemini-", "text-embedding-", "text-multilingual-embedding-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *VertexAIModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
@@ -321,19 +552,55 @@ func (v *VertexAIModel) Embed(ctx context.Context, modelName *string, request Em
 	})
 }
 
+// ListModels returns the Gemini and embedding models available in the
+// instance's location, queried live with the instance's credentials.
 func (v *VertexAIModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if err := v.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
-	return vertexCatalogModels(), nil
+	ctx, cancel := context.WithTimeout(ctx, vertexListTimeout)
+	defer cancel()
+	config, err := v.clientConfig(apiConfig)
+	if err != nil {
+		return nil, err
+	}
+	listClient, client, err := vertexListClients(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	return vertexListModels(ctx, listClient, client)
 }
 
-// CheckConnection embeds one short text, which exercises the service
-// account, the project, the location and the Vertex AI API enablement.
+// vertexListClients returns the client that reads the publisher model catalog
+// and the client of the configured location. The catalog is
+// location-independent; it is read from the global endpoint, which serves it
+// for every project. genai.NewClient writes the location's endpoint into the
+// config it is given, so the config is copied before either client is created.
+func vertexListClients(ctx context.Context, config *genai.ClientConfig) (listClient, client *genai.Client, err error) {
+	listConfig := *config
+	listConfig.Location = "global"
+	if listClient, err = genai.NewClient(ctx, &listConfig); err != nil {
+		return nil, nil, err
+	}
+	if client, err = genai.NewClient(ctx, config); err != nil {
+		return nil, nil, err
+	}
+	return listClient, client, nil
+}
+
+// CheckConnection lists the models available in the instance's location,
+// which checks the service account, the project, the Vertex AI API
+// enablement and the location without generating anything. It fails when
+// the location serves no model RAGFlow can use.
 func (v *VertexAIModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
-	model := vertexAIConnectionCheckModel
-	_, err := v.Embed(ctx, &model, EmbedRequest{Texts: []string{"ping"}}, apiConfig, nil, nil)
-	return err
+	listed, err := v.ListModels(ctx, apiConfig)
+	if err != nil {
+		return err
+	}
+	if len(listed) == 0 {
+		return fmt.Errorf("vertex ai: no Gemini or embedding model is available in this location")
+	}
+	return nil
 }
 
 func (v *VertexAIModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {

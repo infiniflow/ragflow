@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -178,6 +179,49 @@ func indexProviderModels(t *testing.T, list []map[string]interface{}) map[string
 		indexed[key] = m
 	}
 	return indexed
+}
+
+// Unsaved Google Cloud credentials arrive as a JSON object in the POST body.
+// The driver receives them, and its error is reported instead of the bundled
+// catalog being returned as if the credentials worked.
+func TestListModelsWithCredentialsReportsGoogleCloudError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := `{"api_key":{"google_project_id":"","google_region":"europe-west4","google_service_account_key":"not-a-key"}}`
+	req := httptest.NewRequest(http.MethodPost, "/providers/Google%20Cloud/models", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = req
+	ctx.Params = gin.Params{{Key: "provider_id_or_name", Value: "Google Cloud"}}
+
+	(&ProviderHandler{}).ListModelsWithCredentials(ctx)
+
+	resp := decodeProviderHandlerResponse(t, recorder)
+	if code, _ := resp["code"].(float64); code == 0 {
+		t.Fatalf("response = %v, want an error", resp)
+	}
+	if msg, _ := resp["message"].(string); !strings.Contains(msg, "google_project_id is required") {
+		t.Fatalf("message = %q, want the driver's validation error", msg)
+	}
+}
+
+// A catalog model the live listing did not return (not served in a Google
+// Cloud location, or not granted to a Bedrock key) is dropped, and the
+// catalog itself is left untouched.
+func TestKeepLiveCatalogModelsDropsModelsMissingFromLiveList(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "gemini-3.5-flash", "model_types": []string{"chat"}},
+		{"name": "gemini-4-neon", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{{"name": "Gemini-3.5-Flash"}, {"name": "gemini-3.8-flash"}}
+
+	kept := keepLiveCatalogModels(static, remote)
+	if len(kept) != 1 || kept[0]["name"] != "gemini-3.5-flash" {
+		t.Fatalf("kept = %v, want only gemini-3.5-flash", kept)
+	}
+	if len(static) != 2 || static[1]["name"] != "gemini-4-neon" {
+		t.Fatalf("catalog was modified: %v", static)
+	}
 }
 
 func TestMergeProviderModelsMatchesNamesCaseInsensitively(t *testing.T) {
