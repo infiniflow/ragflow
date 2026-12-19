@@ -77,23 +77,23 @@ func TestNormalizeXLSXForReadPreservesWorkbookXMLOutsideSheetName(t *testing.T) 
 	}
 }
 
-func TestXLSXParser_NormalizesEmojiSheetNameWithinUTF16Limit(t *testing.T) {
+func TestXLSXParser_NormalizesLongSheetNamesWithinUTF16Limit(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "Name")
 		mustSetCell(t, f, "Sheet1", "A2", "Alice")
 	})
-	data = xlsxWithWorkbookSheetName(t, data, strings.Repeat("😀", 31)+":")
-
 	p, err := NewXLSXParser("")
 	if err != nil {
 		t.Fatalf("NewXLSXParser: %v", err)
 	}
-	res := p.ParseWithResult(t.Context(), "emoji-sheet-name.xlsx", data)
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-	if !strings.Contains(spreadsheetText(res), "Alice") {
-		t.Fatalf("parsed rows = %q, want Alice", spreadsheetText(res))
+	for _, name := range []string{strings.Repeat("😀", 31) + ":", "Financial statements for Alice's team"} {
+		res := p.ParseWithResult(t.Context(), "long-sheet-name.xlsx", xlsxWithWorkbookSheetName(t, data, name))
+		if res.Err != nil {
+			t.Fatalf("ParseWithResult(%q): %v", name, res.Err)
+		}
+		if text := spreadsheetText(res); !strings.Contains(text, "Alice") {
+			t.Fatalf("sheet %q: parsed rows = %q, want Alice", name, text)
+		}
 	}
 }
 
