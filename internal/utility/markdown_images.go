@@ -18,8 +18,8 @@ package utility
 
 import "regexp"
 
-// A '>' inside a quoted attribute does not close the tag.
-const imageTagEnd = `(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?/?>`
+// Only a quote after '=' opens a quoted value. Its '>' is part of the value.
+const imageTagEnd = `(?:\s(?:=\s*(?:"[^"]*"|'[^']*')|[^<>])*)?/?>`
 const htmlImage = `<img` + imageTagEnd
 
 var markdownImageMarkup = regexp.MustCompile(`(?is)!\[[^\]]*\]\(([^()]|\([^()]*\))*\)|<div` + imageTagEnd + `\s*` + htmlImage + `\s*</div>|` + htmlImage)
