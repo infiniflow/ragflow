@@ -18,19 +18,21 @@ import { parseWikiLinkHref } from './wiki-link-util';
 
 describe('parseWikiLinkHref', () => {
   it.each([
-    'entity/person/Alice#bio',
-    '/artifact/dataset/entity/person/Alice?view=full#bio',
-    'https://artifact/dataset/entity/person/Alice#bio',
-  ])('uses only the path for the page slug in %s', (href) => {
-    expect(parseWikiLinkHref(href)).toEqual({
-      pageType: 'entity',
-      slug: 'person/Alice',
-    });
+    ['artifact/dataset/concept/c#', 'c#'],
+    ['/artifact/dataset/concept/why?now', 'why?now'],
+    ['https://artifact/dataset/concept/c#', 'c#'],
+    ['concept/why?', 'why?'],
+  ])('preserves explicit slugs in %s', (href, slug) => {
+    expect(parseWikiLinkHref(href)).toEqual({ pageType: 'concept', slug });
   });
 
-  it.each(['#section/topic/other', '/search?next=/entity/alice'])(
-    'ignores wiki paths found only in the query or fragment of %s',
-    (href) => expect(parseWikiLinkHref(href)).toBeNull(),
+  it.each([
+    '#section/topic/other',
+    '/search?next=/entity/alice',
+    '/search?next=/artifact/dataset/topic/other',
+    'https://artifact/dataset?next=/topic/other',
+  ])('ignores wiki paths found only in the query or fragment of %s', (href) =>
+    expect(parseWikiLinkHref(href)).toBeNull(),
   );
 
   it('keeps encoded path characters intact', () => {
