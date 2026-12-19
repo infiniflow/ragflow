@@ -529,7 +529,7 @@ func TestEPUBParser_SeparatesBlockElements(t *testing.T) {
 func TestEPUBParser_SelfClosingRawTextKeepsFollowingContent(t *testing.T) {
 	res := parseTestEPUB(t, []epubTestChapter{
 		{name: "ch1.xhtml", content: epubTestHTML(
-			`<script src="chapter.js"/><style type="text/css" media="(width > 600px)"/><p>After self-closing.</p>` +
+			`<script src="chapter.js" title="Screen 27&rdquo;"/><style type="text/css" media="(width > 600px)"/><p>After self-closing.</p>` +
 				`<table><tr><td>Owner</td><td>RET</td></tr></table>`)},
 	})
 	if res.Err != nil {
