@@ -14,6 +14,8 @@ import ast
 import textwrap
 from pathlib import Path
 
+import pytest
+
 TASK_EXECUTOR = Path(__file__).resolve().parents[4] / "rag" / "svr" / "task_executor.py"
 SOURCE = TASK_EXECUTOR.read_text()
 TREE = ast.parse(SOURCE)
@@ -186,8 +188,6 @@ def test_refactored_empty_chunk_branch_keeps_failure():
 def _extract_refactored_harness() -> str:
     branch_src = textwrap.dedent(ast.get_source_segment(HANDLER_SOURCE, _refactored_empty_chunk_if()))
     return (
-        "import asyncio\n"
-        "\n"
         "def timer():\n"
         "    return 0.0\n"
         "\n"
@@ -219,18 +219,17 @@ def _extract_refactored_harness() -> str:
     )
 
 
-def _run_refactored_simulation(failure_signaled: bool):
-    import asyncio
-
+async def _run_refactored_simulation(failure_signaled: bool):
     namespace = {}
     exec(_extract_refactored_harness(), namespace)
-    return asyncio.run(namespace["simulate"](failure_signaled))
+    return await namespace["simulate"](failure_signaled)
 
 
-def test_refactored_failed_parser_keeps_failure_state():
+@pytest.mark.asyncio
+async def test_refactored_failed_parser_keeps_failure_state():
     """Default worker: parser reported -1, zero chunks -> no progress=1.0."""
-    first = _run_refactored_simulation(True)
-    second = _run_refactored_simulation(True)
+    first = await _run_refactored_simulation(True)
+    second = await _run_refactored_simulation(True)
     assert first == second, "simulation is not deterministic"
     calls, records = first
     assert 1.0 not in calls, f"progress=1.0 written over a failure: {calls}"
@@ -238,10 +237,11 @@ def test_refactored_failed_parser_keeps_failure_state():
     assert ("task_status", "failed") in records, f"task not recorded as failed: {records}"
 
 
-def test_refactored_clean_empty_document_completes():
+@pytest.mark.asyncio
+async def test_refactored_clean_empty_document_completes():
     """Default worker: no failure, zero chunks -> terminal progress=1.0."""
-    first = _run_refactored_simulation(False)
-    second = _run_refactored_simulation(False)
+    first = await _run_refactored_simulation(False)
+    second = await _run_refactored_simulation(False)
     assert first == second, "simulation is not deterministic"
     calls, records = first
     assert calls == [None, 1.0], f"expected message then 1.0, got {calls}"
