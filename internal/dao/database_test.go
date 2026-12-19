@@ -652,6 +652,14 @@ func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
 	}
 }
 
+func TestBuildSQLiteMetaDSNEscapesPath(t *testing.T) {
+	// A literal '?' in a data directory must not start the driver's option list.
+	dsn := buildSQLiteMetaDSN("data?copy/notes#1%20.db")
+	if !strings.HasPrefix(dsn, "file:data%3Fcopy/notes%231%2520.db?") {
+		t.Fatalf("unexpected SQLite URI: %q", dsn)
+	}
+}
+
 func TestSQLiteMetaTransactionReservesWriterBeforeReading(t *testing.T) {
 	ctx := t.Context()
 	db, err := sql.Open(sqlite.DriverName, buildSQLiteMetaDSN(filepath.Join(t.TempDir(), "metadata.db")))
