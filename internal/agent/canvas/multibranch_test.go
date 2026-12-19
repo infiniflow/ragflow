@@ -442,3 +442,44 @@ func TestSwitchesWithSharedElseOnlyRunSelectedMessage(t *testing.T) {
 // Compile-time assertion that schema.Message is referenced so the
 // import is preserved even if the test body shrinks.
 var _ = schema.Assistant
+
+func TestSwitchSelectedReplyWaitsForProducerWithExceptionRoute(t *testing.T) {
+	c := &Canvas{Components: map[string]CanvasComponent{
+		"begin": {Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"sw"}},
+		"sw": {
+			Obj: CanvasComponentObj{ComponentName: "Switch", Params: map[string]any{
+				"conditions": []any{map[string]any{
+					"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": "not empty"}},
+					"logical_operator": "and", "to": []any{"reply"},
+				}},
+				"end_cpn_ids": []any{"producer"},
+			}},
+			Upstream: []string{"begin"}, Downstream: []string{"producer", "reply"},
+		},
+		"producer": {
+			Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{
+				"text": "ready", "exception_method": "goto", "exception_goto": []any{"fallback"},
+			}},
+			Upstream: []string{"sw"}, Downstream: []string{"reply"},
+		},
+		"reply": {
+			Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "result: {producer@content}"}},
+			Upstream: []string{"sw", "producer"},
+		},
+		"fallback": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "failed"}}, Upstream: []string{"producer"}},
+	}}
+	cc, err := Compile(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewCanvasState("run", "task")
+	if _, err := cc.Workflow.Invoke(withState(t.Context(), state), map[string]any{"name": "go"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Outputs["reply"]["content"]; got != "result: ready" {
+		t.Errorf("reply = %v, want result: ready", got)
+	}
+	if _, ran := state.Outputs["fallback"]; ran {
+		t.Error("exception route ran on success")
+	}
+}
