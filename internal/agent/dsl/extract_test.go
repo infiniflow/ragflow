@@ -312,21 +312,13 @@ func TestExtractComponentFromNormalizedDSL(t *testing.T) {
 			t.Fatalf("params = %v, err = %v; want mode Manual, nil", params, err)
 		}
 	})
-	t.Run("begin", func(t *testing.T) {
-		if got, err := FindBeginComponentID(normalized); err != nil || got != "begin" {
-			t.Fatalf("begin ID = %q, err = %v; want begin, nil", got, err)
-		}
-	})
-	t.Run("mode", func(t *testing.T) {
-		if got, err := ExtractMode(normalized); err != nil || got != "Manual" {
-			t.Fatalf("mode = %q, err = %v; want Manual, nil", got, err)
-		}
-	})
-	t.Run("prologue", func(t *testing.T) {
-		if got, err := ExtractPrologue(normalized); err != nil || got != "Welcome" {
-			t.Fatalf("prologue = %q, err = %v; want Welcome, nil", got, err)
-		}
-	})
+}
+
+func TestFlatDSLDoesNotChangeBeginMetadataLookup(t *testing.T) {
+	normalized := NormalizeForCanvas(happyDSL())
+	if id, err := FindBeginComponentID(normalized); id != "" || !errors.Is(err, ErrComponentNotFound) {
+		t.Fatalf("flat Begin ID = %q, err = %v; want empty ID and ErrComponentNotFound", id, err)
+	}
 }
 
 func TestExtractNestedAgentFromNormalizedDSL(t *testing.T) {

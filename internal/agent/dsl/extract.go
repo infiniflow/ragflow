@@ -167,7 +167,8 @@ func FindBeginComponentID(dsl map[string]any) (string, error) {
 		if !ok {
 			continue
 		}
-		name, _ := componentFields(cm)
+		obj, _ := cm["obj"].(map[string]any)
+		name, _ := obj["component_name"].(string)
 		if name == "Begin" {
 			return id, nil
 		}
@@ -187,8 +188,8 @@ func ExtractPrologue(dsl map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, fields := componentFields(comp)
-	params, _ := fields["params"].(map[string]any)
+	obj, _ := comp["obj"].(map[string]any)
+	params, _ := obj["params"].(map[string]any)
 	s, _ := params["prologue"].(string)
 	return s, nil
 }
@@ -204,8 +205,8 @@ func ExtractMode(dsl map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, fields := componentFields(comp)
-	params, _ := fields["params"].(map[string]any)
+	obj, _ := comp["obj"].(map[string]any)
+	params, _ := obj["params"].(map[string]any)
 	s, _ := params["mode"].(string)
 	return s, nil
 }
