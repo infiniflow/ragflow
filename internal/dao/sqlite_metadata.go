@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +36,17 @@ const sqliteWriterTimeout = 5 * time.Second
 
 var sqliteBusyPragma = fmt.Sprintf("busy_timeout(%d)", sqliteWriterTimeout.Milliseconds())
 
+var sqliteURIEscape = regexp.MustCompile(`%[[:xdigit:]]{2}`)
+
+// SQLite decodes each valid escape once, even next to a literal '%'.
+// Use the physical name for Stat only. The driver still takes the URI.
+func sqliteLocalPath(name string) string {
+	return sqliteURIEscape.ReplaceAllStringFunc(name, func(escape string) string {
+		decoded, _ := url.PathUnescape(escape) // always a valid %HH
+		return decoded
+	})
+}
+
 // A raw file: URI used to stop at the first '?' or '#'. A desktop upgrade
 // must reopen that database before the persistent ingestion queue starts.
 // Only reuse a regular file with the metadata schema, never an arbitrary
@@ -44,19 +56,8 @@ func sqliteMetaPath(path string) (string, error) {
 	if i <= 0 {
 		return path, nil
 	}
-	// SQLite decodes existing percent escapes in the file name.
-	local := func(name string) string {
-		if decoded, err := url.PathUnescape(name); err == nil {
-			return decoded
-		}
-		return name
-	}
-	if _, err := os.Stat(local(path)); !errors.Is(err, os.ErrNotExist) {
-		return path, err
-	}
-
 	legacy := path[:i]
-	info, err := os.Lstat(local(legacy))
+	info, err := os.Stat(sqliteLocalPath(legacy))
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
 		return path, nil
 	}
@@ -77,10 +78,22 @@ func sqliteMetaPath(path string) (string, error) {
 		}
 		return "", fmt.Errorf("inspect legacy metadata file %q: %w", legacy, err)
 	}
-	if tables == 2 {
+	if tables != 2 {
+		return path, nil
+	}
+	// Follow links as SQLite does. A second populated file could belong to
+	// a different store, but both would use the same persistent queue.
+	full, err := os.Stat(sqliteLocalPath(path))
+	if errors.Is(err, os.ErrNotExist) {
 		return legacy, nil
 	}
-	return path, nil
+	if err != nil {
+		return "", err
+	}
+	if os.SameFile(info, full) || (full.Mode().IsRegular() && full.Size() == 0) {
+		return legacy, nil
+	}
+	return "", fmt.Errorf("ambiguous SQLite metadata: both %q and %q exist, check which belongs to this workspace", legacy, path)
 }
 
 // Reserve the SQLite writer at BEGIN for read-write transactions. Otherwise

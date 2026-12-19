@@ -93,19 +93,24 @@ func TestSQLiteMetaTransactionReservesWriterBeforeReading(t *testing.T) {
 }
 
 func TestSQLiteMetadataReopensLegacyPath(t *testing.T) {
-	for name, sep := range map[string]string{"query": "?", "fragment": "#"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, uri, file, sep string }{
+		{"query", "workspace", "workspace", "?"},
+		{"fragment", "workspace", "workspace", "#"},
+		{"mixed", "work%20%oops", "work %oops", "#"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			prefix := filepath.Join(dir, "workspace")
-			path := filepath.Join(prefix+sep+"copy", "metadata.db")
-			if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-				if sep == "?" && runtime.GOOS == "windows" {
+			physical := filepath.Join(dir, tc.file)
+			path := filepath.Join(dir, tc.uri+tc.sep+"copy", "metadata.db")
+			full := filepath.Join(physical+tc.sep+"copy", "metadata.db")
+			if err := os.Mkdir(filepath.Dir(full), 0700); err != nil {
+				if tc.sep == "?" && runtime.GOOS == "windows" {
 					t.Skip("Windows does not allow '?' in a directory name")
 				}
 				t.Fatal(err)
 			}
 			// The raw URI used by older desktop versions opened the prefix.
-			old, err := sql.Open(sqlite.DriverName, buildSQLiteMetaDSN(prefix))
+			old, err := sql.Open(sqlite.DriverName, physical)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -122,8 +127,8 @@ func TestSQLiteMetadataReopensLegacyPath(t *testing.T) {
 			if err := db.QueryRow("SELECT id FROM knowledgebase").Scan(&id); err != nil || id != 7 {
 				t.Fatalf("legacy dataset = %d, %v", id, err)
 			}
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("unexpected second store at %s: %v", path, err)
+			if _, err := os.Stat(full); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected second store at %s: %v", full, err)
 			}
 		})
 	}
@@ -172,9 +177,9 @@ func TestSQLiteMetadataWriterDeadline(t *testing.T) {
 
 func TestSQLiteMetadataPathDoesNotAdoptUnrelatedFiles(t *testing.T) {
 	dir := t.TempDir()
-	prefix := filepath.Join(dir, "workspace")
-	path := filepath.Join(prefix+"#copy", "metadata.db")
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+	prefix := filepath.Join(dir, "work %oops")
+	path := filepath.Join(dir, "work%20%oops#copy", "metadata.db")
+	if err := os.Mkdir(prefix+"#copy", 0700); err != nil {
 		t.Fatal(err)
 	}
 	check := func() {
@@ -200,12 +205,20 @@ func TestSQLiteMetadataPathDoesNotAdoptUnrelatedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
-	// Even a legacy store must not override a store at the configured path.
+	// One directory can have a persistent ingestion queue. If two distinct
+	// stores exist, startup cannot safely guess which one owns that queue.
 	if _, err := db.Exec("CREATE TABLE knowledgebase(id)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, nil, 0600); err != nil {
+	current, err := sql.Open(sqlite.DriverName, buildSQLiteMetaDSN(path))
+	if err != nil {
 		t.Fatal(err)
 	}
-	check()
+	defer current.Close()
+	if _, err := current.Exec("CREATE TABLE user(id); CREATE TABLE knowledgebase(id)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqliteMetaPath(path); err == nil || !strings.Contains(err.Error(), "ambiguous SQLite metadata") {
+		t.Fatalf("expected conflicting stores to stop startup, got %v", err)
+	}
 }
