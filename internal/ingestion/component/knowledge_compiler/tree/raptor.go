@@ -31,7 +31,10 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -178,7 +181,7 @@ func resolveMaxErrors(param common.Param) int {
 func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID string, chunks []common.Chunk, treeOrder int, taskPrompt string, param common.Param, products *[]common.Product, claimOut *map[string][]Claim) error {
 	maxToken := resolveMaxToken(param)
 	maxErrors := resolveMaxErrors(param)
-	errorCount := 0
+	var errorCount atomic.Int64
 	texts := chunkTexts(chunks)
 	if len(texts) == 0 {
 		return nil
@@ -289,113 +292,196 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		parentID  string
 		level     int
 	}
-	queue := []nodeTask{}
-	for _, idxs := range groups {
-		queue = append(queue, nodeTask{pointIdxs: idxs, parentID: rootID, level: 0})
+	type summaryResult struct {
+		summary string
+		err     error
 	}
 
-	for len(queue) > 0 {
-		task := queue[0]
-		queue = queue[1:]
+	currentLevel := make([]nodeTask, 0, len(groups))
+	for _, k := range sortedGroupKeys(groups) {
+		currentLevel = append(currentLevel, nodeTask{pointIdxs: groups[k], parentID: rootID, level: 0})
+	}
 
-		// Gather the source text for this cluster's points and truncate each
-		// text to a per-chunk token budget so the cluster fits the LLM context;
-		// the budget is (max_length - max_token) / len(texts).
-		//
-		// At the bottom level, prefer the members' claims: BuildClaimContent
-		// returns "" when a cluster has none, so we fall through to the raw
-		// text path. Upper levels keep using raw text — they re-cluster the
-		// same original points, so claim-feeding them would only repeat what
-		// the level-0 summaries already compressed.
-		content := ""
-		if task.level == 0 {
-			content = BuildClaimContent(texts, chunkIDs, task.pointIdxs, claimsByChunk)
-		}
-		if content == "" {
-			content = buildClusterContent(texts, task.pointIdxs, deps.ModelContextLen, maxToken)
-		}
-		system := raptorSystemHelper + strings.Replace(taskPrompt, "{cluster_content}", content, 1)
-		summary, err := summarizeTexts(ctx, deps, llmID, system, raptorTitleInstruction, maxToken)
-		if err != nil {
-			errorCount++
-			if errorCount >= maxErrors {
-				return fmt.Errorf("tree: aborted after %d summarization errors: %w", errorCount, err)
+	// Process the tree level by level in three phases so LLM summarization runs
+	// concurrently on the shared compilerPool while deps.Embed.Encode is NEVER
+	// called from inside a runBatches worker (which would risk nested-pool
+	// deadlock because Embed.Encode may submit to the same compilerPool).
+	for len(currentLevel) > 0 {
+		// Phase 1: summarize all clusters at this level concurrently.
+		results := make([]summaryResult, len(currentLevel))
+		waveCtx, cancelWave := context.WithCancel(ctx)
+		var (
+			abortMu  sync.Mutex
+			abortErr error
+		)
+
+		runOne := func(i int) error {
+			if err := waveCtx.Err(); err != nil {
+				return err
 			}
-			rfcommon.Warn("tree: skipping cluster due to summarization error", zap.Error(err))
-			continue
-		}
-		nodeID := common.StableRowID(tenantID, docID, string(common.VariantTree),
-			fmt.Sprintf("L%d", task.level), summary)
-		embedding, err := deps.Embed.Encode(ctx, []string{summary})
-		if err != nil {
-			return err
-		}
-		var vec []float32
-		if len(embedding) > 0 {
-			vec = embedding[0]
-		}
-		*products = append(*products, common.Product{
-			ID:       nodeID,
-			DocID:    docID,
-			TenantID: tenantID,
-			Variant:  common.VariantTree,
-			Content:  summary,
-			Vector:   vec,
-			ParentID: task.parentID,
-			Meta: map[string]any{
-				"title":            titleOf(summary),
-				"kind":             "summary",
-				"level":            task.level,
-				"source_chunk_ids": collectIDs(chunkIDs, task.pointIdxs),
-			},
-		})
-		// Track the deepest-level summaries for the root synthesis: only those
-		// are fed to the root, so the root summarises the top of the tree
-		// rather than re-summarising every leaf.
-		if task.level > maxLevel {
-			maxLevel = task.level
-			topLevelTexts = topLevelTexts[:0]
-		}
-		if task.level == maxLevel {
-			topLevelTexts = append(topLevelTexts, summary)
-		}
-
-		// Recurse: re-cluster this cluster's points and enqueue sub-clusters
-		// under this node. The sub-clustering uses the same watershed pass as the
-		// top-level (treeOrder is carried through), so every level of the tree is
-		// built with the same method. Recursion terminates because the
-		// sub-clustering is only re-enqueued when it actually splits the cluster
-		// into more than one group (the degenerate single-label guard after the
-		// watershed call); once a cluster cannot be split further it stops, and a
-		// cluster is always driven down to single-point leaves, so depth is
-		// naturally bounded by log_2(len(embeddings)).
-		subEmb := make([][]float64, 0, len(task.pointIdxs))
-		for _, pi := range task.pointIdxs {
-			subEmb = append(subEmb, embeddings[pi])
-		}
-		subLabels, err := watershed(subEmb, treeOrder)
-		if err != nil {
-			return err
-		}
-		subGroups := map[int][]int{}
-		for i, li := range subLabels {
-			subGroups[li] = append(subGroups[li], task.pointIdxs[i])
-		}
-		// Only recurse when the sub-cluster was actually split into more than
-		// one group. If clustering returns a single label covering every point
-		// (the degenerate case — e.g. a corpus whose vectors all share one sign
-		// so the watershed never cuts), the subGroups map has exactly one entry
-		// equal to task.pointIdxs. Re-enqueuing that same work item at level+1
-		// would loop forever with no progress and OOM. A single group means the
-		// cluster is already atomic, so stop.
-		if len(subGroups) > 1 {
-			for _, idxs := range subGroups {
-				if len(idxs) <= 1 {
-					continue
+			task := currentLevel[i]
+			// Gather the source text for this cluster's points and truncate each
+			// text to a per-chunk token budget so the cluster fits the LLM context;
+			// the budget is (max_length - max_token) / len(texts).
+			//
+			// At the bottom level, prefer the members' claims: BuildClaimContent
+			// returns "" when a cluster has none, so we fall through to the raw
+			// text path. Upper levels keep using raw text — they re-cluster the
+			// same original points, so claim-feeding them would only repeat what
+			// the level-0 summaries already compressed.
+			content := ""
+			if task.level == 0 {
+				content = BuildClaimContent(texts, chunkIDs, task.pointIdxs, claimsByChunk)
+			}
+			if content == "" {
+				content = buildClusterContent(texts, task.pointIdxs, deps.ModelContextLen, maxToken)
+			}
+			system := raptorSystemHelper + strings.Replace(taskPrompt, "{cluster_content}", content, 1)
+			summary, err := summarizeTexts(waveCtx, deps, llmID, system, raptorTitleInstruction, maxToken)
+			if err != nil {
+				if cErr := waveCtx.Err(); cErr != nil {
+					return cErr
 				}
-				queue = append(queue, nodeTask{pointIdxs: idxs, parentID: nodeID, level: task.level + 1})
+				results[i] = summaryResult{err: err}
+				if errorCount.Add(1) >= int64(maxErrors) {
+					abortMu.Lock()
+					if abortErr == nil {
+						abortErr = err
+					}
+					abortMu.Unlock()
+					cancelWave()
+					return err
+				}
+				return nil
+			}
+			results[i] = summaryResult{summary: summary}
+			return nil
+		}
+
+		var waveErr error
+		if len(currentLevel) == 1 {
+			waveErr = runOne(0)
+		} else {
+			jobs := make([]func() error, len(currentLevel))
+			for i := range currentLevel {
+				i := i
+				jobs[i] = func() error {
+					return runOne(i)
+				}
+			}
+			waveErr = runBatches(waveCtx, jobs)
+		}
+		cancelWave()
+
+		abortMu.Lock()
+		aErr := abortErr
+		abortMu.Unlock()
+		if aErr != nil {
+			return fmt.Errorf("tree: aborted after %d summarization errors: %w", maxErrors, aErr)
+		}
+		if waveErr != nil {
+			return waveErr
+		}
+
+		// Phase 2: batch-embed all successful summaries on the main goroutine
+		// after runBatches has returned and released all compilerPool workers.
+		succeededIdxs := make([]int, 0, len(currentLevel))
+		summaries := make([]string, 0, len(currentLevel))
+		for i, res := range results {
+			if res.err != nil {
+				rfcommon.Warn("tree: skipping cluster due to summarization error", zap.Error(res.err))
+				continue
+			}
+			succeededIdxs = append(succeededIdxs, i)
+			summaries = append(summaries, res.summary)
+		}
+
+		var embeddingsBatch [][]float32
+		if len(summaries) > 0 {
+			var err error
+			embeddingsBatch, err = deps.Embed.Encode(ctx, summaries)
+			if err != nil {
+				return err
+			}
+			if len(embeddingsBatch) != len(summaries) {
+				return fmt.Errorf("tree: embedding count mismatch: got %d vectors for %d summaries", len(embeddingsBatch), len(summaries))
 			}
 		}
+
+		// Phase 3: assemble products in deterministic order and build nextLevel.
+		var nextLevel []nodeTask
+		for j, idx := range succeededIdxs {
+			task := currentLevel[idx]
+			summary := summaries[j]
+			vec := embeddingsBatch[j]
+
+			nodeID := common.StableRowID(tenantID, docID, string(common.VariantTree),
+				fmt.Sprintf("L%d", task.level), summary)
+			*products = append(*products, common.Product{
+				ID:       nodeID,
+				DocID:    docID,
+				TenantID: tenantID,
+				Variant:  common.VariantTree,
+				Content:  summary,
+				Vector:   vec,
+				ParentID: task.parentID,
+				Meta: map[string]any{
+					"title":            titleOf(summary),
+					"kind":             "summary",
+					"level":            task.level,
+					"source_chunk_ids": collectIDs(chunkIDs, task.pointIdxs),
+				},
+			})
+			// Track the deepest-level summaries for the root synthesis: only those
+			// are fed to the root, so the root summarises the top of the tree
+			// rather than re-summarising every leaf.
+			if task.level > maxLevel {
+				maxLevel = task.level
+				topLevelTexts = topLevelTexts[:0]
+			}
+			if task.level == maxLevel {
+				topLevelTexts = append(topLevelTexts, summary)
+			}
+
+			// Recurse: re-cluster this cluster's points and enqueue sub-clusters
+			// under this node. The sub-clustering uses the same watershed pass as the
+			// top-level (treeOrder is carried through), so every level of the tree is
+			// built with the same method. Recursion terminates because the
+			// sub-clustering is only re-enqueued when it actually splits the cluster
+			// into more than one group (the degenerate single-label guard after the
+			// watershed call); once a cluster cannot be split further it stops, and a
+			// cluster is always driven down to single-point leaves, so depth is
+			// naturally bounded by log_2(len(embeddings)).
+			subEmb := make([][]float64, 0, len(task.pointIdxs))
+			for _, pi := range task.pointIdxs {
+				subEmb = append(subEmb, embeddings[pi])
+			}
+			subLabels, err := watershed(subEmb, treeOrder)
+			if err != nil {
+				return err
+			}
+			subGroups := map[int][]int{}
+			for i, li := range subLabels {
+				subGroups[li] = append(subGroups[li], task.pointIdxs[i])
+			}
+			// Only recurse when the sub-cluster was actually split into more than
+			// one group. If clustering returns a single label covering every point
+			// (the degenerate case — e.g. a corpus whose vectors all share one sign
+			// so the watershed never cuts), the subGroups map has exactly one entry
+			// equal to task.pointIdxs. Re-enqueuing that same work item at level+1
+			// would loop forever with no progress and OOM. A single group means the
+			// cluster is already atomic, so stop.
+			if len(subGroups) > 1 {
+				for _, k := range sortedGroupKeys(subGroups) {
+					idxs := subGroups[k]
+					if len(idxs) <= 1 {
+						continue
+					}
+					nextLevel = append(nextLevel, nodeTask{pointIdxs: idxs, parentID: nodeID, level: task.level + 1})
+				}
+			}
+		}
+		currentLevel = nextLevel
 	}
 
 	// Root product ties the tree together. The root summary is the synthesis of
@@ -546,6 +632,17 @@ func allIndices(n int) []int {
 		idxs[i] = i
 	}
 	return idxs
+}
+
+// sortedGroupKeys returns the sorted integer keys of a cluster label map so
+// wave enqueueing and product assembly stay deterministic across runs.
+func sortedGroupKeys(groups map[int][]int) []int {
+	keys := make([]int, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
 }
 
 // chunkTextOf returns the text of a chunk, preferring Text over Content.
