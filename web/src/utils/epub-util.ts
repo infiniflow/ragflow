@@ -42,7 +42,7 @@ export const normalizeEpubEncoding = async (
     const text = await decodeBlobText(buffer);
     // Only the XML declaration describes the encoding of this entry.
     const normalized = text.replace(
-      /^(\s*<\?xml\s+[^>]*?\bencoding\s*=\s*["'])([^"']+)(["'])/i,
+      /^(\s*<\?xml\s[^>]*?\bencoding\s*=\s*["'])([^"']+)(["'])/i,
       (match, prefix, encoding, quote) =>
         /^utf-?8$/i.test(encoding) ? match : `${prefix}UTF-8${quote}`,
     );

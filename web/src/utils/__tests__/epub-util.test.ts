@@ -58,6 +58,12 @@ function utf16Chapter(text: string, littleEndian: boolean): Uint8Array {
 }
 
 describe('normalizeEpubEncoding', () => {
+  it('leaves a widely spaced declaration without encoding unchanged', async () => {
+    const text = `<?xml${' '.repeat(16000)}version="1.0"?><html/>`;
+    const input = await createArchive(new TextEncoder().encode(text));
+    expect(await normalizeEpubEncoding(input)).toBe(input);
+  });
+
   it.each([' ', ' '.repeat(210)])(
     'updates the actual declaration regardless of spacing (case %#)',
     async (space) => {
