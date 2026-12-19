@@ -23,6 +23,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestDOCXWriter_MinimalDocument: the smallest possible DOCX — no
@@ -85,6 +86,37 @@ func TestDOCXWriter_WithHeader(t *testing.T) {
 	}
 	if !strings.Contains(rels, "rIdHeader1") || !strings.Contains(rels, "header1.xml") {
 		t.Errorf("document.xml.rels missing header relationship:\n%s", truncate(rels, 200))
+	}
+}
+
+func TestDOCXWriter_GenerationTimestamp(t *testing.T) {
+	start := time.Now().UTC().Truncate(time.Second)
+	doc, err := WriteDOCX("Report", DOCXOptions{AddTimestamp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().UTC()
+
+	zr, err := zip.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	footer, ok := readZipFile(t, zr, "word/footer1.xml")
+	if !ok {
+		t.Fatal("DOCX has no timestamp footer")
+	}
+	var fields struct {
+		Text string `xml:"p>r>t"`
+	}
+	if err := xml.Unmarshal([]byte(footer), &fields); err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := time.Parse(time.RFC3339, fields.Text)
+	if err != nil {
+		t.Fatalf("invalid footer timestamp %q: %v", fields.Text, err)
+	}
+	if !strings.HasSuffix(fields.Text, "Z") || stamp.Before(start) || stamp.After(end) {
+		t.Errorf("footer timestamp %q outside UTC generation interval [%s, %s]", fields.Text, start, end)
 	}
 }
 
