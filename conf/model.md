@@ -176,6 +176,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Aliyun** | Chinese cloud platform |
 | **AMD Token Lab** | AMD's OpenAI-compatible API for open-weight models (DeepSeek, Qwen, Gemma, MiniCPM); the chat model list is read live from `/v1/models` |
 | **AstraFlow** | Multi-provider aggregator |
+| **Atlara** | OpenAI-compatible API: open models (DeepSeek, GLM, Qwen) alongside Claude, GPT and Gemini on one key |
 | **Avian** | Multi-provider aggregator |
 | **Baidu (Qianwen)** | Ernie + third-party models |
 | **BF16** | OpenAI-compatible API (prompts and completions are not stored) for 1M-context uncensored open-weight models (DeepSeek V4.1 Flash, GLM-5.3, Kimi K3.1 Pro, Qwen4 35B-A3B) |

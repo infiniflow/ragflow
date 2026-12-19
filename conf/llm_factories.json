@@ -3576,6 +3576,14 @@
             "url": "https://api.scaleway.ai/v1"
         },
         {
+            "name": "Atlara",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.atlara.ai/v1"
+        },
+        {
             "name": "TeamoRouter",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",
