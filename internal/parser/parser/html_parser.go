@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -640,6 +640,12 @@ func walkHTMLLeaf(n *html.Node, w *leafWriter, out *[]map[string]any, layout str
 			if state.err != nil {
 				return
 			}
+			if !w.pre && child.Type == html.ElementNode && child.Data == "pre" {
+				// Give nested code the same verbatim item as a top-level pre.
+				flushLeafText(w, out, layout, trim)
+				htmlLeafTextWithState(child, out, htmlTagToLayout(child.Data), false, state)
+				continue
+			}
 			walkHTMLLeaf(child, w, out, layout, trim, state)
 		}
 		if !w.pre && isBlockTag(n.Data) && w.b.Len() > 0 && !w.endsNL {
@@ -773,6 +779,9 @@ func appendHTMLImageItem(out *[]map[string]any, state *htmlWalkState, src string
 	}
 	if state.refOnly && ref != nil {
 		item["media_ref"] = ref
+		if state.ctx != nil && state.ctx.Value(inlineImagesKey{}) == true && item["text"] != "" {
+			item["alt"] = item["text"]
+		}
 	}
 	if parentTableID != "" {
 		item["parent_table_id"] = parentTableID

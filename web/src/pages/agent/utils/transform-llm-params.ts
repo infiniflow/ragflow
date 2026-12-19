@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { extraExtractorParams } from '@/ee/utils/extractor-params-private';
 import pick from 'lodash/pick';
 import { DataOperationsFormSchemaType } from '../form/data-operations-form';
@@ -127,8 +143,15 @@ export function transformExtractorParams(
 export function transformCompilationParams(
   params: Record<string, any>,
 ): Record<string, any> {
+  // The Compiler reads one of its three selectors (group, template, builtin
+  // compiler) plus the same LLM runtime settings as the Extractor; display-only
+  // fields like outputs are dropped. All three selectors are forwarded: the node
+  // clears the unused ones, and a canvas saved before builtin_compiler_id existed
+  // keeps its compilation_template_id.
   return {
     compilation_template_group_id: params?.compilation_template_group_id,
+    compilation_template_id: params?.compilation_template_id,
+    builtin_compiler_id: params?.builtin_compiler_id,
     ...pick(params, LlmSettingParamKeys),
   };
 }

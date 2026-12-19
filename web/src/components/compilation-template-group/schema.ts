@@ -26,6 +26,10 @@ export const buildSectionSchema = (t: (key: string) => string) =>
         ),
       )
       .min(1),
+    // Declared so the resolver keeps them: a key the schema does not know is
+    // stripped from the submitted values, which is how output_fields used to
+    // disappear when a group was saved.
+    output_fields: z.array(z.record(z.unknown())).optional(),
   });
 
 export const buildRaptorConfigSchema = (t: (key: string) => string) =>

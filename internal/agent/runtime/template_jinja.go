@@ -151,9 +151,8 @@ func flattenMap(m map[string]any) map[string]any {
 //
 //   - It compiles to a single regex match + state lookup — no
 //     parse allocation, no map flatten.
-//   - It already handles every `{{ cpn_id@key }}` form that
-//     RAGFlow v1 fixtures use (per plan §2.11.6 entry for
-//     Switch, Categorize, etc.).
+//   - It already handles every `{{ cpn_id@key }}` form used by
+//     Switch, Categorize, and other components.
 //   - It fails loud on unresolvable refs — useful for catching
 //     misconfigured canvases at runtime.
 //

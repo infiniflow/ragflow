@@ -22,7 +22,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -66,21 +65,6 @@ const (
 	// ProviderKosa8 runs each execution in a disposable kosa8 microVM
 	// sandbox through the kosa8 REST API (hosted or self-hosted).
 	ProviderKosa8 ProviderType = "kosa8"
-)
-
-// ErrE2BProviderNotImplemented is returned when an operator configures
-// SANDBOX_PROVIDER_TYPE=e2b. The Go port does not yet ship an e2b
-// provider; route such workflows to the Python canvas until a Go SDK
-// or wire protocol is established. This is a loud-fail sentinel in the
-// same family as ErrRetrievalServiceMissing and
-// ErrTTSEngineNotConfigured.
-var ErrE2BProviderNotImplemented = errors.New(
-	"sandbox: e2b provider is not implemented in the Go port — " +
-		"route CodeExec nodes that need e2b to the Python canvas " +
-		"(see §17.4 of docs/develop/agent-go-port-design.md for the deferral rationale — " +
-		"the e2b provider IS implemented in the Go port via the community SDK, " +
-		"so this sentinel is no longer surfaced; kept for forward-compat with the " +
-		"ErrCodeExecSandboxMissing pattern in tool.SandboxClient)",
 )
 
 // ExecutionResult carries streams, exit status, and provider metadata.
