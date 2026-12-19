@@ -79,6 +79,74 @@ func TestMarkdownParserPreservesInlineHTMLTable(t *testing.T) {
 	requireTableRows(t, res.JSON[1].ToMap(), [][]string{{"Owner", "RET"}})
 }
 
+func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	for _, tc := range []struct {
+		header string
+		want   []string
+	}{
+		{"Symbol \\|", []string{"Name", "Symbol |", "", ""}},
+		{"Path C:\\", []string{"Name", "Path C:\\", "", ""}},
+		{"Path C:\\\\|", []string{"Name", "Path C:\\", "", ""}},
+		{"Symbol `a|b` \\|", []string{"Name", "Symbol a|b |", "", ""}},
+		{"Team | Symbol \\|", []string{"Name", "Team", "Symbol |", ""}},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			md := "Name | " + tc.header + "\n---|---\nOwner | team | year | TAIL\n"
+			res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+			if res.Err != nil || len(res.JSON) != 1 {
+				t.Fatalf("result = %+v", res)
+			}
+			requireTableRows(t, res.JSON[0].ToMap(), [][]string{tc.want, {"Owner", "team", "year", "TAIL"}})
+		})
+	}
+}
+
+func TestMarkdownParserPreservesWideTableWithShorterClosingRun(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	md := "A | B | C\n---|---|---\na```|b``x|y|z``|TAIL\n"
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", "C", ""}, {"a`|bx", "y", "z``", "TAIL"}})
+}
+
+func TestMarkdownParserPreservesWideTableAfterSingleCellRow(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	md := "A | B\n---|---\na```x|b``\n1 | 2 | TAIL\n"
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", ""}, {"a`x|b", "", ""}, {"1", "2", "TAIL"}})
+}
+
+func TestMarkdownTableCellsAfterUnmatchedBackticks(t *testing.T) {
+	// Five ticks fall back to four, the escaped run leaves a pair,
+	// and the last opener falls back from two ticks to one.
+	line := "a`````|b````|c\\```d|e``|f``|g`|tail"
+	want := []string{"a`````|b````", "c\\```d|e``", "f``|g`", "tail"}
+	if got := markdownTableCells(line); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cells = %#v, want %#v", got, want)
+	}
+}
+
+func BenchmarkMarkdownTableCellsUnmatchedBackticks(b *testing.B) {
+	var row strings.Builder
+	for n := 512; n > 0; n-- {
+		row.WriteByte('x')
+		row.WriteString(strings.Repeat("`", n))
+	}
+	row.WriteString("|tail")
+	line := row.String()
+	b.SetBytes(int64(len(line)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		markdownTableCells(line)
+	}
+}
+
 func TestMarkdownParserPreservesWideTableWithInlineHeaderAndReference(t *testing.T) {
 	p, _ := NewMarkdownParser(GoMarkdown)
 	res := p.ParseWithResult(t.Context(), "table.md", []byte("<b>Field</b> | Value\n---|---\nOwner | [team][ref] | TAIL\n\n[ref]: https://example.org\n"))
