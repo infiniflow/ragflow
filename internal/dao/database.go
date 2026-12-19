@@ -685,6 +685,14 @@ func quoteMetaDSNValue(v string) string {
 // registered with go-sql-driver/mysql.
 const customMySQLTLSConfig = "ragflow-mysql-custom"
 
+// Reserve the SQLite writer at BEGIN for read-write transactions. Otherwise
+// a worker can commit between a read and its dependent write, leaving a stale
+// WAL snapshot (SQLITE_BUSY_SNAPSHOT) that busy_timeout cannot fix.
+func buildSQLiteMetaDSN(path string) string {
+	return "file:" + filepath.ToSlash(path) +
+		"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+}
+
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
 // database. `tls` is optional: managed MySQL offerings often require TLS
 // (issue #22714). The built-in modes are passed through verbatim; `custom`
@@ -886,12 +894,7 @@ func InitDB() error {
 		if err := registerSQLiteRegexp(); err != nil {
 			return fmt.Errorf("failed to register the SQLite REGEXP function: %w", err)
 		}
-		// WAL lets a reader proceed while a write is in flight, and the busy
-		// timeout covers the short overlaps that remain; the desktop process is
-		// the only writer.
-		dsn := "file:" + filepath.ToSlash(sqliteConfig.Path) +
-			"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
-		dialector = sqlite.Open(dsn)
+		dialector = sqlite.Open(buildSQLiteMetaDSN(sqliteConfig.Path))
 		maxConnections = 6
 		staleTimeout = 0
 	default:
