@@ -22,6 +22,36 @@
       "tools": {
         "support": true
       }
+    },
+    {
+      "name": "spark-x2.6",
+      "context_length": 1024000,
+      "max_output": 262144,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      },
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "spark-x2.6-4b",
+      "context_length": 1024000,
+      "max_output": 262144,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      },
+      "tools": {
+        "support": true
+      }
     }
   ]
 }
