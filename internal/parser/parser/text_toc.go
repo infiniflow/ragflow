@@ -128,7 +128,13 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 			if !alive[j] {
 				continue
 			}
-			if !strings.HasPrefix(itemText(items[j]), prefix) {
+			rest, ok := strings.CutPrefix(itemText(items[j]), prefix)
+			if !ok {
+				continue
+			}
+			// A later entry such as "Chapter 10" must not match "Chapter 1".
+			last := prefix[len(prefix)-1]
+			if eng && last >= '0' && last <= '9' && len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
 				continue
 			}
 			// Drop entries [i, j).

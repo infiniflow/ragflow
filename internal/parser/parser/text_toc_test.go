@@ -74,6 +74,22 @@ func TestRemoveContentsTable(t *testing.T) {
 			},
 		},
 		{
+			name: "Chapter 10 is not the start of Chapter 1",
+			items: []map[string]any{
+				{"text": "Contents"},
+				{"text": "Chapter 1 Overview ..... 1"},
+				{"text": "Chapter 2 Method ..... 5"},
+				{"text": "Chapter 10 Results ..... 80"},
+				{"text": "Chapter 1: Overview"},
+				{"text": "Body starts"},
+			},
+			eng: true,
+			want: []map[string]any{
+				{"text": "Chapter 1: Overview"},
+				{"text": "Body starts"},
+			},
+		},
+		{
 			name: "English Contents heading + first TOC entry removed",
 			items: []map[string]any{
 				{"text": "Intro"},
