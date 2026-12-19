@@ -103,7 +103,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		simpleUpdates["avatar"] = *req.Avatar
 	}
 	if req.Description != nil {
-		if len(*req.Description) > 65535 {
+		if utf8.RuneCountInString(*req.Description) > 65535 {
 			return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
 		}
 		simpleUpdates["description"] = *req.Description
