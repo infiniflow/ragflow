@@ -525,17 +525,45 @@ func instanceBaseURL(instance *entity.TenantModelInstance) string {
 	return extra["base_url"]
 }
 
+// providerDefaultOrigin returns the default base URL configured for a provider
+// in the model catalog, or "" when the provider has no catalog default.
+func providerDefaultOrigin(providerName string) string {
+	pm := dao.GetModelProviderManager()
+	if pm == nil {
+		return ""
+	}
+	provider := pm.FindProvider(providerName)
+	if provider == nil {
+		provider = pm.FindProvider(models.CatalogProviderName(providerName))
+	}
+	if provider == nil {
+		return ""
+	}
+	return strings.TrimSpace(provider.URL["default"])
+}
+
 // savedKeyMayGoTo reports whether the instance's saved key may be sent to the
-// override base URL. A workflow can supply base_url without an api_key; for
-// Nace the saved key is then only combined with an override that has the same
-// origin as the saved instance, so a workflow cannot send it elsewhere.
+// override base URL. A workflow can supply base_url without an api_key; the
+// saved key is then only combined with an override that has the same origin
+// as the saved instance or, when the instance stores no base_url of its own,
+// the provider's default origin. The check applies to every provider, so a
+// workflow cannot send a saved key to another origin.
 func savedKeyMayGoTo(providerName string, instance *entity.TenantModelInstance, override string) bool {
-	if !strings.EqualFold(providerName, "Nace") || strings.TrimSpace(override) == "" {
+	if strings.TrimSpace(override) == "" {
 		return true
 	}
 	saved := instanceBaseURL(instance)
 	if saved == "" {
-		saved = naceDefaultOrigin
+		if strings.EqualFold(providerName, "Nace") {
+			saved = naceDefaultOrigin
+		} else {
+			saved = providerDefaultOrigin(providerName)
+		}
+		if saved == "" {
+			// No saved or default origin to compare against: do not let a
+			// saved key follow an overridden base URL.
+			return false
+		}
 	}
 	return models.SameOrigin(saved, override)
 }
