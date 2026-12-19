@@ -191,7 +191,7 @@ var (
 	htmlMetaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 	// An XML declaration exists only at the start of a document (XML 1.0
 	// §2.8); one quoted later, e.g. in a code sample, declares nothing.
-	xmlEncodingRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
+	xmlEncodingRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[ \t\r\n][^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 )
 
 func declaresWindows1252(data []byte) bool {
