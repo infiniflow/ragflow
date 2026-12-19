@@ -29,7 +29,7 @@ import (
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
 var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
 
-var numberedTOCEntry = regexp.MustCompile(`^([0-9][0-9A-Za-z.-]*)\b.*\.{3,}\s*([0-9]+)$`)
+var numberedTOCEntry = regexp.MustCompile(`^(\S+)\s+(([0-9]+)[0-9A-Za-z.-]*)\b.*\.{3,}\s*([0-9]+)$`)
 
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 
@@ -117,13 +117,24 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 		if i >= len(items) || prefix == "" {
 			break
 		}
+		// A dotted contents list gives us the labels and page numbers.
+		// Match it from the first entry, before "Chapter 10" can be
+		// mistaken for a second occurrence of "Chapter 1".
+		const lookAhead = 128
+		if eng {
+			if n := numberedTOCLength(items[i:min(i+1+lookAhead, len(items))]); n > 0 {
+				clear(alive[i : i+n])
+				i += n
+				continue
+			}
+		}
 		// Drop the first TOC entry (the one that supplied the prefix).
 		alive[i] = false
 		if i = next(i); i >= len(items) {
 			break
 		}
 		// Drop up to 128 following entries that start with prefix.
-		limit := i + 128
+		limit := i + lookAhead
 		if limit > len(items) {
 			limit = len(items)
 		}
@@ -133,11 +144,6 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 			}
 			if !strings.HasPrefix(itemText(items[j]), prefix) {
 				continue
-			}
-			// "Chapter 10" shares the prefix "Chapter 1". Only move the
-			// boundary past numbered entries with a dotted page reference.
-			if eng {
-				j = skipNumberedTOCEntries(items, j, limit, prefix)
 			}
 			// Drop entries [i, j).
 			for k := i; k < j; k++ {
@@ -160,16 +166,13 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 	return items[:w]
 }
 
-func skipNumberedTOCEntries(items []map[string]any, start, limit int, prefix string) int {
-	label := strings.TrimRight(prefix, "0123456789")
-	if label == prefix {
-		return start
-	}
-	first := prefix[len(label):]
-	previous, page := first, 0
-	end := start
-	for i := start; i < limit; i++ {
-		text, ok := items[i]["text"].(string)
+// A repeated label or a jump backwards can mark the start of the body.
+func numberedTOCLength(items []map[string]any) int {
+	var label string
+	var chapter, page, end int
+	seen := make(map[string]bool)
+	for i, item := range items {
+		text, ok := item["text"].(string)
 		if !ok {
 			break
 		}
@@ -177,20 +180,21 @@ func skipNumberedTOCEntries(items []map[string]any, start, limit int, prefix str
 		if text == "" {
 			continue
 		}
-		rest, ok := strings.CutPrefix(text, label)
-		if !ok {
+		match := numberedTOCEntry.FindStringSubmatch(text)
+		if match == nil || (label != "" && match[1] != label) || seen[match[2]] {
 			break
 		}
-		match := numberedTOCEntry.FindStringSubmatch(rest)
-		if match == nil || match[1] == first || match[1] == previous {
+		// Compare whole labels (10, 10.1, 10A), but order by chapter number.
+		nextChapter, err := strconv.Atoi(match[3])
+		if err != nil || nextChapter < chapter {
 			break
 		}
-		// A repeated chapter or a jump back in page numbers can be body text.
-		nextPage, err := strconv.Atoi(match[2])
+		nextPage, err := strconv.Atoi(match[4])
 		if err != nil || nextPage < page {
 			break
 		}
-		previous, page = match[1], nextPage
+		label, chapter, page = match[1], nextChapter, nextPage
+		seen[match[2]] = true
 		end = i + 1
 	}
 	return end
