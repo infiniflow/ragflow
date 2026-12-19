@@ -309,3 +309,22 @@ func TestBm25Adapter_TokenizesWithDatasetLanguage(t *testing.T) {
 		t.Fatalf("Question language = %q, want Slovak", qt.language)
 	}
 }
+
+// TestBm25TermTokens_SingleCharCJK pins that one-character terms survive the
+// two-rune minimum in every CJK script, not only in the main Han block:
+// Hangul (법), kana (ね) and Han Extension A (㐀) are whole words on their own,
+// and dropping them leaves the snippet anchored on the wrong span.
+func TestBm25TermTokens_SingleCharCJK(t *testing.T) {
+	got := bm25TermTokens([]string{"법 개정", "ね", "法", "㐀", "a 'b'"})
+	want := []string{"법", "개정", "ね", "法", "㐀"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("bm25TermTokens = %q, want %q", got, want)
+	}
+
+	content := strings.Repeat("서론 문장입니다. ", 120) + "이 조항은 법 개정 이후 적용된다." +
+		strings.Repeat(" 부록 문장입니다.", 120)
+	hits := snippetHitsFor([]runtime.RetrievalChunk{{Content: content}}, []string{"법"})
+	if len(hits) != 1 || hits[0].preview || !strings.Contains(hits[0].snippet, "법 개정") {
+		t.Fatalf("snippet for a one-syllable Korean query must be anchored on the match, got %+v", hits)
+	}
+}
