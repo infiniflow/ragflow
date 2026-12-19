@@ -266,3 +266,133 @@ func TestWalkMetadataScansWithScrollNotOffset(t *testing.T) {
 		t.Fatalf("query = %v, want the datasets' kb_id terms filter", query)
 	}
 }
+
+// TestWalkProjectsVectorFields verifies that Walk requests *_vec projections
+// via the top-level "fields" parameter so Elasticsearch 9.x returns
+// dense_vector values that are omitted from _source by default, and omits
+// "fields" when no *_vec field is requested.
+func TestWalkProjectsVectorFields(t *testing.T) {
+	const indexName = "ragflow_tenant-a"
+
+	t.Run("requests *_vec via fields and merges hit.fields", func(t *testing.T) {
+		var openBody map[string]interface{}
+		opens, nexts, closes := 0, 0, 0
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Elastic-Product", "Elasticsearch")
+			switch {
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/_search/scroll"):
+				closes++
+				_, _ = w.Write([]byte(`{"succeeded":true}`))
+			case r.URL.Path == "/_search/scroll":
+				nexts++
+				_, _ = w.Write([]byte(`{"_scroll_id":"s2","hits":{"total":{"value":1},"hits":[]}}`))
+			case r.URL.Path == "/"+indexName+"/_search":
+				opens++
+				if r.URL.Query().Get("scroll") == "" {
+					t.Errorf("search must open a cursor, query = %q", r.URL.RawQuery)
+				}
+				raw, _ := io.ReadAll(r.Body)
+				if err := json.Unmarshal(raw, &openBody); err != nil {
+					t.Errorf("decode search body: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"_scroll_id":"s1","hits":{"total":{"value":1},"hits":[` +
+					`{"_id":"prod-1","_index":"` + indexName + `",` +
+					`"_source":{"compile_kwd":"tree"},` +
+					`"fields":{"q_1024_vec":[[0.25,0.75]]}}]}}`))
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		engine := newTestEngine(t, server.URL)
+		var rows []map[string]interface{}
+		err := engine.Walk(t.Context(), &types.SearchRequest{
+			IndexNames:   []string{indexName},
+			KbIDs:        []string{"kb-1"},
+			SelectFields: []string{"id", "compile_kwd", "q_*_vec"},
+		}, func(page []map[string]interface{}) error {
+			rows = append(rows, page...)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Walk: %v", err)
+		}
+		server.Close()
+
+		if opens != 1 || nexts != 1 || closes != 1 {
+			t.Fatalf("opens/nexts/closes = %d/%d/%d, want 1/1/1", opens, nexts, closes)
+		}
+		wantSource := []interface{}{"id", "compile_kwd", "q_*_vec"}
+		if !reflect.DeepEqual(openBody["_source"], wantSource) {
+			t.Fatalf("_source = %#v, want %#v", openBody["_source"], wantSource)
+		}
+		wantFields := []interface{}{"q_*_vec"}
+		if !reflect.DeepEqual(openBody["fields"], wantFields) {
+			t.Fatalf("fields = %#v, want %#v", openBody["fields"], wantFields)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("len(rows) = %d, want 1", len(rows))
+		}
+		if rows[0]["id"] != "prod-1" || rows[0]["compile_kwd"] != "tree" {
+			t.Fatalf("row = %#v, want id=prod-1 and compile_kwd=tree", rows[0])
+		}
+		wantVec := []interface{}{0.25, 0.75}
+		if !reflect.DeepEqual(rows[0]["q_1024_vec"], wantVec) {
+			t.Fatalf("q_1024_vec = %#v, want %#v", rows[0]["q_1024_vec"], wantVec)
+		}
+	})
+
+	t.Run("omits fields key when SelectFields has no *_vec", func(t *testing.T) {
+		var openBody map[string]interface{}
+		opens, closes := 0, 0
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Elastic-Product", "Elasticsearch")
+			switch {
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/_search/scroll"):
+				closes++
+				_, _ = w.Write([]byte(`{"succeeded":true}`))
+			case r.URL.Path == "/"+indexName+"/_search":
+				opens++
+				raw, _ := io.ReadAll(r.Body)
+				if err := json.Unmarshal(raw, &openBody); err != nil {
+					t.Errorf("decode search body: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"_scroll_id":"s1","hits":{"total":{"value":0},"hits":[]}}`))
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		engine := newTestEngine(t, server.URL)
+		err := engine.Walk(t.Context(), &types.SearchRequest{
+			IndexNames:   []string{indexName},
+			KbIDs:        []string{"kb-1"},
+			SelectFields: []string{"id", "compile_kwd"},
+		}, func([]map[string]interface{}) error {
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Walk: %v", err)
+		}
+		server.Close()
+
+		if opens != 1 || closes != 1 {
+			t.Fatalf("opens/closes = %d/%d, want 1/1", opens, closes)
+		}
+		wantSource := []interface{}{"id", "compile_kwd"}
+		if !reflect.DeepEqual(openBody["_source"], wantSource) {
+			t.Fatalf("_source = %#v, want %#v", openBody["_source"], wantSource)
+		}
+		if _, exists := openBody["fields"]; exists {
+			t.Fatalf("fields = %#v, want omitted when no *_vec field is requested", openBody["fields"])
+		}
+	})
+}
