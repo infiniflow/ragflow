@@ -784,7 +784,14 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			// hit an undeclared column. Its probe failure is tolerated (see
 			// ensureBoundChunkStoreForEmbedding); a creation failure aborts the
 			// switch, so a retry repeats the same preparation.
-			if previousKB != nil && previousKB.EmbdID != "" && previousKB.EmbdID != storePlan.createEmbdID {
+			//
+			// A store that holds one vector dimension only (see
+			// SingleDimensionChunkStore) is the exception: creating it for the
+			// still-bound model would fix that dimension and reject the requested
+			// one on every retry. The table is created for the requested model
+			// directly; an insert still bound to the previous model fails with a
+			// missing column until the binding moves, which is a clean rejection.
+			if previousKB != nil && previousKB.EmbdID != "" && previousKB.EmbdID != storePlan.createEmbdID && !chunkStoreHoldsOneDimension(d.docEngine) {
 				if keepErr := d.ensureBoundChunkStoreForEmbedding(ctx, updatedKB, previousKB.EmbdID); keepErr != nil {
 					return nil, common.CodeServerError, fmt.Errorf(
 						"dataset settings were saved, but the chunk store for the still-bound embedding model %s could not be prepared and the embedding model was not switched; retry the request: %w",
@@ -1229,6 +1236,14 @@ func (d *DatasetService) ensureCommittedChunkStoreForEmbedding(ctx context.Conte
 // returned, so the switch is not left with the bound model's column missing.
 func (d *DatasetService) ensureBoundChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
 	return d.ensureChunkStore(ctx, kb, embdID, true, true)
+}
+
+// chunkStoreHoldsOneDimension reports whether the engine's chunk store holds
+// a single vector dimension at a time, so a missing store must be created for
+// the requested model instead of the model being left.
+func chunkStoreHoldsOneDimension(eng interface{}) bool {
+	store, ok := eng.(types.SingleDimensionChunkStore)
+	return ok && store.ChunkStoreSingleDimension()
 }
 
 func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate, tolerateUnprobeable bool) error {

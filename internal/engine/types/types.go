@@ -38,6 +38,16 @@ var ErrIndexNotFound = errors.New("index does not exist")
 // invisible to search until the next refresh.
 var ErrInsertOutcomeUnknown = errors.New("insert outcome unknown")
 
+// SingleDimensionChunkStore is the capability of an engine whose chunk store
+// holds one vector dimension at a time: the tenant shares one table whose
+// vector columns are fixed when it is created, so a second dimension cannot be
+// added later. An embedding switch over a missing store must therefore create
+// it for the requested model: creating it for the model being left would make
+// the requested dimension impossible to prepare.
+type SingleDimensionChunkStore interface {
+	ChunkStoreSingleDimension() bool
+}
+
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
 	// Search target

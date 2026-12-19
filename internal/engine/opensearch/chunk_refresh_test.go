@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/engine/types"
@@ -128,6 +129,50 @@ func TestInsertChunksMarksAnUnknownOutcome(t *testing.T) {
 			engine := &Engine{client: client}
 			if _, err := engine.InsertChunksNoRefresh(t.Context(), oneChunk(), "ragflow_tenant", "kb-1", ""); !errors.Is(err, types.ErrInsertOutcomeUnknown) {
 				t.Fatalf("InsertChunksNoRefresh error = %v, want ErrInsertOutcomeUnknown", err)
+			}
+		})
+	}
+}
+
+// The default OpenSearch transport retries a bulk request on 502/503/504 and
+// on dropped connections, so a final retried status can follow an earlier
+// attempt that was applied. The adapter must report that outcome as unknown;
+// a status the transport does not retry comes from a single attempt and stays
+// a confirmed rejection.
+func TestInsertChunksBulkStatusOutcome(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		wantUnknown bool
+		wantRetried bool
+	}{
+		{name: "service_unavailable_is_retried", status: http.StatusServiceUnavailable, wantUnknown: true, wantRetried: true},
+		{name: "bad_request_is_a_rejection", status: http.StatusBadRequest, wantUnknown: false, wantRetried: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.Error(w, "bulk failed", tc.status)
+			}))
+			t.Cleanup(server.Close)
+
+			// The production client leaves the transport retry defaults on.
+			client, err := opensearch.NewClient(opensearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatalf("new opensearch client: %v", err)
+			}
+			engine := &Engine{client: client}
+			_, err = engine.InsertChunksNoRefresh(t.Context(), oneChunk(), "ragflow_tenant", "kb-1", "")
+			if err == nil {
+				t.Fatalf("InsertChunksNoRefresh error = nil, want a bulk failure")
+			}
+			if got := errors.Is(err, types.ErrInsertOutcomeUnknown); got != tc.wantUnknown {
+				t.Fatalf("errors.Is(err, ErrInsertOutcomeUnknown) = %v, want %v (err = %v)", got, tc.wantUnknown, err)
+			}
+			if got := requests.Load() > 1; got != tc.wantRetried {
+				t.Fatalf("transport retried = %v after %d request(s), want %v", got, requests.Load(), tc.wantRetried)
 			}
 		})
 	}

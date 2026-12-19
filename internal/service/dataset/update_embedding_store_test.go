@@ -1436,6 +1436,49 @@ func TestUpdateDatasetCreatesMissingStoreUsableByPreviousModelWhenSwitchFails(t 
 	}
 }
 
+// singleDimensionChunkStoreEngine is a store that holds one vector dimension
+// at a time, like SereneDB's tenant-wide chunk table.
+type singleDimensionChunkStoreEngine struct {
+	*recordingChunkStoreEngine
+}
+
+func (e *singleDimensionChunkStoreEngine) ChunkStoreSingleDimension() bool { return true }
+
+// A single-dimension store created for the still-bound model would fix that
+// dimension and reject the requested one on every retry, so a missing store is
+// created for the requested model directly and the switch commits.
+func TestUpdateDatasetCreatesSingleDimensionStoreForRequestedModel(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	rec := &recordingChunkStoreEngine{storeMissing: true}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = &singleDimensionChunkStoreEngine{recordingChunkStoreEngine: rec}
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 384, nil
+		}
+		return 1024, nil
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset = (%d, %v), want success", code, err)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.EmbdID != model {
+		t.Fatalf("embd_id = %q, want the requested model %q", kb.EmbdID, model)
+	}
+	if len(rec.vectorSizes) != 1 || rec.vectorSizes[0] != 1024 {
+		t.Fatalf("chunk store vector sizes = %v, want only the requested model's 1024 store", rec.vectorSizes)
+	}
+}
+
 // A still-bound model whose dimension cannot be probed cannot encode a chunk
 // anyway, so it must not block switching away from it: the switch proceeds and
 // the store is created for the new model alone.

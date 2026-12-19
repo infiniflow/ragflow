@@ -19,18 +19,27 @@ package serenedb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/types"
 
 	"github.com/lib/pq"
 	"go.uber.org/zap"
 )
 
 const defaultVectorSize = 1024
+
+var _ types.SingleDimensionChunkStore = (*serenedbEngine)(nil)
+
+// ChunkStoreSingleDimension reports that the tenant shares one chunk table
+// whose vector columns are fixed at creation: a second dimension cannot be
+// added to it.
+func (e *serenedbEngine) ChunkStoreSingleDimension() bool { return true }
 
 // chunkTableDDL returns the statements that create a chunk table, its scored
 // dictionary, and the hybrid inverted index (text columns + normalized vector
@@ -290,10 +299,23 @@ func (e *serenedbEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	for _, g := range groups {
 		query, args := buildUpsert(tableName, g.cols, g.rows)
 		if err := e.exec(ctx, query, args...); err != nil {
-			return nil, fmt.Errorf("serenedb: insert into %s: %w", tableName, err)
+			return nil, fmt.Errorf("serenedb: insert into %s: %w", tableName, classifyInsertError(err))
 		}
 	}
 	return []string{}, nil
+}
+
+// classifyInsertError marks an execution error as an unknown insert outcome
+// unless the server answered with a rejection. A *pq.Error is the server
+// refusing the statement; any other error - a dropped connection, a timeout
+// after the request was sent - leaves the outcome open, because the rows may
+// already be committed.
+func classifyInsertError(err error) error {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrInsertOutcomeUnknown, err)
 }
 
 // buildUpsert renders a multi-row INSERT ... ON CONFLICT (id) DO UPDATE for one

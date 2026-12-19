@@ -21,12 +21,15 @@ package serenedb
 
 import (
 	"context"
+	"errors"
+	"io"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
@@ -606,5 +609,28 @@ func TestCreateChunkStoreAcceptsExistingVectorDimension(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("SQL expectations: %v", err)
+	}
+}
+
+// A server rejection (*pq.Error) is a definite insert failure; any other
+// execution error leaves the outcome open, because the statement may have been
+// committed before the connection dropped.
+func TestClassifyInsertError(t *testing.T) {
+	cases := []struct {
+		name        string
+		err         error
+		wantUnknown bool
+	}{
+		{name: "server_rejection", err: &pq.Error{Code: "42703", Message: "column q_64_vec does not exist"}, wantUnknown: false},
+		{name: "dropped_connection", err: io.ErrUnexpectedEOF, wantUnknown: true},
+		{name: "timeout_after_send", err: context.DeadlineExceeded, wantUnknown: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classifyInsertError(tc.err)
+			if got := errors.Is(err, types.ErrInsertOutcomeUnknown); got != tc.wantUnknown {
+				t.Fatalf("errors.Is(err, ErrInsertOutcomeUnknown) = %v, want %v (err = %v)", got, tc.wantUnknown, err)
+			}
+		})
 	}
 }

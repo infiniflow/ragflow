@@ -415,6 +415,13 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 		return nil, fmt.Errorf("failed to read bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	if resp.StatusCode >= 400 {
+		if isRetriedBulkStatus(resp.StatusCode) {
+			// The default transport retries these statuses, so the response
+			// may belong to a retry sent after an earlier attempt was applied
+			// and its connection dropped. The write is therefore not known to
+			// be absent; any other status comes from a single attempt.
+			return nil, fmt.Errorf("bulk error (status %d): %s: %w", resp.StatusCode, string(respBody), types.ErrInsertOutcomeUnknown)
+		}
 		return nil, fmt.Errorf("bulk error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
@@ -425,6 +432,19 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 		return nil, fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	return result, nil
+}
+
+// isRetriedBulkStatus reports whether the OpenSearch transport retries a
+// response with this status by default (RetryOnStatus: 502, 503, 504). A final
+// response with such a status can follow an earlier attempt whose outcome is
+// unknown, which makes the bulk write ambiguous.
+func isRetriedBulkStatus(code int) bool {
+	switch code {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *Engine) doIndex(ctx context.Context, index, docID string, body io.Reader, refresh string) (map[string]interface{}, error) {
