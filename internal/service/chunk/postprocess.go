@@ -409,7 +409,11 @@ func runPostChunkNodes(
 			if buildErr != nil {
 				return nil, fmt.Errorf("post-process: build %s: %w", node.Name, buildErr)
 			}
-			out, err = comp.Invoke(ctx, db, inputs)
+			if tokenizer, ok := comp.(*component.TokenizerComponent); ok {
+				out, err = tokenizer.InvokeForEdit(ctx, inputs)
+			} else {
+				out, err = comp.Invoke(ctx, db, inputs)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("post-process: %s: %w", node.Name, err)
 			}
@@ -648,9 +652,9 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	// user explicitly edited (already in d), successful extractions, and term
 	// fields whose extraction phase is disabled (or has no Extractor node at
 	// all) win — a disabled phase never re-derived them, so their stored values
-	// are still the user's current values and must be preserved. Summary is the
-	// exception: it is pipeline-only (not user-editable) and describes the old
-	// body, so it is always cleared on a body change regardless of phase state.
+	// are still the user's current values and must be preserved. A summary and
+	// full-text tokens describe the old body, so clear them whenever the
+	// pipeline produces no replacement, including when the text was cleared.
 	if bodyChanged {
 		disabled, err := extractorDisabledFields(dsl, componentParams)
 		if err != nil {
@@ -663,6 +667,8 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			{"important_kwd", []string{}},
 			{"question_kwd", []string{}},
 			{"summary", ""},
+			{"content_ltks", ""},
+			{"content_sm_ltks", ""},
 			{common.TAG_FLD, map[string]float64{}},
 		} {
 			if _, edited := d[field.key]; edited {
