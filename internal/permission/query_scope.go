@@ -215,7 +215,7 @@ func listReadableDocumentScope(ctx context.Context, db *gorm.DB, datasetIDs, can
 		}
 		covered, err = documentScopeCoversAllDocuments(ctx, tx, datasetIDs, ids, minCount)
 		return err
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, false, err
 	}

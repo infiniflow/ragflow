@@ -653,9 +653,10 @@ func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
 }
 
 func TestBuildSQLiteMetaDSNEscapesPath(t *testing.T) {
-	// A literal '?' in a data directory must not start the driver's option list.
+	// Escape URI delimiters but preserve existing escapes so upgrades
+	// continue to open the same file.
 	dsn := buildSQLiteMetaDSN("data?copy/notes#1%20.db")
-	if !strings.HasPrefix(dsn, "file:data%3Fcopy/notes%231%2520.db?") {
+	if !strings.HasPrefix(dsn, "file:data%3Fcopy/notes%231%20.db?") {
 		t.Fatalf("unexpected SQLite URI: %q", dsn)
 	}
 }

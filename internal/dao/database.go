@@ -689,9 +689,10 @@ const customMySQLTLSConfig = "ragflow-mysql-custom"
 // a worker can commit between a read and its dependent write, leaving a stale
 // WAL snapshot (SQLITE_BUSY_SNAPSHOT) that busy_timeout cannot fix.
 func buildSQLiteMetaDSN(path string) string {
-	// Keep URI delimiters in the filename separate from the driver's options.
-	file := url.URL{Path: filepath.ToSlash(path)}
-	return "file:" + file.EscapedPath() +
+	// Escape URI delimiters without re-encoding existing %xx sequences.
+	// Otherwise an upgrade could open a different database.
+	file := strings.NewReplacer("?", "%3F", "#", "%23").Replace(filepath.ToSlash(path))
+	return "file:" + file +
 		"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 }
 
