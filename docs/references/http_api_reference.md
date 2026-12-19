@@ -2616,7 +2616,7 @@ curl --request POST \
 - `"page"`: `integer`
   Specifies the page on which the chunks will be displayed. Defaults to `1`.
 - `"page_size"`
-  The maximum number of chunks on each page. Defaults to `30`.
+  The maximum number of chunks on each page. Defaults to `30`. For parent-child datasets, matching children within the retrieval window are grouped by parent before pagination. Each parent ranks by the average similarity of its matching children. If no matching parent exists, its children remain separate results. If candidate search or parent lookup cannot complete, the request returns an error rather than a partial page. Restart from page one after recovery to avoid skipping results. `total` counts the results before pagination, and `doc_aggs` counts those results per source document, excluding dataset-level artifacts.
 - `"similarity_threshold"`
   The minimum similarity score. Defaults to `0.2`.
 - `"keywords_similarity_weight"`: `float`

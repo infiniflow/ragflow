@@ -119,10 +119,15 @@ func resolvePoolMaxIdle(maxOpen int) int {
 // NewInfinityClient creates a new Infinity client using the SDK
 type poolExhaustedError struct {
 	caller string
+	cause  error
 }
 
 func (e *poolExhaustedError) Error() string {
 	return fmt.Sprintf("Infinity connection pool exhausted while %s", e.caller)
+}
+
+func (e *poolExhaustedError) Unwrap() error {
+	return e.cause
 }
 
 func (e *poolExhaustedError) Code() common.ErrorCode {
@@ -281,7 +286,7 @@ func (c *infinityClient) checkoutConn(ctx context.Context, caller string) (*infi
 		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) && c.poolMaxOpen > 0 {
 			stats := c.pool.Stats()
 			if stats.TotalConnections >= c.poolMaxOpen && stats.AvailableConnections == 0 {
-				return nil, nil, &poolExhaustedError{caller: caller}
+				return nil, nil, &poolExhaustedError{caller: caller, cause: err}
 			}
 		}
 		return nil, nil, err
