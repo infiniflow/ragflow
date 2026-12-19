@@ -364,3 +364,65 @@ func TestWikipedia_CapsExtractOnRuneBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestWikipedia_UpstreamAPIErrorIsReported(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		body    string
+		wantErr string
+		results int
+	}{
+		{
+			name:    "search error with HTTP 200",
+			body:    `{"error":{"code":"search-error","info":"Search error has occurred"}}`,
+			wantErr: "search-error",
+		},
+		{
+			name:    "no match is still an empty result",
+			body:    `{"batchcomplete":""}`,
+			results: 0,
+		},
+		{
+			name:    "warnings do not fail a successful search",
+			body:    `{"warnings":{"main":{"*":"Unrecognized parameter"}},"query":{"pages":{"1":{"index":1,"title":"Red panda","extract":"A small mammal.","fullurl":"https://en.wikipedia.org/wiki/Red_panda"}}}}`,
+			results: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+
+			out, err := NewWikipediaToolWith(helper).InvokableRun(t.Context(), `{"query":"red panda"}`)
+			var env wikipediaEnvelope
+			if jerr := json.Unmarshal([]byte(out), &env); jerr != nil {
+				t.Fatalf("output is not valid JSON: %v (raw=%s)", jerr, out)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to mention %q", err, tc.wantErr)
+				}
+				if !strings.Contains(env.Error, tc.wantErr) {
+					t.Errorf("envelope _ERROR = %q, want it to mention %q", env.Error, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if env.Error != "" {
+				t.Errorf("envelope _ERROR = %q, want empty", env.Error)
+			}
+			if len(env.Results) != tc.results {
+				t.Errorf("Results len = %d, want %d", len(env.Results), tc.results)
+			}
+		})
+	}
+}
