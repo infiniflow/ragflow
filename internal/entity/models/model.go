@@ -628,6 +628,9 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 		if model.Tools != nil {
 			modelData["tools"] = "supported"
 		}
+		if model.Tools != nil && model.Tools.Support {
+			modelData["features"] = []string{FeatureTools}
+		}
 		modelList = append(modelList, modelData)
 	}
 
