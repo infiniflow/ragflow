@@ -463,12 +463,71 @@ func TestValidateEmbeddingSwitchAllowsWhenNoStoredVector(t *testing.T) {
 	stubDimensionProbe(t, 1024, nil)
 
 	svc := &DatasetService{docEngine: engine}
-	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(5), "big-1024@Builtin")
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(1), "big-1024@Builtin")
 	if err != nil {
 		t.Fatalf("expected the switch to be allowed, got %v", err)
 	}
 	if code != common.CodeSuccess {
 		t.Fatalf("expected CodeSuccess, got %v", code)
+	}
+}
+
+// A complete scan reads every chunk the row counts. Fewer inspected rows than
+// chunks means an offset page moved under the walk (a row was deleted after it
+// was read) or the index is behind the count; neither proves absence.
+func TestValidateEmbeddingSwitchRejectsWhenTheScanSeesFewerChunksThanCounted(t *testing.T) {
+	engine := &switchProbeEngine{chunk: map[string]interface{}{"id": "chunk-1", "content_with_weight": "hello"}}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(2), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected as unproven", code, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be proven safe") {
+		t.Fatalf("error %q does not explain that the switch is unproven", err)
+	}
+}
+
+// A chunk write reserves its count while the old model is bound and inserts
+// its vector afterwards. A reservation that lands after the preflight scan
+// leaves the validated chunk count stale, so the locked check must ask for a
+// retry instead of committing a binding the in-flight write did not see.
+func TestUpdateDatasetRetriesWhenAChunkReservationLandsDuringPreflight(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Dataset")
+	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("chunk_num", 5).Error; err != nil {
+		t.Fatalf("seed chunk_num: %v", err)
+	}
+	stubDimensionProbe(t, 384, nil)
+
+	eng := &switchProbeEngine{chunk: chunkWithVector(384)}
+	eng.onGetChunk = func() {
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Update("chunk_num", 6).Error; err != nil {
+			t.Fatalf("reserve a chunk: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+
+	embeddingModel := "big-384@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &embeddingModel})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a retry request", code, err)
+	}
+	if !strings.Contains(err.Error(), "retry the request") {
+		t.Fatalf("error %q does not ask for a retry", err)
+	}
+
+	var persisted entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&persisted).Error; err != nil {
+		t.Fatalf("load dataset: %v", err)
+	}
+	if persisted.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the binding kept until the reservation settles", persisted.EmbdID)
 	}
 }
 

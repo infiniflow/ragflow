@@ -11,9 +11,39 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
+
+// vectorlessEngine serves a fixed set of vectorless chunks so the embedding
+// switch scan reads every chunk the dataset row counts.
+type vectorlessEngine struct {
+	recordingChunkStoreEngine
+	rows []map[string]interface{}
+}
+
+func (e *vectorlessEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if req.Offset >= len(e.rows) {
+		return &types.SearchResult{Total: int64(len(e.rows))}, nil
+	}
+	end := min(req.Offset+req.Limit, len(e.rows))
+	page := make([]map[string]interface{}, 0, end-req.Offset)
+	for _, row := range e.rows[req.Offset:end] {
+		id, _ := row["id"].(string)
+		page = append(page, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: page, Total: int64(len(e.rows))}, nil
+}
+
+func (e *vectorlessEngine) GetChunk(_ context.Context, _ string, chunkID string, _ []string) (interface{}, error) {
+	for _, row := range e.rows {
+		if row["id"] == chunkID {
+			return row, nil
+		}
+	}
+	return nil, nil
+}
 
 type recordingChunkStoreEngine struct {
 	fakeChatDocEngine
@@ -129,7 +159,7 @@ func TestUpdateDatasetKeepsChunkStoreWhenChunksExist(t *testing.T) {
 		t.Fatalf("seed chunk_num: %v", err)
 	}
 
-	eng := &recordingChunkStoreEngine{}
+	eng := &vectorlessEngine{rows: vectorlessChunks(3)}
 	svc := testDatasetUpdateService(t)
 	svc.docEngine = eng
 	svc.embeddingDimension = func(context.Context, string, string) (int, error) {
@@ -988,10 +1018,13 @@ func TestUpdateDatasetPublishesTasksWhenRetrySwitchesNonEmptyDataset(t *testing.
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
 	insertDatasetUpdateConnector(t, "connector-1", "tenant-1")
 
-	eng := &recordingChunkStoreEngine{
-		storeMissing: true,
-		err:          errors.New("index creation failed"),
-		failCalls:    2,
+	eng := &vectorlessEngine{
+		recordingChunkStoreEngine: recordingChunkStoreEngine{
+			storeMissing: true,
+			err:          errors.New("index creation failed"),
+			failCalls:    2,
+		},
+		rows: vectorlessChunks(1),
 	}
 	publisher := &recordingSyncTaskPublisher{}
 	previous := engine.GetMessageQueueEngine()

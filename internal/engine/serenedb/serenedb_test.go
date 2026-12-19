@@ -602,10 +602,47 @@ func TestCreateChunkStoreAcceptsExistingVectorDimension(t *testing.T) {
 	for _, stmt := range chunkTableDDL("ragflow_t1", 1024) {
 		mock.ExpectExec(regexp.QuoteMeta(stmt)).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND table_schema = current_schema() AND column_name = $2 LIMIT 1")).
+		WithArgs("ragflow_t1", "q_1024_vec").
+		WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
 
 	engine := &serenedbEngine{db: db}
 	if err := engine.CreateChunkStore(context.Background(), "ragflow_t1", "kb-1", 1024, "naive", ""); err != nil {
 		t.Fatalf("CreateChunkStore = %v, want nil", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations: %v", err)
+	}
+}
+
+// Another dataset can create the shared table between the existence check and
+// the DDL with its own dimension: CREATE TABLE IF NOT EXISTS is then a no-op
+// and the requested column never appears. Preparation must notice that after
+// the DDL instead of reporting success for a table the new model cannot write.
+func TestCreateChunkStoreRejectsTableCreatedConcurrentlyWithOtherDimension(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT 1 FROM information_schema.tables WHERE table_name = $1 AND table_schema = current_schema() LIMIT 1")).
+		WithArgs("ragflow_t1").
+		WillReturnRows(sqlmock.NewRows([]string{"?column?"}))
+	for _, stmt := range chunkTableDDL("ragflow_t1", 768) {
+		mock.ExpectExec(regexp.QuoteMeta(stmt)).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND table_schema = current_schema() AND column_name = $2 LIMIT 1")).
+		WithArgs("ragflow_t1", "q_768_vec").
+		WillReturnRows(sqlmock.NewRows([]string{"?column?"}))
+
+	engine := &serenedbEngine{db: db}
+	err = engine.CreateChunkStore(context.Background(), "ragflow_t1", "kb-1", 768, "naive", "")
+	if err == nil || !strings.Contains(err.Error(), "q_768_vec") {
+		t.Fatalf("CreateChunkStore = %v, want a missing q_768_vec column error", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("SQL expectations: %v", err)

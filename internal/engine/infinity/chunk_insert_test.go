@@ -79,6 +79,13 @@ func TestClassifyInsertError(t *testing.T) {
 			err:         infinity.NewInfinityException(int(infinity.ErrorCodeColumnNotExist), "Failed to insert data: column q_64_vec not found"),
 			wantUnknown: false,
 		},
+		{
+			// Thrift MISSING_RESULT: the insert call was sent but no result came
+			// back, and the SDK reports it as a protocol error.
+			name:        "missing_result_protocol_error",
+			err:         infinity.NewInfinityException(int(infinity.ErrorCodeProtocolError), "Failed to insert data: TApplicationException{Message: Insert failed: unknown result, Type: 5}"),
+			wantUnknown: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

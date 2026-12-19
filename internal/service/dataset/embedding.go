@@ -296,7 +296,7 @@ func (d *DatasetService) validateEmbeddingSwitch(ctx context.Context, kb *entity
 		return common.CodeSuccess, nil
 	}
 
-	storedDim, storedField, err := d.storedVectorDimension(ctx, kb.TenantID, kb.ID)
+	storedDim, storedField, err := d.storedVectorDimension(ctx, kb.TenantID, kb.ID, kb.ChunkNum)
 	if err != nil {
 		if errors.Is(err, errVectorsNotProven) {
 			// A sample that never met a vector is not proof that the dataset
@@ -373,7 +373,7 @@ const (
 // counting as vectorless. Infinity answers a failed table read with an empty
 // result rather than an error, so the two states are indistinguishable here and
 // the check has to fail closed on both.
-func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string) (int, string, error) {
+func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string, expectedChunks int64) (int, string, error) {
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
 	// Offset paging cannot prove absence without a total order: a filter-only
 	// request carries none, so a replica serving a later page with a different
@@ -453,6 +453,14 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 		return dim, field, nil
 	}
 	if truncated {
+		return 0, "", errVectorsNotProven
+	}
+	// Offset pagination shifts when a row is deleted mid-walk: the page after
+	// the deletion starts past a row it never read, so an empty page does not
+	// prove the set is exhausted. A complete scan reads every chunk the row
+	// counts, so fewer inspected rows than the dataset's chunk count means the
+	// absence is unproven and the switch must not commit on it.
+	if int64(scanned) < expectedChunks {
 		return 0, "", errVectorsNotProven
 	}
 	// The walk exhausted the set without a vector: proven vectorless.

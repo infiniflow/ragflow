@@ -84,13 +84,8 @@ func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, dataset
 	if err != nil {
 		return fmt.Errorf("serenedb: check chunk store %s: %w", tableName, err)
 	}
-	if exists {
-		// The tenant shares one table and CREATE TABLE IF NOT EXISTS cannot add
-		// a dimension to it, so report the missing vector column now instead of
-		// returning success for a store that will reject the new model's
-		// inserts. The inverted index also names the normalized column, so
-		// extending the table is an engine-level change, not a DDL patch here.
-		column := rawVectorColumn(size)
+	column := rawVectorColumn(size)
+	requireColumn := func() error {
 		present, err := e.columnExists(ctx, tableName, column)
 		if err != nil {
 			return fmt.Errorf("serenedb: check vector column %s: %w", column, err)
@@ -98,11 +93,30 @@ func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, dataset
 		if !present {
 			return fmt.Errorf("serenedb: chunk store %s has no %s column for %d-dimension vectors", tableName, column, size)
 		}
+		return nil
+	}
+	if exists {
+		// The tenant shares one table and CREATE TABLE IF NOT EXISTS cannot add
+		// a dimension to it, so report the missing vector column now instead of
+		// returning success for a store that will reject the new model's
+		// inserts. The inverted index also names the normalized column, so
+		// extending the table is an engine-level change, not a DDL patch here.
+		if err := requireColumn(); err != nil {
+			return err
+		}
 	}
 	for _, stmt := range chunkTableDDL(tableName, size) {
 		if err := e.exec(ctx, stmt); err != nil {
 			return fmt.Errorf("serenedb: create chunk store %s: %w", tableName, err)
 		}
+	}
+	// Another dataset can create the shared table between the existence check
+	// and the DDL with a different dimension: CREATE TABLE IF NOT EXISTS then
+	// succeeds without touching it. Verify the requested vector column after
+	// the DDL so the switch fails instead of committing to a table its inserts
+	// cannot use.
+	if err := requireColumn(); err != nil {
+		return err
 	}
 	common.Info("SereneDB created chunk store", zap.String("table", tableName))
 	return nil

@@ -143,23 +143,34 @@ func TestInsertChunksBulkStatusOutcome(t *testing.T) {
 	cases := []struct {
 		name        string
 		status      int
+		abortFirst  bool
 		wantUnknown bool
 		wantRetried bool
 	}{
 		{name: "service_unavailable_is_retried", status: http.StatusServiceUnavailable, wantUnknown: true, wantRetried: true},
 		{name: "bad_request_is_a_rejection", status: http.StatusBadRequest, wantUnknown: false, wantRetried: false},
+		// The transport also retries network failures: a first attempt applied
+		// on the server whose connection then dropped can be followed by a
+		// retry answered with 429, which is not itself a retried status.
+		{name: "aborted_attempt_then_throttled_is_unknown", status: http.StatusTooManyRequests, abortFirst: true, wantUnknown: true, wantRetried: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
+				if requests.Add(1) == 1 && tc.abortFirst {
+					panic(http.ErrAbortHandler)
+				}
 				http.Error(w, "bulk failed", tc.status)
 			}))
 			t.Cleanup(server.Close)
 
-			// The production client leaves the transport retry defaults on.
-			client, err := opensearch.NewClient(opensearch.Config{Addresses: []string{server.URL}})
+			// Mirror the production client: retry defaults on, transport
+			// wrapped so doBulk can count attempts.
+			client, err := opensearch.NewClient(opensearch.Config{
+				Addresses: []string{server.URL},
+				Transport: &attemptCountingTransport{next: http.DefaultTransport},
+			})
 			if err != nil {
 				t.Fatalf("new opensearch client: %v", err)
 			}

@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/utility"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/opensearch-project/opensearch-go/v4"
@@ -90,7 +91,7 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 		Addresses: parseAddresses(osConfig.Hosts),
 		Username:  osConfig.Username,
 		Password:  osConfig.Password,
-		Transport: transport,
+		Transport: &attemptCountingTransport{next: transport},
 	}
 
 	client, err := opensearch.NewClient(osCfg)
@@ -389,11 +390,38 @@ func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader,
 	return result, nil
 }
 
+// requestAttempts counts the transport attempts made for one request. doBulk
+// attaches it to the request context so it can tell a first-attempt error
+// response from one returned after a retry, where an earlier attempt may have
+// been applied even though the final status looks like a rejection.
+type requestAttempts struct {
+	n atomic.Int32
+}
+
+func (a *requestAttempts) Load() int32 { return a.n.Load() }
+
+type requestAttemptsKey struct{}
+
+// attemptCountingTransport increments the per-request counter, when the
+// request carries one, before every attempt the OpenSearch transport sends.
+type attemptCountingTransport struct {
+	next http.RoundTripper
+}
+
+func (t *attemptCountingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if a, ok := req.Context().Value(requestAttemptsKey{}).(*requestAttempts); ok && a != nil {
+		a.n.Add(1)
+	}
+	return t.next.RoundTrip(req)
+}
+
 func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (map[string]interface{}, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_bulk", body)
 	if err != nil {
 		return nil, err
 	}
+	attempts := &requestAttempts{}
+	req = req.WithContext(context.WithValue(req.Context(), requestAttemptsKey{}, attempts))
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	if refresh != "" {
 		q := req.URL.Query()
@@ -415,11 +443,12 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 		return nil, fmt.Errorf("failed to read bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	if resp.StatusCode >= 400 {
-		if isRetriedBulkStatus(resp.StatusCode) {
-			// The default transport retries these statuses, so the response
-			// may belong to a retry sent after an earlier attempt was applied
-			// and its connection dropped. The write is therefore not known to
-			// be absent; any other status comes from a single attempt.
+		if attempts.Load() > 1 || isRetriedBulkStatus(resp.StatusCode) {
+			// The transport retries both configured statuses and network
+			// failures (EOF and non-timeout errors). Once more than one attempt
+			// was sent, an earlier one may have been applied before its
+			// connection broke, so even a final status that is not itself
+			// retried (429, 400) does not prove the write is absent.
 			return nil, fmt.Errorf("bulk error (status %d): %s: %w", resp.StatusCode, string(respBody), types.ErrInsertOutcomeUnknown)
 		}
 		return nil, fmt.Errorf("bulk error (status %d): %s", resp.StatusCode, string(respBody))

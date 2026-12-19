@@ -222,6 +222,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	// replaced in between — was never validated.
 	switchValidated := false
 	switchValidatedEmbdID := ""
+	switchValidatedChunkNum := int64(0)
 	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
 		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
@@ -236,6 +237,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		switchValidated = true
 		switchValidatedEmbdID = kb.EmbdID
+		switchValidatedChunkNum = kb.ChunkNum
 	}
 
 	preparedLanguage := ""
@@ -406,8 +408,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				// moved in between: its vectors were rebuilt or replaced, and the
 				// recorded validation no longer describes what is stored. The probe
 				// cannot run under this row lock, so both cases ask for a retry
-				// that reruns the preflight against the current row.
-				if !switchValidated || lockedKB.EmbdID != switchValidatedEmbdID {
+				// that reruns the preflight against the current row. A chunk write
+				// reserves its count before deriving and inserting its vector, so
+				// a changed count also covers a write that started after the scan
+				// and is about to store the old model's vector.
+				if !switchValidated || lockedKB.EmbdID != switchValidatedEmbdID || lockedKB.ChunkNum != switchValidatedChunkNum {
 					txCode = common.CodeServerError
 					return errors.New("dataset changed while the embedding model was being prepared; retry the request")
 				}
