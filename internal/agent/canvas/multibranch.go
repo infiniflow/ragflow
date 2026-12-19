@@ -24,6 +24,7 @@ package canvas
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -93,13 +94,25 @@ func wireMultiBranches(
 	}
 	for cpnID, endNodes := range out {
 		comp := c.Components[cpnID]
-		fallbackAll := strings.EqualFold(comp.Obj.ComponentName, "ScoredSwitch")
-		cond := makeBranchCondition(endNodes, fallbackAll, branchTargetDependencies(c, cpnID, endNodes, out))
-		if len(exceptionTargets(comp.Obj.Params)) > 0 {
-			// Rejoining paths must not pull the opposite exception route into execution.
-			selectNext := makeBranchCondition(endNodes, fallbackAll)
+		// Only normal siblings can be prerequisites for a successful selection.
+		// An exception path may rejoin the normal path further downstream.
+		exceptions := exceptionTargets(comp.Obj.Params)
+		normal := endNodes
+		if len(exceptions) > 0 {
+			normal = maps.Clone(endNodes)
+			for _, target := range exceptions {
+				delete(normal, target)
+			}
+		}
+		var fallback map[string]bool
+		if strings.EqualFold(comp.Obj.ComponentName, "ScoredSwitch") {
+			fallback = normal
+		}
+		selectNext := makeBranchCondition(endNodes, fallback, branchTargetDependencies(c, cpnID, normal, out))
+		cond := selectNext
+		if !isBranchableControl(comp.Obj.ComponentName) {
 			cond = func(ctx context.Context, in map[string]any) (map[string]bool, error) {
-				if _, hasNext := in["_next"]; hasNext || isBranchableControl(comp.Obj.ComponentName) {
+				if _, hasNext := in["_next"]; hasNext {
 					return selectNext(ctx, in)
 				}
 				return selectNext(ctx, map[string]any{"_next": comp.Downstream})
@@ -140,17 +153,17 @@ func addWorkflowInput(node *compose.WorkflowNode, source string, branched bool) 
 //     `_next` continues to every declared downstream child so a
 //     field-extraction run can still deliver its answers.
 func makeSwitchBranchCondition(endNodes map[string]bool, dependencySets ...map[string]map[string]bool) compose.GraphMultiBranchCondition[map[string]any] {
-	return makeBranchCondition(endNodes, false, dependencySets...)
+	return makeBranchCondition(endNodes, nil, dependencySets...)
 }
 
-func makeBranchCondition(endNodes map[string]bool, fallbackAll bool, dependencySets ...map[string]map[string]bool) compose.GraphMultiBranchCondition[map[string]any] {
+func makeBranchCondition(endNodes, fallback map[string]bool, dependencySets ...map[string]map[string]bool) compose.GraphMultiBranchCondition[map[string]any] {
 	var dependencies map[string]map[string]bool
 	if len(dependencySets) > 0 {
 		dependencies = dependencySets[0]
 	}
 	return func(_ context.Context, in map[string]any) (map[string]bool, error) {
 		raw, ok := in["_next"]
-		if !ok && !fallbackAll {
+		if !ok && len(fallback) == 0 {
 			return nil, nil
 		}
 		requested := make(map[string]bool, 1)
@@ -179,10 +192,8 @@ func makeBranchCondition(endNodes map[string]bool, fallbackAll bool, dependencyS
 				}
 			}
 		}
-		if len(requested) == 0 && fallbackAll {
-			for target := range endNodes {
-				requested[target] = true
-			}
+		if len(requested) == 0 {
+			requested = fallback
 		}
 		chosen := make(map[string]bool, len(requested))
 		for target := range requested {

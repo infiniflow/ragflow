@@ -146,7 +146,8 @@ func TestMakeSwitchBranchCondition_MultiTargetList(t *testing.T) {
 }
 
 func TestScoredSwitchEmptyNextUsesEveryDownstream(t *testing.T) {
-	cond := makeBranchCondition(map[string]bool{"a": true, "b": true}, true)
+	normal := map[string]bool{"a": true, "b": true}
+	cond := makeBranchCondition(map[string]bool{"a": true, "b": true, "error": true}, normal)
 	got, err := cond(t.Context(), map[string]any{"_next": []any{}})
 	if err != nil {
 		t.Fatalf("cond: %v", err)
@@ -468,18 +469,50 @@ func TestSwitchSelectedReplyWaitsForProducerWithExceptionRoute(t *testing.T) {
 		},
 		"fallback": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "failed"}}, Upstream: []string{"producer"}},
 	}}
-	cc, err := Compile(t.Context(), c)
-	if err != nil {
-		t.Fatal(err)
+	invoke := func(t *testing.T) *CanvasState {
+		t.Helper()
+		cc, err := Compile(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := NewCanvasState("run", "task")
+		if _, err := cc.Workflow.Invoke(withState(t.Context(), state), map[string]any{"name": "go"}); err != nil {
+			t.Fatal(err)
+		}
+		return state
 	}
-	state := NewCanvasState("run", "task")
-	if _, err := cc.Workflow.Invoke(withState(t.Context(), state), map[string]any{"name": "go"}); err != nil {
-		t.Fatal(err)
+	success := func(t *testing.T) {
+		state := invoke(t)
+		if got := state.Outputs["reply"]["content"]; got != "result: ready" {
+			t.Errorf("reply = %v, want result: ready", got)
+		}
+		for _, id := range []string{"fallback", "switchError"} {
+			if _, ran := state.Outputs[id]; ran {
+				t.Errorf("%s ran on success", id)
+			}
+		}
 	}
-	if got := state.Outputs["reply"]["content"]; got != "result: ready" {
-		t.Errorf("reply = %v, want result: ready", got)
+	t.Run("producer handler", success)
+	c.Components["sw"].Obj.Params["exception_method"] = "goto"
+	c.Components["sw"].Obj.Params["exception_goto"] = []any{"switchError"}
+	c.Components["switchError"] = CanvasComponent{
+		Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "switch failed"}},
+		Upstream: []string{"sw"},
 	}
-	if _, ran := state.Outputs["fallback"]; ran {
-		t.Error("exception route ran on success")
-	}
+	t.Run("switch and producer handlers", success)
+	t.Run("switch failure", func(t *testing.T) {
+		c.Components["sw"].Obj.Params["conditions"] = []any{map[string]any{
+			"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": "invalid"}},
+			"logical_operator": "and", "to": []any{"reply"},
+		}}
+		state := invoke(t)
+		if got := state.Outputs["switchError"]["content"]; got != "switch failed" {
+			t.Errorf("exception reply = %v, want switch failed", got)
+		}
+		for _, id := range []string{"producer", "reply", "fallback"} {
+			if _, ran := state.Outputs[id]; ran {
+				t.Errorf("%s ran on Switch failure", id)
+			}
+		}
+	})
 }
