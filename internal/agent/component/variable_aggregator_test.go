@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
@@ -154,6 +155,54 @@ func TestVariableAggregator_MultipleGroups(t *testing.T) {
 	}
 	if got, want := out["g3"], "gamma"; got != want {
 		t.Errorf("g3: got %v, want %v", got, want)
+	}
+}
+
+// TestVariableAggregator_SkipsZeroValues: numeric zeroes and empty
+// typed slices are falsy even when the canvas carries them as
+// json.Number, int32 or []string rather than int, float64 or []any.
+func TestVariableAggregator_SkipsZeroValues(t *testing.T) {
+	state := canvas.NewCanvasState("run-zero", "task-zero")
+	state.Outputs["cpn_0"] = map[string]any{
+		"json_zero":  json.Number("0"),
+		"int32_zero": int32(0),
+		"empty_list": []string{},
+		"json_value": json.Number("42"),
+	}
+	state.Outputs["cpn_1"] = map[string]any{"y": "picked"}
+	ctx := canvas.WithState(t.Context(), state)
+
+	groups := []map[string]any{
+		{
+			"group_name": "fallback",
+			"variables": []any{
+				map[string]any{"value": "cpn_0@json_zero"},
+				map[string]any{"value": "cpn_0@int32_zero"},
+				map[string]any{"value": "cpn_0@empty_list"},
+				map[string]any{"value": "cpn_1@y"},
+			},
+		},
+		{
+			"group_name": "nonzero",
+			"variables": []any{
+				map[string]any{"value": "cpn_0@json_value"},
+				map[string]any{"value": "cpn_1@y"},
+			},
+		},
+	}
+	c, err := NewVariableAggregatorComponent(map[string]any{"groups": groups})
+	if err != nil {
+		t.Fatalf("NewVariableAggregatorComponent: %v", err)
+	}
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, want := out["fallback"], "picked"; got != want {
+		t.Errorf("fallback: got %v, want %v", got, want)
+	}
+	if got, want := out["nonzero"], json.Number("42"); got != want {
+		t.Errorf("nonzero: got %v, want %v", got, want)
 	}
 }
 
