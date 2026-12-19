@@ -1191,7 +1191,7 @@ func isSubtotalRow(row []string) bool {
 	return false
 }
 
-func readSpreadsheetRecords(f *excelize.File, sheet string) ([][]string, []int, int, []mergeRange, []string, error) {
+func readSpreadsheetRecords(f *excelize.File, sheet string, dates xlsxDateFormats) ([][]string, []int, int, []mergeRange, []string, error) {
 	rows, err := f.GetRows(sheet)
 	if err != nil {
 		return nil, nil, 0, nil, nil, fmt.Errorf("read XLSX sheet %q rows: %w", sheet, err)
@@ -1199,6 +1199,7 @@ func readSpreadsheetRecords(f *excelize.File, sheet string) ([][]string, []int, 
 	if len(rows) == 0 {
 		return nil, nil, 0, nil, nil, nil
 	}
+	dates.apply(f, sheet, rows)
 	rows = cleanIllegalControlChars(rows)
 
 	var warnings []string
