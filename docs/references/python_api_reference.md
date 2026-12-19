@@ -223,6 +223,8 @@ RAGFlow 1.0 stores parser settings per ingestion-pipeline component. Use compone
 - Success: A `dataset` object. Its `parser_id`, `pipeline_id`, and derived `parse_type` reflect the selected parser mode.
 - Failure: `Exception`
 
+The returned `DataSet` and entries from `list_datasets()` expose the pinned `pipeline_version_id`. When `pipeline_version_outdated` is `True`, a newer pipeline version is available. The dataset keeps using its pinned version.
+
 #### Examples
 
 ```python
@@ -409,7 +411,7 @@ A dictionary representing the attributes to update, with the following keys:
 
 #### Returns
 
-- Success: No value is returned.
+- Success: The updated `DataSet` object. Switching to a builtin parser resets `pipeline_version_id` to `None` and `pipeline_version_outdated` to `False`.
 - Failure: `Exception`
 
 #### Examples
