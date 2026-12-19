@@ -39,7 +39,6 @@ import (
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
-	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
 
 	"github.com/cenkalti/backoff/v5"
@@ -721,8 +720,13 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		return
 	}
 
+	taskRootCtx = dao.WithIngestionRun(taskRootCtx, taskMessage.TaskID, taskMessage.RunID)
 	task, err := e.ingestionTaskSvc.TransitionTaskToRunning(taskRootCtx, taskMessage.TaskID)
 	if err != nil {
+		if errors.Is(err, dao.ErrStaleIngestionRun) {
+			e.ackHandle(hb, handle, taskMessage.TaskID)
+			return
+		}
 		if errors.Is(err, common.ErrTaskNotFound) {
 			common.Warn(fmt.Sprintf("task %s not found, skipping", taskMessage.TaskID))
 			e.ackHandle(hb, handle, taskMessage.TaskID)
@@ -738,6 +742,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		return
 	}
 
+	if taskMessage.RunID == "" && task.PipelineLogID != nil {
+		taskRootCtx = dao.WithIngestionRun(taskRootCtx, task.ID, *task.PipelineLogID)
+	}
+
 	// Carries the worker's attempt identity for RUNNING executions; other
 	// branches settle the message without starting a progress window.
 	runCtx := taskRootCtx
@@ -749,6 +757,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	case common.RUNNING:
 		validatedTask, validateErr := e.ingestionTaskSvc.ReloadAndValidateRunIdentity(taskRootCtx, task.ID)
 		if validateErr != nil {
+			if errors.Is(validateErr, dao.ErrStaleIngestionRun) {
+				e.ackHandle(hb, handle, task.ID)
+				return
+			}
 			var identityErr *servicepkg.InvalidRunIdentityError
 			if errors.As(validateErr, &identityErr) {
 				common.Error(fmt.Sprintf("task %s has permanent run identity error: %s", task.ID, identityErr.Reason), validateErr)
@@ -1148,6 +1160,12 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	}
 
 	settled, err := e.completeTask(ctx, task.ID)
+	if errors.Is(err, dao.ErrStaleIngestionRun) {
+		// The index changes are already committed. A retry cannot rediscover
+		// a removed variant, so hand it off without settling the new run.
+		e.publishPendingCompileEvent(knowledge_compile.WithSupersededRun(ctx), task)
+		return true
+	}
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
 		return false
@@ -1172,9 +1190,7 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
 	defer cancel()
-	if err := documentpkg.NewDocumentService().UpdateRunState(ctx, task.DocumentID, -1); err != nil {
-		common.Warn(fmt.Sprintf("mark terminal progress for document %s: %v", task.DocumentID, err))
-	}
+	e.ingestionTaskSvc.ResetTerminalProgress(ctx, task)
 }
 
 // completeTask persists the task's terminal status after a successful pipeline.
@@ -1188,6 +1204,9 @@ func (e *Ingestor) completeTask(ctx context.Context, taskID string) (entity.Task
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		var retryErr error
 		settled, retryErr = e.completeOrSettle(ctx, taskID)
+		if errors.Is(retryErr, dao.ErrStaleIngestionRun) {
+			return struct{}{}, backoff.Permanent(retryErr)
+		}
 		return struct{}{}, retryErr
 	}, backoff.WithMaxTries(3))
 	return settled, err
@@ -1281,6 +1300,9 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 						common.Error(fmt.Sprintf("task %s: failure handler panicked: %v", taskID, r2), fmt.Errorf("%v", r2))
 					}
 				}()
+				if _, err := e.ingestionTaskSvc.GetTask(ctx, taskID); errors.Is(err, dao.ErrStaleIngestionRun) {
+					return
+				}
 				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
 				cause := fmt.Errorf("%v", r)
 				if panicErr, ok := r.(error); ok {
@@ -1319,6 +1341,10 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID string) (terminal bool, ok bool) {
 	defer func() { recover() }()
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
+	if errors.Is(err, dao.ErrStaleIngestionRun) {
+		// The old delivery is done even when the replacement is still running.
+		return true, true
+	}
 	if err != nil {
 		return false, false
 	}

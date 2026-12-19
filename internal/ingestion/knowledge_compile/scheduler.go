@@ -225,6 +225,15 @@ func requeueInflight(tx *gorm.DB, datasetID string) (int64, error) {
 	return res.RowsAffected, nil
 }
 
+type supersededRunKey struct{}
+
+// WithSupersededRun marks a delivery that has already changed the index but
+// lost its task binding. Its variants still need reconciliation. It cannot
+// authorize making the document visible again.
+func WithSupersededRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, supersededRunKey{}, true)
+}
+
 // Publish appends one doc event to the dataset's durable backlog and wakes idle
 // workers. The append is transactional (concurrent publishers do not clobber
 // each other's backlog), and the notify is always paired with the append so a
@@ -254,6 +263,24 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 	if s.db == nil {
 		return nil
 	}
+	// Only a superseded run has no later opportunity to reconstruct the
+	// removed variants. Retry the durable append before returning to the
+	// worker. A failed wake-up after commit must not enqueue another row.
+	superseded := entry.EventType == string(EventTypeCompleted) && ctx.Value(supersededRunKey{}) == true
+	retries := 0
+	if superseded {
+		retries = common.DefaultRetryMax
+	}
+	err := common.RetryWithBackoff(ctx, retries, 100*time.Millisecond, func() error {
+		return s.appendEntry(ctx, tenantID, datasetID, entry, superseded)
+	})
+	if err != nil {
+		return err
+	}
+	return s.notify(ctx, datasetID)
+}
+
+func (s *mysqlScheduler) appendEntry(ctx context.Context, tenantID, datasetID string, entry BacklogEntry, checkAvailability bool) error {
 	// KnowledgeCompileDataset.dataset_id is the PRIMARY KEY, so the SELECT ... FOR
 	// UPDATE below also takes an InnoDB gap lock for a not-yet-existing dataset;
 	// concurrent publishers for the same dataset serialize on that lock and the
@@ -261,6 +288,22 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 	// or inserts exactly one row, and the append below runs under the same row
 	// lock so concurrent appends from different publishers cannot interleave.
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if checkAvailability {
+			// A disable can have reached the backlog (or been consumed)
+			// since this run wrote its products. Serialize the availability
+			// check with the append, retaining the old variants for removal.
+			var doc entity.Document
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("status").Take(&doc, "id = ? AND kb_id = ?", entry.DocID, datasetID).Error
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				entry.EventType = string(EventTypeDeleted)
+			case err != nil:
+				return err
+			case doc.Status != nil && *doc.Status == "0":
+				entry.EventType = string(EventTypeDisabled)
+			}
+		}
 		// Set the key/tenant fields on the struct itself (not only via a string
 		// Where) so the inserted row is fully populated and later queries by
 		// dataset_id find it (M19: a raw-string Where alone leaves DatasetID
@@ -297,7 +340,7 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		zap.String("tenant_id", tenantID),
 		zap.String("doc_id", entry.DocID),
 		zap.String("event_type", entry.EventType))
-	return s.notify(ctx, datasetID)
+	return nil
 }
 
 // WithDatasetLock executes fn under an exclusive per-dataset row lock. It locks
