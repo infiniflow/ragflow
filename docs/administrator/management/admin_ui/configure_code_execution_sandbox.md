@@ -2,9 +2,7 @@
 sidebar_position: 4
 sidebar_label: Configure Code Execution Sandbox
 title: Configure Code Execution Sandbox
-sidebar_custom_props: {
-  categoryIcon: LucideCodesandbox
-}
+sidebar_custom_props: { categoryIcon: LucideCodesandbox }
 ---
 
 # Configure Code Execution Sandbox
@@ -19,16 +17,16 @@ Saving a provider makes it active for subsequent Code component runs across this
 
 The page supports:
 
-| Provider | Usage or detailed instructions |
-| --- | --- |
-| **Self-Managed** | [Quickstart with Self-Managed](../../sandbox/quickstart_with_self_managed.md) |
-| **SSH** | [Configure SSH](../../sandbox/configure_ssh_and_cloud_providers.md#configure-ssh) |
+| Provider                    | Usage or detailed instructions                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| **Self-Managed**            | [Quickstart with Self-Managed](../../sandbox/quickstart_with_self_managed.md)                                             |
+| **SSH**                     | [Configure SSH](../../sandbox/configure_ssh_and_cloud_providers.md#configure-ssh)                                         |
 | **Aliyun Code Interpreter** | [Configure Aliyun Code Interpreter](../../sandbox/configure_ssh_and_cloud_providers.md#configure-aliyun-code-interpreter) |
-| **E2B** | [Configure E2B](../../sandbox/configure_ssh_and_cloud_providers.md#configure-e2b) |
-| **Tenki** | [Configure Tenki](../../sandbox/configure_ssh_and_cloud_providers.md#configure-tenki) |
-| **UCloud Agent Sandbox** | [Configure UCloud Agent Sandbox](../../sandbox/configure_ssh_and_cloud_providers.md#configure-ucloud-agent-sandbox) |
-| **kosa8** | [Configure kosa8](../../sandbox/configure_ssh_and_cloud_providers.md#configure-kosa8) |
-| **Local** | Execute code directly on the current host process. |
+| **E2B**                     | [Configure E2B](../../sandbox/configure_ssh_and_cloud_providers.md#configure-e2b)                                         |
+| **Luxor**                   | [Configure Luxor](../../sandbox/configure_ssh_and_cloud_providers.md#configure-luxor)                                     |
+| **UCloud Agent Sandbox**    | [Configure UCloud Agent Sandbox](../../sandbox/configure_ssh_and_cloud_providers.md#configure-ucloud-agent-sandbox)       |
+| **kosa8**                   | [Configure kosa8](../../sandbox/configure_ssh_and_cloud_providers.md#configure-kosa8)                                     |
+| **Local**                   | Execute code directly on the current host process.                                                                        |
 
 ![Sandbox provider selection including Local](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/select_sandbox_provider.jpg)
 
@@ -45,11 +43,11 @@ The connection test runs a small Python program. For Self-Managed, this verifies
 
 The Admin page configures only the connection from RAGFlow to Executor Manager:
 
-| Field | Purpose |
-| --- | --- |
-| **Executor Manager Endpoint** | Manager address reachable from the RAGFlow process or container. |
+| Field                          | Purpose                                                                           |
+| ------------------------------ | --------------------------------------------------------------------------------- |
+| **Executor Manager Endpoint**  | Manager address reachable from the RAGFlow process or container.                  |
 | **Executor Manager API Token** | Shared token that must match `SANDBOX_EXECUTOR_MANAGER_API_TOKEN` on the Manager. |
-| **Request Timeout (seconds)** | Maximum time RAGFlow waits for one Manager request. |
+| **Request Timeout (seconds)**  | Maximum time RAGFlow waits for one Manager request.                               |
 
 Runner images, capacity, memory, service timeout, and network access are deployment settings. Manage them through [Manage Self-Managed Sandbox](../../sandbox/manage_self_managed_sandbox.md).
 

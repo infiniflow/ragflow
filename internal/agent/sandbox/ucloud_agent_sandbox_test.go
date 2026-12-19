@@ -258,7 +258,7 @@ func TestUCloudAgentSandboxProvider_ProviderTypeStaysDistinct(t *testing.T) {
 		newSelfManagedProviderFromEnv(),
 		newAliyunProviderFromEnv(),
 		newE2BProviderFromEnv(),
-		newTenkiProviderFromEnv(),
+		newLuxorProviderFromEnv(),
 		newUCloudAgentSandboxProviderFromConfig(map[string]any{}),
 	} {
 		if seen[provider.ProviderType()] {

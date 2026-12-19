@@ -139,20 +139,20 @@ In **SSH known_hosts File**, enter the path that is visible to the RAGFlow proce
 
 In **Admin > Sandbox**, select **SSH** and configure:
 
-| Setting | Required | Value |
-| --- | --- | --- |
-| **SSH Host** | Yes | Hostname or IP address of the remote execution server. Do not include a URL scheme or port. |
-| **SSH Port** | Yes | SSH port. The default is `22`. |
-| **SSH Username** | Yes | Remote user that will run the code. |
-| **SSH known_hosts File** | No | Path to an OpenSSH-format `known_hosts` file visible to the RAGFlow process or container. When empty, RAGFlow uses the running user's `~/.ssh/known_hosts`. Unknown host keys are rejected. |
+| Setting                  | Required | Value                                                                                                                                                                                       |
+| ------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **SSH Host**             | Yes      | Hostname or IP address of the remote execution server. Do not include a URL scheme or port.                                                                                                 |
+| **SSH Port**             | Yes      | SSH port. The default is `22`.                                                                                                                                                              |
+| **SSH Username**         | Yes      | Remote user that will run the code.                                                                                                                                                         |
+| **SSH known_hosts File** | No       | Path to an OpenSSH-format `known_hosts` file visible to the RAGFlow process or container. When empty, RAGFlow uses the running user's `~/.ssh/known_hosts`. Unknown host keys are rejected. |
 
 ### Choose an authentication method
 
 Configure one of the following methods:
 
-| Method | Settings |
-| --- | --- |
-| Password | Enter **SSH Password**. |
+| Method      | Settings                                                                                                                                                                                        |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Password    | Enter **SSH Password**.                                                                                                                                                                         |
 | Private key | Paste the PEM-formatted key into **SSH Private Key**, or enter a private-key file path that is readable by the RAGFlow process. If the key is encrypted, also enter **Private Key Passphrase**. |
 
 Private-key authentication is recommended for production. Do not configure both methods; selecting one method in the Admin UI clears fields belonging to the other.
@@ -163,15 +163,15 @@ For a Docker deployment, pasting the PEM content is the simplest option. A priva
 
 The defaults are appropriate for an initial test:
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| **Python Binary** | `python3` | Python executable name or absolute path on the SSH host. |
-| **Node.js Binary** | `node` | Node.js executable name or absolute path on the SSH host. |
-| **Remote Workspace Root** | `/tmp` | Writable directory under which RAGFlow creates a temporary workspace for each execution. |
-| **Timeout (seconds)** | `30` | Maximum SSH execution time for one run. Range: 1–600 seconds. |
-| **Max Output Bytes** | `1048576` | Maximum combined stdout and stderr size. |
-| **Max Artifacts** | `20` | Maximum number of files collected from the execution's `artifacts/` directory. |
-| **Max Artifact Bytes** | `10485760` | Maximum size of one artifact file. |
+| Setting                   | Default    | Description                                                                              |
+| ------------------------- | ---------- | ---------------------------------------------------------------------------------------- |
+| **Python Binary**         | `python3`  | Python executable name or absolute path on the SSH host.                                 |
+| **Node.js Binary**        | `node`     | Node.js executable name or absolute path on the SSH host.                                |
+| **Remote Workspace Root** | `/tmp`     | Writable directory under which RAGFlow creates a temporary workspace for each execution. |
+| **Timeout (seconds)**     | `30`       | Maximum SSH execution time for one run. Range: 1–600 seconds.                            |
+| **Max Output Bytes**      | `1048576`  | Maximum combined stdout and stderr size.                                                 |
+| **Max Artifacts**         | `20`       | Maximum number of files collected from the execution's `artifacts/` directory.           |
+| **Max Artifact Bytes**    | `10485760` | Maximum size of one artifact file.                                                       |
 
 Select **Test connection**. Confirm that the result shows `PASSED`, then select **Save**. If the test returns `knownhosts: key is unknown`, see [Why does SSH return `knownhosts: key is unknown`?](./faq.md#why-does-ssh-return-knownhosts-key-is-unknown).
 
@@ -179,24 +179,24 @@ Select **Test connection**. Confirm that the result shows `PASSED`, then select 
 
 Prepare a RAM user with Code Interpreter permissions and [create an Alibaba Cloud AccessKey pair](https://help.aliyun.com/en/ram/user-guide/create-an-accesskey-pair). Then select **Aliyun Code Interpreter** in **Admin > Sandbox** and configure:
 
-| Setting | Required | Default | Description |
-| --- | --- | --- | --- |
-| **Access Key ID** | Yes | — | Alibaba Cloud AccessKey ID. |
-| **Access Key Secret** | Yes | — | Secret associated with the AccessKey ID. |
-| **Account ID** | Yes | — | Alibaba Cloud primary account ID used for API requests. |
-| **Region** | No | `cn-hangzhou` | Code Interpreter region. The UI also supports `cn-beijing`, `cn-shanghai`, `cn-shenzhen`, and `cn-guangzhou`. |
-| **Template Name** | No | — | Existing Code Interpreter template. When empty, RAGFlow uses a language-specific default template and creates it if it does not exist. |
-| **Execution Timeout (seconds)** | No | `30` | Maximum execution time. Alibaba Cloud limits this value to 30 seconds. |
+| Setting                         | Required | Default       | Description                                                                                                                            |
+| ------------------------------- | -------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Access Key ID**               | Yes      | —             | Alibaba Cloud AccessKey ID.                                                                                                            |
+| **Access Key Secret**           | Yes      | —             | Secret associated with the AccessKey ID.                                                                                               |
+| **Account ID**                  | Yes      | —             | Alibaba Cloud primary account ID used for API requests.                                                                                |
+| **Region**                      | No       | `cn-hangzhou` | Code Interpreter region. The UI also supports `cn-beijing`, `cn-shanghai`, `cn-shenzhen`, and `cn-guangzhou`.                          |
+| **Template Name**               | No       | —             | Existing Code Interpreter template. When empty, RAGFlow uses a language-specific default template and creates it if it does not exist. |
+| **Execution Timeout (seconds)** | No       | `30`          | Maximum execution time. Alibaba Cloud limits this value to 30 seconds.                                                                 |
 
 ## Configure E2B
 
 Create an API key in the [E2B dashboard](https://e2b.dev/dashboard). Then select **E2B** in **Admin > Sandbox** and configure:
 
-| Setting | Required | Default | Description |
-| --- | --- | --- | --- |
-| **API Key** | Yes | — | E2B API key, normally beginning with `e2b_sk_`. |
-| **Region** | No | `us` | E2B service region. `us` works with the Admin settings alone. Using `eu` also requires `E2B_DOMAIN` in the RAGFlow runtime environment. |
-| **Request Timeout (seconds)** | No | `30` | Maximum time RAGFlow waits for an E2B request. Range: 5–300 seconds. |
+| Setting                       | Required | Default | Description                                                                                                                             |
+| ----------------------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **API Key**                   | Yes      | —       | E2B API key, normally beginning with `e2b_sk_`.                                                                                         |
+| **Region**                    | No       | `us`    | E2B service region. `us` works with the Admin settings alone. Using `eu` also requires `E2B_DOMAIN` in the RAGFlow runtime environment. |
+| **Request Timeout (seconds)** | No       | `30`    | Maximum time RAGFlow waits for an E2B request. Range: 5–300 seconds.                                                                    |
 
 For the `eu` region, obtain the domain from E2B. For Docker deployments, set `E2B_DOMAIN` in `docker/.env`, then apply the change from the RAGFlow repository root:
 
@@ -207,24 +207,30 @@ docker compose up -d ragflow-cpu
 
 For source deployments, set `E2B_DOMAIN` in the RAGFlow process environment and restart RAGFlow. This value is not configured in Admin.
 
-## Configure Tenki
+<a id="configure-tenki"></a>
 
-Create an API key in the [Tenki console](https://app.tenki.cloud). For provider setup, see the [Tenki Sandbox Quickstart](https://tenki.cloud/docs/sandbox/quickstart). Then select **Tenki** in **Admin > Sandbox** and configure:
+## Configure Luxor
 
-| Setting | Required | Default | Description |
-| --- | --- | --- | --- |
-| **API Key** | Yes | — | Normally begins with `tk_`. |
-| **API Endpoint** | No | Tenki default | Override the Tenki API endpoint. Leave empty for the hosted service. |
-| **Sandbox Image** | No | Tenki default | Custom images must include the required runtime. |
-| **Allow Outbound Network** | No | Disabled | Enable only when required. |
-| **Timeout (seconds)** | No | `30` | Range: 1–600. |
-| **Max Sandbox Lifetime (seconds)** | No | `3600` | Range: 60–86400. |
-| **vCPU Cores** | No | `0` | `0` uses the provider default; maximum: 16. |
-| **Memory (MB)** | No | `0` | `0` uses the provider default. |
-| **Disk Size (GB)** | No | `0` | `0` uses the provider default; maximum: 100. |
-| **Max Output Bytes** | No | `1048576` | Combined stdout and stderr. |
-| **Max Artifacts** | No | `20` | Number of returned files. |
-| **Max Artifact Bytes** | No | `10485760` | Per returned file. |
+Create a workspace API key in the [Luxor console](https://luxor.ai). For provider setup, see the [Luxor Sandbox Quickstart](https://luxor.ai/docs/sandbox/quickstart). Then select **Luxor** in **Admin > Sandbox** and configure:
+
+| Setting                            | Required | Default       | Description                                                                     |
+| ---------------------------------- | -------- | ------------- | ------------------------------------------------------------------------------- |
+| **API Key**                        | Yes      | —             | Workspace API key beginning with `lx_` or `tk_`; the key selects the workspace. |
+| **API Endpoint**                   | No       | Luxor default | Override the Luxor API endpoint. Leave empty for the hosted service.            |
+| **Sandbox Image**                  | No       | Luxor default | Custom images must include the required runtime.                                |
+| **Allow Outbound Network**         | No       | Disabled      | Enable only when required.                                                      |
+| **Timeout (seconds)**              | No       | `30`          | Range: 1–600.                                                                   |
+| **Max Sandbox Lifetime (seconds)** | No       | `3600`        | Range: 60–86400.                                                                |
+| **vCPU Cores**                     | No       | `0`           | `0` uses the provider default; maximum: 16.                                     |
+| **Memory (MB)**                    | No       | `0`           | `0` uses the provider default.                                                  |
+| **Disk Size (GB)**                 | No       | `0`           | `0` uses the provider default; maximum: 100.                                    |
+| **Max Output Bytes**               | No       | `1048576`     | Combined stdout and stderr.                                                     |
+| **Max Artifacts**                  | No       | `20`          | Number of returned files.                                                       |
+| **Max Artifact Bytes**             | No       | `10485760`    | Per returned file.                                                              |
+
+The Go provider uses `go.luxor.ai/sandbox v1.7.0`. Each execution runs in a fresh microVM with Python 3 and Node.js and terminates it afterward. Timed-out commands return exit code `124` with partial output preserved.
+
+For environment-based setup, set `SANDBOX_PROVIDER_TYPE=tenki` and `LUXOR_API_KEY`. Optional settings are `LUXOR_API_URL`, `LUXOR_IMAGE`, `LUXOR_TIMEOUT`, and `LUXOR_ALLOW_OUTBOUND`. The stored provider ID remains `tenki`; existing `TENKI_*` settings are read when their corresponding `LUXOR_*` variable is absent.
 
 Keep outbound networking disabled unless executed code requires it.
 
@@ -232,20 +238,20 @@ Keep outbound networking disabled unless executed code requires it.
 
 Obtain an API key from [UCloud ModelVerse API Keys](https://astraflow.ucloud.cn/modelverse/api-keys). Then select **UCloud Agent Sandbox** in **Admin > Sandbox** and configure:
 
-| Setting | Required | Default | Description |
-| --- | --- | --- | --- |
-| **API Key** | Yes | — | UCloud Agent Sandbox API key. |
-| **Region** | No | `cn-wlcb` | For example, `cn-wlcb` or `us-ca`. |
-| **Domain** | No | Derived from Region | Override only when required. |
-| **API URL** | No | Public service endpoint | Override only when required. |
-| **Template** | No | `base` | The default includes Python and Node.js. |
-| **Allow Internet Access** | No | Disabled | Enable only when required. |
-| **Use Insecure HTTP** | No | Disabled | Use only in a trusted private environment. |
-| **Execution Timeout (seconds)** | No | `30` | Range: 1–600. |
-| **Sandbox Lifetime (seconds)** | No | `300` | Range: 60–86400. |
-| **Max Output Bytes** | No | `1048576` | Combined stdout and stderr. |
-| **Max Artifacts** | No | `20` | Number of returned files. |
-| **Max Artifact Bytes** | No | `10485760` | Per returned file. |
+| Setting                         | Required | Default                 | Description                                |
+| ------------------------------- | -------- | ----------------------- | ------------------------------------------ |
+| **API Key**                     | Yes      | —                       | UCloud Agent Sandbox API key.              |
+| **Region**                      | No       | `cn-wlcb`               | For example, `cn-wlcb` or `us-ca`.         |
+| **Domain**                      | No       | Derived from Region     | Override only when required.               |
+| **API URL**                     | No       | Public service endpoint | Override only when required.               |
+| **Template**                    | No       | `base`                  | The default includes Python and Node.js.   |
+| **Allow Internet Access**       | No       | Disabled                | Enable only when required.                 |
+| **Use Insecure HTTP**           | No       | Disabled                | Use only in a trusted private environment. |
+| **Execution Timeout (seconds)** | No       | `30`                    | Range: 1–600.                              |
+| **Sandbox Lifetime (seconds)**  | No       | `300`                   | Range: 60–86400.                           |
+| **Max Output Bytes**            | No       | `1048576`               | Combined stdout and stderr.                |
+| **Max Artifacts**               | No       | `20`                    | Number of returned files.                  |
+| **Max Artifact Bytes**          | No       | `10485760`              | Per returned file.                         |
 
 Keep internet access and insecure HTTP disabled unless required.
 
@@ -253,18 +259,18 @@ Keep internet access and insecure HTTP disabled unless required.
 
 Create an API key in the [kosa8 dashboard](https://app.kosa8.com). Each execution runs in a disposable kosa8 microVM sandbox started from the template for its language, and the sandbox is deleted when the run ends. Then select **kosa8** in **Admin > Sandbox** and configure:
 
-| Setting | Required | Default | Description |
-| --- | --- | --- | --- |
-| **API Key** | Yes | — | Begins with `k8c_live_`. |
-| **API Endpoint** | No | `https://api.kosa8.com` | Override for a self-hosted kosa8 deployment. Must use HTTPS. |
-| **Python Template** | No | `python` | Python 3.12 on Alpine. A custom template must provide `python3`, `sh`, and `timeout` (coreutils or busybox). |
-| **Node.js Template** | No | `node` | Node.js 22 on Alpine. A custom template must provide `node`, `sh`, and `timeout` (coreutils or busybox). |
-| **Allow Internet Access** | No | Disabled | Applied as the sandbox's egress policy before code runs. Enable only when required. |
-| **Timeout (seconds)** | No | `30` | Range: 1–600. |
-| **Max Sandbox Lifetime (seconds)** | No | `3600` | Range: 60–86400. kosa8 deletes a sandbox after this even if the run is interrupted. |
-| **Max Output Bytes** | No | `1048576` | Combined stdout and stderr. |
-| **Max Artifacts** | No | `20` | Number of returned files. |
-| **Max Artifact Bytes** | No | `10485760` | Per returned file. |
+| Setting                            | Required | Default                 | Description                                                                                                  |
+| ---------------------------------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **API Key**                        | Yes      | —                       | Begins with `k8c_live_`.                                                                                     |
+| **API Endpoint**                   | No       | `https://api.kosa8.com` | Override for a self-hosted kosa8 deployment. Must use HTTPS.                                                 |
+| **Python Template**                | No       | `python`                | Python 3.12 on Alpine. A custom template must provide `python3`, `sh`, and `timeout` (coreutils or busybox). |
+| **Node.js Template**               | No       | `node`                  | Node.js 22 on Alpine. A custom template must provide `node`, `sh`, and `timeout` (coreutils or busybox).     |
+| **Allow Internet Access**          | No       | Disabled                | Applied as the sandbox's egress policy before code runs. Enable only when required.                          |
+| **Timeout (seconds)**              | No       | `30`                    | Range: 1–600.                                                                                                |
+| **Max Sandbox Lifetime (seconds)** | No       | `3600`                  | Range: 60–86400. kosa8 deletes a sandbox after this even if the run is interrupted.                          |
+| **Max Output Bytes**               | No       | `1048576`               | Combined stdout and stderr.                                                                                  |
+| **Max Artifacts**                  | No       | `20`                    | Number of returned files.                                                                                    |
+| **Max Artifact Bytes**             | No       | `10485760`              | Per returned file.                                                                                           |
 
 The settings can also come from the `KOSA8_API_KEY`, `KOSA8_API_URL`, `KOSA8_PYTHON_TEMPLATE`, `KOSA8_NODE_TEMPLATE`, `KOSA8_TIMEOUT`, and `KOSA8_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=kosa8`. Keep internet access disabled unless executed code requires it. Artifacts are read through the kosa8 files API; a kosa8 host without it runs code normally but returns no artifacts. A run longer than 90 seconds on a host that cannot time a streamed command is timed with the template's `timeout` command, and fails if the template has none.
 
