@@ -1,0 +1,75 @@
+image:
+  repository: infiniflow/ragflow
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+resources: {}
+# Only set image entrypoint arguments when required by the selected release.
+args: []
+
+# Name of a Secret in the release namespace. See README.md for its keys.
+existingSecret: ragflow-credentials
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  tlsSecret: ""
+
+# Disable a bundled service and set its host to use an existing service.
+# Bundled volumes use the default StorageClass when storageClass is omitted.
+mysql:
+  enabled: true
+  host: ""
+  image: mysql:8.0.40
+  database: rag_flow
+  user: ragflow
+  storage: 10Gi
+  resources: {}
+
+minio:
+  enabled: true
+  host: ""
+  image: pgsty/silo:RELEASE.2026-08-06T00-00-00Z
+  user: rag_flow
+  storage: 10Gi
+  resources: {}
+
+elasticsearch:
+  enabled: true
+  host: ""
+  image: elasticsearch:8.19.4
+  user: elastic
+  javaOpts: "-Xms1g -Xmx1g"
+  storage: 15Gi
+  resources: {}
+
+kvrocks:
+  enabled: true
+  host: ""
+  image: apache/kvrocks:2.16.0
+  storage: 5Gi
+  resources: {}
+
+nats:
+  enabled: true
+  host: ""
+  image: nats:2.14.2
+  storage: 5Gi
+  resources: {}
+
+clickhouse:
+  enabled: true
+  host: ""
+  image: clickhouse/clickhouse-server:26.5.5.8
+  user: ragflow
+  database: ragflow
+  storage: 10Gi
+  resources: {}

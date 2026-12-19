@@ -1,0 +1,7 @@
+apiVersion: v2
+name: ragflow
+description: Deploy the Go version of RAGFlow on Kubernetes
+type: application
+version: 0.2.0
+appVersion: "v1.1.0"
+kubeVersion: ">=1.24.0-0"

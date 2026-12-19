@@ -1,0 +1,75 @@
+{{- range $component, $dependency := (include "ragflow.dependencies" . | fromYaml) }}
+{{- $settings := index $.Values $component }}
+{{- if $settings.enabled }}
+{{- $context := dict "root" $ "component" $component }}
+{{- $name := include "ragflow.componentName" $context }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ragflow.selectorLabels" $context | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ragflow.selectorLabels" $context | nindent 4 }}
+  ports:
+    - name: client
+      port: {{ $dependency.port | int }}
+      targetPort: client
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ragflow.selectorLabels" $context | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ragflow.selectorLabels" $context | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ragflow.selectorLabels" $context | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if eq $component "elasticsearch" }}
+      securityContext:
+        fsGroup: 1000
+      {{- end }}
+      containers:
+        - name: {{ $component }}
+          image: {{ $settings.image | quote }}
+          ports:
+            - name: client
+              containerPort: {{ $dependency.port | int }}
+          {{- include (printf "ragflow.%s" $component) $ | nindent 10 }}
+          {{- with $settings.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $dependency.data }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if hasKey $settings "storageClass" }}
+        storageClassName: {{ $settings.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $settings.storage | quote }}
+{{- end }}
+{{- end }}

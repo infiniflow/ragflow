@@ -1,0 +1,120 @@
+{{- $name := include "ragflow.name" . }}
+{{- $context := dict "root" . "component" "server" }}
+{{- $dependencies := include "ragflow.dependencies" . | fromYaml }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ragflow.selectorLabels" $context | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "ragflow.selectorLabels" $context | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ragflow.selectorLabels" $context | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    # Stop the old server before starting a new server that can migrate the database.
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ragflow.selectorLabels" $context | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ragflow.selectorLabels" $context | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: wait-for-dependencies
+          image: {{ include "ragflow.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              while [ "$#" -gt 0 ]; do
+                echo "Waiting for $1:$2"
+                until timeout 3 bash -c 'true >"/dev/tcp/$1/$2"' _ "$1" "$2" 2>/dev/null; do
+                  sleep 3
+                done
+                shift 2
+              done
+            - wait-for-dependencies
+            {{- range $component, $dependency := $dependencies }}
+            - {{ include "ragflow.host" (dict "root" $ "component" $component) | quote }}
+            - {{ $dependency.port | int | quote }}
+            {{- end }}
+      containers:
+        - name: ragflow
+          image: {{ include "ragflow.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 80
+            - name: api
+              containerPort: 9380
+          env:
+            {{- range $component, $dependency := $dependencies }}
+            - name: {{ $dependency.env }}
+              value: {{ include "ragflow.host" (dict "root" $ "component" $component) | quote }}
+            {{- end }}
+            - name: MYSQL_DBNAME
+              value: {{ .Values.mysql.database | quote }}
+            - name: MYSQL_USER
+              value: {{ .Values.mysql.user | quote }}
+            - name: MINIO_USER
+              value: {{ .Values.minio.user | quote }}
+            - name: ES_USER
+              value: {{ .Values.elasticsearch.user | quote }}
+            - name: CLICKHOUSE_USER
+              value: {{ .Values.clickhouse.user | quote }}
+            - name: CLICKHOUSE_DATABASE
+              value: {{ .Values.clickhouse.database | quote }}
+            {{- range list "MYSQL_PASSWORD" "MINIO_PASSWORD" "ELASTIC_PASSWORD" "REDIS_PASSWORD" "CLICKHOUSE_PASSWORD" }}
+            {{- include "ragflow.secretEnv" (dict "root" $ "name" .) | nindent 12 }}
+            {{- end }}
+            {{- range list "DEFAULT_SUPERUSER_PASSWORD" "RAGFLOW_CONNECTOR_KEY" }}
+            {{- include "ragflow.secretEnv" (dict "root" $ "name" . "optional" true) | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: api
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /api/v1/system/healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: api
+            periodSeconds: 10
+            failureThreshold: 6
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
