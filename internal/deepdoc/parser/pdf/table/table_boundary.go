@@ -80,6 +80,54 @@ func pageColumnsMatch(a, b pdf.TableItem, ar, br pdf.Position) bool {
 			return false
 		}
 	}
+	// Local alignment can move a field across an observed divider even
+	// when the grid still has the original number of columns.
+	return gridFitsDividers(a, ar, left) && gridFitsDividers(b, br, right)
+}
+
+func gridFitsDividers(item pdf.TableItem, region pdf.Position, dividers []float64) bool {
+	var colLeft, colRight []float64
+	for _, row := range item.Grid {
+		for col, cell := range row {
+			if cell.Text == "" {
+				continue
+			}
+			if col > len(dividers) || cell.X1 <= cell.X0 || region.Right <= region.Left {
+				return false
+			}
+			center := (cell.X0 + cell.X1) / 2
+			if strings.Contains(cell.Label, "spanning") {
+				// The center of a span can lie on a divider. Use the same
+				// non-spanning column bounds as CalSpans when available.
+				if colLeft == nil {
+					colLeft, colRight, _, _ = gridBounds(item.Grid)
+				}
+				if col < len(colLeft) && colLeft[col] < colRight[col] {
+					center = (colLeft[col] + colRight[col]) / 2
+					if center < cell.X0 || center > cell.X1 {
+						return false
+					}
+				}
+			}
+			x := ((center+item.CropOffX)/item.Scale - region.Left) / (region.Right - region.Left)
+			if col > 0 && x <= dividers[col-1] {
+				return false
+			}
+			if col < len(dividers) && x >= dividers[col] {
+				// OCR can join two neighbouring fields in one wide box.
+				// Require an empty neighbour and coverage of this column's
+				// center. A shifted value entirely in the next column fails.
+				left := 0.0
+				if col > 0 {
+					left = dividers[col-1]
+				}
+				start := ((cell.X0+item.CropOffX)/item.Scale - region.Left) / (region.Right - region.Left)
+				if len(row) != len(dividers)+1 || row[col+1].Text != "" || start > (left+dividers[col])/2 {
+					return false
+				}
+			}
+		}
+	}
 	return true
 }
 

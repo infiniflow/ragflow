@@ -578,7 +578,7 @@ func TestPartialTableKeepsMultilineField(t *testing.T) {
 				cropText(60, 400, "Description"), cropText(175, 400, "Count"),
 				cropText(60, 435, tc.label), cropText(175, 435, tc.value), cropText(tc.x, tc.y, tc.extra),
 				cropText(60, 495, "Folders"), cropText(175, 495, "8")}
-			if tc.wrap {
+			if tc.wrap || tc.label == "beans" {
 				boxes[4].X1 = 116
 			}
 			markTableTestBoxes(boxes)
@@ -605,6 +605,70 @@ func TestPartialTableKeepsMultilineField(t *testing.T) {
 			if len(out) != 2 || !strings.Contains(out[1].Text, "<td>"+tc.label+" "+tc.extra+"</td><td>"+tc.value+"</td>") ||
 				!strings.Contains(out[1].Text, "<td>Folders</td><td>8</td>") {
 				t.Fatalf("expected multiline description and separate records: %+v", out)
+			}
+		})
+	}
+}
+
+func TestPartialTableKeepsThreeLineDescription(t *testing.T) {
+	for _, tc := range []struct {
+		name, middle  string
+		parentRows    []float64
+		separateCount bool
+	}{
+		{"boundary before last line", "pencils for", []float64{160, 400, 430, 460, 500, 540}, false},
+		{"previous record shares a row", "pencils for", []float64{160, 400, 430, 500, 540}, false},
+		{"capitalized middle line", "Pencils for", []float64{160, 400, 430, 500, 540}, false},
+		{"each line has a row", "pencils for", []float64{160, 400, 430, 460, 480, 500, 540}, false},
+		{"last two lines share a row", "pencils for", []float64{160, 400, 430, 460, 480, 540}, false},
+		{"last line has its own count", "pencils for", []float64{160, 400, 430, 460, 500, 540}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, upper, lower := cropRegion(100, 610), cropRegion(80, 230), cropRegion(380, 570)
+			boxes := []pdf.TextBox{
+				cropText(60, 82, "Heading"), cropText(60, 160, "Summary"),
+				cropText(60, 400, "Description"), cropText(175, 400, "Count"),
+				cropText(60, 430, "Paper"), cropText(175, 430, "10"),
+				cropText(60, 460, "Blue writing"), cropText(175, 460, "12"),
+				cropText(60, 480, tc.middle), cropText(60, 500, "school"),
+				cropText(60, 540, "Folders"), cropText(175, 540, "8"),
+			}
+			boxes[6].X1, boxes[8].X1 = 116, 116
+			if tc.separateCount {
+				boxes = append(boxes, cropText(175, 500, "7"))
+			}
+			markTableTestBoxes(boxes)
+			items := extractCrops(t, boxes, []pdf.DLARegion{parent, lower, upper}, func(r pdf.DLARegion) []pdf.TSRCell {
+				switch r {
+				case upper:
+					return cropGrid([]float64{82, 160}, 40, 120, 240)
+				case lower:
+					cells := cropGrid([]float64{400, 430, 460, 540}, 40, 120, 240)
+					cells[2].Y1 = 518
+					return cells
+				default:
+					cells := cropGrid(tc.parentRows, 40, 120, 240)
+					for i, y := range tc.parentRows {
+						if y == 500 {
+							cells[i-1].Y1 = 494
+						} else if y == 540 {
+							cells[i-1].Y1 = 518
+						}
+					}
+					return cells
+				}
+			})
+			html := finalCropHTML(t, boxes, items)
+			if tc.separateCount {
+				if !strings.Contains(html, "<td>school</td><td>7</td>") || !strings.Contains(html, "<td>Blue writing pencils for</td><td>12</td>") {
+					t.Fatalf("expected two independent records, got %s", html)
+				}
+				return
+			}
+			if len(items) != 2 || strings.Count(html, "school") != 1 ||
+				!strings.Contains(html, "<td>Blue writing "+tc.middle+" school</td><td>12</td>") ||
+				!strings.Contains(html, "<td>Paper</td><td>10</td>") || !strings.Contains(html, "<td>Folders</td><td>8</td>") {
+				t.Fatalf("expected distinct records with one wrapped description, got %s", html)
 			}
 		})
 	}
@@ -672,6 +736,22 @@ func assemblePanelFixture(page *image.Gray, tb pdf.TableBuilder, boxes []pdf.Tex
 	return assembleTableCrop(img, boxes, 0, tb, tbl.TableMatch{Region: region, BoxIdx: idx}, 1, cells)
 }
 
+func TestSplitRecordRequiresSeparateTextBands(t *testing.T) {
+	// The panel separates a header from the first parent row. A tall
+	// neighbouring description can overlap the next fragment of that row.
+	parent := pageTableCrop{byBox: map[int]cropCell{0: {0, 0}, 1: {0, 0}, 2: {0, 1}, 3: {1, 0}}}
+	panel := pageTableCrop{byBox: map[int]cropCell{0: {0, 0}, 1: {1, 0}, 2: {1, 1}, 3: {1, 0}}}
+	boxes := []pdf.TextBox{cropText(60, 100, "Header"), cropText(60, 130, "Category"),
+		cropText(175, 138, "Description"), cropText(60, 146, "Details")}
+	if panel.hasUnresolvedRecord(parent, boxes) {
+		t.Fatal("overlapping text bands do not establish a record boundary")
+	}
+	boxes[2] = cropText(175, 130, "Description")
+	if !panel.hasUnresolvedRecord(parent, boxes) {
+		t.Fatal("a clean gap between records must prevent a mixed cell")
+	}
+}
+
 func TestPanelKeepsSplitRecordSeparate(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -702,7 +782,7 @@ func TestPanelKeepsSplitRecordSeparate(t *testing.T) {
 			bands := tb.GroupCells(parent.Cells)[0]
 			// Run the same refinement used after verifyTableChildren has
 			// validated the original panel. The old code accepted both.
-			if !child.preservesRecords(parent, boxes, bands) || !child.matchesPanel(child, parent, bands, boxes) {
+			if !child.preservesRecords(parent, boxes) || !child.matchesPanel(child, parent, bands, boxes) {
 				t.Fatal("original panel was rejected before row refinement")
 			}
 			repaired := repairSplitRecord(parent, child, bands, boxes, page, tb)
@@ -805,5 +885,245 @@ func TestRejectedParentDoesNotSuppressDisjointChild(t *testing.T) {
 	if len(got) != 2 || len(got[0].Grid) == 0 || !slices.Equal(got[0].match.BoxIdx, []int{0}) ||
 		!slices.Equal(got[1].match.BoxIdx, []int{1, 2, 3}) {
 		t.Fatalf("expected disjoint child beside winner, got %d crops", len(got))
+	}
+}
+
+func finalCropHTML(t *testing.T, boxes []pdf.TextBox, items []pdf.TableItem) string {
+	t.Helper()
+	result := &pdf.ParseResult{Tables: items, PageHeight: map[int]float64{0: 680, 1: 680}}
+	if err := NewParser(pdf.DefaultParserConfig()).buildLayout(t.Context(), result, boxes, nil, map[int]float64{0: 12, 1: 12}, nil, nil, 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, s := range result.Sections {
+		out.WriteString(s.Text)
+	}
+	return out.String()
+}
+
+func TestFallbackTableOwnership(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		a, b := cropRegion(80, 250), cropRegion(80, 250)
+		a.X1, b.X0 = 100, 101
+		if nested {
+			a.X1 = 320
+			b.Y0, b.Y1 = 130, 190
+		}
+		boxes := []pdf.TextBox{cropText(80, 150, "Left"), cropText(101, 150, "Right")}
+		markTableTestBoxes(boxes)
+		items := extractCrops(t, boxes, []pdf.DLARegion{a, b}, func(r pdf.DLARegion) []pdf.TSRCell {
+			if nested && r == b {
+				return nil
+			}
+			return []pdf.TSRCell{{X0: r.X0, X1: r.X1, Y0: 100, Y1: 220, Label: "table column"}}
+		})
+		html := finalCropHTML(t, boxes, items)
+		want := 2
+		if nested {
+			want = 1
+		}
+		if strings.Count(html, "<table>") != want || strings.Count(html, "Left") != 1 || strings.Count(html, "Right") != 1 || nested && len(items[0].Positions) != 2 {
+			t.Errorf("nested=%v: %s", nested, html)
+		}
+	}
+}
+
+func TestVerifiedPanelsSurviveCrossing(t *testing.T) {
+	parent, upper, lower, cross := cropRegion(100, 500), cropRegion(120, 220), cropRegion(300, 430), cropRegion(300, 470)
+	cross.X0, cross.X1 = 150, 440
+	boxes := []pdf.TextBox{cropText(60, 160, "Top"), cropText(175, 160, "Amount"), cropText(60, 330, "SKU"), cropText(175, 330, "Price"), cropText(350, 330, "Other"), cropText(350, 390, "Extra")}
+	markTableTestBoxes(boxes)
+	items := extractCrops(t, boxes, []pdf.DLARegion{parent, upper, lower, cross}, func(r pdf.DLARegion) []pdf.TSRCell {
+		switch r {
+		case upper:
+			return cropGrid([]float64{160}, 40, 120, 240)
+		case lower:
+			return cropGrid([]float64{330}, 40, 120, 240)
+		case cross:
+			return cropGrid([]float64{330, 390}, 150, 250, 440)
+		}
+		return cropGrid([]float64{160, 330}, 40, 120, 240)
+	})
+	html := finalCropHTML(t, boxes, items)
+	if !strings.Contains(html, ">SKU</th><th>Price<") || strings.Count(html, "Price") != 1 {
+		t.Fatal(html)
+	}
+}
+
+func TestRecoveredHeaderConsumedOnce(t *testing.T) {
+	parent, upper, lower := cropRegion(100, 610), cropRegion(80, 230), cropRegion(380, 550)
+	boxes := []pdf.TextBox{cropText(60, 82, "Header"), cropText(160, 82, "Units"), cropText(60, 160, "Item"), cropText(160, 160, "12"), cropText(60, 420, "Other"), cropText(160, 420, "34")}
+	parent.Confidence, upper.Confidence, lower.Confidence = .99, .90, .90
+	doc := &tableRegionAnalyzer{MockDocAnalyzer: MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{parent, upper, lower}}, cellsForCrop: func(ctx context.Context) []pdf.TSRCell {
+		switch ctx.Value(tableIdxCtxKey).(int) {
+		case 1:
+			return cropGrid([]float64{82, 160}, 40, 120, 240)
+		case 2:
+			return cropGrid([]float64{420}, 40, 120, 240)
+		}
+		return cropGrid([]float64{160, 420}, 40, 120, 240)
+	}}
+	p := NewParser(pdf.DefaultParserConfig())
+	boxes, items, _ := p.enrichOnePageWithDeepDoc(t.Context(), image.NewGray(image.Rect(0, 0, 360, 680)), boxes, 0, nil, doc, tbl.NewDeepDocTableBuilder(doc), 1)
+	html := finalCropHTML(t, boxes, items)
+	if len(items) != 2 || strings.Count(html, "Header") != 1 || !strings.Contains(html, ">Header<") {
+		t.Fatal(html)
+	}
+}
+
+func secondPageHTML(t *testing.T, first []pdf.TextBox, head []pdf.TableItem, next []pdf.TextBox, tail []pdf.TableItem) string {
+	t.Helper()
+	for i := range next {
+		next[i].PageNumber = 1
+	}
+	for i := range tail {
+		tail[i].Page = 1
+		for j := range tail[i].Positions {
+			tail[i].Positions[j].PageNumbers = []int{1}
+		}
+	}
+	return finalCropHTML(t, append(first, next...), append(head, tail...))
+}
+
+func TestCrossPagePanelUsesObservedColumnsAfterAlignment(t *testing.T) {
+	parent, upper, lower := cropRegion(100, 610), cropRegion(80, 230), cropRegion(380, 550)
+	for _, tc := range []struct {
+		name                 string
+		secondX, nextDivider float64
+		wantTables           int
+	}{
+		{"aligned", 185, 140, 2},
+		{"different dividers", 185, 170, 3},
+		{"second field left of observed divider", 100, 140, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := []pdf.TextBox{
+				cropText(55, 82, "A"), cropText(100, 82, "B"),
+				cropText(55, 160, "1"), cropText(100, 160, "2"),
+				cropText(55, 420, "3"), cropText(tc.secondX, 420, "4"),
+			}
+			markTableTestBoxes(boxes)
+			items := extractCrops(t, boxes, []pdf.DLARegion{lower, parent, upper}, func(r pdf.DLARegion) []pdf.TSRCell {
+				switch r {
+				case upper:
+					return cropGrid([]float64{82, 160}, 40, 90, 240)
+				case lower:
+					return cropGrid([]float64{420}, 40, 140, 240)
+				default:
+					return cropGrid([]float64{160, 420}, 40, 90, 240)
+				}
+			})
+			// The parent can separate both fields locally even when the
+			// lower panel's own divider puts both in the first column.
+			if len(items) != 2 || !reflect.DeepEqual(tbl.RowsToStrings(items[1].Grid), [][]string{{"3", "4"}}) {
+				t.Fatal("expected two panels with distinct lower fields")
+			}
+			next := []pdf.TextBox{cropText(55, 82, "5"), cropText(185, 82, "6")}
+			markTableTestBoxes(next)
+			tail := extractCrops(t, next, []pdf.DLARegion{upper}, func(pdf.DLARegion) []pdf.TSRCell {
+				return cropGrid([]float64{82}, 40, tc.nextDivider, 240)
+			})
+			html := secondPageHTML(t, boxes, items, next, tail)
+			if strings.Count(html, "<table>") != tc.wantTables || !strings.Contains(html, "<th>3</th><th>4</th>") ||
+				strings.Count(html, ">5<") != 1 || strings.Count(html, ">6<") != 1 {
+				t.Fatalf("expected %d tables with both rows intact, got %s", tc.wantTables, html)
+			}
+		})
+	}
+}
+
+func TestSpanningHeaderWithEmptyLastColumnContinuesAcrossPages(t *testing.T) {
+	first := []pdf.TextBox{cropText(80, 530, "Group"), cropText(60, 585, "AA"), cropText(160, 585, "22")}
+	markTableTestBoxes(first)
+	head := extractCrops(t, first, []pdf.DLARegion{cropRegion(510, 635)}, func(pdf.DLARegion) []pdf.TSRCell {
+		return append(cropGrid([]float64{530, 585}, 30, 120, 210, 300),
+			pdf.TSRCell{X0: 30, X1: 300, Y0: 525, Y1: 550, Label: "table column header"},
+			pdf.TSRCell{X0: 30, X1: 210, Y0: 525, Y1: 550, Label: "table spanning cell"})
+	})
+	next := []pdf.TextBox{cropText(60, 115, "BB"), cropText(160, 115, "33")}
+	markTableTestBoxes(next)
+	tail := extractCrops(t, next, []pdf.DLARegion{cropRegion(40, 165)}, func(pdf.DLARegion) []pdf.TSRCell {
+		return cropGrid([]float64{115}, 30, 120, 210, 300)
+	})
+	html := secondPageHTML(t, first, head, next, tail)
+	if strings.Count(html, "<table>") != 1 || !strings.Contains(html, `<th colspan="2">Group</th>`) ||
+		!strings.Contains(html, "<td>AA</td><td>22</td>") || !strings.Contains(html, "<td>BB</td><td>33</td>") {
+		t.Fatalf("expected one table with a spanning header and two data rows, got %s", html)
+	}
+}
+
+func TestCrossPageWideFirstCell(t *testing.T) {
+	for _, spanning := range []bool{true, false} {
+		t.Run(map[bool]string{true: "span without first column data", false: "wide OCR box"}[spanning], func(t *testing.T) {
+			first := []pdf.TextBox{cropText(60, 530, "Group"), cropText(160, 585, "22")}
+			if !spanning {
+				first[0].X0, first[0].X1 = 30, 215
+				first = append(first, cropText(60, 585, "AA"))
+			}
+			markTableTestBoxes(first)
+			head := extractCrops(t, first, []pdf.DLARegion{cropRegion(510, 635)}, func(pdf.DLARegion) []pdf.TSRCell {
+				cells := cropGrid([]float64{530, 585}, 30, 120, 210)
+				if spanning {
+					cells = append(cells, pdf.TSRCell{X0: 30, X1: 210, Y0: 525, Y1: 550, Label: "table spanning cell"})
+				}
+				return cells
+			})
+			next := []pdf.TextBox{cropText(60, 115, "BB"), cropText(160, 115, "33")}
+			markTableTestBoxes(next)
+			tail := extractCrops(t, next, []pdf.DLARegion{cropRegion(40, 165)}, func(pdf.DLARegion) []pdf.TSRCell {
+				return cropGrid([]float64{115}, 30, 120, 210)
+			})
+			html := secondPageHTML(t, first, head, next, tail)
+			if strings.Count(html, "<table>") != 1 || strings.Count(html, "Group") != 1 ||
+				!strings.Contains(html, ">22<") || !strings.Contains(html, "<td>BB</td><td>33</td>") {
+				t.Fatalf("expected a single table retaining both pages, got %s", html)
+			}
+		})
+	}
+}
+
+func TestSparseTrimKeepsPriceOffCodeColumn(t *testing.T) {
+	first := []pdf.TextBox{cropText(60, 550, "Code"), cropText(160, 550, "Price"), cropText(60, 610, "AX"), cropText(160, 610, "12.00")}
+	markTableTestBoxes(first)
+	head := extractCrops(t, first, []pdf.DLARegion{cropRegion(510, 655)}, func(pdf.DLARegion) []pdf.TSRCell { return cropGrid([]float64{550, 610}, 40, 120, 310) })
+	parent, lower := cropRegion(20, 540), cropRegion(380, 540)
+	boxes := []pdf.TextBox{cropText(160, 100, "19.95"), cropText(60, 420, "left"), cropText(160, 420, "right")}
+	markTableTestBoxes(boxes)
+	items := extractCrops(t, boxes, []pdf.DLARegion{parent, lower}, func(r pdf.DLARegion) []pdf.TSRCell {
+		switch r {
+		case parent:
+			return cropGrid([]float64{100, 420}, 40, 120, 310)
+		case lower:
+			return cropGrid([]float64{420}, 40, 120, 310)
+		}
+		return cropGrid([]float64{100}, 40, 120, 310)
+	})
+	html := secondPageHTML(t, first, head, boxes, items)
+	if strings.Count(html, "<table>") != 3 || strings.Count(html, "19.95") != 1 || !strings.Contains(html, ">19.95<") {
+		t.Fatal(html)
+	}
+}
+
+func TestRejectUnrepairedCurrencyRecords(t *testing.T) {
+	parent, upper, lower := cropRegion(100, 610), cropRegion(80, 230), cropRegion(380, 550)
+	boxes := []pdf.TextBox{cropText(60, 82, "Item"), cropText(175, 82, "Units"), cropText(60, 160, "Pencil"), cropText(175, 160, "11"), cropText(60, 400, "Code"), cropText(175, 400, "Price"), cropText(60, 435, "SKU-A"), cropText(175, 435, "13"), cropText(60, 470, "SKU-B"), cropText(175, 470, "$27"), cropText(60, 486, "SKU-C"), cropText(175, 486, "$86")}
+	markTableTestBoxes(boxes)
+	items := extractCrops(t, boxes, []pdf.DLARegion{parent, upper, lower}, func(r pdf.DLARegion) []pdf.TSRCell {
+		switch r {
+		case upper:
+			return cropGrid([]float64{82, 160}, 40, 120, 240)
+		case lower:
+			cells := cropGrid([]float64{400, 435, 470}, 40, 120, 240)
+			cells[2].Y1 = 510
+			return cells
+		}
+		cells := cropGrid([]float64{160, 400, 435, 486}, 40, 120, 240)
+		cells[2].Y1 = 483
+		cells[3].Y0 = 484
+		return cells
+	})
+	html := finalCropHTML(t, boxes, items)
+	if len(items) != 1 || !strings.Contains(html, ">SKU-C</td><td>$86<") || strings.Count(html, "$27") != 1 {
+		t.Fatal(html)
 	}
 }

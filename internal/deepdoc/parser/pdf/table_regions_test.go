@@ -27,50 +27,55 @@ func (a *tableRegionAnalyzer) TSR(ctx context.Context, _ image.Image) ([]pdf.TSR
 }
 
 func TestEnrichOnePageWithDeepDocKeepsHeadingOutsideSplitTables(t *testing.T) {
-	boxes := []pdf.TextBox{
-		{X0: 70, X1: 160, Top: 150, Bottom: 170, Text: "upper text"},
-		{X0: 70, X1: 200, Top: 245, Bottom: 260, Text: "Detailed Review"},
-		{X0: 70, X1: 160, Top: 438, Bottom: 450, Text: "lower text"},
-	}
-	doc := &tableRegionAnalyzer{
-		MockDocAnalyzer: MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{
-			{X0: 40, X1: 440, Y0: 100, Y1: 700, Label: pdf.LayoutTypeTable},
-			{X0: 70, X1: 200, Y0: 245, Y1: 260, Label: pdf.LayoutTypeTitle},
-		}},
-		cellsForCrop: func(ctx context.Context) []pdf.TSRCell {
-			part, split := ctx.Value(tablePartRegionCtxKey).(pdf.DLARegion)
-			upperRow := pdf.TSRCell{X0: 55, X1: 420, Y0: 140, Y1: 180, Label: "table row"}
-			lowerRow := pdf.TSRCell{X0: 55, X1: 420, Y0: 430, Y1: 465, Label: "table row"}
-			if split && part.Y0 < 400 {
-				return []pdf.TSRCell{upperRow}
-			}
-			if split {
-				return []pdf.TSRCell{lowerRow}
-			}
-			return []pdf.TSRCell{
-				{X0: 45, X1: 430, Y0: 110, Y1: 210, Label: "table"},
-				{X0: 45, X1: 430, Y0: 400, Y1: 680, Label: "table"},
-				upperRow, lowerRow,
-			}
-		},
-	}
-
-	p := NewParser(pdf.DefaultParserConfig())
-	pageImg := image.NewRGBA(image.Rect(0, 0, 520, 750))
-	annotated, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), pageImg, boxes, 0, nil, doc, tbl.NewDeepDocTableBuilder(doc), 1)
-	if len(tables) != 2 {
-		t.Fatalf("got %d tables, want two", len(tables))
-	}
-	for i, want := range []string{"upper text", "lower text"} {
-		if rows := tbl.RowsToStrings(tables[i].Grid); !reflect.DeepEqual(rows, [][]string{{want}}) {
-			t.Errorf("table %d has rows %v, want only %q", i, rows, want)
+	for _, standalone := range []bool{false, true} {
+		boxes := []pdf.TextBox{
+			{X0: 70, X1: 160, Top: 150, Bottom: 170, Text: "upper text"},
+			{X0: 70, X1: 200, Top: 245, Bottom: 260, Text: "Detailed Review"},
+			{X0: 70, X1: 160, Top: 488, Bottom: 500, Text: "lower text"},
 		}
-	}
-	result := tbl.ExtractTableAndReplace(annotated, tables)
-	if len(result) != 3 || result[0].LayoutType != pdf.LayoutTypeTable ||
-		result[1].LayoutType != pdf.LayoutTypeTitle || result[1].Text != "Detailed Review" ||
-		result[2].LayoutType != pdf.LayoutTypeTable {
-		t.Fatalf("want a heading between two table blocks, got %+v", result)
+		doc := &tableRegionAnalyzer{
+			MockDocAnalyzer: MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{
+				{X0: 40, X1: 440, Y0: 100, Y1: 700, Label: pdf.LayoutTypeTable},
+				{X0: 70, X1: 200, Y0: 245, Y1: 260, Label: pdf.LayoutTypeTitle},
+			}},
+			cellsForCrop: func(ctx context.Context) []pdf.TSRCell {
+				part, split := ctx.Value(tablePartRegionCtxKey).(pdf.DLARegion)
+				upperRow := pdf.TSRCell{X0: 55, X1: 420, Y0: 140, Y1: 180, Label: "table row"}
+				lowerRow := pdf.TSRCell{X0: 55, X1: 420, Y0: 480, Y1: 515, Label: "table row"}
+				if split && part.Y0 < 400 {
+					return []pdf.TSRCell{upperRow}
+				}
+				if split || ctx.Value(tableIdxCtxKey) == 1 {
+					return []pdf.TSRCell{lowerRow}
+				}
+				return []pdf.TSRCell{
+					{X0: 45, X1: 430, Y0: 110, Y1: 210, Label: "table"},
+					{X0: 45, X1: 430, Y0: 450, Y1: 680, Label: "table"},
+					upperRow, lowerRow,
+				}
+			},
+		}
+
+		if standalone {
+			doc.DLARegions = append(doc.DLARegions, pdf.DLARegion{X0: 40, X1: 440, Y0: 450, Y1: 700, Label: pdf.LayoutTypeTable})
+		}
+		p := NewParser(pdf.DefaultParserConfig())
+		pageImg := image.NewRGBA(image.Rect(0, 0, 520, 750))
+		annotated, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), pageImg, boxes, 0, nil, doc, tbl.NewDeepDocTableBuilder(doc), 1)
+		if len(tables) != 2 {
+			t.Fatalf("got %d tables, want two", len(tables))
+		}
+		for i, want := range []string{"upper text", "lower text"} {
+			if rows := tbl.RowsToStrings(tables[i].Grid); !reflect.DeepEqual(rows, [][]string{{want}}) {
+				t.Errorf("table %d has rows %v, want only %q", i, rows, want)
+			}
+		}
+		result := tbl.ExtractTableAndReplace(annotated, tables)
+		if len(result) != 3 || result[0].LayoutType != pdf.LayoutTypeTable ||
+			result[1].LayoutType != pdf.LayoutTypeTitle || result[1].Text != "Detailed Review" ||
+			result[2].LayoutType != pdf.LayoutTypeTable {
+			t.Fatalf("want a heading between two table blocks, got %+v", result)
+		}
 	}
 }
 

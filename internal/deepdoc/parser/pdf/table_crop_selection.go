@@ -211,6 +211,7 @@ func selectPageTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, page image
 	})
 	dropped := make([]bool, len(crops))
 	deferred := make([]bool, len(crops))
+	var partitions [][]int
 	for _, i := range order {
 		parent := crops[i]
 		if dropped[i] || len(parent.match.BoxIdx) == 0 {
@@ -233,6 +234,9 @@ func selectPageTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, page image
 		// vertically separate children may replace the encompassing crop.
 		if pageTableChildrenCover(parent, crops, children, boxes) &&
 			verifyTableChildren(parent, crops, children, boxes, page, tb) {
+			if len(children) > 1 {
+				partitions = append(partitions, children)
+			}
 			dropped[i] = true
 			continue
 		}
@@ -246,13 +250,13 @@ func selectPageTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, page image
 			deferred[j] = true
 		}
 	}
-	return uniqueTableCrops(crops, boxes, order, dropped, deferred)
+	return uniqueTableCrops(crops, boxes, order, dropped, deferred, partitions)
 }
 
 // Equal or crossing detections have no nesting order. A usable grid
 // takes priority over a failed detection, then prefer more source boxes.
 // Claim a crop as a whole so its grid and annotations stay consistent.
-func uniqueTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, order []int, dropped, deferred []bool) []pageTableCrop {
+func uniqueTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, order []int, dropped, deferred []bool, partitions [][]int) []pageTableCrop {
 	coverage := make([]int, len(crops))
 	for i, crop := range crops {
 		if (!dropped[i] || deferred[i]) && crop.usable(boxes) {
@@ -260,11 +264,13 @@ func uniqueTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, order []int, d
 		}
 	}
 	slices.SortStableFunc(order, func(i, j int) int {
+		if coverage[i] == 0 && coverage[j] == 0 {
+			return cmp.Compare(min(1, len(crops[j].Cells)), min(1, len(crops[i].Cells)))
+		}
 		return cmp.Compare(coverage[j], coverage[i])
 	})
 	claimed := make([]bool, len(boxes))
-	claim := func(i int) bool {
-		indices := crops[i].match.BoxIdx
+	claim := func(indices []int) bool {
 		if slices.ContainsFunc(indices, func(idx int) bool { return claimed[idx] }) {
 			return false
 		}
@@ -273,11 +279,32 @@ func uniqueTableCrops(crops []pageTableCrop, boxes []pdf.TextBox, order []int, d
 		}
 		return true
 	}
+	// Reserve all sources of a verified partition in one operation.
+	// A larger crossing crop must not displace just one of its panels.
+	reserved := make([]bool, len(crops))
+	for _, group := range partitions {
+		if slices.ContainsFunc(group, func(i int) bool { return dropped[i] }) {
+			continue
+		}
+		var indices []int
+		for _, i := range group {
+			if !reserved[i] {
+				indices = append(indices, crops[i].match.BoxIdx...)
+			}
+		}
+		accepted := claim(indices)
+		for _, i := range group {
+			if !reserved[i] {
+				reserved[i] = accepted
+				dropped[i] = !accepted
+			}
+		}
+	}
 	pick := func(usable, restoring bool) {
 		for _, i := range order {
-			if (coverage[i] > 0) == usable && deferred[i] == restoring &&
+			if !reserved[i] && (coverage[i] > 0) == usable && deferred[i] == restoring &&
 				(restoring || !dropped[i]) {
-				dropped[i] = !claim(i)
+				dropped[i] = !claim(crops[i].match.BoxIdx)
 			}
 		}
 	}
@@ -424,9 +451,6 @@ func verifyTableChildren(parent pageTableCrop, crops []pageTableCrop, children [
 	repaired := make([]pageTableCrop, 0, len(children))
 	for _, idx := range children {
 		child := crops[idx]
-		if !child.preservesRecords(parent, boxes, bands) {
-			return false
-		}
 		if !child.matchesPanel(child, parent, bands, boxes) {
 			aligned := alignTableColumns(parent, child, bands, boxes, page, tb)
 			if !aligned.usable(boxes) || !aligned.matchesPanel(child, parent, bands, boxes) {
@@ -434,13 +458,149 @@ func verifyTableChildren(parent pageTableCrop, crops []pageTableCrop, children [
 			}
 			child = aligned
 		}
-		child = repairSplitRecord(parent, child, bands, boxes, page, tb)
+		records := child.recordParent(parent, boxes, bands)
+		if !child.preservesRecords(records, boxes) {
+			return false
+		}
+		child = repairSplitRecord(records, child, bands, boxes, page, tb)
+		if child.hasUnresolvedRecord(records, boxes) {
+			return false
+		}
 		repaired = append(repaired, child)
 	}
 	for i, idx := range children {
 		crops[idx] = repaired[i]
 	}
 	return true
+}
+
+// Use one record identity for a verified wrapped field throughout row
+// validation and repair. Keep the detected grid and source ownership intact.
+func (crop pageTableCrop) recordParent(parent pageTableCrop, boxes []pdf.TextBox, bands []pdf.TSRCell) pageTableCrop {
+	lines := make(map[cropCell][]int)
+	rows := make(map[int][]int)
+	for idx, pos := range crop.byBox {
+		if old, ok := parent.byBox[idx]; ok {
+			lines[pos] = append(lines[pos], idx)
+			rows[old.row] = append(rows[old.row], idx)
+		}
+	}
+	var joined map[int]cropCell
+	for pos, field := range lines {
+		if len(field) < 2 {
+			continue
+		}
+		slices.SortFunc(field, func(i, j int) int { return cmp.Compare(boxes[i].Top, boxes[j].Top) })
+		first := field[0]
+		origin := parent.byBox[first]
+		last := parent.byBox[field[len(field)-1]]
+		if origin.row >= last.row || !slices.ContainsFunc(rows[origin.row], func(idx int) bool {
+			other := crop.byBox[idx]
+			return other.row == pos.row && other.col != pos.col && parent.byBox[idx].col != origin.col &&
+				boxes[idx].Top < boxes[first].Bottom && boxes[first].Top < boxes[idx].Bottom
+		}) {
+			continue
+		}
+		if !crop.wrappedField(parent, field, rows, boxes, bands) {
+			continue
+		}
+		if joined == nil {
+			joined = maps.Clone(parent.byBox)
+		}
+		for _, idx := range field[1:] {
+			joined[idx] = origin
+		}
+	}
+	if joined != nil {
+		parent.byBox = joined
+	}
+	return parent
+}
+
+func (crop pageTableCrop) wrappedField(parent pageTableCrop, field []int, rows map[int][]int, boxes []pdf.TextBox, bands []pdf.TSRCell) bool {
+	for i, idx := range field[1:] {
+		prev := field[i]
+		a, b := parent.byBox[prev], parent.byBox[idx]
+		if a.col != b.col || b.row < a.row || b.row > a.row+1 {
+			return false
+		}
+		if b.row != a.row {
+			// Every line of a continuation row must belong to this field.
+			for _, other := range rows[b.row] {
+				if crop.byBox[other] != crop.byBox[idx] {
+					return false
+				}
+			}
+		}
+		if !parent.continuesField(boxes[prev], boxes[idx], bands, i > 0, a.row == b.row) {
+			return false
+		}
+	}
+	// A sequence of evenly spaced records is not evidence of wrapping.
+	last := field[len(field)-1]
+	center := func(i int) float64 { return (boxes[i].Top + boxes[i].Bottom) / 2 }
+	gap := center(last) - center(field[len(field)-2])
+	for _, next := range rows[parent.byBox[last].row+1] {
+		if center(next)-center(last) <= gap {
+			return false
+		}
+	}
+	return true
+}
+
+func (crop pageTableCrop) firstPanelRows(parent pageTableCrop) map[int]int {
+	first := make(map[int]int)
+	for idx, pos := range crop.byBox {
+		if old, ok := parent.byBox[idx]; ok {
+			if row, seen := first[old.row]; !seen || pos.row < row {
+				first[old.row] = pos.row
+			}
+		}
+	}
+	return first
+}
+
+// After repair, a fragment separated from its parent row must not
+// share a cell with a different record.
+func (crop pageTableCrop) hasUnresolvedRecord(parent pageTableCrop, boxes []pdf.TextBox) bool {
+	first := crop.firstPanelRows(parent)
+	// A coarse parent can assign interleaved lines of the same panel
+	// row to different rows. Only disjoint text bands establish a cut.
+	type fragment struct{ panel, original int }
+	type extent struct{ top, bottom float64 }
+	bounds := make(map[fragment]extent)
+	rows := make(map[cropCell][]int)
+	for idx, pos := range crop.byBox {
+		old, ok := parent.byBox[idx]
+		if !ok {
+			continue
+		}
+		key := fragment{pos.row, old.row}
+		b := boxes[idx]
+		if prev, seen := bounds[key]; seen {
+			bounds[key] = extent{min(prev.top, b.Top), max(prev.bottom, b.Bottom)}
+		} else {
+			bounds[key] = extent{b.Top, b.Bottom}
+		}
+		if !slices.Contains(rows[pos], old.row) {
+			rows[pos] = append(rows[pos], old.row)
+		}
+	}
+	for pos, origins := range rows {
+		for _, row := range origins {
+			if first[row] == pos.row {
+				continue
+			}
+			a := bounds[fragment{pos.row, row}]
+			for _, other := range origins {
+				b := bounds[fragment{pos.row, other}]
+				if row != other && (a.bottom <= b.top || b.bottom <= a.top) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // Each accepted cut adds exactly one occupied row and keeps the same source
@@ -461,15 +621,7 @@ func repairSplitRecord(parent, child pageTableCrop, bands []pdf.TSRCell, boxes [
 // parent row into the next parent row. The gap must fit inside one observed
 // row band; do not infer missing rows from densely spaced text or spans.
 func repairOneSplitRecord(parent, child pageTableCrop, bands []pdf.TSRCell, boxes []pdf.TextBox, page image.Image, tb pdf.TableBuilder) pageTableCrop {
-	first := make(map[int]int)
-	for idx, pos := range child.byBox {
-		if old, ok := parent.byBox[idx]; ok {
-			r, seen := first[old.row]
-			if !seen || pos.row < r {
-				first[old.row] = pos.row
-			}
-		}
-	}
+	first := child.firstPanelRows(parent)
 	cells := child.Cells
 	if len(child.annotationCells) > 0 {
 		cells = child.annotationCells
@@ -510,7 +662,7 @@ func repairOneSplitRecord(parent, child pageTableCrop, bands []pdf.TSRCell, boxe
 		}
 		for _, a := range upper {
 			for _, b := range lower {
-				if child.byBox[a].col == child.byBox[b].col && parent.continuesField(boxes[a], boxes[b], bands) {
+				if child.byBox[a].col == child.byBox[b].col && parent.continuesField(boxes[a], boxes[b], bands, false, false) {
 					valid = false
 				}
 			}
@@ -607,7 +759,7 @@ func rebuildPanelWithRowCut(parent, child pageTableCrop, bands []pdf.TSRCell, bo
 			return child, false
 		}
 	}
-	if !repaired.usable(boxes) || !repaired.preservesRecords(parent, boxes, bands) ||
+	if !repaired.usable(boxes) || !repaired.preservesRecords(parent, boxes) ||
 		!repaired.matchesPanel(repaired, parent, bands, boxes) || !repaired.rendered().sameCoverage(child.rendered()) {
 		return child, false
 	}
@@ -619,14 +771,14 @@ func rebuildPanelWithRowCut(parent, child pageTableCrop, bands []pdf.TSRCell, bo
 // A single field can be a wrapped label in a multi-column panel. Use
 // independent records to check row order, including repeated values and
 // single-column panels. Overlapping edges of adjacent OCR boxes are common.
-func (crop pageTableCrop) preservesRecords(parent pageTableCrop, boxes []pdf.TextBox, bands []pdf.TSRCell) bool {
+func (crop pageTableCrop) preservesRecords(parent pageTableCrop, boxes []pdf.TextBox) bool {
 	type record struct {
-		col, row, source        int
+		col, row                int
 		top, bottom, minY, maxY float64
 		multiple, split         bool
 	}
 	rows := make(map[int]record)
-	sources := make(map[cropCell]int)
+	sources := make(map[cropCell]bool)
 	for _, idx := range crop.match.BoxIdx {
 		old, shared := parent.byBox[idx]
 		if !shared {
@@ -637,17 +789,12 @@ func (crop pageTableCrop) preservesRecords(parent pageTableCrop, boxes []pdf.Tex
 			return false
 		}
 		box := boxes[idx]
-		if _, seen := sources[old]; seen {
-			sources[old] = -1
-		} else {
-			sources[old] = idx
-		}
+		sources[old] = true
 		y := (box.Top + box.Bottom) / 2
 		r, seen := rows[old.row]
 		if !seen {
-			r = record{col: old.col, row: cur.row, source: idx, top: box.Top, bottom: box.Bottom, minY: y, maxY: y}
+			r = record{col: old.col, row: cur.row, top: box.Top, bottom: box.Bottom, minY: y, maxY: y}
 		} else {
-			r.source = -1
 			r.multiple = r.multiple || r.col != old.col
 			r.split = r.split || r.row != cur.row
 			r.top, r.bottom = max(r.top, box.Top), min(r.bottom, box.Bottom)
@@ -676,21 +823,9 @@ func (crop pageTableCrop) preservesRecords(parent pageTableCrop, boxes []pdf.Tex
 		// physical line. Require mutually overlapping line centers.
 		if anchor, ok := anchors[r.row]; ok && !r.multiple {
 			line := rows[anchor]
-			_, occupied := sources[cropCell{anchor, r.col}]
+			occupied := sources[cropCell{anchor, r.col}]
 			if !occupied && r.top <= line.minY && line.maxY <= r.bottom &&
 				line.top <= r.minY && r.maxY <= line.bottom {
-				continue
-			}
-		}
-		// Only an adjacent fragment in the same field can rejoin a
-		// multi-field record. Regularly spaced lines remain independent.
-		prev := rows[row-1]
-		next, below := rows[row+1]
-		if r.source >= 0 && prev.multiple && !prev.split && prev.row == r.row &&
-			(!below || r.minY-prev.maxY < next.minY-r.maxY) {
-			idx, ok := sources[cropCell{row - 1, r.col}]
-			if ok && idx >= 0 && crop.byBox[idx] == crop.byBox[r.source] &&
-				parent.continuesField(boxes[idx], boxes[r.source], bands) {
 				continue
 			}
 		}
@@ -701,7 +836,7 @@ func (crop pageTableCrop) preservesRecords(parent pageTableCrop, boxes []pdf.Tex
 
 // A wider row band alone cannot distinguish a wrapped description from
 // another value. Require adjacent, aligned lines and a textual continuation.
-func (parent pageTableCrop) continuesField(prev, next pdf.TextBox, bands []pdf.TSRCell) bool {
+func (parent pageTableCrop) continuesField(prev, next pdf.TextBox, bands []pdf.TSRCell, continuing, sameRow bool) bool {
 	height := min(prev.Bottom-prev.Top, next.Bottom-next.Top)
 	if height <= 0 || next.Top <= prev.Top || next.Top-prev.Bottom > height ||
 		util.OverlapX(prev, next) < 0.5 {
@@ -714,7 +849,12 @@ func (parent pageTableCrop) continuesField(prev, next pdf.TextBox, bands []pdf.T
 		strings.IndexFunc(a, unicode.IsDigit) >= 0 || strings.IndexFunc(b, unicode.IsDigit) >= 0 {
 		return false
 	}
-	if !(unicode.IsLower(last) && unicode.IsLower(first)) && !(pdf.IsCJK(first) && pdf.IsCJK(last)) {
+	// Only the first line needs a sentence-style start. An uppercase
+	// continuation needs both detections to agree it is in the same row.
+	start, _ := utf8.DecodeRuneInString(a)
+	sentence := (continuing || unicode.IsUpper(start)) && unicode.IsLower(last) &&
+		(unicode.IsLower(first) || sameRow && unicode.IsUpper(first))
+	if !sentence && !(pdf.IsCJK(first) && pdf.IsCJK(last)) {
 		return false
 	}
 	// Word shape alone is not evidence of a wrap. Require the preceding

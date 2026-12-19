@@ -363,8 +363,7 @@ func buildReplacementsAfterMerge(boxes []pdf.TextBox, tables []pdf.TableItem, re
 	byPage, noPage, all := indexTablePositions(tables)
 	var reps []replacement
 	for i := range boxes {
-		ownedTitle := boxes[i].LayoutType == pdf.LayoutTypeTitle && boxes[i].TableOwner != 0
-		if removeSet[i] || (boxes[i].LayoutType != pdf.LayoutTypeTable && !ownedTitle) {
+		if removeSet[i] || (boxes[i].LayoutType != pdf.LayoutTypeTable && boxes[i].TableOwner == 0) {
 			continue
 		}
 		var cands []pagePosition

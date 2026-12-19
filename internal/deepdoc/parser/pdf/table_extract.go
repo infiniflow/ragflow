@@ -128,9 +128,36 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 	// Keep original matches intact for recognition and replay. Only publish
 	// a trim once both resulting grids account for their share of the parent.
 	active := slices.Clone(matches)
+	var crops []pageTableCrop
+	trySplit := func(index int, parent pageTableCrop, parts []tbl.TableMatch) bool {
+		owners, ok := findSplitPartOwners(index, parts, active)
+		if !ok {
+			return false
+		}
+		var newCrops []pageTableCrop
+		for i, part := range parts {
+			var child pageTableCrop
+			if owner := owners[i]; owner >= 0 {
+				child = extractOriginal(owner)
+			} else {
+				child = extractPart(index, part)
+				newCrops = append(newCrops, child)
+			}
+			if !child.preservesFields(parent, boxes) {
+				return false
+			}
+		}
+		crops = append(crops, newCrops...)
+		return true
+	}
 	rejected := make(map[int]bool)
 	for _, trim := range tbl.FindTailTrims(matches, boxes, scale) {
 		parent := extractOriginal(trim.UpperIndex)
+		// Keep headings between verified outlines outside both tables.
+		if parts := tbl.SplitTableMatch(active[trim.UpperIndex], parent.TableItem, boxes); len(parts) > 0 && trySplit(trim.UpperIndex, parent, parts) {
+			active[trim.UpperIndex] = tbl.TableMatch{}
+			continue
+		}
 		lower := extractOriginal(trim.LowerIndex)
 		if !lower.preservesFields(parent, boxes) {
 			// A wider lower crop may win the subsequent overlap ranking
@@ -154,28 +181,6 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 		}
 	}
 
-	var crops []pageTableCrop
-	trySplit := func(index int, parent pageTableCrop, parts []tbl.TableMatch) bool {
-		owners, ok := findSplitPartOwners(index, parts, active)
-		if !ok {
-			return false
-		}
-		var newCrops []pageTableCrop
-		for i, part := range parts {
-			var child pageTableCrop
-			if owner := owners[i]; owner >= 0 {
-				child = extractOriginal(owner)
-			} else {
-				child = extractPart(index, part)
-				newCrops = append(newCrops, child)
-			}
-			if !child.preservesFields(parent, boxes) {
-				return false
-			}
-		}
-		crops = append(crops, newCrops...)
-		return true
-	}
 	for i, match := range active {
 		if match.Region.X1 <= match.Region.X0 {
 			continue
@@ -192,23 +197,16 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 	items := make([]pdf.TableItem, 0, len(selected))
 	for i, crop := range selected {
 		item := crop.TableItem
-		if len(crop.byBox) > 0 {
+		if len(item.Cells) > 0 && !item.RenderVH {
 			// Use the same input boundary as assembly. Contained fragments
 			// and duplicate OCR boxes are represented by their retained copy.
 			top := firstTableCellTop(item.Cells)
-			var rendered map[int]cropCell
-			for _, idx := range crop.match.BoxIdx {
-				if boxes[idx].LayoutType == pdf.LayoutTypeTitle {
-					rendered = crop.rendered().byBox
-					break
-				}
-			}
+			rendered := crop.rendered().byBox
 			for k, idx := range crop.match.BoxIdx {
 				item.Positions[k].TableOwner = i + 1
 				box := &boxes[idx]
-				_, renderedTitle := rendered[idx]
-				if box.LayoutType == pdf.LayoutTypeTable && box.Bottom*scale-item.CropOffY >= top ||
-					box.LayoutType == pdf.LayoutTypeTitle && renderedTitle {
+				_, included := rendered[idx]
+				if included || (box.LayoutType == pdf.LayoutTypeTable && box.Bottom*scale-item.CropOffY >= top) {
 					box.TableOwner = i + 1
 				}
 			}
