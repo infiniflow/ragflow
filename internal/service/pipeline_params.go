@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -30,13 +46,13 @@ var ErrPipelineVersionEmpty = dao.ErrPipelineVersionEmpty
 
 // loadCanvasDSLJSON returns the DSL JSON for a custom canvas pipeline.
 //
-// For dataflow canvases (canvas_category = dataflow_canvas) the read is versioned
-// per design §6.1: an explicit versionID resolves that exact version; otherwise
-// the latest version is used, and a canvas with no version rows surfaces
+// For dataflow canvases (canvas_category = dataflow_canvas) the read is
+// versioned: an explicit versionID resolves that exact version; otherwise the
+// latest version is used, and a canvas with no version rows surfaces
 // ErrPipelineVersionMissing (no fallback to the legacy draft column). Agent
-// canvases are out of the multi-version scope (design §1) and keep reading the
-// live draft column directly. It is a package-level function so both document
-// and knowledge-base updates reuse it.
+// canvases are not multi-versioned and keep reading the live draft column
+// directly. It is a package-level function so both document and knowledge-base
+// updates reuse it.
 func loadCanvasDSLJSON(ctx context.Context, canvasID string, versionID *string) ([]byte, error) {
 	if strings.TrimSpace(canvasID) == "" {
 		return nil, fmt.Errorf("empty canvas id")
@@ -55,9 +71,9 @@ func loadCanvasDSLJSON(ctx context.Context, canvasID string, versionID *string) 
 		}
 		return marshalCanvasDSL(canvasID, canvas.DSL)
 	}
-	// Dataflow canvases are versioned (design section 6.1). An explicit versionID
-	// pins that exact version; an empty versionID resolves the latest published
-	// version. A missing, mis-owned, or empty-DSL version surfaces
+	// Dataflow canvases are versioned. An explicit versionID pins that exact
+	// version; an empty versionID resolves the latest published version. A
+	// missing, mis-owned, or empty-DSL version surfaces
 	// ErrPipelineVersionMissing -- there is no legacy-draft fallback for dataflow.
 	// The resolution is delegated to dao.LoadCanvasVersionDSL so the service and
 	// task layers share one implementation (review: merge duplicate resolvers).

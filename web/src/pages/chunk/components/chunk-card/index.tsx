@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import Image from '@/components/image';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -8,6 +24,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { ChunkImages } from '@/components/chunk-images';
 import { ChunkDetailEntry } from '@/ee/pages/chunk/components/chunk-card/chunk-detail-entry';
 import { ChunkVersionEntry } from '@/ee/pages/chunk/parsed-result/add-knowledge/components/knowledge-chunk/components/chunk-creating-modal/chunk-version-entry';
 import type { ChunkDocType, IChunk } from '@/interfaces/database/dataset';
@@ -172,15 +189,23 @@ const ChunkCard = ({
         )}
 
         <section className={cn(styles.content, 'flex-1')}>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: sanitizeChunkText(item.content_with_weight),
-            }}
-            className={classNames(
-              'whitespace-pre-wrap break-words',
-              textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
-            )}
-          />
+          <ChunkImages
+            content={item.content_with_weight}
+            refs={item.image_refs}
+            documentId={item.doc_id}
+            chunkId={item.chunk_id}
+            showExcerpt={textMode === ChunkTextMode.Ellipse}
+          >
+            <div
+              dangerouslySetInnerHTML={{
+                __html: sanitizeChunkText(item.content_with_weight),
+              }}
+              className={classNames(
+                'whitespace-pre-wrap break-words',
+                textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
+              )}
+            />
+          </ChunkImages>
         </section>
 
         <div className="flex w-7 shrink-0 flex-col items-center">
@@ -214,14 +239,14 @@ const ChunkCard = ({
                 the last action in the column where a destructive control belongs. */}
             <ChunkVersionEntry chunkId={item.chunk_id} docId={item.doc_id} />
             <Button
-              variant="ghost"
+              variant="delete"
               size="icon-xs"
               aria-label={t('common.delete')}
               title={t('common.delete')}
               onClick={handleDeleteClick}
               disabled={!canEditDocument}
             >
-              <Trash2 className="size-4 text-state-error" />
+              <Trash2 className="size-4" />
             </Button>
           </div>
         </div>

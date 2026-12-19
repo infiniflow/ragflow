@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -153,6 +169,9 @@ func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]
 		keys := make(map[string]struct{}, len(s.ParamsDefaults))
 		for k := range s.ParamsDefaults {
 			keys[k] = struct{}{}
+		}
+		if strings.HasSuffix(s.ComponentName, "Chunker") {
+			keys[schema.ImageStrategyKey] = struct{}{}
 		}
 		if s.ComponentName == schema.ComponentNameGeneralChunker {
 			keys["delimiters"] = struct{}{}
@@ -327,7 +346,7 @@ func normalizeExtractorOverrides(raw map[string]any) map[string]any {
 // This ensures all components from the current pipeline are present while
 // stripping stale params from other pipelines. Invalid DSL returns an error.
 func BuildParserConfig(dslJSON []byte, rawConfig map[string]interface{}) (entity.JSONMap, error) {
-	schemas, err := ExtractAllComponentParams(dslJSON)
+	schemas, err := extractComponentParams(dslJSON, rawConfig)
 	if err != nil {
 		return nil, err
 	}

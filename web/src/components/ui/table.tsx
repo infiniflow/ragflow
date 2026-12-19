@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
@@ -22,7 +38,10 @@ const Table = React.forwardRef<
   >
     <table
       ref={ref}
-      className={cn('w-full caption-bottom text-sm ', className)}
+      className={cn(
+        'w-full caption-bottom text-sm border-separate border-spacing-0',
+        className,
+      )}
       {...props}
     />
   </div>
@@ -35,10 +54,7 @@ const TableHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <thead
     ref={ref}
-    className={cn(
-      '[&_tr]:border-b-0.5 top-0 sticky bg-bg-base z-10',
-      className,
-    )}
+    className={cn('top-0 sticky bg-bg-base z-10', className)}
     {...props}
   />
 ));
@@ -50,7 +66,7 @@ const TableBody = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <tbody
     ref={ref}
-    className={cn('[&_tr:last-child]:border-0', className)}
+    className={cn('[&_tr:last-child>*]:border-b-0', className)}
     {...props}
   />
 ));
@@ -63,7 +79,7 @@ const TableFooter = React.forwardRef<
   <tfoot
     ref={ref}
     className={cn(
-      'border-t-0.5 border-border-button font-medium [&>tr]:last:border-b-0',
+      'font-medium [&>tr>*]:border-t-0.5 [&>tr>*]:border-border-button [&>tr:last-child>*]:border-b-0',
       className,
     )}
     {...props}
@@ -78,7 +94,7 @@ const TableRow = React.forwardRef<
   <tr
     ref={ref}
     className={cn(
-      'group border-b-0.5 border-border-button transition-colors hover:bg-bg-card',
+      '[&>*]:border-b-0.5 [&>*]:border-border-button transition-colors hover:bg-bg-card',
       className,
     )}
     {...props}
@@ -122,7 +138,7 @@ const TableCaption = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <caption
     ref={ref}
-    className={cn('mt-4 text-sm text-muted-foreground', className)}
+    className={cn('mt-4 text-sm text-text-secondary', className)}
     {...props}
   />
 ));

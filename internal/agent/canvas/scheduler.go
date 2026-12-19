@@ -390,7 +390,7 @@ func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentNa
 
 // BuildWorkflow assembles a *compose.Workflow from a Canvas DSL.
 //
-// Topology rules (per plan §1.1, §2.4):
+// Topology rules:
 //
 //   - For every cpn_id in c.Components: add a Lambda node.
 //   - For every (cpn_id, upstream) edge: cpn.AddInput(upstream).

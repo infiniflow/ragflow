@@ -2176,9 +2176,8 @@ func mapInt(v interface{}) int {
 	return n
 }
 
-// init registers Extractor under CategoryIngestion (per plan §4
-// Phase 2.5). Metadata is derived from the Inputs()/Outputs()
-// methods on ExtractorComponent so the API layer (Phase 4) can
+// init registers Extractor under CategoryIngestion. Metadata is derived from
+// the Inputs()/Outputs() methods on ExtractorComponent so the API layer can
 // enumerate the catalog without instantiating the component.
 func init() {
 	c := &ExtractorComponent{}

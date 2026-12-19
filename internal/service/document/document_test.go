@@ -290,6 +290,11 @@ type failingDeleteDocEngine struct {
 }
 
 type generatedCleanupDocEngine struct {
+	collectErr       error
+	failSourceDelete bool
+	scanDeadline     time.Time
+	sourceScans      int
+	scanAfterDelete  bool
 	fakeChatDocEngine
 	deleteCalls      int
 	generatedDeleted bool
@@ -300,7 +305,23 @@ func (e *generatedCleanupDocEngine) ChunkStoreExists(context.Context, string, st
 	return true, nil
 }
 
-func (e *generatedCleanupDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *generatedCleanupDocEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if slices.Contains(req.SelectFields, "img_id") || slices.Contains(req.SelectFields, "extra") {
+		e.sourceScans++
+		e.scanAfterDelete = e.generatedDeleted
+		if e.collectErr != nil {
+			return nil, e.collectErr
+		}
+		if e.failSourceDelete {
+			if e.generatedDeleted {
+				return &types.SearchResult{}, nil
+			}
+			e.scanDeadline, _ = ctx.Deadline()
+			parent := map[string]any{"id": "p", "doc_id": "doc-1"}
+			entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
+			return &types.SearchResult{Chunks: []map[string]any{parent, {"id": "child"}}, Total: 2}, nil
+		}
+	}
 	if req.Offset > 0 {
 		return &types.SearchResult{Chunks: nil, Total: 1}, nil
 	}
@@ -312,6 +333,8 @@ func (e *generatedCleanupDocEngine) DeleteChunks(_ context.Context, condition ma
 	if available, ok := condition["available_int"].(int); ok && available == 0 {
 		e.generatedDeleted = true
 		e.generatedCond = condition
+	} else if e.failSourceDelete {
+		return 0, errors.New("source delete failed")
 	}
 	return 1, nil
 }
@@ -973,6 +996,22 @@ func TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails(t *testing.T)
 	}
 	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err == nil {
 		t.Fatal("document row must be gone: the engine cleanup does not decide whether the removal happened")
+	}
+}
+
+func TestDocumentRemovalKeepsRowOnImageCollectionFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{collectErr: context.DeadlineExceeded}
+	svc.docEngine = eng
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); !errors.Is(err, eng.collectErr) {
+		t.Fatalf("expected collection failure, got %v", err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil || eng.deleteCalls != 0 {
+		t.Fatalf("document or index removed before collection: %v, deletes=%d", err, eng.deleteCalls)
 	}
 }
 
@@ -3859,6 +3898,36 @@ func TestClearDocumentParseResultsDeletesDocumentGeneratedChunks(t *testing.T) {
 	}
 }
 
+func TestReparseReclaimsDeletedParentsOnSourceFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	store := storage.NewMemoryStorage()
+	factory := storage.GetStorageFactory()
+	defer factory.SetStorage(factory.GetStorage())
+	factory.SetStorage(store)
+	if err := store.Put(t.Context(), "kb-1", "figure", []byte("png")); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{failSourceDelete: true}
+	svc.docEngine = eng
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := svc.clearDocumentParseResults(ctx, doc, "tenant-1", taskTerminalMessageSuperseded); err == nil || eng.deleteCalls != 2 {
+		t.Fatalf("expected source deletion failure after parent removal, got %v (%d calls)", err, eng.deleteCalls)
+	}
+	if !eng.scanDeadline.Equal(deadline) || store.ObjExist(ctx, "kb-1", "figure") {
+		t.Fatalf("walk deadline %v, want %v, parent image retained=%v", eng.scanDeadline, deadline, store.ObjExist(ctx, "kb-1", "figure"))
+	}
+}
+
 func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -3875,7 +3944,8 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	t.Cleanup(func() { factory.SetStorage(previousStore) })
 
 	svc := testDocumentService(t)
-	svc.docEngine = &generatedCleanupDocEngine{}
+	eng := &generatedCleanupDocEngine{}
+	svc.docEngine = eng
 	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
 	if err != nil {
 		t.Fatalf("load document: %v", err)
@@ -3883,6 +3953,9 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 
 	if err := svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded); err != nil {
 		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if eng.sourceScans != 1 || eng.scanAfterDelete {
+		t.Fatalf("source scans=%d, after parent deletion=%t", eng.sourceScans, eng.scanAfterDelete)
 	}
 	if imageStore.ObjExist(t.Context(), "kb-1", "image-001") {
 		t.Fatal("source chunk image still exists after cleanup")
@@ -5402,7 +5475,7 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	svc := NewDocumentService()
 	svc.docEngine = engine
 
-	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID)
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "")
 	if err != nil {
 		t.Fatalf("GetDocumentImageForDocument() error = %v", err)
 	}
@@ -5411,6 +5484,63 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	}
 	if engine.request == nil || engine.request.Filter["doc_id"] != "doc-1" || engine.request.Filter["img_id"] != imageID {
 		t.Fatalf("ownership search = %#v", engine.request)
+	}
+}
+
+func TestGetDocumentImageRequiresChunkImageOwnership(t *testing.T) {
+	ctx := documentTestContextFor(t.Context(), "user-1")
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureTestTenantOwner(t, "user-1", "user-1")
+	ensureTestTenantOwner(t, "another-user", "another-user")
+	insertTestKB(t, "kb-image", "user-1", 0, 0, 0)
+	if err := db.Create(&entity.Document{ID: "doc-1", KbID: "kb-image", UserID: "user-1", CreatedBy: "user-1", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const imageID = "kb-image-figure-1"
+	row := map[string]any{"doc_id": "doc-1", "id": "parent-1", "kb_id": "kb-image", "available_int": 0}
+	entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: imageID}})
+	eng := &imageOwnershipEngine{result: &types.SearchResult{Total: 1, Chunks: []map[string]any{row}}}
+	store := useFakeStorage(t)
+	data := []byte("\x89PNG\r\n\x1a\nfigure")
+	if err := store.Put(ctx, "kb-image", "figure-1", data); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "parent-1")
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("get authorized parent image = %q, %v", got, err)
+	}
+	if !eng.request.IncludeUnavailable || eng.request.Filter["id"] != "parent-1" || eng.request.Filter["doc_id"] != "doc-1" {
+		t.Fatalf("parent ownership lookup = %#v", eng.request)
+	}
+
+	for _, tc := range []struct{ chunk, image, rowDoc, rowDataset string }{
+		{"foreign-chunk", imageID, "doc-1", "kb-image"},
+		{"parent-1", "kb-image-arbitrary", "doc-1", "kb-image"},
+		{"parent-1", imageID, "foreign-doc", "kb-image"},
+		{"parent-1", imageID, "doc-1", "foreign-kb"},
+	} {
+		row["doc_id"], row["kb_id"] = tc.rowDoc, tc.rowDataset
+		if _, err := svc.GetDocumentImageForDocument(ctx, "doc-1", tc.image, tc.chunk); !errors.Is(err, ErrDocumentImageNotFound) {
+			t.Errorf("unexpected access using %+v: %v", tc, err)
+		}
+	}
+	row["doc_id"], row["kb_id"] = "doc-1", "kb-image"
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").
+		Updates(map[string]any{"user_id": "another-user", "created_by": "another-user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-image").
+		Updates(map[string]any{"tenant_id": "another-user", "user_id": "another-user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "parent-1"); !errors.Is(err, ErrDocumentImageNotFound) {
+		t.Errorf("user with revoked access could read figure: %v", err)
+	}
+	if store.getCalls != 1 {
+		t.Fatalf("storage received %d reads, want only the authorized one", store.getCalls)
 	}
 }
 
@@ -6232,6 +6362,39 @@ func TestRenameDocumentChunkStore(t *testing.T) {
 						t.Fatalf("rename error=%v updates=%d", err, engine.updates)
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestUpdateDatasetDocumentRejectsMemoryPipelineParser keeps a memory pipeline
+// out of the document parser slot. A memory pipeline is a builtin template too,
+// but it starts at MemoryMessage and declares no file family, so the
+// declared-family check has nothing to reject it against and the request used to
+// be accepted, leaving a document on a pipeline that never parses it.
+func TestUpdateDatasetDocumentRejectsMemoryPipelineParser(t *testing.T) {
+	method := "facts"
+	for _, selection := range []string{"chunk_method", "parser_id"} {
+		t.Run(selection+"/"+method, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+			insertNamedTestDoc(t, "doc-1", "kb-1", "report.txt", 0, 0)
+
+			req := &UpdateDatasetDocumentRequest{}
+			present := map[string]bool{selection: true}
+			if selection == "parser_id" {
+				req.ParseType = new(1)
+				req.ParserID = &method
+				req.PipelineID = new("")
+				present["parse_type"] = true
+				present["pipeline_id"] = true
+			} else {
+				req.ChunkMethod = &method
+			}
+			_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
+			if err == nil || code != common.CodeDataError {
+				t.Fatalf("%s=%s = (%v, %v), want a data error", selection, method, code, err)
 			}
 		})
 	}

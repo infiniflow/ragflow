@@ -246,10 +246,10 @@ func (s *SearchService) CreateSearch(ctx context.Context, name string, descripti
 		return nil, err
 	}
 
-	// Generate UUID for search ID (same as Python get_uuid())
+	// Generate UUID for search ID
 	searchID := common.GenerateUUID()
 
-	// Generate unique name (same as Python duplicate_name)
+	// Generate unique name
 	// search.name is a 128-character column; keep generated names within it.
 	uniqueName, err := common.UniqueName(name, common.NameLimit128, func(candidate string) (bool, error) {
 		existing, err := s.searchDAO.GetByNameAndTenant(ctx, dao.DB, candidate, tenantID)
@@ -277,7 +277,7 @@ func (s *SearchService) CreateSearch(ctx context.Context, name string, descripti
 		search.Description = description
 	}
 
-	// Set default status ("1" = valid/active, same as Python StatusEnum.VALID.value)
+	// Set default status ("1" = valid/active)
 	status := "1"
 	search.Status = &status
 
@@ -513,10 +513,9 @@ func BuildAskStreamOptions(searchID string, searchConfig map[string]interface{})
 }
 
 // generationFloat resolves a chat-generation parameter from the llm_setting
-// saved in search_config, matching Python's resolve_llm_setting: the
-// user-configured value is kept only when the {key}_enabled flag is enabled
-// (absent flags count as enabled) and the value is present; otherwise the
-// parameter's LLM_SETTING_DEFAULTS fallback is substituted.
+// saved in search_config: the user-configured value is kept only when the
+// {key}_enabled flag is enabled (absent flags count as enabled) and the value
+// is present; otherwise the parameter's default fallback is substituted.
 func generationFloat(llmSetting map[string]interface{}, key string, fallback float64) *float64 {
 	if enabled, ok := llmSetting[key+"_enabled"].(bool); ok && !enabled {
 		return &fallback
