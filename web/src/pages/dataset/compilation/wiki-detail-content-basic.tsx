@@ -277,6 +277,7 @@ export function WikiDetailContentBasic({
             <MarkdownEditor
               content={editedContent}
               onChange={handleContentChange}
+              wikiOutlinks={pageData?.outlinks}
               onWikiLinkClick={handleMarkdownLinkClick}
               readOnly={!canEdit}
             />

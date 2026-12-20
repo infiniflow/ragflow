@@ -14,16 +14,65 @@
  *  limitations under the License.
  */
 
+import api from './api';
 import { parseWikiLinkHref } from './wiki-link-util';
 
 describe('parseWikiLinkHref', () => {
   it.each([
+    ['concept/#tag', '#tag'],
+    ['artifact/dataset/concept/#tag', '#tag'],
+    ['https://artifact/dataset/concept/#tag', '#tag'],
+    ['/concept/?why', '?why'],
     ['artifact/dataset/concept/c#', 'c#'],
     ['/artifact/dataset/concept/why?now', 'why?now'],
     ['https://artifact/dataset/concept/c#', 'c#'],
     ['concept/why?', 'why?'],
   ])('preserves explicit slugs in %s', (href, slug) => {
-    expect(parseWikiLinkHref(href)).toEqual({ pageType: 'concept', slug });
+    const outlinks = [`concept/${slug}`];
+    expect(parseWikiLinkHref(href, outlinks)).toEqual({
+      pageType: 'concept',
+      slug,
+    });
+  });
+
+  it.each([
+    'entity/person/Alice#bio',
+    'entity/person/Alice?view=full#bio',
+    '/artifact/dataset/entity/person/Alice#bio',
+    'https://artifact/dataset/entity/person/Alice?view=full#bio',
+  ])('keeps URL suffixes out of page identity for %s', (href) => {
+    expect(
+      parseWikiLinkHref(href, [
+        'entity/person/Alice',
+        'topic/person/Alice#bio',
+      ]),
+    ).toEqual({
+      pageType: 'entity',
+      slug: 'person/Alice',
+    });
+  });
+
+  it('uses the path alone when outlink metadata is unavailable', () => {
+    expect(parseWikiLinkHref('entity/person/Alice#bio')?.slug).toBe(
+      'person/Alice',
+    );
+    expect(parseWikiLinkHref('concept/#tag')).toBeNull();
+    expect(parseWikiLinkHref('artifact/dataset/concept/')).toBeNull();
+  });
+
+  it('requires an exact typed outlink for a literal suffix', () => {
+    expect(
+      parseWikiLinkHref('concept/c#', ['entity/c#', 'concept/c#sharp'])?.slug,
+    ).toBe('c');
+    expect(
+      parseWikiLinkHref('/search?next=/entity/alice', ['entity/alice']),
+    ).toBeNull();
+  });
+
+  it('sends literal delimiters as path data for nested slugs', () => {
+    expect(api.getArtifactPage('dataset', 'concept', 'lang/c#?')).toBe(
+      '/api/v1/datasets/dataset/artifacts/concept/lang/c%23%3F',
+    );
   });
 
   it.each([

@@ -19,6 +19,7 @@ import { parseWikiLinkHref, type WikiPageType } from '@/utils/wiki-link-util';
 import { useEffect } from 'react';
 
 type WikiLinkClickPluginProps = {
+  wikiOutlinks?: readonly string[];
   onWikiLinkClick?: (pageType: WikiPageType, slug: string) => void;
 };
 
@@ -30,6 +31,7 @@ function findAnchorElement(
 }
 
 export function WikiLinkClickPlugin({
+  wikiOutlinks,
   onWikiLinkClick,
 }: WikiLinkClickPluginProps) {
   const [editor] = useLexicalComposerContext();
@@ -47,7 +49,7 @@ export function WikiLinkClickPlugin({
       const href = anchor.getAttribute('href');
       if (!href) return;
 
-      const parsed = parseWikiLinkHref(href);
+      const parsed = parseWikiLinkHref(href, wikiOutlinks);
       if (!parsed) return;
 
       event.preventDefault();
@@ -57,7 +59,7 @@ export function WikiLinkClickPlugin({
 
     rootElement.addEventListener('click', handleClick);
     return () => rootElement.removeEventListener('click', handleClick);
-  }, [editor, onWikiLinkClick]);
+  }, [editor, onWikiLinkClick, wikiOutlinks]);
 
   return null;
 }

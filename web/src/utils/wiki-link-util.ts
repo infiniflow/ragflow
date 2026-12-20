@@ -29,25 +29,32 @@ export type WikiPageType = 'concept' | 'entity' | 'topic';
  */
 export function parseWikiLinkHref(
   href: string,
+  outlinks: readonly string[] = [],
 ): { pageType: WikiPageType; slug: string } | null {
   const normalized = href.trim();
   if (!normalized) return null;
 
-  // Match the route only in the path. The compiler emits explicit slugs
-  // verbatim, so a # or ? after the route can be part of the stored slug.
+  // Only the path can establish a wiki route. The compiler also supplies
+  // canonical outlinks for explicit slugs containing literal # or ?.
   const [path] = normalized.split(/[?#]/, 1);
-  const suffix = normalized.slice(path.length).split(/[\s"']/, 1)[0];
-  const pageFromMatch = (match: RegExpMatchArray) => ({
-    pageType: match[1] as WikiPageType,
-    slug: match[2] + (path.endsWith(match[0]) ? suffix : ''),
-  });
+  const pageFromMatch = (match: RegExpMatchArray) => {
+    const pageType = match[1] as WikiPageType;
+    const slug = match[2];
+    if (path.length < normalized.length && path.endsWith(match[0])) {
+      const literal = slug + normalized.slice(path.length);
+      if (outlinks.includes(pageType + '/' + literal)) {
+        return { pageType, slug: literal };
+      }
+    }
+    return slug ? { pageType, slug } : null;
+  };
 
   // Lexical's LinkNode renders scheme-less hrefs by prepending https://, so an
   // internal `artifact/{id}/{pageType}/{slug}` link surfaces in the DOM as
   // `https://artifact/{id}/{pageType}/{slug}` with a bogus "artifact" host.
   // Recognise that normalized form before rejecting URLs with a scheme.
   const lexicalArtifactMatch = path.match(
-    /^https?:\/\/artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']+)/i,
+    /^https?:\/\/artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']*)/i,
   );
   if (lexicalArtifactMatch) {
     return pageFromMatch(lexicalArtifactMatch);
@@ -58,14 +65,14 @@ export function parseWikiLinkHref(
 
   // Prefer the artifact/{datasetId}/{pageType}/{slug} form.
   const artifactMatch = path.match(
-    /(?:^|\/)artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']+)/,
+    /(?:^|\/)artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']*)/,
   );
   if (artifactMatch) {
     return pageFromMatch(artifactMatch);
   }
 
   // Fallback to a plain {pageType}/{slug} form.
-  const simpleMatch = path.match(/(?:^|\/)(entity|concept|topic)\/([^\s"']+)/);
+  const simpleMatch = path.match(/(?:^|\/)(entity|concept|topic)\/([^\s"']*)/);
   if (simpleMatch) {
     return pageFromMatch(simpleMatch);
   }
