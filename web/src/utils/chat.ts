@@ -25,6 +25,7 @@ import {
   Message,
 } from '@/interfaces/database/chat';
 import type { CompletionChunk } from '@/services/chat-completion-stream';
+import { lexer, walkTokens } from 'marked';
 import { v4 as uuid } from 'uuid';
 import {
   buildCitationDisplayMap,
@@ -174,48 +175,14 @@ export function replaceThinkToSection(
 
 // Strip <think> reasoning blocks so only the answer text remains.
 // The second replace handles a streaming message whose block is still unclosed.
-export function removeThinkSection(text: string = '') {
+function stripThinkBlocks(text: string) {
   return text
     .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/<think>[\s\S]*$/, '')
-    .trim();
+    .replace(/<think>[\s\S]*$/, '');
 }
 
-export function getAgentCopyText(
-  content: string,
-  reference?: IReference | IReferenceObject,
-) {
-  const text = removeThinkSection(content);
-  if (!reference?.doc_aggs || !reference.chunks) return text;
-
-  // Scan prose only. Keep the original Markdown and citation labels intact.
-  const prose = text.replace(
-    /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|\[[^[\]\n]*\]\([^)\n[]*\)/g,
-    ' ',
-  );
-  const markers = new Set(prose.match(citationMarkerReg));
-  if (!markers.size) return text;
-
-  const chunks = Object.values(reference.chunks);
-  const urls = new Map(
-    Object.values(reference.doc_aggs).map((doc) => [doc?.doc_id, doc?.url]),
-  );
-  const links: string[] = [];
-  for (const marker of markers) {
-    const chunk = resolveCitationChunk(chunks, parseCitationIndex(marker));
-    if (!chunk) continue;
-    const source = urls.get(chunk.document_id ?? chunk.doc_id);
-    if (typeof source !== 'string') continue;
-    const url = source.trim();
-    if (!/^https?:\/\/[^\s<>]+$/i.test(url)) continue;
-    try {
-      const { username, password } = new URL(url);
-      if (!username && !password) links.push(`- ${marker} <${url}>`);
-    } catch {
-      // A malformed source must not prevent copying the answer.
-    }
-  }
-  return links.length ? `${text}\n\n${links.join('\n')}` : text;
+export function removeThinkSection(text: string = '') {
+  return stripThinkBlocks(text).trim();
 }
 
 export function replaceRetrievingToSection(text: string = '') {
@@ -329,3 +296,49 @@ export const replaceTextByOldReg = (text: string) => {
     return `[ID:${substring.slice(2, -2)}]`;
   });
 };
+
+export function getAgentCopyText(
+  content: string = '',
+  reference?: IReference | IReferenceObject,
+) {
+  const answer = stripThinkBlocks(content);
+  const text = answer.trim();
+  if (!reference?.doc_aggs || !reference.chunks) return text;
+
+  // Normalize markers only for lookup. Leading spaces can start a code block.
+  const markdown = replaceTextByOldReg(answer);
+  if (!markdown.includes('[')) return text;
+  const markers = new Set<string>();
+  walkTokens(lexer(markdown), (token) => {
+    if (token.type === 'link') {
+      // Skip the label's children as well as the link destination.
+      token.tokens = [];
+    } else if (token.type === 'text' && !('tokens' in token)) {
+      for (const marker of token.text.match(citationMarkerReg) ?? []) {
+        markers.add(marker);
+      }
+    }
+  });
+  if (!markers.size) return text;
+
+  const chunks = Object.values(reference.chunks);
+  const urls = new Map(
+    Object.values(reference.doc_aggs).map((doc) => [doc?.doc_id, doc?.url]),
+  );
+  const links: string[] = [];
+  for (const marker of markers) {
+    const chunk = resolveCitationChunk(chunks, parseCitationIndex(marker));
+    if (!chunk) continue;
+    const source = urls.get(chunk.document_id ?? chunk.doc_id);
+    if (typeof source !== 'string') continue;
+    const url = source.trim();
+    if (!/^https?:\/\/[^\s<>]+$/i.test(url)) continue;
+    try {
+      const { username, password } = new URL(url);
+      if (!username && !password) links.push(`- ${marker} <${url}>`);
+    } catch {
+      // A malformed source must not prevent copying the answer.
+    }
+  }
+  return links.length ? `${text}\n\n${links.join('\n')}` : text;
+}

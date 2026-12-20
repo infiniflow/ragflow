@@ -57,6 +57,31 @@ describe('getAgentCopyText', () => {
     );
   });
 
+  it('keeps SQL table markers in the answer and lists their canonical links once', () => {
+    const text = '| Result |\n| --- |\n| Row ##1$$ |\n\nAlso ##0$$ and [ID:1].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text +
+        '\n\n- [ID:1] <https://example.org/b>\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it.each([
+    'Example: ``[ID:0]``.',
+    '```a ` b [ID:0]```',
+    'Example: ``a ` b\n##0$$``.',
+    'Example:\n\n    [ID:0]',
+    'Example:\n\n\t[ID:0]',
+    '    [ID:0]',
+    '>     [ID:0]',
+    '````js\n```\n[ID:0]\n````',
+    '~~~\n##0$$\n~~~',
+  ])('ignores code but keeps a following citation in %j', (example) => {
+    const text = example + '\n\nSee [ID:1].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text.trim() + '\n\n- [ID:1] <https://example.org/b>',
+    );
+  });
+
   it('resolves opaque IDs in saved messages and skips hidden or missing citations', () => {
     const text = 'Answer [ID:0000123456789012] [ID:99]';
     expect(
@@ -78,6 +103,12 @@ describe('getAgentCopyText', () => {
   it('leaves code and existing Markdown links alone', () => {
     const text =
       '`items[0]` and [1](https://example.com/wiki_(A))\n\n```\n[ID:0]\n```';
+    expect(getAgentCopyText(text, reference)).toBe(text);
+  });
+
+  it('skips nested markers in link labels and image descriptions', () => {
+    const text =
+      '[read [ID:0]](https://example.org) ![figure ##1$$](image.png)';
     expect(getAgentCopyText(text, reference)).toBe(text);
   });
 
