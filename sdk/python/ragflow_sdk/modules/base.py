@@ -21,6 +21,8 @@ class Base:
         self._update_from_dict(rag, res_dict)
 
     def _update_from_dict(self, rag, res_dict):
+        if not res_dict:
+            return
         for k, v in res_dict.items():
             if isinstance(v, dict):
                 self.__dict__[k] = Base(rag, v)
