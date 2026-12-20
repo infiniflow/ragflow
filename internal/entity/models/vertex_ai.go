@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"ragflow/internal/common"
 	"regexp"
@@ -179,6 +180,18 @@ var vertexTrustedEndpoint = func(u *url.URL) bool {
 	return u.Scheme == "https" && (host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com"))
 }
 
+// vertexCheckRedirect refuses redirects that leave Google's API hosts: the
+// transport adds the bearer token to every request, redirected ones included.
+func vertexCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("vertex ai: stopped after 10 redirects")
+	}
+	if !vertexTrustedEndpoint(req.URL) {
+		return fmt.Errorf("vertex ai: refusing redirect to %s://%s", req.URL.Scheme, req.URL.Host)
+	}
+	return nil
+}
+
 func (v *VertexAIModel) vertexCredentials(serviceAccountJSON []byte) (*auth.Credentials, error) {
 	cacheKey := sha256.Sum256(serviceAccountJSON)
 	now := time.Now()
@@ -286,6 +299,7 @@ func (v *VertexAIModel) clientConfig(apiConfig *APIConfig) (*genai.ClientConfig,
 	if err != nil {
 		return nil, fmt.Errorf("vertex ai: create HTTP client: %w", err)
 	}
+	httpClient.CheckRedirect = vertexCheckRedirect
 	return &genai.ClientConfig{
 		Backend:     genai.BackendVertexAI,
 		Project:     key.ProjectID,
@@ -375,12 +389,14 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 	}
 
 	available := make([]bool, len(candidates))
+	// probeErrs holds the failures that say nothing about the model itself.
+	probeErrs := make([]error, len(candidates))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(vertexEmbedConcurrency)
 	for i, name := range candidates {
 		group.Go(func() error {
-			ok, err := vertexModelAvailable(groupCtx, client, name)
-			available[i] = ok
+			ok, probeErr, err := vertexModelAvailable(groupCtx, client, name)
+			available[i], probeErrs[i] = ok, probeErr
 			return err
 		})
 	}
@@ -388,11 +404,24 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 		return nil, err
 	}
 
+	// A model whose probe failed temporarily stays listed next to models that
+	// were confirmed. With none confirmed, the location itself is not answering
+	// and the failure is reported instead.
 	items := make([]ModelListItem, 0, len(candidates))
+	confirmed := false
+	var probeErr error
 	for i, name := range candidates {
 		if available[i] {
-			items = append(items, ModelListItem{ID: name, OwnedBy: vertexAIProviderName})
+			confirmed = true
+		} else if probeErrs[i] != nil {
+			probeErr = probeErrs[i]
+		} else {
+			continue
 		}
+		items = append(items, ModelListItem{ID: name, OwnedBy: vertexAIProviderName})
+	}
+	if !confirmed && probeErr != nil {
+		return nil, probeErr
 	}
 	return vertexDriverModels(finalizeGoogleModelList(ParseListModel(ModelList{Models: items}))), nil
 }
@@ -427,27 +456,28 @@ func vertexDriverModels(list []ListModelResponse) []ListModelResponse {
 // enabled for the project or location) mean it cannot be used here.
 // Authentication and permission failures are returned, because they mean the
 // credentials, project or API enablement are wrong rather than the model.
-// Other answers (a model that does not support countTokens, rate limiting)
-// keep the model listed.
-func vertexModelAvailable(ctx context.Context, client *genai.Client, name string) (bool, error) {
-	_, err := client.Models.CountTokens(ctx, name, []*genai.Content{genai.NewContentFromText("ping", genai.RoleUser)}, nil)
+// Rate limiting and server errors say nothing about the model and are returned
+// as probeErr. Other answers (a model that does not support countTokens) mean
+// the model exists.
+func vertexModelAvailable(ctx context.Context, client *genai.Client, name string) (available bool, probeErr, err error) {
+	_, err = client.Models.CountTokens(ctx, name, []*genai.Content{genai.NewContentFromText("ping", genai.RoleUser)}, nil)
 	if err == nil {
-		return true, nil
+		return true, nil, nil
 	}
+	err = fmt.Errorf("vertex ai: check model %s: %w", name, err)
 	var apiErr genai.APIError
 	if !errors.As(err, &apiErr) {
-		return false, fmt.Errorf("vertex ai: check model %s: %w", name, err)
+		return false, nil, err
 	}
-	if apiErr.Status == "FAILED_PRECONDITION" {
-		return false, nil
-	}
-	switch apiErr.Code {
-	case 404:
-		return false, nil
-	case 401, 403:
-		return false, fmt.Errorf("vertex ai: check model %s: %w", name, err)
+	switch {
+	case apiErr.Status == "FAILED_PRECONDITION", apiErr.Code == http.StatusNotFound:
+		return false, nil, nil
+	case apiErr.Code == http.StatusUnauthorized, apiErr.Code == http.StatusForbidden:
+		return false, nil, err
+	case apiErr.Code == http.StatusTooManyRequests, apiErr.Code >= http.StatusInternalServerError:
+		return false, err, nil
 	default:
-		return true, nil
+		return true, nil, nil
 	}
 }
 

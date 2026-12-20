@@ -14,7 +14,13 @@
  *  limitations under the License.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 
 import { ModelsSection } from '.';
 import { DRAFT_INSTANCE_SENTINEL } from './hooks';
@@ -81,33 +87,41 @@ const listing = (...names: string[]) => ({
 });
 
 describe('ModelsSection draft models', () => {
-  it('drops models the next listing no longer returns and keeps custom ones', async () => {
+  const click = (element: HTMLElement) =>
+    act(async () => {
+      fireEvent.click(element);
+    });
+  const list = async (result: unknown) => {
+    mockListProviderModels.mockResolvedValueOnce(result);
+    await click(screen.getByTestId('models-list-button'));
+  };
+  const renderDraft = (
+    providerName: string,
+    formValues: Record<string, string>,
+  ) => {
     const onInstanceModelsChange = jest.fn();
-    const formValues = {
-      google_project_id: 'project-1',
-      google_region: 'global',
-      google_service_account_key: 'fake-key',
-    };
     render(
       <ModelsSection
-        providerName="Google Cloud"
+        providerName={providerName}
         instanceName={DRAFT_INSTANCE_SENTINEL}
         getFormValues={() => formValues}
         onInstanceModelsChange={onInstanceModelsChange}
       />,
     );
-    const click = (element: HTMLElement) =>
-      act(async () => {
-        fireEvent.click(element);
-      });
-    const list = async (result: unknown) => {
-      mockListProviderModels.mockResolvedValueOnce(result);
-      await click(screen.getByTestId('models-list-button'));
-    };
-    const saved = () =>
+    return () =>
       onInstanceModelsChange.mock.lastCall[0].map(
         (model: { model_name: string }) => model.model_name,
       );
+  };
+  const googleCloudForm = () => ({
+    google_project_id: 'project-1',
+    google_region: 'global',
+    google_service_account_key: 'fake-key',
+  });
+
+  it('drops Google Cloud models the next live listing no longer returns', async () => {
+    const formValues = googleCloudForm();
+    const saved = renderDraft('Google Cloud', formValues);
 
     await list(listing('everywhere', 'global-only', 'unwanted'));
     await click(screen.getByText('submit addCustomModelTitle'));
@@ -122,5 +136,36 @@ describe('ModelsSection draft models', () => {
     await list(listing('everywhere', 'unwanted', 'regional'));
     expect(saved()).toEqual(['everywhere', 'my-custom', 'regional']);
     expect(screen.queryByText('remove global-only')).toBeNull();
+  });
+
+  it('keeps a custom model that only some listings return', async () => {
+    const saved = renderDraft('Google Cloud', googleCloudForm());
+
+    await click(screen.getByText('submit addCustomModelTitle'));
+    await list(listing('everywhere', 'my-custom'));
+    await list(listing('everywhere'));
+
+    expect(saved()).toEqual(['my-custom', 'everywhere']);
+  });
+
+  it('keeps live models when a listing without a key returns the catalog', async () => {
+    const formValues = googleCloudForm();
+    const saved = renderDraft('Google Cloud', formValues);
+
+    await list(listing('everywhere', 'live-only'));
+    formValues.google_service_account_key = '';
+    await list(listing('everywhere'));
+
+    expect(saved()).toEqual(['everywhere', 'live-only']);
+  });
+
+  it('keeps models of providers that fall back to the bundled catalog', async () => {
+    mockListProviderModels.mockResolvedValueOnce(listing('gpt', 'live-only'));
+    const saved = renderDraft('OpenAI', { api_key: 'fake-key' });
+    await waitFor(() => expect(saved()).toEqual(['gpt', 'live-only']));
+
+    await list(listing('gpt'));
+
+    expect(saved()).toEqual(['gpt', 'live-only']);
   });
 });

@@ -17,6 +17,7 @@
 package models
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -667,6 +668,91 @@ func TestVertexAICheckConnection(t *testing.T) {
 		}
 		if err := model.CheckConnection(t.Context(), apiConfig); err == nil || !strings.Contains(err.Error(), "no Gemini or embedding model is available") {
 			t.Fatalf("error = %v, want no model available in this location", err)
+		}
+	})
+}
+
+// Rate limiting and server errors are reported when no model could be
+// confirmed, and do not hide a model when others were.
+func TestVertexAIListModelsHandlesTemporaryProbeFailures(t *testing.T) {
+	withVertexTestServers(t)
+	tokenServer := vertexTokenServer(t)
+	model := NewVertexAIModel(nil, URLSuffix{})
+	all := []string{"gemini-3.8-flash", "gemini-4-neon", "gemini-embedding-2", "text-embedding-005", "gemini-transcribe-1"}
+	configFor := func(status map[string]int) *APIConfig {
+		vertexServer, _ := fakeVertexListServer(t, "eu", nil, status)
+		return &APIConfig{
+			ApiKey:  vertexAPIKey(t, "project-1", "eu", testServiceAccountJSON(t, tokenServer.URL+"/token")),
+			BaseURL: &vertexServer.URL,
+		}
+	}
+
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		status := map[string]int{}
+		for _, name := range all {
+			status[name] = code
+		}
+		if err := model.CheckConnection(t.Context(), configFor(status)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("status %d", code)) {
+			t.Errorf("check connection error = %v, want the %d from Vertex AI", err, code)
+		}
+	}
+
+	listed, err := model.ListModels(t.Context(), configFor(map[string]int{"gemini-4-neon": http.StatusServiceUnavailable}))
+	if err != nil {
+		t.Fatalf("list models: %v", err)
+	}
+	if !slices.ContainsFunc(listed, func(item ListModelResponse) bool { return item.Name == "gemini-4-neon" }) {
+		t.Fatalf("listed = %+v, want gemini-4-neon kept after a temporary failure", listed)
+	}
+}
+
+// A redirect away from Google's API hosts is refused before the bearer token
+// is sent to it.
+func TestVertexAIRefusesRedirectToOtherHosts(t *testing.T) {
+	withVertexTestServers(t)
+	tokenServer := vertexTokenServer(t)
+	var leaked atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Add(1)
+	}))
+	defer other.Close()
+	// Only 127.0.0.1 is trusted in tests; localhost is the untrusted host.
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	vertexServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherURL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer vertexServer.Close()
+
+	modelName := "gemini-embedding-2"
+	_, err := NewVertexAIModel(nil, URLSuffix{}).Embed(t.Context(), &modelName, EmbedRequest{Texts: []string{"a"}}, &APIConfig{
+		ApiKey:  vertexAPIKey(t, "project-1", "eu", testServiceAccountJSON(t, tokenServer.URL+"/token")),
+		BaseURL: &vertexServer.URL,
+	}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+		t.Errorf("error = %v, want the redirect refused", err)
+	}
+	if got := leaked.Load(); got != 0 {
+		t.Errorf("requests to the other host = %d, want 0", got)
+	}
+}
+
+// Embedding calls run in parallel, at most 8 at a time.
+func TestVertexEmbedTextsLimitsConcurrency(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var inFlight, peak atomic.Int32
+		data, err := vertexEmbedTexts(t.Context(), make([]string, 20), func(context.Context, string) ([]float32, error) {
+			current := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for seen := peak.Load(); current > seen && !peak.CompareAndSwap(seen, current); seen = peak.Load() {
+			}
+			time.Sleep(time.Second)
+			return []float32{1}, nil
+		})
+		if err != nil || len(data) != 20 {
+			t.Fatalf("embeddings = %d, error = %v, want 20", len(data), err)
+		}
+		if got := peak.Load(); got != 8 {
+			t.Fatalf("calls in flight = %d, want 8", got)
 		}
 	})
 }

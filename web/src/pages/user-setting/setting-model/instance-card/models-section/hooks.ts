@@ -314,7 +314,7 @@ interface UseModelsCatalogArgs {
    * draft cards to auto-merge new models while skipping names the user
    * has already removed.
    */
-  onCatalogFetched?: (items: IProviderModelItem[]) => void;
+  onCatalogFetched?: (items: IProviderModelItem[], isLive: boolean) => void;
 }
 
 export function useModelsCatalog({
@@ -444,7 +444,14 @@ export function useModelsCatalog({
           (ret.data as IProviderModelItem[]) ?? [],
         );
         setCatalog(merged);
-        onCatalogFetchedRef.current?.(merged);
+        // With credentials, Google Cloud returns the models the location serves
+        // or an error. Other providers may return their bundled catalog when
+        // the live fetch fails.
+        onCatalogFetchedRef.current?.(
+          merged,
+          providerName === LLMFactory.GoogleCloud &&
+            hasUnsavedProviderCredential(apiKey),
+        );
       }
       setHasFetched(true);
     } catch {
