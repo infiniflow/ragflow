@@ -168,22 +168,29 @@ func isWebVTTMetadataBlock(first string) bool {
 // segment before them.
 func cuePayloadSegments(lines []string) []subtitleCue {
 	var segs []subtitleCue
-	for _, l := range lines {
-		speaker := ""
-		hasVoice := false
-		if m := subtitleVoiceTag.FindStringSubmatch(l); m != nil {
-			speaker = strings.TrimSpace(html.UnescapeString(m[1]))
-			hasVoice = true
-		}
-		t := cleanCueText(l)
+	speaker := ""
+	add := func(raw string) {
+		t := cleanCueText(raw)
 		if t == "" {
-			continue
+			return
 		}
-		if len(segs) > 0 && (!hasVoice || segs[len(segs)-1].speaker == speaker) {
+		if len(segs) > 0 && segs[len(segs)-1].speaker == speaker {
 			segs[len(segs)-1].text += " " + t
-			continue
+			return
 		}
 		segs = append(segs, subtitleCue{speaker: speaker, text: t})
+	}
+	for _, l := range lines {
+		// A voice span lasts until the next one, so a line without one, or a
+		// voice-only line such as "<v Alice>", keeps or sets the speaker for
+		// the text after it. Each span in a line gets its own speaker.
+		prev := 0
+		for _, m := range subtitleVoiceTag.FindAllStringSubmatchIndex(l, -1) {
+			add(l[prev:m[0]])
+			speaker = strings.TrimSpace(html.UnescapeString(l[m[2]:m[3]]))
+			prev = m[1]
+		}
+		add(l[prev:])
 	}
 	return segs
 }

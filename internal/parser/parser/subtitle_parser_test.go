@@ -89,6 +89,29 @@ func TestSubtitleTwoSpeakersInOneCue(t *testing.T) {
 	}
 }
 
+func TestSubtitleVoiceSpans(t *testing.T) {
+	cases := map[string]struct{ payload, want string }{
+		"two spans on one line": {
+			"<v Alice>Hello.</v> <v Bob>Goodbye.</v>\n",
+			"Alice: Hello.\nBob: Goodbye.",
+		},
+		"voice-only opener line": {
+			"<v Alice>\nHello.\n",
+			"Alice: Hello.",
+		},
+		"text before the first span": {
+			"Ahem. <v Alice>Hello.\n",
+			"Ahem.\nAlice: Hello.",
+		},
+	}
+	for name, tc := range cases {
+		vtt := "WEBVTT\n\n00:01.000 --> 00:03.000\n" + tc.payload
+		if got := parseTextItem(t, "a.vtt", vtt); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestSubtitleOutOfOrderCues(t *testing.T) {
 	srt := "2\n00:00:05,000 --> 00:00:06,000\nSecond.\n\n" +
 		"1\n00:00:01,000 --> 00:00:02,000\nFirst.\n\n" +
