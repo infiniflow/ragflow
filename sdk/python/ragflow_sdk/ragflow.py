@@ -53,6 +53,19 @@ class RAGFlow:
         res = requests.patch(url=self.api_url + path, json=json, headers=self.authorization_header)
         return res
 
+    def list_models(self, model_type: str | None = None) -> list[dict[str, Any]]:
+        """List models visible in the current tenant, optionally filtered by a single type."""
+        if model_type is not None:
+            model_type = model_type.strip().lower()
+            # The server treats an unknown type as an unfiltered query.
+            if model_type not in ("chat", "embedding", "asr", "speech2text", "vlm", "vision", "image2text", "rerank", "tts", "ocr", "decision", "scoring"):
+                raise ValueError(f"Unsupported model_type: {model_type!r}")
+
+        res = self.get("/models", params={"type": model_type}).json()
+        if res.get("code") != 0:
+            raise RuntimeError(res["message"])
+        return res["data"]
+
     def create_dataset(
         self,
         name: str,
