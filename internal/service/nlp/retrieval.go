@@ -907,13 +907,18 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 		return sim, make([]float64, len(sim)), rawSim, nil
 	}
 
-	// Missing second-pass scores count as zero and can move a parent across pages.
+	// Switching to local scores between pages can change which children pass the threshold.
+	scorer, supportsCompleteKNN := s.docEngine.(completeKNNScorer)
+	requireCompleteKNN := req.PromoteParents && supportsCompleteKNN
 	scoreKNN := s.docEngine.KNNScores
-	if scorer, ok := s.docEngine.(completeKNNScorer); req.PromoteParents && ok {
+	if requireCompleteKNN {
 		scoreKNN = scorer.CompleteKNNScores
 	}
 	knnResult, err := scoreKNN(ctx, searchResult.Chunks, searchResult.QueryVector, len(searchResult.IDs))
 	if err != nil {
+		if requireCompleteKNN {
+			return nil, nil, nil, &datasetSearchError{message: "candidate scoring failed, restart the search from page one", cause: err}
+		}
 		common.Warn("KNNScores failed for ES, falling back to local computation", zap.Error(err))
 		sim, tsim, vsim := RerankStandard(
 			searchResult.Chunks,

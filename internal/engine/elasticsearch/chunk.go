@@ -2541,7 +2541,7 @@ func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{},
 	return e.knnScores(ctx, chunks, queryVector, false)
 }
 
-// CompleteKNNScores rejects partial responses so dataset retrieval can rerank locally.
+// CompleteKNNScores rejects partial responses to keep dataset ranking consistent across pages.
 func (e *Engine) CompleteKNNScores(ctx context.Context, chunks []map[string]any, queryVector []float64, topK int) (map[string]any, error) {
 	return e.knnScores(ctx, chunks, queryVector, true)
 }

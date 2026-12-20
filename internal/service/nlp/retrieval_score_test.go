@@ -24,34 +24,43 @@ import (
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	modelModule "ragflow/internal/entity/models"
 )
 
 // localRerankDocEngine records whether scoreSearchResult takes the engine's
-// KNN path. The embedded interface satisfies the rest of engine.DocEngine and
-// is never called by the local-rerank branches.
+// KNN path. The embedded engine supplies candidates for retrieval tests.
 type localRerankDocEngine struct {
-	engine.DocEngine
-	engineType string
-	knnCalls   int
-	scoreCalls int
+	retrievalCountEngine
+	engineType  string
+	knnErr      error
+	completeErr error
+	knnCalls    int
+	scoreCalls  int
 }
 
 func (e *localRerankDocEngine) GetType() string { return e.engineType }
 
 func (e *localRerankDocEngine) KNNScores(context.Context, []map[string]interface{}, []float64, int) (map[string]interface{}, error) {
 	e.knnCalls++
+	if e.knnErr != nil {
+		return nil, e.knnErr
+	}
 	return map[string]any{"a": 0.4}, nil
 }
 
 func (e *localRerankDocEngine) CompleteKNNScores(context.Context, []map[string]any, []float64, int) (map[string]any, error) {
 	e.knnCalls++
-	return nil, errors.New("incomplete search results")
+	if e.completeErr != nil {
+		return nil, e.completeErr
+	}
+	return map[string]any{"a": 0.6, "b": 0.8}, nil
 }
 
 func (e *localRerankDocEngine) GetScores(result map[string]any) map[string]float64 {
 	e.scoreCalls++
-	return map[string]float64{"a": result["a"].(float64)}
+	return e.retrievalCountEngine.GetScores(result)
 }
 
 func TestRerankStandardIncludesQuestionTks(t *testing.T) {
@@ -78,6 +87,47 @@ func TestRerankStandardIncludesQuestionTks(t *testing.T) {
 	}
 	if withTsim[0] <= withoutTsim[0] {
 		t.Fatalf("question_tks did not increase tsim: with=%v without=%v", withTsim[0], withoutTsim[0])
+	}
+}
+
+func TestPromotedRetrievalRejectsIncompleteKNNScores(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	for _, engineType := range []string{string(engine.EngineElasticsearch), string(engine.EngineOpenSearch)} {
+		t.Run(engineType, func(t *testing.T) {
+			cause := errors.New("incomplete search results (failed_shards=1)")
+			docEngine := &localRerankDocEngine{
+				retrievalCountEngine: retrievalCountEngine{rows: []map[string]any{
+					{"id": "a", "doc_id": "doc-1", "kb_id": "kb-1", "content_ltks": "alpha"},
+					{"id": "b", "doc_id": "doc-1", "kb_id": "kb-1", "content_ltks": "alpha"},
+				}},
+				engineType:  engineType,
+				completeErr: cause,
+			}
+			service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+			req := &RetrievalRequest{
+				Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"},
+				Page: 2, PageSize: 1, PromoteParents: true,
+				SimilarityThreshold: new(0.0),
+				EmbeddingModel:      &modelModule.EmbeddingModel{ModelDriver: &captureEmbeddingDriver{}},
+			}
+			result, err := service.Retrieval(t.Context(), req)
+			if result != nil || !errors.Is(err, cause) || err.Error() != "candidate scoring failed, restart the search from page one" {
+				t.Fatalf("result=%v err=%v, want no page and a restart error with the KNN cause", result, err)
+			}
+			if docEngine.knnCalls != 1 || docEngine.scoreCalls != 0 {
+				t.Fatalf("KNN calls=%d GetScores=%d, want 1 and 0", docEngine.knnCalls, docEngine.scoreCalls)
+			}
+			docEngine.completeErr = nil
+			req.Page = 1
+			result, err = service.Retrieval(t.Context(), req)
+			if err != nil || result.Total != 2 || len(result.Chunks) != 1 || result.Chunks[0]["vector_similarity"] != 0.8 {
+				t.Fatalf("restart with complete scores returned result=%v err=%v", result, err)
+			}
+		})
 	}
 }
 
@@ -128,16 +178,15 @@ func TestScoreSearchResultLocalRerank(t *testing.T) {
 		{name: "oceanbase", engineType: string(engine.EngineOceanBase)},
 		{name: "opengauss", engineType: string(engine.EngineOpenGauss)},
 		{name: "vastbase", engineType: string(engine.EngineVastbase)},
-		{name: "elasticsearch incomplete KNN", engineType: string(engine.EngineElasticsearch), wantKNN: 1},
-		{name: "opensearch incomplete KNN", engineType: string(engine.EngineOpenSearch), wantKNN: 1},
+		{name: "elasticsearch KNN failure", engineType: string(engine.EngineElasticsearch), wantKNN: 1},
+		{name: "opensearch KNN failure", engineType: string(engine.EngineOpenSearch), wantKNN: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			docEngine := &localRerankDocEngine{engineType: tc.engineType}
+			docEngine := &localRerankDocEngine{engineType: tc.engineType, knnErr: errors.New("KNN unavailable")}
 			service := NewRetrievalService(docEngine, nil)
 
 			sim, tsim, vsim, err := service.scoreSearchResult(t.Context(), &RetrievalRequest{
 				Question:               "alpha",
-				PromoteParents:         true,
 				VectorSimilarityWeight: &weight,
 				RankFeature:            &rankFeature,
 			}, result)
@@ -163,6 +212,7 @@ func TestScoreSearchResultLocalRerank(t *testing.T) {
 				}
 			}
 			if tc.wantKNN > 0 {
+				docEngine.knnErr = nil
 				_, _, ordinary, err := service.scoreSearchResult(t.Context(), &RetrievalRequest{
 					Question: "alpha", VectorSimilarityWeight: &weight, RankFeature: &rankFeature,
 				}, result)
