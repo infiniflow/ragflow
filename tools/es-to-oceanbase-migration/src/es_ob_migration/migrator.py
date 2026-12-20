@@ -84,6 +84,8 @@ class ESToOceanBaseMigrator:
             "total_documents": 0,
             "migrated_documents": 0,
             "failed_documents": 0,
+            "failed_batch_ids": [],
+            "status": "pending",
             "duration_seconds": 0,
             "verification": None,
             "error": None,
@@ -120,6 +122,7 @@ class ESToOceanBaseMigrator:
             if total_docs == 0:
                 console.print("[yellow]No documents to migrate[/]")
                 result["success"] = True
+                result["status"] = "completed"
                 return result
 
             # Step 4: Handle resume or fresh start
@@ -170,6 +173,26 @@ class ESToOceanBaseMigrator:
 
             result["migrated_documents"] = migrated
             result["failed_documents"] = progress.failed_documents
+            result["failed_batch_ids"] = list(progress.failed_batch_ids)
+
+            if progress.failed_documents:
+                result["success"] = False
+                result["status"] = "partial" if migrated else "failed"
+                result["error"] = (
+                    f"{progress.failed_documents} document(s) failed to migrate; "
+                    f"failed batch document IDs are recorded in the progress file"
+                )
+                result["duration_seconds"] = time.time() - start_time
+                if result["status"] == "partial":
+                    self.progress_manager.mark_partial(progress, result["error"])
+                else:
+                    self.progress_manager.mark_failed(progress, result["error"])
+                console.print(
+                    f"\n[bold red]Migration {result['status']}:[/] "
+                    f"{result['failed_documents']:,} document(s) failed, "
+                    f"{migrated:,} migrated"
+                )
+                return result
 
             # Step 7: Mark completed
             self.progress_manager.mark_completed(progress)
@@ -189,6 +212,7 @@ class ESToOceanBaseMigrator:
                 console.print(verifier.generate_report(verification))
 
             result["success"] = True
+            result["status"] = "completed"
             result["duration_seconds"] = time.time() - start_time
 
             console.print(
@@ -204,12 +228,17 @@ class ESToOceanBaseMigrator:
             if progress:
                 self.progress_manager.mark_paused(progress)
             result["error"] = "Interrupted by user"
+            result["status"] = "paused"
 
         except Exception as e:
             logger.exception("Migration failed")
             if progress:
                 self.progress_manager.mark_failed(progress, str(e))
             result["error"] = str(e)
+            result["status"] = "failed"
+            if progress:
+                result["failed_documents"] = progress.failed_documents
+                result["failed_batch_ids"] = list(progress.failed_batch_ids)
             console.print(f"\n[bold red]Migration failed: {e}[/]")
 
         return result
@@ -295,6 +324,11 @@ class ESToOceanBaseMigrator:
                 except Exception as e:
                     logger.error(f"Batch insert failed: {e}")
                     progress.failed_documents += len(batch)
+                    failed_ids = [str(doc.get("_id", doc.get("id", ""))) for doc in batch]
+                    progress.failed_batch_ids.extend(failed_ids)
+                    # Persist immediately so failed batches survive a crash
+                    # and can be retried on resume.
+                    self.progress_manager.save_progress(progress)
                     # Continue with next batch
 
         return migrated
