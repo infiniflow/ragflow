@@ -28,6 +28,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/parser/charset"
@@ -114,6 +115,14 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 
 	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
 	text := string(decoded)
+	delimiter, hinted := csvSeparatorHint(text)
+	if hinted {
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			text = text[i+1:]
+		} else {
+			text = ""
+		}
+	}
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
@@ -125,8 +134,11 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 			},
 		}
 	}
+	if !hinted {
+		delimiter = detectCSVDelimiter(text)
+	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	records, err := newCSVReader(text, delimiter).ReadAll()
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
 	}
@@ -159,11 +171,36 @@ func newCSVReader(text string, comma rune) *csv.Reader {
 	reader := csv.NewReader(strings.NewReader(text))
 	reader.Comma = comma
 	reader.LazyQuotes = true
-	// TrimLeadingSpace also trims a tab when the tab is the separator, which
-	// would swallow the empty field in "Widget\t\t12".
-	reader.TrimLeadingSpace = comma != '\t'
+	// TrimLeadingSpace also trims a whitespace separator (a tab, or a space
+	// named by a "sep= " line), which would swallow the empty field in
+	// "Widget\t\t12".
+	reader.TrimLeadingSpace = !unicode.IsSpace(comma)
 	reader.FieldsPerRecord = -1 // Allow variable column counts, matching Python csv.reader behaviour.
 	return reader
+}
+
+// csvSeparatorHint reads the "sep=;" line Excel writes and reads as the first
+// line of a CSV file to name its separator. The line is not data: read as a row
+// it becomes the table header, and with three or more columns it also breaks
+// the separator detection, since it has fewer fields than the rows below it.
+// The line may be quoted, as some exporters write it.
+func csvSeparatorHint(text string) (rune, bool) {
+	line := text
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		line = text[:i]
+	}
+	line = strings.TrimSuffix(line, "\r")
+	if len(line) >= 2 && line[0] == '"' && line[len(line)-1] == '"' {
+		line = line[1 : len(line)-1]
+	}
+	if len(line) < 5 || !strings.EqualFold(line[:4], "sep=") {
+		return 0, false
+	}
+	sep, size := utf8.DecodeRuneInString(line[4:])
+	if size != len(line)-4 || sep == utf8.RuneError || sep == '"' || sep == '\r' || sep == '\n' {
+		return 0, false
+	}
+	return sep, true
 }
 
 // detectCSVDelimiter returns the separator text was written with, defaulting
