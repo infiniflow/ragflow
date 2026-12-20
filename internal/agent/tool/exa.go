@@ -322,7 +322,7 @@ func exaMaxResultsArg(value any, topN int) int {
 	n := topN
 	switch v := value.(type) {
 	case float64:
-		n = int(v)
+		return int(min(max(v, 1), exaMaxResults))
 	case string:
 		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 			n = parsed

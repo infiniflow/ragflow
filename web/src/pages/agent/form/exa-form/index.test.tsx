@@ -77,6 +77,15 @@ describe('ExaForm', () => {
     );
   });
 
+  it.each(['flow.exaIncludeDomains', 'flow.exaExcludeDomains'])(
+    'labels the add button and input for %s',
+    (name) => {
+      renderForm();
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(screen.getByRole('textbox', { name })).toHaveFocus();
+    },
+  );
+
   it('has no category setting', () => {
     renderForm();
 

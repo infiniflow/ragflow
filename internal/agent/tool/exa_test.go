@@ -196,13 +196,14 @@ func TestExa_MaxResultsArg(t *testing.T) {
 		value any
 		want  int
 	}{
-		{nil, 7},          // not given: node Top N
-		{"", 7},           // blank: node Top N
-		{"lots", 7},       // unparseable: node Top N
-		{float64(3), 3},   // model's value wins
-		{" 4 ", 4},        // numeric string
-		{float64(0), 1},   // clamped low
-		{float64(-5), 1},  // clamped low
+		{nil, 7},         // not given: node Top N
+		{"", 7},          // blank: node Top N
+		{"lots", 7},      // unparseable: node Top N
+		{float64(3), 3},  // model's value wins
+		{" 4 ", 4},       // numeric string
+		{float64(0), 1},  // clamped low
+		{float64(-5), 1}, // clamped low
+		{1e20, 10},
 		{float64(99), 10}, // clamped to the max
 	}
 	for _, tc := range cases {

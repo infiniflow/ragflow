@@ -27,6 +27,9 @@ export function isExaOperator(value: unknown): boolean {
 // BuildByName prefers a registered component over the function name.
 export function isExaToolRecord(tool: unknown): boolean {
   const componentName = embeddedToolName(tool);
+  if (componentName?.toLowerCase() === 'agent') {
+    return false;
+  }
   if (isExaOperator(componentName)) {
     return true;
   }

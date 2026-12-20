@@ -1072,6 +1072,44 @@ describe('collectCanvasIssues: required tool API key', () => {
     },
   );
 
+  it.each([
+    {
+      component_name: 'CustomSearch',
+      function_name: 'exa',
+      params: {},
+      missing: true,
+    },
+    {
+      component_name: 'CustomSearch',
+      params: { function_name: 'exa_search' },
+      missing: true,
+    },
+    {
+      component_name: 'Retrieval',
+      function_name: 'exa',
+      params: {},
+      missing: false,
+    },
+    {
+      component_name: 'Agent',
+      function_name: 'exa',
+      params: {},
+      missing: false,
+    },
+  ])(
+    'checks the resolved Exa tool for $component_name with $params',
+    ({ missing, ...tool }) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [tool],
+      });
+      const issues = collect({ nodes: [agent], edges: [] });
+      expect(
+        issues.some((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+      ).toBe(missing);
+    },
+  );
+
   it('blocks a run when an Exa domain list has a blank row', () => {
     const issues = collect({
       nodes: [

@@ -217,6 +217,18 @@ export function clearSensitiveFields<T>(obj: T): T {
       return;
     }
 
+    // A sub-Agent can have both a model key and nested tool credentials.
+    if (
+      typeof value.component_name === 'string' &&
+      value.component_name.trim().toLowerCase() === 'agent' &&
+      value.params?.api_key
+    ) {
+      return clearSensitiveFields({
+        ...value,
+        params: { ...value.params, api_key: '' },
+      });
+    }
+
     if (
       (apiKeyOperators.includes(value.component_name) ||
         isQueritOperator(value.component_name) ||

@@ -389,6 +389,25 @@ describe('clearSensitiveFields', () => {
     },
   );
 
+  it('clears nested credentials when a sub-Agent is named exa', () => {
+    const agent = {
+      component_name: 'Agent',
+      function_name: 'exa',
+      params: {
+        api_key: 'model-secret',
+        tools: [
+          {
+            component_name: 'TinyFishSearch',
+            params: { api_key: 'child-secret' },
+          },
+        ],
+      },
+    };
+    const { params } = clearSensitiveFields(agent);
+    expect(params.api_key).toBe('');
+    expect(params.tools[0].params.api_key).toBe('');
+  });
+
   it('clears Exa keys in tool_params, including custom function names', () => {
     const dsl = {
       tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
