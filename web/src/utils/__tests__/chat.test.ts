@@ -123,18 +123,23 @@ describe('getAgentCopyText', () => {
   });
 
   it.each([
-    ['<!-- note', '-->'],
-    ['<PRE class="code">example', '</pre>'],
-    ['  <textarea>\nnotes', '</textarea>'],
-    ['<style>\n.note {}', '</style>'],
-    ['<script type="application/json">\n{}', '</script>'],
-    ['<?processing', '?>'],
-    ['<!DOCTYPE html', '>'],
-    ['<![CDATA[text >', ']]>'],
-  ])('keeps sources outside the unfinished HTML block %j', (html, end) => {
+    '<!-- note',
+    '<PRE class="code">example',
+    '  <textarea>\nnotes',
+    '<style>\n.note {}',
+    '<script type="application/json">\n{}',
+    '<?processing',
+    '<!DOCTYPE html',
+    '<![CDATA[text >',
+    '<div><pre>partial',
+    '<div><script type="application/json">{}',
+    '<div>\n<style>.note {}',
+    '<section><textarea>draft',
+    '<div><code>partial',
+  ])('puts sources first without completing unfinished HTML in %j', (html) => {
     const text = 'Fact [ID:0].\n\n' + html;
     expect(getAgentCopyText(text, reference)).toBe(
-      text + '\n' + end + '\n\n- [ID:0] <https://example.org/a>',
+      '- [ID:0] <https://example.org/a>\n\n' + text,
     );
   });
 
@@ -149,6 +154,9 @@ describe('getAgentCopyText', () => {
     '<![CDATA[text]]>',
     '<div>',
     '<details>',
+    '<div><pre>done</pre></div>',
+    '<div><script type="application/json">{}</script></div>',
+    '<div title="&lt;script&gt;">plain text</div>',
   ])('keeps a blank-line boundary after %j', (html) => {
     const text = 'Fact [ID:0].\n\n' + html;
     expect(getAgentCopyText(text, reference)).toBe(

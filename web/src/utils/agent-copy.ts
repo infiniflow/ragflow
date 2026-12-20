@@ -22,7 +22,7 @@ import rehypeSanitize from 'rehype-sanitize';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import { unified } from 'unified';
-import { SKIP, visitParents } from 'unist-util-visit-parents';
+import { EXIT, SKIP, visitParents } from 'unist-util-visit-parents';
 import { preprocessLaTeX, replaceTextByOldReg, stripThinkBlocks } from './chat';
 import {
   citationMarkerReg,
@@ -53,25 +53,10 @@ const copyMarkdown = unified()
 
 type MarkdownTree = ReturnType<typeof copyMarkdown.parse>;
 
-// CommonMark HTML block types 1-5 require explicit terminators. Other
-// block tags, such as div and details, already stop at the blank line.
-function htmlBlockEnd(value: string) {
-  const html = value.trimStart();
-  const raw = /^<(pre|script|style|textarea)(?=[\t\n\r >]|$)/i.exec(html);
-  if (raw) {
-    const end = `</${raw[1].toLowerCase()}>`;
-    return html.toLowerCase().includes(end) ? '' : '\n' + end;
-  }
-  if (html.startsWith('<!--')) return html.includes('-->') ? '' : '\n-->';
-  if (html.startsWith('<?')) return html.includes('?>') ? '' : '\n?>';
-  if (html.startsWith('<![CDATA[')) return html.includes(']]>') ? '' : '\n]]>';
-  return /^<![a-z]/i.test(html) && !html.includes('>') ? '\n>' : '';
-}
-
-// Only an unfinished top-level block can absorb the unindented source list.
-function blockTerminator(text: string, tree: MarkdownTree) {
+// A streaming reply can stop in a fenced block. Only a top-level fence
+// can absorb an unindented list following a blank line.
+function closingFence(text: string, tree: MarkdownTree) {
   const last = tree.children.at(-1);
-  if (last?.type === 'html') return htmlBlockEnd(last.value);
   if (last?.type !== 'code' && last?.type !== 'math') return '';
   const start = last.position?.start.offset;
   if (start === undefined) return '';
@@ -80,6 +65,21 @@ function blockTerminator(text: string, tree: MarkdownTree) {
   if (!opener) return ''; // Indented code.
   const end = /[\r\n] {0,3}(`+|~+|\$+)[ \t]*$/.exec(block)?.[1];
   return end?.startsWith(opener) ? '' : '\n' + opener;
+}
+
+// Raw HTML can swallow the list even inside a wrapper. Check the actual
+// Markdown output without synthesizing closing tags for untrusted HTML.
+function rendersSourceList(markdown: string, offset: number) {
+  const tree = copyMarkdown.runSync(copyMarkdown.parse(markdown));
+  let found = false;
+  visitParents(tree, 'element', (node) => {
+    if (node.tagName === 'code' || node.tagName === 'pre') return SKIP;
+    if (node.tagName === 'li' && node.position?.start.offset === offset) {
+      found = true;
+      return EXIT;
+    }
+  });
+  return found;
 }
 
 function collectCitationMarkers(markdown: MarkdownTree) {
@@ -140,13 +140,18 @@ export function getAgentCopyText(
   }
   if (!links.length) return text;
 
-  // Block offsets must refer to the original text, before marker and
+  // Fence offsets must refer to the original text, before marker and
   // LaTeX normalization. Reuse the parsed tree whenever possible.
-  const boundary = /^ {0,3}(?:`{3}|~{3}|\${2}|<)/m.test(text)
-    ? blockTerminator(
+  const fence = /^ {0,3}(?:`{3}|~{3}|\${2})/m.test(text)
+    ? closingFence(
         text,
         normalized === text ? parsed : copyMarkdown.parse(text),
       )
     : '';
-  return `${text}${boundary}\n\n${links.join('\n')}`;
+  const sources = links.join('\n');
+  const prefix = `${text}${fence}\n\n`;
+  const result = prefix + sources;
+  return text.includes('<') && !rendersSourceList(result, prefix.length)
+    ? `${sources}\n\n${text}`
+    : result;
 }
