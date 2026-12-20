@@ -80,6 +80,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.DemonRoute,
   LLMFactory.WorldRouter,
   LLMFactory.AMDTokenLab,
+  LLMFactory.Xindu,
 ];
 
 /**

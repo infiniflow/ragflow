@@ -1,0 +1,12 @@
+{
+  "name": "Xindu",
+  "url": {
+    "default": "https://xindu.xyz/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "xindu",
+  "models": []
+}
