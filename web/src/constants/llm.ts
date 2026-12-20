@@ -358,7 +358,7 @@ export const APIMapUrl = {
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
   [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
-  [LLMFactory.Xindu]: 'https://xindu.xyz/docs',
+  [LLMFactory.Xindu]: 'https://xindu.xyz',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
