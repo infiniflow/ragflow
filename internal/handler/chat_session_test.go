@@ -92,6 +92,22 @@ func TestChatSessionHandlerUpdateMessageFeedback_RejectsEmptyJSONObject(t *testi
 	}
 }
 
+func TestChatSessionHandlerChatCompletionsRejectsInvalidIncludePrompt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []string{`"false"`, "0", "null"} {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(`{"question":"hi","include_prompt":`+value+`}`))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		handler := NewChatSessionHandler(service.NewChatSessionService(), nil)
+		handler.ChatCompletions(ctx)
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body["code"] != float64(common.CodeBadRequest) {
+			t.Fatalf("include_prompt=%s: expected a JSON bad request before streaming, got %s", value, recorder.Body)
+		}
+	}
+}
+
 func TestChatSessionHandlerChatCompletionsRejectsNonPositiveMaxTokens(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, value := range []string{"true", `"false"`, "null", "0", "{}"} {

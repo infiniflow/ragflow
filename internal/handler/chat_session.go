@@ -155,6 +155,7 @@ type ChatCompletionsRequest struct {
 // @Summary Chat Completion
 // @Description Send messages to the chat model and get a response.
 // @Description Default is streaming (text/event-stream); set stream:false for JSON.
+// @Description Set include_prompt:false to omit the prompt field from JSON and SSE responses.
 // @Description Set store_history_messages:false to use the full messages payload without storing history. No other explicit value is supported.
 // @Tags chat_session
 // @Accept json
@@ -187,6 +188,10 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		common.RespondError(c, common.CodeBadRequest, err.Error())
 		return
 	}
+	if _, provided := rawBody["include_prompt"]; provided && req.IncludePrompt == nil {
+		common.RespondError(c, common.CodeBadRequest, "`include_prompt` must be a boolean.")
+		return
+	}
 
 	if req.Question == "" {
 		req.Question = req.Query
@@ -196,6 +201,8 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, gin.H{"creation": "rejected", "error_code": "invalid_turn"}, "Invalid chat turn request")
 			return
 		}
+	}
+	if req.Version == 1 || req.IncludePrompt != nil {
 		c.Request = c.Request.WithContext(service.WithTurnOptions(c.Request.Context(), req.TurnOptions))
 	}
 
@@ -262,7 +269,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 
 	// Remove known keys from rawBody; what remains is passthrough kwargs
 	knownKeys := []string{
-		"turn_view_version", "client_message_id", "config_version",
+		"turn_view_version", "client_message_id", "config_version", "include_prompt",
 		"chat_id", "session_id", "conversation_id", "channel_context",
 		"messages", "question", "query", "files",
 		"llm_id",

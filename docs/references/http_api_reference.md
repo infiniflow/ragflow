@@ -3973,6 +3973,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"question"`: `string`
   - `"messages"`: `list[object]`
   - `"store_history_messages"`: `boolean` (optional)
+  - `"include_prompt"`: `boolean` (optional)
   - `"stream"`: `boolean`
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
@@ -4025,6 +4026,8 @@ curl --request POST \
   The conversation messages. The last message must have the `user` role. When `"store_history_messages"` is `false`, this field is required and the full message list is used instead of `"question"`.
 - `"store_history_messages"`: `boolean`
   Controls whether conversation history is stored. It defaults to `true`; the only supported explicit value is `false`. When set to `false`, `"messages"` is required and the supplied message list is processed without storing it as conversation history.
+- `"include_prompt"`: `boolean` (default `true`)
+  Set to `false` to omit `data.prompt` from the JSON response and every streamed event. This option only affects the current response. It does not change the prompt sent to the model or what is saved in session history.
 - `"stream"`: `boolean`
   Enables streaming output:
   - `true`: Enable streaming (default).
