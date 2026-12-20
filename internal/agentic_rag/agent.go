@@ -200,11 +200,17 @@ const llmRetryMax = 1
 func agentModelRetryConfig() *adk.ModelRetryConfig {
 	return &adk.ModelRetryConfig{
 		MaxRetries: llmRetryMax,
-		ShouldRetry: func(_ context.Context, rc *adk.RetryContext) *adk.RetryDecision {
-			if rc.Err == nil || rc.OutputMessage != nil {
+		ShouldRetry: func(ctx context.Context, rc *adk.RetryContext) *adk.RetryDecision {
+			if rc == nil || rc.Err == nil || rc.OutputMessage != nil {
 				return nil // success, or partial output already delivered: accept as-is
 			}
-			if errors.Is(rc.Err, context.Canceled) || errors.Is(rc.Err, context.DeadlineExceeded) {
+			if ctx != nil && ctx.Err() != nil {
+				return nil // caller context already canceled or expired: fail fast
+			}
+			if errors.Is(rc.Err, context.Canceled) {
+				return nil
+			}
+			if errors.Is(rc.Err, context.DeadlineExceeded) {
 				// A send/transport-phase failure is transient even though it
 				// wraps a deadline ("failed to send request: Post ...:
 				// context deadline exceeded" is the endpoint being briefly
@@ -250,7 +256,13 @@ func agentModelRetryConfig() *adk.ModelRetryConfig {
 // alternative - treating the string as terminal - is what made concurrent runs
 // report "quota exhausted" while the plan still had headroom.
 func transientLLMError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
 	msg := err.Error()
+	if strings.Contains(msg, context.Canceled.Error()) {
+		return false
+	}
 	for _, marker := range []string{
 		"529", "overloaded_error", "429", "rate limit", "status 5",
 		// MiniMax's plan limits arrive as Chinese prose with no status code.
