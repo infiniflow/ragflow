@@ -18,6 +18,7 @@ package models
 
 import (
 	"context"
+	"ragflow/internal/common"
 	"strings"
 )
 
@@ -50,8 +51,12 @@ type XinduModel struct {
 
 // NewXinduModel creates a Xindu driver.
 func NewXinduModel(baseURL map[string]string, urlSuffix URLSuffix) *XinduModel {
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	model.baseModel.hideAPIErrorBody = true
+	model.baseModel.httpClient = common.GetSSRFHTTPClient()
 	return &XinduModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
+		OpenAIAPICompatibleModel: model,
 	}
 }
 

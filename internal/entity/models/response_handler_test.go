@@ -112,10 +112,15 @@ func TestHandleNonStreamingResponseGatewayCompatibility(t *testing.T) {
 	})
 
 	t.Run("surfaces HTTP-200 success=false relay error envelope", func(t *testing.T) {
-		payload := `{"success":false,"message":"token quota exhausted"}`
-		_, err := HandleNonStreamingResponse(t.Context(), []byte(payload), nil, nil, OpenAIParserConfig)
-		if err == nil || !strings.Contains(err.Error(), "upstream error: token quota exhausted") {
-			t.Fatalf("expected upstream quota error, got %v", err)
+		for _, payload := range []string{
+			`{"success":false,"message":"token quota exhausted"}`,
+			`{"success":false,"error":false,"message":"token quota exhausted"}`,
+			`{"success":false,"error":"","message":"token quota exhausted"}`,
+		} {
+			_, err := HandleNonStreamingResponse(t.Context(), []byte(payload), nil, nil, OpenAIParserConfig)
+			if err == nil || !strings.Contains(err.Error(), "upstream error: token quota exhausted") {
+				t.Fatalf("payload %s: expected upstream quota error, got %v", payload, err)
+			}
 		}
 	})
 }
@@ -145,16 +150,21 @@ func TestHandleStreamingResponseGatewayErrorCompatibility(t *testing.T) {
 	})
 
 	t.Run("surfaces mid-stream success:false error event", func(t *testing.T) {
-		sse := "data: {\"success\":false,\"message\":\"upstream channel overloaded\"}\n\n"
-		err := HandleStreamingResponse(
-			io.NopCloser(bytes.NewBufferString(sse)),
-			nil,
-			nil,
-			OpenAIParserConfig,
-			func(*string, *string) error { return nil },
-		)
-		if err == nil || !strings.Contains(err.Error(), "upstream channel overloaded") {
-			t.Fatalf("expected upstream stream error, got %v", err)
+		for _, sse := range []string{
+			"data: {\"success\":false,\"message\":\"upstream channel overloaded\"}\n\n",
+			"data: {\"success\":false,\"error\":\"\",\"message\":\"upstream channel overloaded\"}\n\ndata: [DONE]\n",
+			"data: {\"success\":false,\"error\":false,\"message\":\"upstream channel overloaded\"}\n\ndata: [DONE]\n",
+		} {
+			err := HandleStreamingResponse(
+				io.NopCloser(bytes.NewBufferString(sse)),
+				nil,
+				nil,
+				OpenAIParserConfig,
+				func(*string, *string) error { return nil },
+			)
+			if err == nil || !strings.Contains(err.Error(), "upstream channel overloaded") {
+				t.Fatalf("expected upstream stream error, got %v", err)
+			}
 		}
 	})
 }

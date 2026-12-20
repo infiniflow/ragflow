@@ -33,6 +33,25 @@ import (
 // choices. It also recognizes HTTP-200 relay error envelopes of the shape
 // `{"success": false, "message": "..."}` when `choices` is absent.
 func extractUpstreamError(payload map[string]any) (string, bool) {
+	if success, ok := payload["success"].(bool); ok && !success {
+		for _, key := range []string{"message", "msg", "error_msg", "detail"} {
+			if msg, ok := payload[key].(string); ok && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg), true
+			}
+		}
+		if errMap, ok := payload["error"].(map[string]any); ok {
+			for _, key := range []string{"message", "msg", "detail"} {
+				if msg, ok := errMap[key].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg), true
+				}
+			}
+		}
+		if errStr, ok := payload["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			return strings.TrimSpace(errStr), true
+		}
+		return "request rejected with success=false", true
+	}
+
 	choices, hasChoices := payload["choices"].([]any)
 	hasNonEmptyChoices := hasChoices && len(choices) > 0
 
@@ -66,17 +85,6 @@ func extractUpstreamError(payload map[string]any) (string, bool) {
 			return fmt.Sprintf("%v", errVal), true
 		default:
 			return fmt.Sprintf("%v", errVal), true
-		}
-	}
-
-	if !hasNonEmptyChoices {
-		if success, ok := payload["success"].(bool); ok && !success {
-			for _, key := range []string{"message", "msg", "error_msg", "detail"} {
-				if msg, ok := payload[key].(string); ok && strings.TrimSpace(msg) != "" {
-					return strings.TrimSpace(msg), true
-				}
-			}
-			return "request rejected with success=false", true
 		}
 	}
 

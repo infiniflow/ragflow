@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
+	"strings"
 	"testing"
 )
 
@@ -202,5 +203,20 @@ func TestXinduListModelsReturnsStructuredAPIStatusError(t *testing.T) {
 	var statusErr *APIStatusError
 	if !errors.As(err, &statusErr) || statusErr.Status != http.StatusUnauthorized {
 		t.Fatalf("expected *APIStatusError with 401, got %T (%v)", err, err)
+	}
+	if strings.Contains(err.Error(), "invalid api key") {
+		t.Errorf("error %q must hide upstream target response body", err.Error())
+	}
+}
+
+func TestXinduRequiresAPIKeyAndBlocksPrivateHostsByDefault(t *testing.T) {
+	driver := newXinduForTest("http://127.0.0.1:18080")
+	if _, err := driver.ListModels(t.Context(), &APIConfig{}); err == nil || !strings.Contains(err.Error(), "api key is required") {
+		t.Fatalf("expected api key required error, got %v", err)
+	}
+
+	t.Setenv(common.EnvAllowAnyHost, "false")
+	if _, err := driver.ListModels(t.Context(), &APIConfig{ApiKey: &xinduTestAPIKey}); err == nil {
+		t.Fatal("expected SSRF check to reject loopback base_url when EnvAllowAnyHost is false")
 	}
 }
