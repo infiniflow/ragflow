@@ -64,7 +64,7 @@ class DataSet(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
-        data = res.get("data", {})
+        data = res.get("data") or {}
         # BuiltIn datasets omit pipeline_id from the response; clear the previous
         # mode before merging so a Pipeline -> BuiltIn update cannot leave stale state.
         self.pipeline_id = data.get("pipeline_id") or None
@@ -78,7 +78,7 @@ class DataSet(Base):
         res = res.json()
         if res.get("code") == 0:
             doc_list = []
-            for doc in res["data"]:
+            for doc in res.get("data") or []:
                 document = Document(self.rag, doc)
                 doc_list.append(document)
             return doc_list
@@ -157,7 +157,8 @@ class DataSet(Base):
         res = self.get(f"/datasets/{self.id}/documents", params=params).json()
         if res.get("code") != 0:
             raise Exception(res["message"])
-        return res["data"]
+        data = res.get("data") or {}
+        return {**data, "docs": data.get("docs") or [], "total": data.get("total") or 0}
 
     def delete_documents(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.rm(f"/datasets/{self.id}/documents", {"ids": ids, "delete_all": delete_all})
