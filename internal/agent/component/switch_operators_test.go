@@ -209,12 +209,28 @@ func TestSwitch_EmptyValueTypes(t *testing.T) {
 		{name: "non-empty array", value: []any{"x"}, want: false},
 		{name: "empty object", value: map[string]any{}, want: true},
 		{name: "non-empty object", value: map[string]any{"x": 1}, want: false},
+		{name: "empty string slice", value: []string{}, want: true},
+		{name: "nil string slice", value: []string(nil), want: true},
+		{name: "non-empty string slice", value: []string{"a"}, want: false},
+		{name: "empty map slice", value: []map[string]any{}, want: true},
+		{name: "non-empty map slice", value: []map[string]any{{"k": "v"}}, want: false},
+		{name: "empty typed map", value: map[string]string{}, want: true},
+		{name: "nil typed map", value: map[string]string(nil), want: true},
+		{name: "non-empty typed map", value: map[string]string{"k": "v"}, want: false},
+		{name: "zero-length array", value: [0]string{}, want: true},
+		{name: "non-empty array value", value: [1]string{}, want: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isEmptyValue(tc.value); got != tc.want {
 				t.Fatalf("isEmptyValue(%#v) = %v, want %v", tc.value, got, tc.want)
+			}
+			if got := runOp(t, "{{sys.val}}", "empty", nil, map[string]any{"val": tc.value}); got != tc.want {
+				t.Fatalf("runOp(%#v, empty) = %v, want %v", tc.value, got, tc.want)
+			}
+			if got := runOp(t, "{{sys.val}}", "not empty", nil, map[string]any{"val": tc.value}); got != !tc.want {
+				t.Fatalf("runOp(%#v, not empty) = %v, want %v", tc.value, got, !tc.want)
 			}
 		})
 	}

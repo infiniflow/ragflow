@@ -876,3 +876,86 @@ func TestSwitch_NumericOperatorsStillCompare(t *testing.T) {
 		})
 	}
 }
+
+func TestSwitch_EmptyAndNotEmptyRouteTypedCollections(t *testing.T) {
+	cases := []struct {
+		name      string
+		value     any
+		wantEmpty bool
+	}{
+		{name: "empty string slice", value: []string{}, wantEmpty: true},
+		{name: "nil string slice", value: []string(nil), wantEmpty: true},
+		{name: "empty map slice", value: []map[string]any{}, wantEmpty: true},
+		{name: "empty typed map", value: map[string]string{}, wantEmpty: true},
+		{name: "nil typed map", value: map[string]string(nil), wantEmpty: true},
+		{name: "zero-length array", value: [0]string{}, wantEmpty: true},
+		{name: "non-empty string slice", value: []string{"item"}, wantEmpty: false},
+		{name: "non-empty map slice", value: []map[string]any{{"k": "v"}}, wantEmpty: false},
+		{name: "non-empty typed map", value: map[string]string{"k": "v"}, wantEmpty: false},
+		{name: "non-empty array", value: [1]string{}, wantEmpty: false},
+	}
+
+	for _, tc := range cases {
+		for _, op := range []string{"empty", "not empty"} {
+			t.Run(tc.name+"/"+op, func(t *testing.T) {
+				s, _ := NewSwitchComponent(nil)
+				state := canvas.NewCanvasState("run-empty", "task-empty")
+				state.SetVar("begin", "items", tc.value)
+				ctx := withStateForTest(t.Context(), state)
+
+				inputs := map[string]any{
+					"conditions": []any{
+						map[string]any{
+							"op": "and",
+							"clauses": []any{
+								map[string]any{"left": "{{begin@items}}", "op": op},
+							},
+							"to": "matched_target",
+						},
+					},
+					"default": "fallback_target",
+				}
+				out, err := s.Invoke(ctx, nil, inputs)
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				wantTarget := "fallback_target"
+				if (op == "empty" && tc.wantEmpty) || (op == "not empty" && !tc.wantEmpty) {
+					wantTarget = "matched_target"
+				}
+				targets := nextTargets(out)
+				if len(targets) != 1 || targets[0] != wantTarget {
+					t.Fatalf("op=%q on %T(%#v): routed %v, want [%s]", op, tc.value, tc.value, targets, wantTarget)
+				}
+			})
+		}
+	}
+
+	t.Run("legacy cpn_id empty string slice routes to matched branch", func(t *testing.T) {
+		s, _ := NewSwitchComponent(nil)
+		state := canvas.NewCanvasState("run-empty-legacy", "task-empty-legacy")
+		state.SetVar("begin", "a", []string{})
+		ctx := withStateForTest(t.Context(), state)
+
+		inputs := map[string]any{
+			"conditions": []any{
+				map[string]any{
+					"logical_operator": "and",
+					"items": []any{
+						map[string]any{"cpn_id": "begin@a", "operator": "empty"},
+					},
+					"to": []any{"empty_branch"},
+				},
+			},
+			"end_cpn_ids": []any{"else_branch"},
+		}
+		out, err := s.Invoke(ctx, nil, inputs)
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		targets := nextTargets(out)
+		if len(targets) != 1 || targets[0] != "empty_branch" {
+			t.Fatalf("legacy cpn_id empty []string{}: routed %v, want [empty_branch]", targets)
+		}
+	})
+}
