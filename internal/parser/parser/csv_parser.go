@@ -28,6 +28,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/parser/charset"
@@ -116,7 +117,11 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	text := string(decoded)
 	delimiter, hinted := csvSeparatorHint(text)
 	if hinted {
-		text = text[strings.IndexByte(text+"\n", '\n')+1:]
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			text = text[i+1:]
+		} else {
+			text = ""
+		}
 	}
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
@@ -166,9 +171,10 @@ func newCSVReader(text string, comma rune) *csv.Reader {
 	reader := csv.NewReader(strings.NewReader(text))
 	reader.Comma = comma
 	reader.LazyQuotes = true
-	// TrimLeadingSpace also trims a tab when the tab is the separator, which
-	// would swallow the empty field in "Widget\t\t12".
-	reader.TrimLeadingSpace = comma != '\t'
+	// TrimLeadingSpace also trims a whitespace separator (a tab, or a space
+	// named by a "sep= " line), which would swallow the empty field in
+	// "Widget\t\t12".
+	reader.TrimLeadingSpace = !unicode.IsSpace(comma)
 	reader.FieldsPerRecord = -1 // Allow variable column counts, matching Python csv.reader behaviour.
 	return reader
 }

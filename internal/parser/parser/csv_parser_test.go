@@ -209,9 +209,22 @@ func TestCSVParser_HonoursTheExcelSeparatorLine(t *testing.T) {
 		}
 	}
 
-	res := NewCSVParser().ParseWithResult(context.Background(), "empty.csv", []byte("sep=;\n"))
-	if res.Err != nil || len(res.JSON) != 0 {
-		t.Fatalf("separator line only: err = %v, items = %d, want no items", res.Err, len(res.JSON))
+	for _, input := range []string{"sep=;\n", "sep=;", "\"sep=;\"", "sep=;\r\n"} {
+		res := NewCSVParser().ParseWithResult(context.Background(), "empty.csv", []byte(input))
+		if res.Err != nil || len(res.JSON) != 0 {
+			t.Fatalf("separator line only %q: err = %v, items = %d, want no items", input, res.Err, len(res.JSON))
+		}
+	}
+}
+
+func TestCSVParser_KeepsAnEmptyFieldWithASpaceSeparator(t *testing.T) {
+	res := NewCSVParser().ParseWithResult(context.Background(), "export.csv", []byte("sep= \nName Region Units\nWidget  12\n"))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("err = %v, items = %d, want one table item", res.Err, len(res.JSON))
+	}
+	text := tableItemHTML(t, res.JSON[0].ToMap())
+	if !strings.Contains(text, "<tr><td>Widget</td><td></td><td>12</td></tr>") {
+		t.Errorf("empty field lost: %q", text)
 	}
 }
 
