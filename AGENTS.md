@@ -94,7 +94,6 @@ The Go services own the MySQL/PostgreSQL schema. GORM derives `idx_<table>_<colu
 `hasUniqueIndex` (`internal/dao/migration.go`) accepts an existing index only when its full column set equals the requested one, so a pre-existing index with a different name over the same columns is not a defect. Do not "fix" it by renaming inside a migration; that rewrites live databases for no functional gain. Do not add a second index over a column set an existing one already covers.
 
 - In Go, declare single-column uniqueness with a named `uniqueIndex:`, not a bare `unique` tag. A bare `unique` becomes a table-level constraint in DDL, which SQLite materializes as an implicit index that cannot be dropped by name, and which GORM's `MigrateColumnUnique` then tries to drop under its own `uni_<table>_<column>` name — MySQL answers 1091 every startup. `namedIndexMigrator` (`internal/dao/database.go`) suppresses exactly that phantom drop; see `TestNamedIndexMigratorSkipsPhantomUniqueDrop`.
-- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the baseline execution order and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
 
 ## Go Test Tiers
 Go tests are classified by build tag. Tag a test file with `//go:build <tier>` placed before the `package` clause. Run them through `build.sh` so the required CGO configuration and native libraries are available.

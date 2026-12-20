@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package service
@@ -22,6 +22,8 @@ import (
 	"ragflow/internal/dao"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // SyncTaskContext contains the database rows needed to execute a task.
@@ -92,12 +94,39 @@ func (s *SyncTaskService) Claim(ctx context.Context, taskID string) (bool, error
 // stored on the next task row so the retry survives with the watermark.
 func (s *SyncTaskService) CompleteSync(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, fetchRetrySet string, processedSources map[string]struct{}, stats SyncStats) (string, error) {
 	changed := stats.Added + stats.Updated
-	return s.taskDAO.CompleteSyncTask(ctx, taskContext, pollRangeEnd, fetchRetrySet, processedSources, stats.Added, changed, stats.ErrorCount, stats.ErrorMsg)
+	return s.completeWithIdentity(ctx, func(ctx context.Context, taskDAO *dao.SyncTaskDAO) (string, error) {
+		return taskDAO.CompleteSyncTask(ctx, taskContext, pollRangeEnd, fetchRetrySet, processedSources, stats.Added, changed, stats.ErrorCount, stats.ErrorMsg)
+	})
 }
 
 // CompletePrune commits a successful PRUNE task and schedules the next one.
 func (s *SyncTaskService) CompletePrune(ctx context.Context, taskContext SyncTaskContext, removed int64) (string, error) {
-	return s.taskDAO.CompletePruneTask(ctx, taskContext, removed)
+	return s.completeWithIdentity(ctx, func(ctx context.Context, taskDAO *dao.SyncTaskDAO) (string, error) {
+		return taskDAO.CompletePruneTask(ctx, taskContext, removed)
+	})
+}
+
+func (s *SyncTaskService) completeWithIdentity(ctx context.Context, complete func(context.Context, *dao.SyncTaskDAO) (string, error)) (string, error) {
+	policy := SyncIdentityPolicyFromContext(ctx)
+	if policy == nil {
+		return complete(ctx, s.taskDAO)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var nextTaskID string
+	err := s.taskDAO.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		nextTaskID, err = complete(ctx, dao.NewSyncTaskDAO(tx))
+		if err != nil {
+			return err
+		}
+		// Preserve task->connector lock order; a stale revision rolls back settlement.
+		return policy.GuardCompletion(ctx, tx)
+	})
+	if err != nil {
+		return "", err
+	}
+	return nextTaskID, nil
 }
 
 // IsFromBeginning reports whether a task is a full sync.

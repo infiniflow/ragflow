@@ -15,6 +15,7 @@
  */
 
 import { MessageType } from '@/constants/chat';
+import ChatModeFallbackNotice from '@/ee/components/chat-mode-fallback-notice';
 import { IRegenerateMessage, IRemoveMessageById } from '@/hooks/logic-hooks';
 import {
   IMessage,
@@ -154,6 +155,9 @@ const MessageItem = ({
                 sendLoading={sendLoading}
                 deleteDisabled={deleteDisabled}
               ></UserGroupButton>
+            )}
+            {isAssistant && (
+              <ChatModeFallbackNotice fallback={item.mode_fallback} />
             )}
             {processView}
             {(messageContent ||

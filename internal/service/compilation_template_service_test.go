@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -8,6 +24,9 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestValidateTemplatePayload_AcceptsJSONMapConfig covers the create-from-UI
@@ -174,7 +193,16 @@ func TestLoadBuiltinTemplates_AllYAMLDefinitions(t *testing.T) {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".yaml" && filepath.Ext(entry.Name()) != ".yml" {
 			continue
 		}
-		wantIDs[strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))] = struct{}{}
+		raw, rerr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if rerr != nil {
+			t.Fatalf("read %s: %v", entry.Name(), rerr)
+		}
+		stem := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		var doc builtinTemplateDoc
+		if uerr := yaml.Unmarshal(raw, &doc); uerr != nil {
+			t.Fatalf("decode %s: %v", entry.Name(), uerr)
+		}
+		wantIDs[stem] = struct{}{}
 	}
 
 	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))
@@ -208,5 +236,56 @@ func TestLoadBuiltinTemplates_AllYAMLDefinitions(t *testing.T) {
 	}
 	for id := range wantIDs {
 		t.Errorf("builtin YAML %q was not loaded", id)
+	}
+}
+
+// TestMemoryTemplatePromptsCarryTheirStructuredFields pins how the memory pipelines ask the
+// model for their structured fields. `output_fields` is what reaches the prompt skeleton; the
+// older `fact_fields` key never did, so every memory row silently lost its classification,
+// dates and entities.
+func TestMemoryTemplatePromptsCarryTheirStructuredFields(t *testing.T) {
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err = os.Chdir("../.."); err != nil {
+		t.Fatalf("chdir to repo root: %v", err)
+	}
+	defer func() { _ = os.Chdir(origWd) }()
+
+	dir := filepath.Join("internal", "ingestion", "knowledge_compile", "templates")
+	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("loadBuiltinTemplates: %v", err)
+	}
+	want := map[string][]string{
+		"memory_facts": {
+			"fact_type", "fact_kind", "occurred_start", "occurred_end", "entities",
+			"when", "where", "who", "why",
+		},
+	}
+	seen := make(map[string]bool, len(want))
+	for _, template := range templates {
+		fields, ok := want[template.ID]
+		if !ok {
+			continue
+		}
+		seen[template.ID] = true
+		if section, ok := template.Config["entity"].(map[string]interface{}); ok {
+			if _, stale := section["fact_fields"]; stale {
+				t.Errorf("template %s declares fact_fields, which never reaches the prompt", template.ID)
+			}
+		}
+		prompt, _ := structure.HypergraphPrompts(map[string]any(template.Config), "English")
+		for _, field := range fields {
+			if !strings.Contains(prompt, `"`+field+`"`) {
+				t.Errorf("template %s prompt does not ask for %q:\n%s", template.ID, field, prompt)
+			}
+		}
+	}
+	for id := range want {
+		if !seen[id] {
+			t.Errorf("builtin template %q was not loaded", id)
+		}
 	}
 }

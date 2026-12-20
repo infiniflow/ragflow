@@ -14,17 +14,8 @@
 //  limitations under the License.
 //
 
-package component
+//go:build desktop
 
-// IdempotencyKey identifies one component execution.
-type IdempotencyKey struct {
-	TaskID           string
-	PipelineVersion  string
-	ComponentName    string
-	ComponentVersion string
-	InputFingerprint string
-}
+package pipeline
 
-func (k IdempotencyKey) String() string {
-	return k.TaskID + "|" + k.PipelineVersion + "|" + k.ComponentName + "|" + k.ComponentVersion + "|" + k.InputFingerprint
-}
+import _ "ragflow/internal/ingestion/component"

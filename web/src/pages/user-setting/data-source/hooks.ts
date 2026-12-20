@@ -31,7 +31,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { t } from 'i18next';
 import { RefObject, useCallback, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
-import { resolveEeDataSourceSource } from '@/ee/pages/user-setting/data-source/ee-extensions';
+import {
+  prepareEeDataSourceValues,
+  resolveEeDataSourceSource,
+} from '@/ee/pages/user-setting/data-source/ee-extensions';
 import { DataSourceKey, useDataSourceInfo } from './constant';
 import {
   IDataSorceInfo,
@@ -90,15 +93,14 @@ export const useListDataSource = (accessUserId?: string, enabled = true) => {
       [];
     Object.keys(categorizedData).forEach((key: string) => {
       const k = key as DataSourceKey;
-      if (dataSourceInfo[k]) {
-        sourceList.push({
-          id: k,
-          name: dataSourceInfo[k].name,
-          description: dataSourceInfo[k].description,
-          icon: dataSourceInfo[k].icon,
-          list: categorizedData[k] || [],
-        });
-      }
+      const info = dataSourceInfo[k];
+      sourceList.push({
+        id: k,
+        name: info?.name ?? key,
+        description: info?.description ?? '',
+        icon: info?.icon ?? null,
+        list: categorizedData[k] || [],
+      });
     });
 
     return sourceList;
@@ -308,7 +310,10 @@ export const useTestDataSource = (
   const [loading, setLoading] = useState(false);
 
   const handleTest = useCallback(async () => {
-    const values = formRef.current?.getFilteredValues();
+    const values = prepareEeDataSourceValues(
+      formRef.current?.getFilteredValues(),
+      formRef.current?.getValues?.(),
+    );
     // The enterprise overlay may map the filled form to another backend source.
     const source = resolveEeDataSourceSource(values);
     const connectorID = id || values?.id || connectorId || source;
