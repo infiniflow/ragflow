@@ -21,11 +21,85 @@ import {
   buildReferenceObject,
   decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
+  getAgentCopyText,
   mergeAnswerChunk,
   preprocessLaTeX,
   replaceThinkToSection,
   unescapeAngleBrackets,
 } from '../chat';
+
+describe('getAgentCopyText', () => {
+  const reference: IReference = {
+    chunks: ['0000123456789012', 'b3e178620da1fc42'].map((id, index) => ({
+      id,
+      document_id: String(index),
+      document_name: id,
+      content: null,
+      dataset_id: '',
+      image_id: '',
+      similarity: 1,
+      vector_similarity: 1,
+      term_similarity: 1,
+      positions: [],
+    })),
+    doc_aggs: [
+      { doc_id: '1', doc_name: 'B', count: 1, url: 'https://example.org/b' },
+      { doc_id: '0', doc_name: 'A', count: 1, url: 'https://example.org/a' },
+    ],
+    total: 2,
+  };
+
+  it('lists each cited marker once in answer order', () => {
+    const text = 'First [ID:1], then [0], again [ID:1].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text +
+        '\n\n- [ID:1] <https://example.org/b>\n- [0] <https://example.org/a>',
+    );
+  });
+
+  it('resolves opaque IDs in saved messages and skips hidden or missing citations', () => {
+    const text = 'Answer [ID:0000123456789012] [ID:99]';
+    expect(
+      getAgentCopyText(
+        '<think>[ID:b3e178620da1fc42]</think>' + text,
+        buildReferenceObject(reference),
+      ),
+    ).toBe(text + '\n\n- [ID:0000123456789012] <https://example.org/a>');
+  });
+
+  it('keeps a valid source when another citation has no URL', () => {
+    const text = 'See [ID:b3e178620da1fc42] and [ID:0].';
+    const doc_aggs = [reference.doc_aggs[0]];
+    expect(getAgentCopyText(text, { ...reference, doc_aggs })).toBe(
+      text + '\n\n- [ID:b3e178620da1fc42] <https://example.org/b>',
+    );
+  });
+
+  it('leaves code and existing Markdown links alone', () => {
+    const text =
+      '`items[0]` and [1](https://example.com/wiki_(A))\n\n```\n[ID:0]\n```';
+    expect(getAgentCopyText(text, reference)).toBe(text);
+  });
+
+  it('keeps the answer unchanged without a usable source URL', () => {
+    const text = 'Answer [ID:0]';
+    expect(getAgentCopyText('<think>hidden</think>' + text)).toBe(text);
+    for (const url of [
+      undefined,
+      '/files/1',
+      'javascript:alert(1)',
+      'https://',
+      'https://[',
+      'https://user:pass@example.org',
+      'https://example.org/a\n- [0] <https://example.org/b>',
+    ]) {
+      const doc = { ...reference.doc_aggs[1], url };
+      expect(getAgentCopyText(text, { ...reference, doc_aggs: [doc] })).toBe(
+        text,
+      );
+    }
+  });
+});
 
 describe('mergeAnswerChunk', () => {
   it.each([

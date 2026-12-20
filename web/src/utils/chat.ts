@@ -181,6 +181,43 @@ export function removeThinkSection(text: string = '') {
     .trim();
 }
 
+export function getAgentCopyText(
+  content: string,
+  reference?: IReference | IReferenceObject,
+) {
+  const text = removeThinkSection(content);
+  if (!reference?.doc_aggs || !reference.chunks) return text;
+
+  // Scan prose only. Keep the original Markdown and citation labels intact.
+  const prose = text.replace(
+    /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|\[[^[\]\n]*\]\([^)\n[]*\)/g,
+    ' ',
+  );
+  const markers = new Set(prose.match(citationMarkerReg));
+  if (!markers.size) return text;
+
+  const chunks = Object.values(reference.chunks);
+  const urls = new Map(
+    Object.values(reference.doc_aggs).map((doc) => [doc?.doc_id, doc?.url]),
+  );
+  const links: string[] = [];
+  for (const marker of markers) {
+    const chunk = resolveCitationChunk(chunks, parseCitationIndex(marker));
+    if (!chunk) continue;
+    const source = urls.get(chunk.document_id ?? chunk.doc_id);
+    if (typeof source !== 'string') continue;
+    const url = source.trim();
+    if (!/^https?:\/\/[^\s<>]+$/i.test(url)) continue;
+    try {
+      const { username, password } = new URL(url);
+      if (!username && !password) links.push(`- ${marker} <${url}>`);
+    } catch {
+      // A malformed source must not prevent copying the answer.
+    }
+  }
+  return links.length ? `${text}\n\n${links.join('\n')}` : text;
+}
+
 export function replaceRetrievingToSection(text: string = '') {
   const pattern = /<retrieving>([\s\S]*?)<\/retrieving>/g;
 

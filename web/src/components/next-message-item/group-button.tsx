@@ -23,9 +23,10 @@ import {
 } from '@/components/ui/tooltip';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { IRemoveMessageById } from '@/hooks/logic-hooks';
+import type { IReferenceObject } from '@/interfaces/database/chat';
 import { AgentChatContext } from '@/pages/agent/context';
 import { downloadAgentFile } from '@/services/file-manager-service';
-import { removeThinkSection } from '@/utils/chat';
+import { getAgentCopyText } from '@/utils/chat';
 import { downloadFileFromBlob } from '@/utils/file-util';
 import {
   DeleteOutlined,
@@ -46,6 +47,7 @@ import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
 interface IProps {
   messageId: string;
   content: string;
+  reference?: IReferenceObject;
   prompt?: string;
   showLikeButton: boolean;
   audioBinary?: string;
@@ -62,6 +64,7 @@ interface IProps {
 export const AssistantGroupButton = ({
   messageId,
   content,
+  reference,
   prompt,
   audioBinary,
   showLikeButton,
@@ -85,7 +88,10 @@ export const AssistantGroupButton = ({
 
   const { showLogSheet } = useContext(AgentChatContext);
 
-  const copyText = useMemo(() => removeThinkSection(content), [content]);
+  const copyText = useMemo(
+    () => getAgentCopyText(content, reference),
+    [content, reference],
+  );
 
   const handleShowLogSheet = useCallback(() => {
     showLogSheet(messageId);

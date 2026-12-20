@@ -250,6 +250,7 @@ function MessageItem({
                         <AssistantGroupButton
                           messageId={item.id}
                           content={messageContent}
+                          reference={reference}
                           prompt={item.prompt}
                           showLikeButton={showLikeButton}
                           audioBinary={item.audio_binary}
@@ -263,6 +264,7 @@ function MessageItem({
                         <AssistantGroupButton
                           messageId={item.id}
                           content={messageContent}
+                          reference={reference}
                           prompt={item.prompt}
                           showLikeButton={showLikeButton}
                           audioBinary={item.audio_binary}
