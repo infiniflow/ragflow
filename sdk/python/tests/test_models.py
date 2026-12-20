@@ -25,19 +25,60 @@ def client():
     return RAGFlow("unit-token", "http://sdk.invalid")
 
 
-@patch("requests.Session.send")
-def test_list_models_preserves_instances_and_types(send, client):
-    models = [
-        {"name": "example", "provider_name": "A", "instance_name": "primary", "model_type": ["chat", "vlm"]},
-        {"name": "example", "provider_name": "A", "instance_name": "backup", "model_type": ["chat"]},
-    ]
-    send.return_value.json.return_value = {"code": 0, "data": models}
+@pytest.fixture
+def active_model():
+    return {
+        "tenant_id": "tenant-1",
+        "provider_id": "provider-1",
+        "provider_name": "A",
+        "instance_id": "instance-1",
+        "instance_name": "primary",
+        "instance_status": "active",
+        "model_id": "model-1",
+        "name": "example",
+        "status": "active",
+        "model_type": ["chat", "vlm"],
+    }
 
-    assert client.list_models() == models
+
+@patch("requests.Session.send")
+def test_list_models_preserves_instances_and_types(send, client, active_model):
+    backup = {**active_model, "model_id": "model-2", "instance_id": "instance-2", "instance_name": "backup", "model_type": ["chat"]}
+    builtin = {"name": "tei", "provider_name": "Builtin", "tenant_id": "tenant-1", "provider_id": "", "instance_id": "", "model_type": ["embedding"]}
+    local = {
+        "name": "deepdoc",
+        "provider_name": "DeepDoc",
+        "tenant_id": "",
+        "provider_id": "builtin-deepdoc-provider",
+        "instance_id": "builtin-inmemory",
+        "status": "active",
+        "model_type": ["ocr"],
+    }
+    send.return_value.json.return_value = {"code": 0, "data": [active_model, builtin, local, backup]}
+
+    assert client.list_models() == [active_model, backup]
     send.assert_called_once()
     request = send.call_args.args[0]
     assert (request.method, request.url) == ("GET", "http://sdk.invalid/api/v1/models")
     assert request.headers["Authorization"] == "Bearer unit-token"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("status", "inactive"),
+        ("instance_status", "inactive"),
+        ("tenant_id", ""),
+        ("provider_id", ""),
+        ("instance_id", ""),
+    ],
+)
+@patch("requests.Session.send")
+def test_list_models_excludes_unconfigured_or_disabled_models(send, client, active_model, field, value):
+    send.return_value.json.return_value = {"code": 0, "data": [{**active_model, field: value}]}
+
+    assert client.list_models(model_type="chat") == []
+    assert send.call_args.args[0].url == "http://sdk.invalid/api/v1/models?type=chat"
 
 
 @pytest.mark.parametrize(("model_type", "query_type"), [("chat", "chat"), (" Rerank ", "rerank"), ("vision", "vision")])

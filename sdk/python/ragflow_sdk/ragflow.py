@@ -54,7 +54,7 @@ class RAGFlow:
         return res
 
     def list_models(self, model_type: str | None = None) -> list[dict[str, Any]]:
-        """List models visible in the current tenant, optionally filtered by a single type."""
+        """List active models on configured, active provider instances in the current tenant."""
         if model_type is not None:
             model_type = model_type.strip().lower()
             # The server treats an unknown type as an unfiltered query.
@@ -64,7 +64,14 @@ class RAGFlow:
         res = self.get("/models", params={"type": model_type}).json()
         if res.get("code") != 0:
             raise RuntimeError(res["message"])
-        return res["data"]
+        models = []
+        for model in res["data"]:
+            # The server also lists built-ins without a tenant-configured provider instance.
+            if not (model.get("tenant_id") and model.get("provider_id") and model.get("instance_id")):
+                continue
+            if model.get("status") == "active" and model.get("instance_status") == "active":
+                models.append(model)
+        return models
 
     def create_dataset(
         self,

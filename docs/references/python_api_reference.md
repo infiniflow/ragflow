@@ -150,13 +150,13 @@ When `extra_body.reference_metadata.include` is `true`, each reference chunk may
 RAGFlow.list_models(model_type: str | None = None) -> list[dict[str, Any]]
 ```
 
-Lists configured and built-in models visible to the current user in the current tenant. Listing a model does not check whether its provider is online.
+Lists models visible to the current user on provider instances configured in the current tenant. Both the model and its instance must be active. This excludes built-in entries without a tenant-configured instance. Listing models does not check whether the provider is online.
 
 #### Parameters
 
 ##### model_type: `str | None`
 
-Omit this parameter to list all models. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
+Omit this parameter to include all model types. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
 
 #### Returns
 
