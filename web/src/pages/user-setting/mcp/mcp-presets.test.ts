@@ -44,5 +44,9 @@ it('finds a preset by id', () => {
     url: 'https://mcp.aimlapi.com/mcp',
     server_type: ServerType.StreamableHttp,
   });
+  expect(getMcpServerPreset('transcriptfetch')).toMatchObject({
+    url: 'https://transcriptfetch.com/mcp',
+    server_type: ServerType.StreamableHttp,
+  });
   expect(getMcpServerPreset('unknown')).toBeUndefined();
 });
