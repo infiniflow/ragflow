@@ -134,23 +134,39 @@ export function ModelsSection(props: ModelsSectionProps) {
   // auto-adds incoming models EXCEPT the names in this set, so removed
   // models stay removed while newly listed models are added by default.
   const removedDraftModelsRef = useRef<Set<string>>(new Set());
+  // Names returned by the last successful listing. A draft model that was
+  // listed before but is missing from the next listing (e.g. after the region
+  // changed) is no longer available and is dropped; custom models, which were
+  // never listed, stay.
+  const listedDraftModelsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     setDraftModels([]);
     removedDraftModelsRef.current = new Set();
+    listedDraftModelsRef.current = new Set();
   }, [providerName, instanceName]);
 
-  // Merge a freshly fetched catalog batch into the draft list, skipping
-  // already-added models and ones the user has previously removed.
+  // Merge a freshly fetched catalog batch into the draft list, dropping models
+  // the catalog no longer lists and skipping already-added models and ones the
+  // user has previously removed.
   const mergeCatalogIntoDraft = useCallback((items: IProviderModelItem[]) => {
     const removed = removedDraftModelsRef.current;
+    const previouslyListed = listedDraftModelsRef.current;
+    const listed = new Set(items.map((m) => modelNameKey(m.name)));
+    listedDraftModelsRef.current = listed;
     setDraftModels((prev) => {
-      const existing = new Set(prev.map((m) => modelNameKey(m.name)));
+      const kept = prev.filter((m) => {
+        const key = modelNameKey(m.name);
+        return listed.has(key) || !previouslyListed.has(key);
+      });
+      const existing = new Set(kept.map((m) => modelNameKey(m.name)));
       const incoming = items.filter(
         (m) =>
           !existing.has(modelNameKey(m.name)) &&
           !removed.has(modelNameKey(m.name)),
       );
-      return incoming.length === 0 ? prev : [...prev, ...incoming];
+      return incoming.length === 0 && kept.length === prev.length
+        ? prev
+        : [...kept, ...incoming];
     });
   }, []);
 
