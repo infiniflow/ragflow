@@ -122,6 +122,40 @@ describe('getAgentCopyText', () => {
     );
   });
 
+  it.each([
+    ['<!-- note', '-->'],
+    ['<PRE class="code">example', '</pre>'],
+    ['  <textarea>\nnotes', '</textarea>'],
+    ['<style>\n.note {}', '</style>'],
+    ['<script type="application/json">\n{}', '</script>'],
+    ['<?processing', '?>'],
+    ['<!DOCTYPE html', '>'],
+    ['<![CDATA[text >', ']]>'],
+  ])('keeps sources outside the unfinished HTML block %j', (html, end) => {
+    const text = 'Fact [ID:0].\n\n' + html;
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n' + end + '\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it.each([
+    '<!-- done -->',
+    '<pre>example</PRE>',
+    '<textarea>done</textarea>',
+    '<style></style>',
+    '<script type="application/json">{}</script>',
+    '<?processing?>',
+    '<!DOCTYPE html>',
+    '<![CDATA[text]]>',
+    '<div>',
+    '<details>',
+  ])('keeps a blank-line boundary after %j', (html) => {
+    const text = 'Fact [ID:0].\n\n' + html;
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
   it.each(['style', 'script', 'iframe', 'title', 'template', 'textarea'])(
     'ignores the contents of <%s> but keeps following citations',
     (tag) => {

@@ -53,10 +53,25 @@ const copyMarkdown = unified()
 
 type MarkdownTree = ReturnType<typeof copyMarkdown.parse>;
 
-// A streaming reply can stop in a fenced block. Only a top-level fence
-// can absorb an unindented list following a blank line.
-function closingFence(text: string, tree: MarkdownTree) {
+// CommonMark HTML block types 1-5 require explicit terminators. Other
+// block tags, such as div and details, already stop at the blank line.
+function htmlBlockEnd(value: string) {
+  const html = value.trimStart();
+  const raw = /^<(pre|script|style|textarea)(?=[\t\n\r >]|$)/i.exec(html);
+  if (raw) {
+    const end = `</${raw[1].toLowerCase()}>`;
+    return html.toLowerCase().includes(end) ? '' : '\n' + end;
+  }
+  if (html.startsWith('<!--')) return html.includes('-->') ? '' : '\n-->';
+  if (html.startsWith('<?')) return html.includes('?>') ? '' : '\n?>';
+  if (html.startsWith('<![CDATA[')) return html.includes(']]>') ? '' : '\n]]>';
+  return /^<![a-z]/i.test(html) && !html.includes('>') ? '\n>' : '';
+}
+
+// Only an unfinished top-level block can absorb the unindented source list.
+function blockTerminator(text: string, tree: MarkdownTree) {
   const last = tree.children.at(-1);
+  if (last?.type === 'html') return htmlBlockEnd(last.value);
   if (last?.type !== 'code' && last?.type !== 'math') return '';
   const start = last.position?.start.offset;
   if (start === undefined) return '';
@@ -125,13 +140,13 @@ export function getAgentCopyText(
   }
   if (!links.length) return text;
 
-  // Fence offsets must refer to the original text, before marker and
+  // Block offsets must refer to the original text, before marker and
   // LaTeX normalization. Reuse the parsed tree whenever possible.
-  const fence = /^ {0,3}(?:`{3}|~{3}|\${2})/m.test(text)
-    ? closingFence(
+  const boundary = /^ {0,3}(?:`{3}|~{3}|\${2}|<)/m.test(text)
+    ? blockTerminator(
         text,
         normalized === text ? parsed : copyMarkdown.parse(text),
       )
     : '';
-  return `${text}${fence}\n\n${links.join('\n')}`;
+  return `${text}${boundary}\n\n${links.join('\n')}`;
 }
