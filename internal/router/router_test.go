@@ -241,6 +241,21 @@ func TestRouterSetupRegistersApplyDatasetParserConfigRoute(t *testing.T) {
 	}
 }
 
+func TestRouterSetupRegistersDiscoverModelsRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	r := &Router{
+		authHandler:     handler.NewAuthHandler(),
+		providerHandler: handler.NewProviderHandler(nil, nil, nil),
+	}
+	r.Setup(engine)
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/v1/providers/OpenAI/models", nil))
+	if resp.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s; want auth middleware to handle the registered route", resp.Code, resp.Body.String())
+	}
+}
+
 func TestRouterSetupRegistersSearchbotMindMapRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
