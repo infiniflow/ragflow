@@ -383,7 +383,8 @@ export function getAgentCopyText(
 
   // Normalize markers only for lookup. Leading spaces can start a code block.
   const markdown = replaceTextByOldReg(answer);
-  if (!markdown.includes('[')) return text;
+  // The opening bracket may be an HTML character reference such as &#91;.
+  if (!markdown.includes('[') && !markdown.includes('&')) return text;
   const markers = collectCitationMarkers(markdown);
   if (!markers.size) return text;
 

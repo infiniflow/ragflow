@@ -141,6 +141,22 @@ describe('getAgentCopyText', () => {
   });
 
   it.each([
+    'Answer &#91;ID:0&#93;.',
+    'Answer &lbrack;ID:0&rbrack;.',
+    '<p>Answer &#x5b;ID:0&#x5d;.</p>',
+  ])('resolves entity-encoded citations without rewriting %j', (text) => {
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it('keeps entity-encoded markers in code, links and math literal', () => {
+    const marker = '&#91;ID:0&#93;';
+    const text = `<code>${marker}</code> <a href="/">${marker}</a> $${marker}$`;
+    expect(getAgentCopyText(text, reference)).toBe(text);
+  });
+
+  it.each([
     'Math $\\[ID:0]$.',
     'Math $x[0]$ and $$[ID:0]$$.',
     '$$\n[ID:0]\n$$',
