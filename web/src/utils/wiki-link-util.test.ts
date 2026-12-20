@@ -80,14 +80,30 @@ describe('parseWikiLinkHref', () => {
     );
   });
 
-  it('opens a manually added C# link before recompilation', () => {
-    expect(parseWikiLinkHref('artifact/dataset/concept/c#')?.slug).toBe('c#');
+  it('requires an exact outlink for a raw trailing hash', () => {
+    expect(parseWikiLinkHref('entity/x#')?.slug).toBe('x');
+    expect(parseWikiLinkHref('artifact/dataset/concept/c#')?.slug).toBe('c');
     expect(parseWikiLinkHref('concept/c%23')?.slug).toBe('c#');
+  });
+
+  it('keeps authored escapes distinct from verbatim compiler paths', () => {
+    for (const links of [[], ['topic/a%23b'], ['topic/a%23b', 'topic/a#b']]) {
+      expect(parseWikiLinkHref('topic/a%23b', links)?.slug).toBe('a#b');
+      expect(parseWikiLinkHref('/topic/a%2523b', links)?.slug).toBe('a%23b');
+      expect(parseWikiLinkHref('artifact/d/topic/a%23b', links)?.slug).toBe(
+        'a%23b',
+      );
+      expect(
+        parseWikiLinkHref('https://artifact/d/topic/a%23b', links)?.slug,
+      ).toBe('a%23b');
+    }
   });
 
   it('preserves percent sequences in stored slugs through a request', () => {
     const slug = 'a%23b%3Fc/100%';
-    const page = parseWikiLinkHref('topic/' + slug, ['topic/' + slug]);
+    const page = parseWikiLinkHref('artifact/d/topic/' + slug, [
+      'topic/' + slug,
+    ]);
     expect(page?.slug).toBe(slug);
     const url = api.getArtifactPage('dataset', 'topic', slug);
     expect(decodeURIComponent(url)).toBe(

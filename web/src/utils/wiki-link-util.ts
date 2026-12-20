@@ -26,6 +26,9 @@ export type WikiPageType = 'concept' | 'entity' | 'topic';
  *   /{pageType}/{slug}
  *
  * entity/, concept/ and topic/ links are all considered wiki navigation links.
+ * Compiler artifact links store percent sequences verbatim. Plain links
+ * decode reserved escapes once. Use /concept/c%23 for C# when concept/c
+ * is also an outlink, since concept/c# then selects the base page.
  */
 export function parseWikiLinkHref(
   href: string,
@@ -37,22 +40,20 @@ export function parseWikiLinkHref(
   // Only the path can establish a wiki route. The compiler also supplies
   // canonical outlinks for explicit slugs containing literal # or ?.
   const [path] = normalized.split(/[?#]/, 1);
-  const pageFromMatch = (match: RegExpMatchArray) => {
+  const pageFromMatch = (
+    match: RegExpMatchArray,
+    form: 'artifact' | 'plain',
+  ) => {
     const pageType = match[1] as WikiPageType;
     const raw = match[2];
     const known = (value: string) => outlinks.includes(pageType + '/' + value);
-    // Decode reserved characters once for hand-authored links. Older compiler
-    // output can contain literal percent sequences in the stored name.
     const slug =
-      raw.includes('%') && !known(raw)
+      form === 'plain'
         ? raw.replace(/%(?:23|3f|25)/gi, (escape) => decodeURIComponent(escape))
         : raw;
     if (path.length < normalized.length && path.endsWith(match[0])) {
-      const suffix = normalized.slice(path.length);
-      const literal = raw + suffix;
-      // When both pages exist, a raw fragment selects the base page. Use
-      // %23 for the literal target. A trailing # also occurs in names like C#.
-      if (!known(slug) && (known(literal) || (slug && suffix === '#'))) {
+      const literal = slug + normalized.slice(path.length);
+      if (!known(slug) && known(literal)) {
         return { pageType, slug: literal };
       }
     }
@@ -67,7 +68,7 @@ export function parseWikiLinkHref(
     /^https?:\/\/artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']*)/i,
   );
   if (lexicalArtifactMatch) {
-    return pageFromMatch(lexicalArtifactMatch);
+    return pageFromMatch(lexicalArtifactMatch, 'artifact');
   }
 
   // Leave URLs with a scheme or authority to normal link navigation.
@@ -78,13 +79,13 @@ export function parseWikiLinkHref(
     /(?:^|\/)artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']*)/,
   );
   if (artifactMatch) {
-    return pageFromMatch(artifactMatch);
+    return pageFromMatch(artifactMatch, 'artifact');
   }
 
   // Fallback to a plain {pageType}/{slug} form.
   const simpleMatch = path.match(/(?:^|\/)(entity|concept|topic)\/([^\s"']*)/);
   if (simpleMatch) {
-    return pageFromMatch(simpleMatch);
+    return pageFromMatch(simpleMatch, 'plain');
   }
 
   return null;

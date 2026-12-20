@@ -19,6 +19,20 @@ import { collectWikiOutlinks } from './wiki-outlinks';
 // The editor registers Mermaid nodes, but no diagrams are rendered here.
 jest.mock('mermaid', () => ({}));
 
+it('keeps the encoded C# target when the previous page linked to C', () => {
+  const body = '[C](concept/c#) [C#](/concept/c%23)';
+  const links = collectWikiOutlinks(body, ['concept/c']);
+  expect(links).toEqual(['concept/c', 'concept/c#']);
+  expect(collectWikiOutlinks(body, links)).toEqual(links);
+});
+
+it('keeps escaped and verbatim targets distinct across saves', () => {
+  const body = '[Decoded](/topic/a%23b) [Literal](artifact/d/topic/a%23b)';
+  const links = collectWikiOutlinks(body, ['topic/a%23b']);
+  expect(links).toEqual(['topic/a#b', 'topic/a%23b']);
+  expect(collectWikiOutlinks(body, links)).toEqual(links);
+});
+
 it('refreshes typed targets from edited Markdown without indexing examples', () => {
   const body = [
     '[C#](artifact/d/concept/c#)',
@@ -33,6 +47,7 @@ it('refreshes typed targets from edited Markdown without indexing examples', () 
   expect(
     collectWikiOutlinks(body, [
       'topic/old',
+      'concept/c#',
       'entity/person/Alice',
       'entity/person/Alice#bio',
     ]),
