@@ -79,6 +79,49 @@ describe('getAgentCopyText', () => {
     expect(getAgentCopyText(text, reference)).toBe(text);
   });
 
+  it.each([
+    ['```python\nprint(1)', '```'],
+    ['````js\n```', '````'],
+    ['  ~~~~sql\r\nSELECT 1\r\n    ~~~~', '~~~~'],
+    ['~~~', '~~~'],
+    ['```\n```\n~~~js\n[ID:1]', '~~~'],
+    ['$$\nx[1]', '$$'],
+  ])(
+    'closes a trailing open fence before the source list in %j',
+    (block, fence) => {
+      const text = 'Fact [ID:0].\n\n' + block;
+      expect(getAgentCopyText(text, reference)).toBe(
+        text + '\n' + fence + '\n\n- [ID:0] <https://example.org/a>',
+      );
+    },
+  );
+
+  it.each([
+    '```js\n[ID:1]\n  ````',
+    '~~~sql\r\n[ID:1]\r\n~~~',
+    '    ```\n    [ID:1]',
+    '> ```python\n> [ID:1]',
+    '- ```js\n  [ID:1]',
+    '$$\nx[1]\n$$',
+  ])('leaves closed or contained blocks alone in %j', (block) => {
+    const text = 'Fact [ID:0].\n\n' + block;
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it('leaves an unfinished fence untouched without a usable source', () => {
+    const text = 'Unknown [ID:99].\n\n```js\n[ID:1]';
+    expect(getAgentCopyText(text, reference)).toBe(text);
+  });
+
+  it('uses the original fence offset after normalizing a legacy marker', () => {
+    const text = 'Fact ##0$$.\n\n~~~js\n[ID:1]';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n~~~\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
   it.each(['style', 'script', 'iframe', 'title', 'template', 'textarea'])(
     'ignores the contents of <%s> but keeps following citations',
     (tag) => {

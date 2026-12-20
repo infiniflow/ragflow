@@ -51,10 +51,24 @@ const copyMarkdown = unified()
   })
   .freeze();
 
-function collectCitationMarkers(markdown: string) {
-  const tree = copyMarkdown.runSync(
-    copyMarkdown.parse(preprocessLaTeX(markdown)),
-  );
+type MarkdownTree = ReturnType<typeof copyMarkdown.parse>;
+
+// A streaming reply can stop in a fenced block. Only a top-level fence
+// can absorb an unindented list following a blank line.
+function closingFence(text: string, tree: MarkdownTree) {
+  const last = tree.children.at(-1);
+  if (last?.type !== 'code' && last?.type !== 'math') return '';
+  const start = last.position?.start.offset;
+  if (start === undefined) return '';
+  const block = text.slice(start);
+  const opener = /^(`{3,}|~{3,}|\${2,})/.exec(block)?.[1];
+  if (!opener) return ''; // Indented code.
+  const end = /[\r\n] {0,3}(`+|~+|\$+)[ \t]*$/.exec(block)?.[1];
+  return end?.startsWith(opener) ? '' : '\n' + opener;
+}
+
+function collectCitationMarkers(markdown: MarkdownTree) {
+  const tree = copyMarkdown.runSync(markdown);
   const markers = new Set<string>();
   visitParents(tree, (node) => {
     if (
@@ -88,7 +102,9 @@ export function getAgentCopyText(
   if (!chunks.length) return text;
   const docs = Object.values(reference.doc_aggs);
   if (!docs.some((doc) => doc?.url)) return text;
-  const markers = collectCitationMarkers(markdown);
+  const normalized = preprocessLaTeX(markdown);
+  const parsed = copyMarkdown.parse(normalized);
+  const markers = collectCitationMarkers(parsed);
   if (!markers.size) return text;
 
   const urls = new Map(docs.map((doc) => [doc?.doc_id, doc?.url]));
@@ -107,5 +123,15 @@ export function getAgentCopyText(
       // A malformed source must not prevent copying the answer.
     }
   }
-  return links.length ? `${text}\n\n${links.join('\n')}` : text;
+  if (!links.length) return text;
+
+  // Fence offsets must refer to the original text, before marker and
+  // LaTeX normalization. Reuse the parsed tree whenever possible.
+  const fence = /^ {0,3}(?:`{3}|~{3}|\${2})/m.test(text)
+    ? closingFence(
+        text,
+        normalized === text ? parsed : copyMarkdown.parse(text),
+      )
+    : '';
+  return `${text}${fence}\n\n${links.join('\n')}`;
 }
