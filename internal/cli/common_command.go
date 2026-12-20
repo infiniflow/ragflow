@@ -1963,9 +1963,10 @@ func (c *CLI) CommonUseDeepDocServerCommand(commandCount int, cmd *Command) (Res
 	var httpClient *HTTPClient
 	httpClient, ok = c.DeepDocServerClientMap[serverName]
 	if !ok {
-		// deepdoc clients are only created at startup, so a CLI started in
-		// another mode has none to switch to.
-		return nil, fmt.Errorf("deepdoc server %s not found: deepdoc servers are only connected at startup, start the CLI with --deepdoc to use one", serverName)
+		// deepdoc clients are only created at startup, and the interactive
+		// CLI has no deepdoc mode yet (Run rejects it), so there is none to
+		// switch to.
+		return nil, fmt.Errorf("deepdoc server %s not found: the interactive CLI does not support deepdoc mode yet", serverName)
 	}
 	if httpClient == nil {
 		return nil, fmt.Errorf("syncer server %s is nil", serverName)

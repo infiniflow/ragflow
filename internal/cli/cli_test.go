@@ -240,7 +240,8 @@ func registeredCommands(t *testing.T, dispatcher string) map[string]bool {
 }
 
 // A CLI started in API mode has no ingestor, syncer or deepdoc client, so
-// switching to one must fail with a hint and leave the mode unchanged.
+// switching to one must fail with a hint and leave the mode unchanged. There is
+// no deepdoc mode to point to yet, so that error says so instead.
 func TestUseServerFromOtherModeExplainsStartupFlag(t *testing.T) {
 	cases := []struct {
 		command string
@@ -248,7 +249,7 @@ func TestUseServerFromOtherModeExplainsStartupFlag(t *testing.T) {
 	}{
 		{"USE INGESTOR 'default';", "start the CLI with --ingestor"},
 		{"USE SYNCER 'default';", "start the CLI with --syncer"},
-		{"USE DEEPDOC 'default';", "start the CLI with --deepdoc"},
+		{"USE DEEPDOC 'default';", "does not support deepdoc mode yet"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
