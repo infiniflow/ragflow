@@ -40,13 +40,13 @@ const buildMineruApiKey = (values: Record<string, any>) => {
 export const SCALEWAY_BASE_URL_TEMPLATE =
   'https://api.scaleway.ai/<project_id>/v1';
 
-// Vertex AI locations serving Gemini models. "global" serves every model,
+// Vertex AI locations serving Gemini models. "global" serves most models,
 // including ones not yet released regionally; "eu" and "us" are
 // multi-regions for data residency. Model availability varies by location,
 // and any other valid location ID can be typed in.
 const GOOGLE_CLOUD_DEFAULT_REGION = 'global';
 const GOOGLE_CLOUD_REGION_OPTIONS = [
-  { label: 'global (recommended, all models)', value: 'global' },
+  { label: 'global (recommended, most models)', value: 'global' },
   { label: 'us (United States multi-region)', value: 'us' },
   { label: 'eu (European Union multi-region)', value: 'eu' },
   { label: 'us-central1 (Iowa)', value: 'us-central1' },

@@ -41,8 +41,8 @@ import (
 const (
 	// vertexAIProviderName is the provider name in conf/models/google-cloud.json.
 	vertexAIProviderName = "Google Cloud"
-	// VertexAIDefaultLocation is the global endpoint, which serves every
-	// Gemini model, including those not yet released in regional locations.
+	// VertexAIDefaultLocation is the global endpoint, which serves most
+	// Gemini models, including those not yet released in regional locations.
 	// Deployments that need data residency pick a multi-region ("eu", "us")
 	// or a region instead.
 	VertexAIDefaultLocation = "global"
@@ -370,7 +370,7 @@ func vertexEmbedTexts(ctx context.Context, texts []string, embedOne func(context
 // and is left out. Types and limits come from conf/models/google-cloud.json
 // when the model is listed there, otherwise from the model name.
 func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]ListModelResponse, error) {
-	var candidates []string
+	var published []ModelListItem
 	pageToken := ""
 	for {
 		page, err := listClient.Models.List(ctx, &genai.ListModelsConfig{QueryBase: genai.Ptr(true), PageToken: pageToken})
@@ -379,7 +379,7 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 		}
 		for _, model := range page.Items {
 			if name := vertexModelID(model.Name); vertexServesModel(name) {
-				candidates = append(candidates, name)
+				published = append(published, ModelListItem{ID: name, OwnedBy: vertexAIProviderName})
 			}
 		}
 		if page.NextPageToken == "" {
@@ -388,14 +388,15 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 		pageToken = page.NextPageToken
 	}
 
+	candidates := vertexDriverModels(finalizeGoogleModelList(ParseListModel(ModelList{Models: published})))
 	available := make([]bool, len(candidates))
 	// probeErrs holds the failures that say nothing about the model itself.
 	probeErrs := make([]error, len(candidates))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(vertexEmbedConcurrency)
-	for i, name := range candidates {
+	for i, candidate := range candidates {
 		group.Go(func() error {
-			ok, probeErr, err := vertexModelAvailable(groupCtx, client, name)
+			ok, probeErr, err := vertexModelAvailable(groupCtx, client, candidate.Name)
 			available[i], probeErrs[i] = ok, probeErr
 			return err
 		})
@@ -407,10 +408,10 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 	// A model whose probe failed temporarily stays listed next to models that
 	// were confirmed. With none confirmed, the location itself is not answering
 	// and the failure is reported instead.
-	items := make([]ModelListItem, 0, len(candidates))
+	listed := make([]ListModelResponse, 0, len(candidates))
 	confirmed := false
 	var probeErr error
-	for i, name := range candidates {
+	for i, candidate := range candidates {
 		if available[i] {
 			confirmed = true
 		} else if probeErrs[i] != nil {
@@ -418,12 +419,12 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 		} else {
 			continue
 		}
-		items = append(items, ModelListItem{ID: name, OwnedBy: vertexAIProviderName})
+		listed = append(listed, candidate)
 	}
 	if !confirmed && probeErr != nil {
 		return nil, probeErr
 	}
-	return vertexDriverModels(finalizeGoogleModelList(ParseListModel(ModelList{Models: items}))), nil
+	return listed, nil
 }
 
 // vertexDriverTypes are the model types this driver implements: chat and

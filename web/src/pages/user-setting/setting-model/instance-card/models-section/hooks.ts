@@ -439,19 +439,23 @@ export function useModelsCatalog({
           ? { instance_name: instanceName }
           : {}),
       });
-      if (ret?.code === 0) {
+      // With credentials, Google Cloud returns the models the location serves
+      // or an error. Other providers may return their bundled catalog when the
+      // live fetch fails.
+      const isLive =
+        providerName === LLMFactory.GoogleCloud &&
+        hasUnsavedProviderCredential(apiKey);
+      // The form may have changed while the request was running: a list for
+      // another location or key must not replace the current one.
+      const isStale =
+        isLive &&
+        JSON.stringify(resolveCreds().apiKey) !== JSON.stringify(apiKey);
+      if (ret?.code === 0 && !isStale) {
         const merged = applyCatalogOverrides(
           (ret.data as IProviderModelItem[]) ?? [],
         );
         setCatalog(merged);
-        // With credentials, Google Cloud returns the models the location serves
-        // or an error. Other providers may return their bundled catalog when
-        // the live fetch fails.
-        onCatalogFetchedRef.current?.(
-          merged,
-          providerName === LLMFactory.GoogleCloud &&
-            hasUnsavedProviderCredential(apiKey),
-        );
+        onCatalogFetchedRef.current?.(merged, isLive);
       }
       setHasFetched(true);
     } catch {

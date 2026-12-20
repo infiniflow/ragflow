@@ -673,12 +673,13 @@ func TestVertexAICheckConnection(t *testing.T) {
 }
 
 // Rate limiting and server errors are reported when no model could be
-// confirmed, and do not hide a model when others were.
+// confirmed, and do not hide a model when others were. gemini-transcribe-1
+// answers throughout: a model the driver cannot call confirms nothing.
 func TestVertexAIListModelsHandlesTemporaryProbeFailures(t *testing.T) {
 	withVertexTestServers(t)
 	tokenServer := vertexTokenServer(t)
 	model := NewVertexAIModel(nil, URLSuffix{})
-	all := []string{"gemini-3.8-flash", "gemini-4-neon", "gemini-embedding-2", "text-embedding-005", "gemini-transcribe-1"}
+	all := []string{"gemini-3.8-flash", "gemini-4-neon", "gemini-embedding-2", "text-embedding-005"}
 	configFor := func(status map[string]int) *APIConfig {
 		vertexServer, _ := fakeVertexListServer(t, "eu", nil, status)
 		return &APIConfig{

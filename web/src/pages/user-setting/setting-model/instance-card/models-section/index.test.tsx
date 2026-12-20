@@ -138,6 +138,26 @@ describe('ModelsSection draft models', () => {
     expect(screen.queryByText('remove global-only')).toBeNull();
   });
 
+  it('ignores a listing for a region the user has since changed', async () => {
+    const formValues = googleCloudForm();
+    formValues.google_region = 'europe-west4';
+    const saved = renderDraft('Google Cloud', formValues);
+    await list(listing('everywhere', 'regional'));
+
+    formValues.google_region = 'global';
+    let respond: (result: unknown) => void = () => {};
+    mockListProviderModels.mockReturnValueOnce(
+      new Promise((resolve) => {
+        respond = resolve;
+      }),
+    );
+    await click(screen.getByTestId('models-list-button'));
+    formValues.google_region = 'europe-west4';
+    await act(async () => respond(listing('everywhere', 'global-only')));
+
+    expect(saved()).toEqual(['everywhere', 'regional']);
+  });
+
   it('keeps a custom model that only some listings return', async () => {
     const saved = renderDraft('Google Cloud', googleCloudForm());
 
