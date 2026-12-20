@@ -187,11 +187,11 @@ func TestMartLLMListModelsKeepsCatalogueTypes(t *testing.T) {
 		got[m.Name] = m.ModelTypes
 	}
 	for _, name := range []string{"google/gemini-3.5-flash", "openai/gpt-5.4-mini"} {
-		if !slices.Contains(got[name], "vision") || !slices.Contains(got[name], "chat") {
+		if !slices.Contains(got[name], modelTypeVision) || !slices.Contains(got[name], "chat") {
 			t.Errorf("%s types=%v, want chat and vision", name, got[name])
 		}
 	}
-	if slices.Contains(got["z-ai/glm-5.2"], "vision") || !slices.Contains(got["z-ai/glm-5.2"], "chat") {
+	if slices.Contains(got["z-ai/glm-5.2"], modelTypeVision) || !slices.Contains(got["z-ai/glm-5.2"], "chat") {
 		t.Errorf("z-ai/glm-5.2 types=%v, want chat only", got["z-ai/glm-5.2"])
 	}
 	if !slices.Contains(got["qwen/qwen3-max"], "chat") {
@@ -246,7 +246,7 @@ func TestMartLLMListModelsReadsListedCapabilities(t *testing.T) {
 		got[m.Name] = m
 	}
 	opus, ok := got["anthropic/claude-opus-4.6"]
-	if !ok || !slices.Contains(opus.ModelTypes, "vision") || !slices.Contains(opus.ModelTypes, "chat") {
+	if !ok || !slices.Contains(opus.ModelTypes, modelTypeVision) || !slices.Contains(opus.ModelTypes, "chat") {
 		t.Errorf("claude-opus-4.6 types=%v, want chat and vision", opus.ModelTypes)
 	}
 	if opus.ContextLength == nil || *opus.ContextLength != 1000000 || opus.MaxOutput == nil || *opus.MaxOutput != 128000 {
@@ -259,7 +259,7 @@ func TestMartLLMListModelsReadsListedCapabilities(t *testing.T) {
 	if len(ds.Features) != 0 {
 		t.Errorf("deepseek-v4-pro features=%v, want none (listing does not declare tools)", ds.Features)
 	}
-	if slices.Contains(ds.ModelTypes, "vision") || !slices.Contains(ds.ModelTypes, "chat") {
+	if slices.Contains(ds.ModelTypes, modelTypeVision) || !slices.Contains(ds.ModelTypes, "chat") {
 		t.Errorf("deepseek-v4-pro types=%v, want chat only", ds.ModelTypes)
 	}
 	if _, ok := got["acme/image-model"]; ok {
