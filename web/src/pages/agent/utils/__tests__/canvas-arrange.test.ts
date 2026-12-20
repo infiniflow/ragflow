@@ -83,6 +83,24 @@ describe('arrangeCanvas', () => {
     );
   });
 
+  it('orders Case 2 before Case 10 when handleY is absent', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 0),
+      ...Array.from({ length: 10 }, (_, index) =>
+        card(`n${index + 1}`, Operator.Message, 500, index * 20),
+      ),
+    ];
+    const edges = Array.from({ length: 10 }, (_, index) =>
+      edge('switch', `n${index + 1}`, `Case ${index + 1}`),
+    );
+    const arranged = arrangeCanvas(nodes, edges);
+    for (let index = 2; index <= 10; index += 1) {
+      expect(byId(arranged, `n${index}`).position.y).toBeGreaterThan(
+        byId(arranged, `n${index - 1}`).position.y,
+      );
+    }
+  });
+
   it('falls back to source handle id when handleY is absent', () => {
     const nodes = [
       card('switch', Operator.Switch, 100, 0),
@@ -116,6 +134,85 @@ describe('arrangeCanvas', () => {
     expect(byId(arranged, 'transform').position.x).toBeGreaterThan(
       byId(arranged, 'retrieval').position.x,
     );
+  });
+
+  it('keeps an externally joined chain out of the switch bands', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 0),
+      card('a', Operator.Message, 400, 0),
+      card('u', Operator.Message, 700, 0),
+      card('v', Operator.Message, 1000, 0),
+      card('b', Operator.Message, 400, 200),
+      card('e', Operator.Message, 100, 400),
+    ];
+    const edges = [
+      edge('switch', 'a', 'Case 1'),
+      edge('switch', 'b', 'Case 2'),
+      edge('a', 'u'),
+      edge('u', 'v'),
+      edge('e', 'u'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'Case 1' ? 20 : 80),
+    });
+    const a = byId(arranged, 'a');
+    const u = byId(arranged, 'u');
+    const v = byId(arranged, 'v');
+    expect(u.position.x).toBeGreaterThan(a.position.x);
+    expect(v.position.x).toBeGreaterThan(u.position.x);
+  });
+
+  it('moves a nested join descendant with the nested switch', () => {
+    const nodes = [
+      card('outer', Operator.Switch, 100, 0),
+      card('a', Operator.Message, 400, 0),
+      card('b', Operator.Message, 400, 200),
+      card('inner', Operator.Switch, 700, 80),
+      card('x', Operator.Message, 50, -900),
+    ];
+    const edges = [
+      edge('outer', 'a', 'Case 1'),
+      edge('outer', 'b', 'Case 2'),
+      edge('a', 'inner'),
+      edge('b', 'inner'),
+      edge('inner', 'x', 'out'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'Case 2' ? 80 : 20),
+    });
+    const inner = byId(arranged, 'inner');
+    const x = byId(arranged, 'x');
+    expect(x.position).not.toEqual({ x: 50, y: -900 });
+    expect(x.position.x).toBeGreaterThan(inner.position.x);
+  });
+
+  it('keeps two shared targets apart', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 0),
+      card('a', Operator.Message, 400, 0),
+      card('b', Operator.Message, 400, 200),
+      card('j', Operator.Message, 800, 0),
+      card('k', Operator.Message, 800, 200),
+    ];
+    const edges = [
+      edge('switch', 'a', 'Case 1'),
+      edge('switch', 'b', 'Case 2'),
+      edge('a', 'j'),
+      edge('a', 'k'),
+      edge('b', 'j'),
+      edge('b', 'k'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'Case 1' ? 20 : 80),
+    });
+    const j = byId(arranged, 'j');
+    const k = byId(arranged, 'k');
+    const overlap =
+      Math.abs(j.position.x - k.position.x) <
+        ((j.width ?? 200) + (k.width ?? 200)) / 2 &&
+      j.position.y < k.position.y + (k.height ?? 100) &&
+      k.position.y < j.position.y + (j.height ?? 100);
+    expect(overlap).toBe(false);
   });
 
   it('places a shared message after every branch that reaches it', () => {

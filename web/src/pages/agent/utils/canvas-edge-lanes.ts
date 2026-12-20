@@ -1,5 +1,4 @@
 import { Position, useStore } from '@xyflow/react';
-import { useMemo } from 'react';
 import useGraphStore from '../store';
 
 /**
@@ -28,7 +27,6 @@ export type ClearanceEdge = {
   targetPosition: Position;
 };
 
-const LaneGap = 16;
 const CloseEnough = 14;
 const MinCloseSamples = 4;
 const ShiftSteps = [16, -16, 32, -32, 48, -48, 64, -64];
@@ -234,45 +232,103 @@ function handlePoint(
     bounds?.[0];
   if (!handle) return null;
   const origin = node.internals.positionAbsolute;
-  return {
-    x: origin.x + handle.x + handle.width / 2,
-    y: origin.y + handle.y + handle.height / 2,
-    position: handle.position,
-  };
+  const x = origin.x + handle.x;
+  const y = origin.y + handle.y;
+  switch (handle.position) {
+    case Position.Left:
+      return { x, y: y + handle.height / 2, position: handle.position };
+    case Position.Right:
+      return {
+        x: x + handle.width,
+        y: y + handle.height / 2,
+        position: handle.position,
+      };
+    case Position.Top:
+      return { x: x + handle.width / 2, y, position: handle.position };
+    case Position.Bottom:
+    default:
+      return {
+        x: x + handle.width / 2,
+        y: y + handle.height,
+        position: handle.position,
+      };
+  }
+}
+
+function collectClearanceEdges(
+  edges: ReadonlyArray<{
+    id: string;
+    source: string;
+    target: string;
+    sourceHandle?: string | null;
+    targetHandle?: string | null;
+  }>,
+  lookup: Map<string, LookupNode>,
+): ClearanceEdge[] {
+  const collected: ClearanceEdge[] = [];
+  for (const edge of edges) {
+    const source = handlePoint(
+      lookup,
+      edge.source,
+      edge.sourceHandle,
+      'source',
+    );
+    const target = handlePoint(
+      lookup,
+      edge.target,
+      edge.targetHandle,
+      'target',
+    );
+    if (!source || !target) continue;
+    collected.push({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      sourceX: source.x,
+      sourceY: source.y,
+      targetX: target.x,
+      targetY: target.y,
+      sourcePosition: source.position,
+      targetPosition: target.position,
+    });
+  }
+  return collected;
+}
+
+function sameClearanceEdges(
+  left: ClearanceEdge[],
+  right: ClearanceEdge[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      a.id !== b.id ||
+      a.source !== b.source ||
+      a.target !== b.target ||
+      a.sourceX !== b.sourceX ||
+      a.sourceY !== b.sourceY ||
+      a.targetX !== b.targetX ||
+      a.targetY !== b.targetY ||
+      a.sourcePosition !== b.sourcePosition ||
+      a.targetPosition !== b.targetPosition
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function useClearanceEdges(): ClearanceEdge[] {
   const edges = useGraphStore((state) => state.edges);
-  const nodeLookup = useStore((state) => state.nodeLookup);
-  return useMemo(() => {
-    const lookup = nodeLookup as unknown as Map<string, LookupNode>;
-    const collected: ClearanceEdge[] = [];
-    for (const edge of edges) {
-      const source = handlePoint(
-        lookup,
-        edge.source,
-        edge.sourceHandle,
-        'source',
-      );
-      const target = handlePoint(
-        lookup,
-        edge.target,
-        edge.targetHandle,
-        'target',
-      );
-      if (!source || !target) continue;
-      collected.push({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        sourceX: source.x,
-        sourceY: source.y,
-        targetX: target.x,
-        targetY: target.y,
-        sourcePosition: source.position,
-        targetPosition: target.position,
-      });
-    }
-    return collected;
-  }, [edges, nodeLookup]);
+  return useStore(
+    (state) =>
+      collectClearanceEdges(
+        edges,
+        state.nodeLookup as unknown as Map<string, LookupNode>,
+      ),
+    sameClearanceEdges,
+  );
 }

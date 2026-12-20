@@ -11,6 +11,7 @@ const Clearance = 10;
 const CornerRadius = 8;
 const OutsidePad = 28;
 const LaneGap = 10;
+const HitEps = 0.05;
 
 type Point = { x: number; y: number };
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -99,25 +100,82 @@ function absoluteTopLeft(
   return { left: base.left + localLeft, top: base.top + localTop };
 }
 
+function ancestorIds(
+  nodeId: string,
+  byId: Map<string, ClearanceNode>,
+): Set<string> {
+  const ids = new Set<string>();
+  const seen = new Set<string>();
+  let current = byId.get(nodeId);
+  while (current?.parentId && !seen.has(current.id)) {
+    seen.add(current.id);
+    ids.add(current.parentId);
+    current = byId.get(current.parentId);
+  }
+  return ids;
+}
+
+function nodeBox(
+  node: ClearanceNode,
+  byId: Map<string, ClearanceNode>,
+  pad: number,
+): Box {
+  const size = nodeSize(node);
+  const origin = absoluteTopLeft(node, byId);
+  return {
+    left: origin.left - pad,
+    top: origin.top - pad,
+    right: origin.left + size.width + pad,
+    bottom: origin.top + size.height + pad,
+  };
+}
+
 function cardBoxes(
   nodes: readonly ClearanceNode[],
   sourceId: string,
   targetId: string,
 ): Box[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const skip = ancestorIds(sourceId, byId);
+  for (const id of ancestorIds(targetId, byId)) skip.add(id);
+  skip.add(sourceId);
+  skip.add(targetId);
   const boxes: Box[] = [];
   for (const node of nodes) {
-    if (node.id === sourceId || node.id === targetId) continue;
-    const size = nodeSize(node);
-    const origin = absoluteTopLeft(node, byId);
-    boxes.push({
-      left: origin.left - Clearance,
-      top: origin.top - Clearance,
-      right: origin.left + size.width + Clearance,
-      bottom: origin.top + size.height + Clearance,
-    });
+    if (skip.has(node.id)) continue;
+    boxes.push(nodeBox(node, byId, Clearance));
   }
   return boxes;
+}
+
+function endpointBoxes(
+  nodes: readonly ClearanceNode[],
+  sourceId: string,
+  targetId: string,
+): Box[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const boxes: Box[] = [];
+  const source = byId.get(sourceId);
+  const target = byId.get(targetId);
+  if (source) boxes.push(nodeBox(source, byId, Clearance));
+  if (target && targetId !== sourceId) {
+    boxes.push(nodeBox(target, byId, Clearance));
+  }
+  return boxes;
+}
+
+function outward(point: Point, position: Side, distance: number): Point {
+  switch (position) {
+    case Position.Left:
+      return { x: point.x - distance, y: point.y };
+    case Position.Right:
+      return { x: point.x + distance, y: point.y };
+    case Position.Top:
+      return { x: point.x, y: point.y - distance };
+    case Position.Bottom:
+    default:
+      return { x: point.x, y: point.y + distance };
+  }
 }
 
 function controlOffset(distance: number): number {
@@ -177,6 +235,11 @@ function segmentHits(a: Point, b: Point, obstacles: readonly Box[]): boolean {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   for (const box of obstacles) {
+    const left = box.left + HitEps;
+    const right = box.right - HitEps;
+    const top = box.top + HitEps;
+    const bottom = box.bottom - HitEps;
+    if (left >= right || top >= bottom) continue;
     let start = 0;
     let end = 1;
     const clip = (direction: number, distance: number) => {
@@ -192,10 +255,10 @@ function segmentHits(a: Point, b: Point, obstacles: readonly Box[]): boolean {
       return true;
     };
     if (
-      clip(-dx, a.x - box.left) &&
-      clip(dx, box.right - a.x) &&
-      clip(-dy, a.y - box.top) &&
-      clip(dy, box.bottom - a.y) &&
+      clip(-dx, a.x - left) &&
+      clip(dx, right - a.x) &&
+      clip(-dy, a.y - top) &&
+      clip(dy, bottom - a.y) &&
       start <= end
     ) {
       return true;
@@ -439,6 +502,55 @@ function routePoints(
   return compact;
 }
 
+function routeClear(
+  source: Point,
+  target: Point,
+  sourcePosition: Side,
+  targetPosition: Side,
+  nodes: readonly ClearanceNode[],
+  sourceId: string,
+  targetId: string,
+): Point[] | null {
+  const obstacles = [
+    ...cardBoxes(nodes, sourceId, targetId),
+    ...endpointBoxes(nodes, sourceId, targetId),
+  ];
+  const start = outward(source, sourcePosition, Clearance);
+  const goal = outward(target, targetPosition, Clearance);
+  const routed =
+    routePoints(start, goal, obstacles) ??
+    routePoints(source, target, obstacles);
+  if (!routed) return null;
+  const points = [source, ...routed, target];
+  const compact: Point[] = [];
+  for (const point of points) {
+    const prev = compact[compact.length - 2];
+    const last = compact[compact.length - 1];
+    if (
+      last &&
+      Math.abs(last.x - point.x) < 0.01 &&
+      Math.abs(last.y - point.y) < 0.01
+    ) {
+      continue;
+    }
+    if (
+      prev &&
+      last &&
+      ((Math.abs(prev.x - last.x) < 0.01 &&
+        Math.abs(last.x - point.x) < 0.01) ||
+        (Math.abs(prev.y - last.y) < 0.01 && Math.abs(last.y - point.y) < 0.01))
+    ) {
+      compact[compact.length - 1] = point;
+      continue;
+    }
+    compact.push(point);
+  }
+  if (compact.length < 2) return null;
+  compact[0] = source;
+  compact[compact.length - 1] = target;
+  return compact;
+}
+
 function roundedPath(points: Point[]): string {
   if (points.length < 2) return '';
   if (points.length === 2) {
@@ -569,14 +681,9 @@ function routesOverlap(
   return false;
 }
 
-function shiftRoute(
-  points: Point[],
-  lane: number,
-  obstacles: readonly Box[],
-): Point[] {
-  if (lane <= 0 || points.length < 2) return points;
+function shiftAttempts(points: Point[], lane: number): Point[][] {
   const gap = lane * LaneGap;
-  const attempts = [
+  return [
     points.map((point, index) =>
       index === 0 || index === points.length - 1
         ? point
@@ -598,10 +705,6 @@ function shiftRoute(
         : { x: point.x + gap, y: point.y },
     ),
   ];
-  for (const attempt of attempts) {
-    if (!pathPointsHitBoxes(attempt, obstacles)) return attempt;
-  }
-  return points;
 }
 
 function estimatedRoute(
@@ -664,25 +767,33 @@ function estimatedRoute(
     );
   }
   return (
-    routePoints(sourcePoint, targetPoint, obstacles) ??
-    bezierSamples(sourcePoint, sourcePosition, targetPoint, targetPosition)
+    routeClear(
+      sourcePoint,
+      targetPoint,
+      sourcePosition,
+      targetPosition,
+      nodes,
+      edge.source,
+      edge.target,
+    ) ?? bezierSamples(sourcePoint, sourcePosition, targetPoint, targetPosition)
   );
 }
 
 function shiftUntilClear(
   points: Point[],
-  earlier: readonly (readonly Point[])[],
+  others: readonly (readonly Point[])[],
   obstacles: readonly Box[],
 ): Point[] {
-  let current = points;
+  if (points.length < 2) return points;
+  if (!others.some((route) => routesOverlap(points, route))) return points;
   for (let lane = 1; lane <= 6; lane += 1) {
-    if (!earlier.some((route) => routesOverlap(current, route))) return current;
-    const shifted = shiftRoute(points, lane, obstacles);
-    if (shifted === points) continue;
-    if (!earlier.some((route) => routesOverlap(shifted, route))) return shifted;
-    current = shifted;
+    for (const attempt of shiftAttempts(points, lane)) {
+      if (pathPointsHitBoxes(attempt, obstacles)) continue;
+      if (others.some((route) => routesOverlap(attempt, route))) continue;
+      return attempt;
+    }
   }
-  return current;
+  return points;
 }
 
 function separatedPoints(
@@ -692,15 +803,42 @@ function separatedPoints(
 ): Point[] {
   if (!args.edgeId || !args.edges || args.edges.length < 2) return points;
   const ordered = [...args.edges].sort((a, b) => a.id.localeCompare(b.id));
-  const earlier: Point[][] = [];
+  const bases = new Map<string, Point[]>();
+  const routeObstacles = new Map<string, Box[]>();
   for (const edge of ordered) {
-    if (edge.id === args.edgeId) break;
     const other = estimatedRoute(edge, args.nodes);
     if (!other) continue;
-    const otherObstacles = cardBoxes(args.nodes, edge.source, edge.target);
-    earlier.push(shiftUntilClear(other, earlier, otherObstacles));
+    bases.set(edge.id, other);
+    routeObstacles.set(edge.id, [
+      ...cardBoxes(args.nodes, edge.source, edge.target),
+      ...endpointBoxes(args.nodes, edge.source, edge.target),
+    ]);
   }
-  return shiftUntilClear(points, earlier, obstacles);
+  if (!bases.has(args.edgeId)) bases.set(args.edgeId, points);
+  routeObstacles.set(args.edgeId, [
+    ...obstacles,
+    ...endpointBoxes(args.nodes, args.sourceId, args.targetId),
+  ]);
+  const placed = new Map<string, Point[]>();
+  for (const edge of ordered) {
+    const base = bases.get(edge.id);
+    if (!base) continue;
+    const others: Point[][] = [];
+    for (const other of ordered) {
+      if (other.id === edge.id) continue;
+      const route = placed.get(other.id) ?? bases.get(other.id);
+      if (route) others.push(route);
+    }
+    placed.set(
+      edge.id,
+      shiftUntilClear(
+        edge.id === args.edgeId ? points : base,
+        others,
+        routeObstacles.get(edge.id) ?? obstacles,
+      ),
+    );
+  }
+  return placed.get(args.edgeId) ?? points;
 }
 
 export function resolveEdgePath({
@@ -736,8 +874,15 @@ export function resolveEdgePath({
   );
   const base = clear
     ? bezierSamples(source, sourcePosition, target, targetPosition)
-    : (routePoints(source, target, obstacles) ??
-      bezierSamples(source, sourcePosition, target, targetPosition));
+    : (routeClear(
+        source,
+        target,
+        sourcePosition,
+        targetPosition,
+        nodes,
+        sourceId,
+        targetId,
+      ) ?? bezierSamples(source, sourcePosition, target, targetPosition));
   const points = separatedPoints(
     base,
     {
@@ -777,7 +922,15 @@ export function pointsAroundCards(args: PathArgs): Point[] | null {
   ) {
     return null;
   }
-  const routed = routePoints(source, target, obstacles);
+  const routed = routeClear(
+    source,
+    target,
+    args.sourcePosition,
+    args.targetPosition,
+    args.nodes,
+    args.sourceId,
+    args.targetId,
+  );
   if (!routed) return null;
   return separatedPoints(routed, args, obstacles);
 }

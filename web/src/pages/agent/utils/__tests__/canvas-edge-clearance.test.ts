@@ -95,11 +95,12 @@ describe('pointsAroundCards', () => {
         const b2 = lower![b];
         if (Math.abs(a1.y - a2.y) < 0.6 && Math.abs(b1.y - b2.y) < 0.6) {
           if (Math.abs(a1.y - b1.y) < 1.5) {
-            sharedLength += Math.max(
+            const overlap = Math.max(
               0,
               Math.min(Math.max(a1.x, a2.x), Math.max(b1.x, b2.x)) -
                 Math.max(Math.min(a1.x, a2.x), Math.min(b1.x, b2.x)),
             );
+            if (overlap > 12) sharedLength += overlap;
           }
         }
       }
@@ -146,6 +147,96 @@ describe('pointsAroundCards', () => {
       nodes,
     });
     expect(points).toBeNull();
+  });
+
+  it('routes through an open corridor instead of crossing a card', () => {
+    const inflate = 10;
+    const expanded = [
+      { left: -100, top: -100, right: -50, bottom: 100 },
+      { left: -50, top: -100, right: 100, bottom: -50 },
+      { left: -50, top: 50, right: 100, bottom: 100 },
+      { left: 150, top: -50, right: 200, bottom: 50 },
+    ];
+    const nodes = expanded.map((box, index) => {
+      const width = box.right - box.left - inflate * 2;
+      const height = box.bottom - box.top - inflate * 2;
+      return card(
+        `block-${index}`,
+        (box.left + box.right) / 2,
+        box.top + inflate,
+        width,
+        height,
+      );
+    });
+    const points = pointsAroundCards({
+      sourceX: 0,
+      sourceY: 0,
+      targetX: 400,
+      targetY: 0,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      sourceId: 'source',
+      targetId: 'target',
+      nodes,
+    });
+    expect(points).not.toBeNull();
+    expect(
+      pathPointsHitBoxes(points ?? [], [
+        { left: 160, top: -40, right: 190, bottom: 40 },
+      ]),
+    ).toBe(false);
+  });
+
+  it('routes around a sibling card inside an iteration frame', () => {
+    const nodes: ClearanceNode[] = [
+      { id: 'iter', position: { x: 500, y: 0 }, width: 800, height: 400 },
+      { ...card('source', 160, 80), parentId: 'iter' },
+      { ...card('block', 400, 80), parentId: 'iter' },
+      { ...card('target', 640, 80), parentId: 'iter' },
+    ];
+    const points = pointsAroundCards({
+      sourceX: 360,
+      sourceY: 120,
+      targetX: 640,
+      targetY: 120,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      sourceId: 'source',
+      targetId: 'target',
+      nodes,
+    });
+    expect(points).not.toBeNull();
+    expect(
+      pathPointsHitBoxes(points ?? [], [
+        { left: 410, top: 90, right: 590, bottom: 150 },
+      ]),
+    ).toBe(false);
+  });
+
+  it('does not route through the source or target body', () => {
+    const nodes = [
+      card('source', 100, 0, 200, 80),
+      card('target', -400, 200, 200, 80),
+      card('block', -150, 100, 200, 80),
+    ];
+    const points = pointsAroundCards({
+      sourceX: 200,
+      sourceY: 40,
+      targetX: -500,
+      targetY: 240,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      sourceId: 'source',
+      targetId: 'target',
+      nodes,
+    });
+    expect(points).not.toBeNull();
+    expect(
+      pathPointsHitBoxes(points ?? [], [
+        { left: 8, top: 8, right: 192, bottom: 72 },
+        { left: -492, top: 208, right: -308, bottom: 272 },
+      ]),
+    ).toBe(false);
   });
 
   it('walks around a tool that the curve would cross', () => {

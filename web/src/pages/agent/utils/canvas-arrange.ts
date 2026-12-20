@@ -321,7 +321,7 @@ function compareHandles(
   const bOk = typeof yb === 'number' && Number.isFinite(yb);
   if (aOk && bOk && ya !== yb) return (ya as number) - (yb as number);
   if (aOk !== bOk) return aOk ? -1 : 1;
-  const idCmp = a.id.localeCompare(b.id);
+  const idCmp = a.id.localeCompare(b.id, undefined, { numeric: true });
   if (idCmp !== 0) return idCmp;
   return a.y - b.y;
 }
@@ -756,14 +756,30 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       }
       return true;
     };
+    const owned = new Set([...reached].filter((id) => ownedHere(id)));
+    const pending = [...reached].filter((id) => !owned.has(id));
+    while (pending.length > 0) {
+      const id = pending.pop() as string;
+      const contained = blocks.get(id);
+      for (const edge of edges) {
+        const sourceIn =
+          edge.source === id ||
+          (contained?.positions.has(edge.source) ?? false);
+        if (!sourceIn) continue;
+        const next = resolve(edge.target);
+        if (!next || !owned.has(next)) continue;
+        owned.delete(next);
+        pending.push(next);
+      }
+    }
     const joins = new Set(
       [...reachCount.entries()]
-        .filter(([id, count]) => count >= 2 && ownedHere(id))
+        .filter(([id, count]) => count >= 2 && owned.has(id))
         .map(([id]) => id),
     );
     for (const handle of handles) {
       const members = membersFrom(handle.id, handle.targets).filter(
-        (id) => !claimed.has(id) && !joins.has(id) && ownedHere(id),
+        (id) => !claimed.has(id) && !joins.has(id) && owned.has(id),
       );
       if (members.length === 0) continue;
       const bandBlocks = new Map<string, Block>();
@@ -806,35 +822,46 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
         RankGap;
       const joinIds = [...joins];
       const joinBlock = layoutWithDagre(joinIds, edges, cardSize, blocks);
+      const predYs: number[] = [];
+      let localJoinY = 0;
+      let joinCount = 0;
       for (const id of joinIds) {
         const local = joinBlock.positions.get(id);
-        const predYs: number[] = [];
+        if (local) {
+          localJoinY += local.y;
+          joinCount += 1;
+        }
         for (const edge of edges) {
           if (edge.target !== id) continue;
           const pred = positions.get(edge.source);
           if (pred) predYs.push(pred.y);
         }
-        const joinSize = blocks.get(id) ?? cardSize(id);
-        const y =
-          predYs.length > 0
-            ? Math.max(
-                predYs.reduce((sum, value) => sum + value, 0) / predYs.length,
-                Math.max(...predYs),
-              )
-            : Math.max(0, (stackHeight - joinSize.height) / 2);
+      }
+      const joinSize = cardSize(joinIds[0] ?? switchId);
+      const desiredY =
+        predYs.length > 0
+          ? Math.max(
+              predYs.reduce((sum, value) => sum + value, 0) / predYs.length,
+              Math.max(...predYs),
+            )
+          : Math.max(0, (stackHeight - joinSize.height) / 2);
+      const currentY = joinCount > 0 ? localJoinY / joinCount : 0;
+      const dy = desiredY - currentY;
+      for (const [id, local] of joinBlock.positions) {
         positions.set(id, {
-          x: joinLeft + (local?.x ?? joinSize.width / 2),
-          y,
+          x: joinLeft + local.x,
+          y: local.y + dy,
         });
         claimed.add(id);
       }
     }
     let blockWidth =
       switchSize.width + (maxBandWidth > 0 ? RankGap + maxBandWidth : 0);
-    for (const id of joins) {
+    for (const id of claimed) {
+      if (id === switchId) continue;
       const pos = positions.get(id);
-      const joinSize = blocks.get(id) ?? cardSize(id);
-      if (pos) blockWidth = Math.max(blockWidth, pos.x + joinSize.width / 2);
+      const size = blocks.get(id) ?? cardSize(id);
+      if (pos) blockWidth = Math.max(blockWidth, pos.x + size.width / 2);
     }
     blocks.set(switchId, {
       width: blockWidth,
