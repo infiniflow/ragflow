@@ -169,6 +169,23 @@ describe('getAgentCopyText', () => {
     );
   });
 
+  it.each([2, 4096])(
+    'keeps an unmatched run of %i dollars literal',
+    (width) => {
+      const text = 'Math ' + '$'.repeat(width) + '[ID:0]$.';
+      expect(getAgentCopyText(text, reference)).toBe(
+        text + '\n\n- [ID:0] <https://example.org/a>',
+      );
+    },
+  );
+
+  it('waits for an equally wide closing run even in long inline math', () => {
+    const text = 'Math $$x $ [ID:0]' + 'y'.repeat(8192) + '$$ and [ID:1].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:1] <https://example.org/b>',
+    );
+  });
+
   it('keeps the answer unchanged without a usable source URL', () => {
     const text = 'Answer [ID:0]';
     expect(getAgentCopyText('<think>hidden</think>' + text)).toBe(text);

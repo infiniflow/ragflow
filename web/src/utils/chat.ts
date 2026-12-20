@@ -330,9 +330,17 @@ const copyMarkdown = new Marked({
       level: 'inline',
       start: (src) => src.indexOf('$'),
       tokenizer(src) {
-        // An inline closing delimiter must have exactly the opening width.
-        const span = /^(\$+)(?!\$)[\s\S]*?(?<!\$)\1(?!\$)/.exec(src);
-        if (span) return { type: 'mathSpan', raw: span[0] };
+        const opener = /^\$+/.exec(src)?.[0];
+        if (!opener) return;
+        const runs = /\$+/g;
+        runs.lastIndex = opener.length;
+        for (let close; (close = runs.exec(src));) {
+          if (close[0] === opener) {
+            return { type: 'mathSpan', raw: src.slice(0, runs.lastIndex) };
+          }
+        }
+        // Consume the whole run so Marked cannot retry a shorter delimiter.
+        return { type: 'text', raw: opener, text: opener };
       },
       renderer: () => '<code></code>',
     },
