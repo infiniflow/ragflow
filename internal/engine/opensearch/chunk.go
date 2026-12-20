@@ -2423,9 +2423,17 @@ func (e *Engine) ChunkStoreExists(ctx context.Context, baseName, datasetID strin
 	return e.indexExists(ctx, baseName)
 }
 
-// KNNScores performs a second-pass KNN search to get clean cosine similarities for ES.
-// This keeps chunk vectors in the index and asks ES to compute the cosine similarity.
+// KNNScores performs a second-pass KNN search for cosine similarities in OpenSearch.
 func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{}, queryVector []float64, topK int) (map[string]interface{}, error) {
+	return e.knnScores(ctx, chunks, queryVector, false)
+}
+
+// CompleteKNNScores rejects partial responses so dataset retrieval can rerank locally.
+func (e *Engine) CompleteKNNScores(ctx context.Context, chunks []map[string]any, queryVector []float64, topK int) (map[string]any, error) {
+	return e.knnScores(ctx, chunks, queryVector, true)
+}
+
+func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVector []float64, rejectPartial bool) (map[string]any, error) {
 	if len(chunks) == 0 || len(queryVector) == 0 {
 		return nil, nil
 	}
@@ -2491,7 +2499,7 @@ func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{},
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse KNN scores response: %w", err)
 	}
-	if err := esResp.CheckCompleteness(true); err != nil {
+	if err := esResp.CheckCompleteness(rejectPartial); err != nil {
 		return nil, err
 	}
 

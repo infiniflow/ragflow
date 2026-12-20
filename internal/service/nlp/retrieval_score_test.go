@@ -41,12 +41,17 @@ func (e *localRerankDocEngine) GetType() string { return e.engineType }
 
 func (e *localRerankDocEngine) KNNScores(context.Context, []map[string]interface{}, []float64, int) (map[string]interface{}, error) {
 	e.knnCalls++
+	return map[string]any{"a": 0.4}, nil
+}
+
+func (e *localRerankDocEngine) CompleteKNNScores(context.Context, []map[string]any, []float64, int) (map[string]any, error) {
+	e.knnCalls++
 	return nil, errors.New("incomplete search results")
 }
 
-func (e *localRerankDocEngine) GetScores(map[string]interface{}) map[string]float64 {
+func (e *localRerankDocEngine) GetScores(result map[string]any) map[string]float64 {
 	e.scoreCalls++
-	return nil
+	return map[string]float64{"a": result["a"].(float64)}
 }
 
 func TestRerankStandardIncludesQuestionTks(t *testing.T) {
@@ -132,6 +137,7 @@ func TestScoreSearchResultLocalRerank(t *testing.T) {
 
 			sim, tsim, vsim, err := service.scoreSearchResult(t.Context(), &RetrievalRequest{
 				Question:               "alpha",
+				PromoteParents:         true,
 				VectorSimilarityWeight: &weight,
 				RankFeature:            &rankFeature,
 			}, result)
@@ -154,6 +160,14 @@ func TestScoreSearchResultLocalRerank(t *testing.T) {
 				want := tkWeight*tsim[i] + vtWeight*vsim[i] + pageranks[i]
 				if math.Abs(sim[i]-want) > 1e-9 {
 					t.Fatalf("sim[%d] = %v, want %v (tsim=%v vsim=%v)", i, sim[i], want, tsim, vsim)
+				}
+			}
+			if tc.wantKNN > 0 {
+				_, _, ordinary, err := service.scoreSearchResult(t.Context(), &RetrievalRequest{
+					Question: "alpha", VectorSimilarityWeight: &weight, RankFeature: &rankFeature,
+				}, result)
+				if err != nil || !slices.Equal(ordinary, []float64{0.4, 0}) || docEngine.scoreCalls != 1 {
+					t.Fatalf("ordinary retrieval must use returned KNN scores, got %v, err=%v", ordinary, err)
 				}
 			}
 		})

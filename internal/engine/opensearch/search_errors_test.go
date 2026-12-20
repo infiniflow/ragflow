@@ -209,9 +209,17 @@ func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
 				if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
 					t.Fatalf("result=%+v err=%v, want incomplete search error without results", result, err)
 				}
-				scores, err := engine.KNNScores(t.Context(), []map[string]any{{"_index": "tenant", "_id": "p"}}, []float64{1, 0}, 1)
+				chunks := []map[string]any{{"_index": "tenant", "_id": "p"}}
+				scores, err := engine.KNNScores(t.Context(), chunks, []float64{1, 0}, 1)
+				if err != nil || scores == nil {
+					t.Fatalf("ordinary KNN should retain the response, got scores=%v err=%v", scores, err)
+				}
+				if _, ok := engine.GetScores(scores)["p"]; tc.name == "failed shard" && !ok {
+					t.Fatal("ordinary KNN lost the returned hit")
+				}
+				scores, err = engine.CompleteKNNScores(t.Context(), chunks, []float64{1, 0}, 1)
 				if scores != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
-					t.Fatalf("expected local reranking after incomplete KNN response, got scores=%v err=%v", scores, err)
+					t.Fatalf("expected incomplete KNN error for dataset retrieval, got scores=%v err=%v", scores, err)
 				}
 			} else if err != nil || result == nil || result.Total != int64(tc.wantHits) || len(result.Chunks) != tc.wantHits {
 				t.Fatalf("result=%+v err=%v, want %d hits", result, err, tc.wantHits)

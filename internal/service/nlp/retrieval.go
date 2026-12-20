@@ -788,6 +788,10 @@ func aggregateDocuments(searchResult *RetrievalSearchResult, validIdx []int) []m
 	return docAggs
 }
 
+type completeKNNScorer interface {
+	CompleteKNNScores(ctx context.Context, chunks []map[string]any, queryVector []float64, topK int) (map[string]any, error)
+}
+
 // scoreSearchResult computes the per-chunk term, vector, and fused
 // similarity scores for a search result, reranking through the configured
 // model when the engine does not fuse natively.
@@ -903,7 +907,12 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 		return sim, make([]float64, len(sim)), rawSim, nil
 	}
 
-	knnResult, err := s.docEngine.KNNScores(ctx, searchResult.Chunks, searchResult.QueryVector, len(searchResult.IDs))
+	// Missing second-pass scores count as zero and can move a parent across pages.
+	scoreKNN := s.docEngine.KNNScores
+	if scorer, ok := s.docEngine.(completeKNNScorer); req.PromoteParents && ok {
+		scoreKNN = scorer.CompleteKNNScores
+	}
+	knnResult, err := scoreKNN(ctx, searchResult.Chunks, searchResult.QueryVector, len(searchResult.IDs))
 	if err != nil {
 		common.Warn("KNNScores failed for ES, falling back to local computation", zap.Error(err))
 		sim, tsim, vsim := RerankStandard(

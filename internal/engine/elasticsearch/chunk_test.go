@@ -534,9 +534,17 @@ func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
 				if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
 					t.Fatalf("expected incomplete search error without a result, got result=%+v err=%v", result, err)
 				}
-				scores, err := eng.KNNScores(t.Context(), []map[string]any{{"_index": "ragflow_t1", "_id": "p"}}, []float64{1, 0}, 1)
+				chunks := []map[string]any{{"_index": "ragflow_t1", "_id": "p"}}
+				scores, err := eng.KNNScores(t.Context(), chunks, []float64{1, 0}, 1)
+				if err != nil || scores == nil {
+					t.Fatalf("ordinary KNN should retain the response, got scores=%v err=%v", scores, err)
+				}
+				if _, ok := eng.GetScores(scores)["p"]; tc.name == "failed shard" && !ok {
+					t.Fatal("ordinary KNN lost the returned hit")
+				}
+				scores, err = eng.CompleteKNNScores(t.Context(), chunks, []float64{1, 0}, 1)
 				if scores != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
-					t.Fatalf("expected local reranking after incomplete KNN response, got scores=%v err=%v", scores, err)
+					t.Fatalf("expected incomplete KNN error for dataset retrieval, got scores=%v err=%v", scores, err)
 				}
 			} else if err != nil || result == nil || result.Total != 0 || len(result.Chunks) != 0 {
 				t.Fatalf("expected successful empty result, got result=%+v err=%v", result, err)
