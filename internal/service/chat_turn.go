@@ -58,7 +58,7 @@ type TurnOptions struct {
 	Version         int    `json:"turn_view_version"`
 	ClientMessageID string `json:"client_message_id"`
 	ConfigVersion   string `json:"config_version"`
-	IncludePrompt   *bool  `json:"include_prompt,omitempty"`
+	IncludePrompt   *bool  `json:"-"`
 }
 
 type turnOptionsKey struct{}
