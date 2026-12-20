@@ -511,11 +511,9 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 }
 
 func TestValidateEmbeddingModelsRejectsDifferentTenantModels(t *testing.T) {
-	firstID := "tenant-embedding-1"
-	secondID := "tenant-embedding-2"
 	err := validateEmbeddingModels(t.Context(), nil, []*entity.Knowledgebase{
-		{ID: "kb-1", TenantID: "tenant-1", TenantEmbdID: &firstID},
-		{ID: "kb-2", TenantID: "tenant-1", TenantEmbdID: &secondID},
+		{ID: "kb-1", TenantID: "tenant-1", EmbdID: "tenant-embedding-1"},
+		{ID: "kb-2", TenantID: "tenant-1", EmbdID: "tenant-embedding-2"},
 	})
 	if err == nil {
 		t.Fatal("expected different tenant embedding models to be rejected")

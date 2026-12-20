@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -34,8 +35,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// Reader finds the compiled products needed for incremental dedup without
-// loading the whole KB into memory (§11.6 step 1, §11.7 incremental re-dedup).
+// Reader finds the compiled products needed for incremental dedup and re-dedup
+// without loading the whole KB into memory.
 //
 // The dedup between an incoming per-document product and the already-merged
 // rows lives in external storage (DocEngine): the consumer only keeps the
@@ -90,7 +91,7 @@ func enabledDocumentIDs(ctx context.Context, db *gorm.DB, datasetID string) ([]s
 }
 
 // engineReader loads the per-document compiled products through the injected
-// DocEngine (§11.6 step 1, §11.7 incremental re-dedup). The engine is wired by
+// DocEngine. The engine is wired by
 // the server assembly point (see WithDocEngine); the engine abstraction owns
 // the storage schema, so this reader is not backend-specific. A reader without
 // an engine fails fast instead of silently reporting "no products".

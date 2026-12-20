@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -40,7 +41,7 @@ import (
 )
 
 // Writer persists dataset-level merged products and removes them on document
-// deletion (§11.7).
+// deletion.
 type Writer interface {
 	// WriteMerged upserts the dataset-level merged products (available_int=1).
 	WriteMerged(ctx context.Context, tenant, kb string, products []kccommon.Product) error
@@ -109,7 +110,7 @@ type structureBucket struct {
 }
 
 // engineWriter persists dataset-level merged products through the injected
-// DocEngine (§11.7). The engine is wired by the server assembly point (see
+// DocEngine. The engine is wired by the server assembly point (see
 // WithDocEngine); the storage schema lives behind the engine abstraction
 // rather than in this package. A writer without an engine fails fast instead
 // of silently reporting successful writes.
@@ -340,7 +341,7 @@ const (
 // OpenSearch support them today; OceanBase/SeekDB/SereneDB have explicit schemas that lack
 // these filter keys and would reject the query or silently drop unknown fields.
 // The guard is checked at every dataset-structure write/delete/rebuild entry so
-// those engines never leave partial state or hit an unknown-filter error (plan §5).
+// those engines never leave partial state or hit an unknown-filter error.
 // It reads the engine injected via engineWriter.eng rather than the process
 // global, so the dependency is explicit.
 func (w engineWriter) SupportsDatasetStructure() bool {
@@ -409,10 +410,9 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	// Source-tracing fields (tasks/2026-08-07-wiki-duplicates-research.md §5.1):
-	// one runID + inputHash + timestamp per WriteMerged call, shared by every
-	// shard, so rows from the same execution share plan_kwd and reruns of the
-	// same plan share input_hash_kwd.
+	// Source-tracing fields: one runID + inputHash + timestamp per WriteMerged
+	// call, shared by every shard, so rows from the same execution share
+	// plan_kwd and reruns of the same plan share input_hash_kwd.
 	now := time.Now()
 	runID := common.GenerateUUID()
 	inputHash := mergedInputHash(products)
@@ -589,9 +589,9 @@ func (w engineWriter) writeStructureBuckets(ctx context.Context, tenant, kb stri
 	// bucket key gains a template dimension). The marker is available_int=0 and
 	// carries create_timestamp_flt as its timestamp (build_timestamp_flt is a
 	// _META_ROW_KWD legacy field NOT present in the Infinity/ES/OS schemas
-	// so writing it would fail with an undefined-column error — see review). It is
-	// a write/delete-side marker — GET discovery does NOT read it (it scans
-	// type_kwd=["entity"] rows instead, per §6).
+	// so writing it would fail with an undefined-column error). It is a
+	// write/delete-side marker — GET discovery does NOT read it (it scans
+	// type_kwd=["entity"] rows instead).
 	seenKwd := map[string]bool{}
 	for _, b := range buckets {
 		ckwd := b.CompileKwd
@@ -1006,15 +1006,14 @@ func f32ToF64Slice(v []float32) []float64 {
 }
 
 // mergedChunkMap builds the chunk-index document for a dataset-level merged
-// product. It uses the dataset-level idempotency key (§11.6) as `id`, never the
+// product. It uses the dataset-level idempotency key as `id`, never the
 // per-doc key, and is always available_int=1 (searchable).
 //
-// runID and inputHash carry the minimal source-tracing fields (see
-// tasks/2026-08-07-wiki-duplicates-research.md §5.1): runID is the execution
-// identifier shared by every row of one WriteMerged call (plan_kwd), inputHash
-// is the canonical input fingerprint shared by reruns of the same plan
-// (input_hash_kwd), and now stamps both wall-clock audit fields. We deliberately
-// do not write the full PLAN JSON into the engine.
+// runID and inputHash carry the minimal source-tracing fields: runID is the
+// execution identifier shared by every row of one WriteMerged call (plan_kwd),
+// inputHash is the canonical input fingerprint shared by reruns of the same
+// plan (input_hash_kwd), and now stamps both wall-clock audit fields. We
+// deliberately do not write the full PLAN JSON into the engine.
 func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccommon.Product) map[string]interface{} {
 	srcDocIDs := kccommon.MetaStringSlice(p.Meta, "source_doc_ids")
 	srcChunkIDs := kccommon.MetaStringSlice(p.Meta, "source_chunk_ids")
@@ -1295,7 +1294,7 @@ func canonicalKey(p kccommon.Product) string {
 	return hashStr(p.Content)
 }
 
-// datasetLevelID is the dataset-level idempotency key (§11.6): a stable hash of
+// datasetLevelID is the dataset-level idempotency key: a stable hash of
 // (tenant, kb, variant, canonical cluster key).
 func datasetLevelID(tenant, kb string, p kccommon.Product) string {
 	return hashStr(tenant + "\x00" + kb + "\x00" + string(p.Variant) + "\x00" + canonicalKey(p))
@@ -1784,7 +1783,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 			}
 			// structure/mindmap dataset rows are scope_kwd="dataset" +
 			// type_kwd ∈ {entity,relation,kg_build_meta} with a raw
-			// compile_kwd (timeline/graph/session_graph/mindmap). type_kwd
+			// compile_kwd (timeline/graph/memory_facts/mindmap). type_kwd
 			// is required: wiki merged rows ALSO carry scope_kwd="dataset" (W5), so
 			// a scope-only sweep would wrongly delete wiki merged rows too (review
 			// Major). kg_build_meta (the build marker) is deleted together with the

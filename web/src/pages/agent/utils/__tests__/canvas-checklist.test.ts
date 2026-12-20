@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Edge } from '@xyflow/react';
 import {
   CanvasChecklistInputs,
@@ -949,6 +965,89 @@ describe('collectCanvasIssues: required tool API key', () => {
         type: CanvasIssueType.MissingRequired,
         messageKey: 'flow.apiKeyMissing',
       }),
+    );
+  });
+
+  it.each([['OneCLIRequest'], ['onecli'], [' onecli_request ']])(
+    'flags an agent-embedded %s tool without a session token on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-9',
+            name: 'OneCLI',
+            params: { api_key: '  ', api_url: '' },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-9',
+          nodeName: 'Agent:a1 / OneCLI',
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it('flags a OneCLI tool built by function_name without a session token', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'Bing',
+          function_name: 'onecli',
+          id: 'tool-9',
+          name: 'API call',
+          params: { api_key: '' },
+        },
+      ],
+    });
+
+    const issues = collect({
+      nodes: [agent, makeNode('Tool:t1', 'Tool')],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        toolId: 'tool-9',
+        type: CanvasIssueType.MissingRequired,
+        messageKey: 'flow.apiKeyMissing',
+      }),
+    );
+  });
+
+  it('passes an agent-embedded OneCLI tool that has a session token', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'OneCLIRequest',
+          id: 'tool-9',
+          name: 'OneCLI',
+          params: { api_key: 'oc_agent_session-token', api_url: '' },
+        },
+      ],
+    });
+
+    const issues = collect({
+      nodes: [agent, makeNode('Tool:t1', 'Tool')],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+    expect(issues.some((x) => x.messageKey === 'flow.apiKeyMissing')).toBe(
+      false,
     );
   });
 

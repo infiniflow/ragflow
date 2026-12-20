@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package doctype provides shared types, interfaces, and constants for the
 // deepdoc parser pipeline.  All format-specific parsers (pdf, docx, xlsx, etc.)
 // share these definitions.  The package has zero dependencies on sibling
@@ -162,13 +178,14 @@ type Position struct {
 
 // Section represents a text segment with its spatial position on a PDF page.
 type Section struct {
-	Text        string
-	PositionTag string
-	LayoutType  string
-	DocTypeKwd  string // "text"/"table"/"image" — assigned during post-processing
-	Positions   []Position
-	TableItem   *TableItem
-	Image       string // base64-encoded cropped page image
+	Text          string
+	PositionTag   string
+	LayoutType    string
+	DocTypeKwd    string // "text"/"table"/"image" — assigned during post-processing
+	Positions     []Position
+	TableItem     *TableItem
+	Image         string // base64-encoded cropped page image
+	FigureCaption string
 }
 
 // CollectFigures returns all sections with LayoutType "figure".

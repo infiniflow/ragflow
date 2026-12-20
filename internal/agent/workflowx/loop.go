@@ -19,10 +19,8 @@
 // set of helpers that build on eino's public API to add features the
 // core package does not expose directly.
 //
-// Currently the package exposes one helper, AddLoopNode, which models
-// "repeatedly execute a nested workflow until a condition is met" as
-// a normal workflow node. See the .claude/plans/eino-workflow-loop.md
-// plan for the design rationale.
+// AddLoopNode models "repeatedly execute a nested workflow until a condition
+// is met" as a normal workflow node.
 //
 // # Foundation for the canvas Loop component
 //
@@ -64,8 +62,7 @@ import (
 )
 
 // LoopStreamMode controls how the loop node surfaces iteration streams
-// to its downstream consumers. The first release supports two modes;
-// see the plan §"Stream support" section for the rationale.
+// to its downstream consumers.
 type LoopStreamMode string
 
 const (
@@ -285,7 +282,7 @@ func getLoopOptions(opts []LoopOption) *loopOptions {
 // The struct intentionally avoids a generic field for the input
 // value: storing CurrentInput as []byte (the JSON encoding produced
 // by the loop itself) sidesteps the need for callers to register
-// generic types with the schema package — see plan §"Type shape".
+// generic types with the schema package.
 type loopInterruptState struct {
 	Iteration       int               `json:"iteration"`
 	CurrentInput    []byte            `json:"current_input"`
@@ -459,9 +456,8 @@ func restoreInterruptState(ctx context.Context, options *loopOptions, snap loopS
 	return nil
 }
 
-// runLoopInvoke executes the loop on the invoke path. It is the
-// body of the loop lambda's Invoke handler. See the package doc and
-// plan §"Invoke path" for the documented state machine.
+// runLoopInvoke executes the loop on the invoke path as the body of the loop
+// lambda's Invoke handler.
 func runLoopInvoke[T any](ctx context.Context, nodeKey string, sub compose.Runnable[T, T], input T, shouldQuit LoopCondition[T], options *loopOptions) (T, error) {
 	var zero T
 
@@ -582,8 +578,7 @@ func runLoopInvoke[T any](ctx context.Context, nodeKey string, sub compose.Runna
 // and the per-iteration sub-checkpoint ID so a resume can re-emit
 // from the interrupted iteration.
 //
-// Resume semantics are mode-specific (per plan §"Checkpoint /
-// Resume Design"):
+// Resume semantics are mode-specific:
 //
 //   - FinalOnly: only the in-flight final iteration's stream may be
 //     re-emitted. Earlier iterations' streams were never exposed to
