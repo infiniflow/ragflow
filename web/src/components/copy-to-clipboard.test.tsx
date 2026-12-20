@@ -15,21 +15,10 @@
  */
 
 import { fireEvent, render, screen } from '@testing-library/react';
+import copy from 'copy-to-clipboard';
 import CopyToClipboard from './copy-to-clipboard';
 
-let mockCopyResult = false;
-
-jest.mock('react-copy-to-clipboard', () => ({
-  CopyToClipboard: ({
-    text,
-    onCopy,
-    children,
-  }: {
-    text: string;
-    onCopy: (text: string, result: boolean) => void;
-    children: JSX.Element;
-  }) => <div onClick={() => onCopy(text, mockCopyResult)}>{children}</div>,
-}));
+jest.mock('copy-to-clipboard', () => jest.fn());
 
 jest.mock('@/hooks/common-hooks', () => ({
   useTranslate: () => ({ t: (key: string) => key }),
@@ -55,7 +44,27 @@ jest.mock('./ui/tooltip', () => ({
 
 describe('CopyToClipboard', () => {
   beforeEach(() => {
-    mockCopyResult = false;
+    jest.mocked(copy).mockReset().mockReturnValue(false);
+  });
+
+  it('computes only the latest reply when the user clicks copy', () => {
+    const first = jest.fn(() => 'partial');
+    const latest = jest.fn(() => 'complete');
+    const { rerender } = render(<CopyToClipboard text={first} />);
+    rerender(<CopyToClipboard text={latest} />);
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button'));
+    expect(latest).toHaveBeenCalledTimes(1);
+    expect(copy).toHaveBeenCalledWith('complete');
+  });
+
+  it('preserves a caller click handler when copying plain text', () => {
+    const onClick = jest.fn();
+    render(<CopyToClipboard text="plain" onClick={onClick} />);
+    fireEvent.click(screen.getByRole('button'));
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(copy).toHaveBeenCalledWith('plain');
   });
 
   it('does not show success when copying fails', () => {
@@ -72,7 +81,7 @@ describe('CopyToClipboard', () => {
   });
 
   it('shows success when copying succeeds', () => {
-    mockCopyResult = true;
+    jest.mocked(copy).mockReturnValue(true);
     render(<CopyToClipboard text="text" avoidButtonWrapper />);
 
     const button = screen.getByRole('button');
@@ -83,14 +92,14 @@ describe('CopyToClipboard', () => {
   });
 
   it('clears success when a later copy fails', () => {
-    mockCopyResult = true;
+    jest.mocked(copy).mockReturnValue(true);
     render(<CopyToClipboard text="text" avoidButtonWrapper />);
 
     const button = screen.getByRole('button');
     fireEvent.click(button);
     expect(button.querySelector('[aria-label="copied"]')).toBeInTheDocument();
 
-    mockCopyResult = false;
+    jest.mocked(copy).mockReturnValue(false);
     fireEvent.click(button);
 
     expect(

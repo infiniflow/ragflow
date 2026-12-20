@@ -26,7 +26,7 @@ import { IRemoveMessageById } from '@/hooks/logic-hooks';
 import type { IReferenceObject } from '@/interfaces/database/chat';
 import { AgentChatContext } from '@/pages/agent/context';
 import { downloadAgentFile } from '@/services/file-manager-service';
-import { getAgentCopyText } from '@/utils/chat';
+import { getAgentCopyText } from '@/utils/agent-copy';
 import { downloadFileFromBlob } from '@/utils/file-util';
 import {
   DeleteOutlined,
@@ -37,7 +37,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons';
 import { Download, NotebookText } from 'lucide-react';
-import { useCallback, useContext, useMemo } from 'react';
+import { useCallback, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import FeedbackDialog from '../feedback-dialog';
 import { PromptDialog } from '../prompt-dialog';
@@ -88,11 +88,6 @@ export const AssistantGroupButton = ({
 
   const { showLogSheet } = useContext(AgentChatContext);
 
-  const copyText = useMemo(
-    () => getAgentCopyText(content, reference),
-    [content, reference],
-  );
-
   const handleShowLogSheet = useCallback(() => {
     showLogSheet(messageId);
   }, [messageId, showLogSheet]);
@@ -107,7 +102,7 @@ export const AssistantGroupButton = ({
       >
         <ToggleGroupItem value="a">
           <CopyToClipboard
-            text={copyText}
+            text={() => getAgentCopyText(content, reference)}
             className="border-none hover:!bg-transparent"
             avoidButtonWrapper
           ></CopyToClipboard>

@@ -25,8 +25,6 @@ import {
   Message,
 } from '@/interfaces/database/chat';
 import type { CompletionChunk } from '@/services/chat-completion-stream';
-import DOMPurify from 'dompurify';
-import { Marked } from 'marked';
 import { v4 as uuid } from 'uuid';
 import {
   buildCitationDisplayMap,
@@ -176,7 +174,7 @@ export function replaceThinkToSection(
 
 // Strip <think> reasoning blocks so only the answer text remains.
 // The second replace handles a streaming message whose block is still unclosed.
-function stripThinkBlocks(text: string) {
+export function stripThinkBlocks(text: string) {
   return text
     .replace(/<think>[\s\S]*?<\/think>/g, '')
     .replace(/<think>[\s\S]*$/, '');
@@ -297,115 +295,3 @@ export const replaceTextByOldReg = (text: string) => {
     return `[ID:${substring.slice(2, -2)}]`;
   });
 };
-
-// Match the renderer's math spans and fences without typesetting them.
-// Tokenize in Markdown context so escaped dollars and code stay literal.
-const copyMarkdown = new Marked({
-  extensions: [
-    {
-      name: 'mathBlock',
-      level: 'block',
-      start(src) {
-        // A fence can interrupt a paragraph. Stop looking at the first blank
-        // line to avoid rescanning the rest of the answer for each paragraph.
-        const next = /\n( {0,3}\$\$|\n)/.exec(src);
-        if (next && next[1] !== '\n') return next.index + 1;
-      },
-      tokenizer(src) {
-        const fence = /^ {0,3}(\${2,})[^$\n]*(?:\n|$)/.exec(src);
-        if (!fence) return;
-        const end = /^ {0,3}(\${2,})[ \t]*$/gm;
-        end.lastIndex = fence[0].length;
-        for (let match; (match = end.exec(src));) {
-          if (match[1].length >= fence[1].length) {
-            return { type: 'mathBlock', raw: src.slice(0, end.lastIndex) };
-          }
-        }
-        return { type: 'mathBlock', raw: src };
-      },
-      renderer: () => '<pre></pre>',
-    },
-    {
-      name: 'mathSpan',
-      level: 'inline',
-      start: (src) => src.indexOf('$'),
-      tokenizer(src) {
-        const opener = /^\$+/.exec(src)?.[0];
-        if (!opener) return;
-        const runs = /\$+/g;
-        runs.lastIndex = opener.length;
-        for (let close; (close = runs.exec(src));) {
-          if (close[0] === opener) {
-            return { type: 'mathSpan', raw: src.slice(0, runs.lastIndex) };
-          }
-        }
-        // Consume the whole run so Marked cannot retry a shorter delimiter.
-        return { type: 'text', raw: opener, text: opener };
-      },
-      renderer: () => '<code></code>',
-    },
-  ],
-});
-
-function collectCitationMarkers(markdown: string) {
-  // Scan rendered text so Markdown escapes and HTML blocks work alike.
-  // Keep the fragment detached and skip entire code and link subtrees.
-  const html = copyMarkdown.parse(preprocessLaTeX(markdown), { async: false });
-  const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
-  const excluded = 'a, code, pre, style, template, textarea';
-  const walker = document.createTreeWalker(
-    fragment,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    (node) => {
-      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-      return (node as Element).matches(excluded)
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_SKIP;
-    },
-  );
-  const markers = new Set<string>();
-  while (walker.nextNode()) {
-    const text = walker.currentNode.nodeValue ?? '';
-    for (const marker of text.match(citationMarkerReg) ?? []) {
-      markers.add(marker);
-    }
-  }
-  return markers;
-}
-
-export function getAgentCopyText(
-  content: string = '',
-  reference?: IReference | IReferenceObject,
-) {
-  const answer = stripThinkBlocks(content);
-  const text = answer.trim();
-  if (!reference?.doc_aggs || !reference.chunks) return text;
-
-  // Normalize markers only for lookup. Leading spaces can start a code block.
-  const markdown = replaceTextByOldReg(answer);
-  // The opening bracket may be an HTML character reference such as &#91;.
-  if (!markdown.includes('[') && !markdown.includes('&')) return text;
-  const markers = collectCitationMarkers(markdown);
-  if (!markers.size) return text;
-
-  const chunks = Object.values(reference.chunks);
-  const urls = new Map(
-    Object.values(reference.doc_aggs).map((doc) => [doc?.doc_id, doc?.url]),
-  );
-  const links: string[] = [];
-  for (const marker of markers) {
-    const chunk = resolveCitationChunk(chunks, parseCitationIndex(marker));
-    if (!chunk) continue;
-    const source = urls.get(chunk.document_id ?? chunk.doc_id);
-    if (typeof source !== 'string') continue;
-    const url = source.trim();
-    if (!/^https?:\/\/[^\s<>]+$/i.test(url)) continue;
-    try {
-      const { username, password } = new URL(url);
-      if (!username && !password) links.push(`- ${marker} <${url}>`);
-    } catch {
-      // A malformed source must not prevent copying the answer.
-    }
-  }
-  return links.length ? `${text}\n\n${links.join('\n')}` : text;
-}

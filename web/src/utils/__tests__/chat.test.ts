@@ -16,12 +16,12 @@
 
 import { MessageType } from '@/constants/chat';
 import type { IReference } from '@/interfaces/database/chat';
+import { getAgentCopyText } from '../agent-copy';
 import {
   buildMessageListWithUuid,
   buildReferenceObject,
   decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
-  getAgentCopyText,
   mergeAnswerChunk,
   preprocessLaTeX,
   replaceThinkToSection,
@@ -64,6 +64,30 @@ describe('getAgentCopyText', () => {
         '\n\n- [ID:1] <https://example.org/b>\n- [ID:0] <https://example.org/a>',
     );
   });
+
+  it('includes sources from referenced footnotes after the main text', () => {
+    const text = 'Fact [^1] and [ID:1].\n\n[^1]: [ID:0]';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text +
+        '\n\n- [ID:1] <https://example.org/b>\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it('ignores unused footnotes and literal markers in referenced notes', () => {
+    const text =
+      'Fact [^1].\n\n[^1]: Example `[ID:1]`.\n\n[^2]: Unused [ID:0].';
+    expect(getAgentCopyText(text, reference)).toBe(text);
+  });
+
+  it.each(['style', 'script', 'iframe', 'title', 'template', 'textarea'])(
+    'ignores the contents of <%s> but keeps following citations',
+    (tag) => {
+      const text = `<${tag}>[ID:0]</${tag}> Real [ID:1]`;
+      expect(getAgentCopyText(text, reference)).toBe(
+        text + '\n\n- [ID:1] <https://example.org/b>',
+      );
+    },
+  );
 
   it.each([
     'Example: ``[ID:0]``.',
