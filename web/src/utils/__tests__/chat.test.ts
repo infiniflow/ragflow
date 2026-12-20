@@ -112,6 +112,34 @@ describe('getAgentCopyText', () => {
     expect(getAgentCopyText(text, reference)).toBe(text);
   });
 
+  it.each([
+    'Example <code>[ID:0]</code>.',
+    'Read <a href="/docs"><strong>##0$$</strong></a>.',
+    '<pre>[ID:0]</pre>',
+    '<div title="[ID:0]"><!-- [ID:0] --><script>[ID:0]</script></div>',
+    'Split [ID:<code>0</code>] and [ID:<a href="/">0</a>].',
+    'Math \\[ID:0\\].',
+  ])('ignores non-prose markers in %j', (text) => {
+    expect(getAgentCopyText(text, reference)).toBe(text);
+  });
+
+  it('finds citations in HTML block text in order, excluding code and links', () => {
+    const text =
+      '<div><code>[ID:0]</code><a href="/">[0]</a>Answer [ID:1] <b>##0$$</b></div>';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text +
+        '\n\n- [ID:1] <https://example.org/b>\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it('matches escaped brackets without changing the original Markdown', () => {
+    const text = 'Answer \\[ID:0] and \\[ID:1].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text +
+        '\n\n- [ID:0] <https://example.org/a>\n- [ID:1] <https://example.org/b>',
+    );
+  });
+
   it('keeps the answer unchanged without a usable source URL', () => {
     const text = 'Answer [ID:0]';
     expect(getAgentCopyText('<think>hidden</think>' + text)).toBe(text);

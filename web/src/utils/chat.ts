@@ -25,7 +25,8 @@ import {
   Message,
 } from '@/interfaces/database/chat';
 import type { CompletionChunk } from '@/services/chat-completion-stream';
-import { lexer, walkTokens } from 'marked';
+import DOMPurify from 'dompurify';
+import { marked } from 'marked';
 import { v4 as uuid } from 'uuid';
 import {
   buildCitationDisplayMap,
@@ -297,6 +298,32 @@ export const replaceTextByOldReg = (text: string) => {
   });
 };
 
+function collectCitationMarkers(markdown: string) {
+  // Scan rendered text so Markdown escapes and HTML blocks work alike.
+  // Keep the fragment detached and skip entire code and link subtrees.
+  const html = marked.parse(preprocessLaTeX(markdown), { async: false });
+  const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
+  const excluded = 'a, code, pre, style, template, textarea';
+  const walker = document.createTreeWalker(
+    fragment,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      return (node as Element).matches(excluded)
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_SKIP;
+    },
+  );
+  const markers = new Set<string>();
+  while (walker.nextNode()) {
+    const text = walker.currentNode.nodeValue ?? '';
+    for (const marker of text.match(citationMarkerReg) ?? []) {
+      markers.add(marker);
+    }
+  }
+  return markers;
+}
+
 export function getAgentCopyText(
   content: string = '',
   reference?: IReference | IReferenceObject,
@@ -308,17 +335,7 @@ export function getAgentCopyText(
   // Normalize markers only for lookup. Leading spaces can start a code block.
   const markdown = replaceTextByOldReg(answer);
   if (!markdown.includes('[')) return text;
-  const markers = new Set<string>();
-  walkTokens(lexer(markdown), (token) => {
-    if (token.type === 'link') {
-      // Skip the label's children as well as the link destination.
-      token.tokens = [];
-    } else if (token.type === 'text' && !('tokens' in token)) {
-      for (const marker of token.text.match(citationMarkerReg) ?? []) {
-        markers.add(marker);
-      }
-    }
-  });
+  const markers = collectCitationMarkers(markdown);
   if (!markers.size) return text;
 
   const chunks = Object.values(reference.chunks);
