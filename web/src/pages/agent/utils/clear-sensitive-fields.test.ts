@@ -389,6 +389,45 @@ describe('clearSensitiveFields', () => {
     },
   );
 
+  it('clears Exa keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
+      tool_params: {
+        exa: { api_key: 'secret', top_n: 3 },
+        lookup: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      exa: { api_key: '', top_n: 3 },
+      lookup: { api_key: '' },
+    });
+    expect(dsl.tool_params.exa.api_key).toBe('secret');
+  });
+
+  it('uses the Exa function name only when the component is unregistered', () => {
+    const tools = [
+      {
+        component_name: 'CustomSearch',
+        function_name: 'exa',
+        params: { api_key: 'secret' },
+      },
+      {
+        component_name: 'CustomSearch',
+        params: { function_name: 'exa_search', api_key: 'secret' },
+      },
+      {
+        component_name: 'Retrieval',
+        function_name: 'exa',
+        params: { api_key: 'other' },
+      },
+    ];
+
+    expect(
+      clearSensitiveFields(tools).map((tool) => tool.params.api_key),
+    ).toEqual(['', '', 'other']);
+  });
+
   it('keeps the key of a tool that only mentions Exa in its domains', () => {
     const dsl = {
       tools: [

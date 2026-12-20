@@ -102,6 +102,7 @@ var canvasToolNames = map[string]string{
 	"anysearchsearch":   "anysearch_search",
 	"codeexec":          "code_exec",
 	"exasearch":         "exa",
+	"exa_search":        "exa",
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
 	"octensearch":       "octen",

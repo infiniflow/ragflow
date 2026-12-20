@@ -69,6 +69,7 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "CodeExec", wantToolName: "execute_code"},
 		{name: "Datacircle", wantToolName: "datacircle"},
 		{name: "ExaSearch", wantToolName: "exa_search"},
+		{name: "exa_search", wantToolName: "exa_search"},
 		{name: "GoogleScholar", wantToolName: "google_scholar_search"},
 		{name: "KeenableSearch", wantToolName: "keenable_search"},
 		{name: "OctenSearch", wantToolName: "octen_search"},

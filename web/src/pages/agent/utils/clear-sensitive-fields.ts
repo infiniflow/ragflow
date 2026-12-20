@@ -1,7 +1,7 @@
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
-import { isExaOperator } from './exa-tool-name';
+import { isExaOperator, isExaToolRecord } from './exa-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
@@ -142,6 +142,7 @@ type ToolParamsSecretOwner = {
 };
 
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
+  { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
   { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
   // For OneCLI `api_key` holds the agent session's token.
   { isOperator: isOneCLIOperator, isToolRecord: isOneCLIToolRecord },
@@ -225,7 +226,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isTinyFishToolRecord(value) ||
         isOneCLIToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
-        isExaOperator(embeddedToolName(value)) ||
+        isExaToolRecord(value) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')
