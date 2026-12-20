@@ -39,10 +39,20 @@ export function parseWikiLinkHref(
   const [path] = normalized.split(/[?#]/, 1);
   const pageFromMatch = (match: RegExpMatchArray) => {
     const pageType = match[1] as WikiPageType;
-    const slug = match[2];
+    const raw = match[2];
+    const known = (value: string) => outlinks.includes(pageType + '/' + value);
+    // Decode reserved characters once for hand-authored links. Older compiler
+    // output can contain literal percent sequences in the stored name.
+    const slug =
+      raw.includes('%') && !known(raw)
+        ? raw.replace(/%(?:23|3f|25)/gi, (escape) => decodeURIComponent(escape))
+        : raw;
     if (path.length < normalized.length && path.endsWith(match[0])) {
-      const literal = slug + normalized.slice(path.length);
-      if (outlinks.includes(pageType + '/' + literal)) {
+      const suffix = normalized.slice(path.length);
+      const literal = raw + suffix;
+      // When both pages exist, a raw fragment selects the base page. Use
+      // %23 for the literal target. A trailing # also occurs in names like C#.
+      if (!known(slug) && (known(literal) || (slug && suffix === '#'))) {
         return { pageType, slug: literal };
       }
     }

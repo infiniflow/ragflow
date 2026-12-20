@@ -62,11 +62,37 @@ describe('parseWikiLinkHref', () => {
 
   it('requires an exact typed outlink for a literal suffix', () => {
     expect(
-      parseWikiLinkHref('concept/c#', ['entity/c#', 'concept/c#sharp'])?.slug,
+      parseWikiLinkHref('concept/c#bio', ['entity/c#bio', 'concept/c#sharp'])
+        ?.slug,
     ).toBe('c');
     expect(
       parseWikiLinkHref('/search?next=/entity/alice', ['entity/alice']),
     ).toBeNull();
+  });
+
+  it('distinguishes a fragment from an encoded literal on the same page', () => {
+    const links = ['entity/person/Alice', 'entity/person/Alice#bio'];
+    expect(parseWikiLinkHref('entity/person/Alice#bio', links)?.slug).toBe(
+      'person/Alice',
+    );
+    expect(parseWikiLinkHref('entity/person/Alice%23bio', links)?.slug).toBe(
+      'person/Alice#bio',
+    );
+  });
+
+  it('opens a manually added C# link before recompilation', () => {
+    expect(parseWikiLinkHref('artifact/dataset/concept/c#')?.slug).toBe('c#');
+    expect(parseWikiLinkHref('concept/c%23')?.slug).toBe('c#');
+  });
+
+  it('preserves percent sequences in stored slugs through a request', () => {
+    const slug = 'a%23b%3Fc/100%';
+    const page = parseWikiLinkHref('topic/' + slug, ['topic/' + slug]);
+    expect(page?.slug).toBe(slug);
+    const url = api.getArtifactPage('dataset', 'topic', slug);
+    expect(decodeURIComponent(url)).toBe(
+      '/api/v1/datasets/dataset/artifacts/topic/' + slug,
+    );
   });
 
   it('sends literal delimiters as path data for nested slugs', () => {
@@ -84,8 +110,10 @@ describe('parseWikiLinkHref', () => {
     expect(parseWikiLinkHref(href)).toBeNull(),
   );
 
-  it('keeps encoded path characters intact', () => {
-    expect(parseWikiLinkHref('topic/a%23b%3Fc')?.slug).toBe('a%23b%3Fc');
+  it('decodes reserved characters once without changing nested paths', () => {
+    expect(parseWikiLinkHref('topic/a%23b%3Fc')?.slug).toBe('a#b?c');
+    expect(parseWikiLinkHref('topic/a%2523b')?.slug).toBe('a%23b');
+    expect(parseWikiLinkHref('topic/a%2Fb%')?.slug).toBe('a%2Fb%');
   });
 
   it('preserves nested typed slugs in artifact links', () => {
