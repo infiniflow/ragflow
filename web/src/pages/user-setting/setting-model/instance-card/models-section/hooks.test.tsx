@@ -480,6 +480,60 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
   });
 });
 
+describe('saved Google Cloud model listing', () => {
+  it.each([
+    ['ignores', true, []],
+    ['applies', false, ['global-only']],
+  ])(
+    '%s a late listing when is_owner is %s and the region changed',
+    async (_name, isOwner, expected) => {
+      let region = 'global';
+      const resolveCreds = () => ({
+        apiKey: '',
+        apiKeyConfig: { google_region: region },
+        baseUrl: undefined,
+        hasStoredCredentials: true,
+      });
+      let respond: (result: unknown) => void = () => {};
+      mockListProviderModels.mockReset().mockReturnValue(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName: 'Google Cloud',
+          instanceName: 'vertex-instance',
+          hideActions: true,
+          resolveCreds,
+          instanceModels: undefined,
+          instance: { id: 'instance-id', is_owner: isOwner } as any,
+          apiKeyValue: '',
+          baseUrlValue: undefined,
+        }),
+      );
+
+      let listed: Promise<void> | undefined;
+      act(() => {
+        listed = result.current.handleListModels();
+      });
+      region = 'europe-west4';
+      await act(async () => {
+        respond({
+          code: 0,
+          data: [{ name: 'global-only', model_types: ['chat'] }],
+        });
+        await listed;
+      });
+
+      expect(result.current.catalog.map((model) => model.name)).toEqual(
+        expected,
+      );
+      expect(result.current.manualListLoading).toBe(false);
+    },
+  );
+});
+
 describe('saved instance model baseline', () => {
   it('does not accept a failed model query as an authoritative snapshot', () => {
     const onInstanceModelsEdited = jest.fn();

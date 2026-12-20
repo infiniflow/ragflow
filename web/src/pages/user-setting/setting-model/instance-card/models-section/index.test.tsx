@@ -179,6 +179,29 @@ describe('ModelsSection draft models', () => {
     expect(saved()).toEqual(['everywhere', 'live-only']);
   });
 
+  it.each([
+    ['drops', 'bedrock_api_key', ['everywhere']],
+    ['keeps', 'access_key_secret', ['everywhere', 'east-only']],
+  ])(
+    '%s unlisted Bedrock models with %s',
+    async (_name, authMode, expected) => {
+      const formValues: Record<string, string> = {
+        auth_mode: authMode,
+        bedrock_api_key: 'fake-key',
+        bedrock_ak: 'fake-ak',
+        bedrock_sk: 'fake-sk',
+        bedrock_region: 'us-east-1',
+      };
+      const saved = renderDraft('Bedrock', formValues);
+
+      await list(listing('everywhere', 'east-only'));
+      formValues.bedrock_region = 'eu-west-1';
+      await list(listing('everywhere'));
+
+      expect(saved()).toEqual(expected);
+    },
+  );
+
   it('keeps models of providers that fall back to the bundled catalog', async () => {
     mockListProviderModels.mockResolvedValueOnce(listing('gpt', 'live-only'));
     const saved = renderDraft('OpenAI', { api_key: 'fake-key' });

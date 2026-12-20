@@ -439,17 +439,26 @@ export function useModelsCatalog({
           ? { instance_name: instanceName }
           : {}),
       });
-      // With credentials, Google Cloud returns the models the location serves
-      // or an error. Other providers may return their bundled catalog when the
-      // live fetch fails.
-      const isLive =
-        providerName === LLMFactory.GoogleCloud &&
-        hasUnsavedProviderCredential(apiKey);
+      // With credentials, Google Cloud and Bedrock API keys return the models
+      // the location serves or an error. Other listings may return the bundled
+      // catalog when the live fetch fails.
+      const listsByLocation =
+        providerName === LLMFactory.GoogleCloud ||
+        (providerName === LLMFactory.Bedrock &&
+          apiKeyConfig?.auth_mode === 'bedrock_api_key');
+      const isLive = listsByLocation && hasUnsavedProviderCredential(apiKey);
       // The form may have changed while the request was running: a list for
       // another location or key must not replace the current one.
+      const current = resolveCreds();
       const isStale =
-        isLive &&
-        JSON.stringify(resolveCreds().apiKey) !== JSON.stringify(apiKey);
+        listsByLocation &&
+        (!useStoredCredentials || canOverrideSavedCredentials) &&
+        JSON.stringify([
+          current.apiKey,
+          current.apiKeyConfig,
+          current.baseUrl,
+          current.region,
+        ]) !== JSON.stringify([apiKey, apiKeyConfig, baseUrl, region]);
       if (ret?.code === 0 && !isStale) {
         const merged = applyCatalogOverrides(
           (ret.data as IProviderModelItem[]) ?? [],
