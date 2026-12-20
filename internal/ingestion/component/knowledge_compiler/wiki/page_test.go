@@ -19,6 +19,7 @@ package wiki
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseOutline_Basic(t *testing.T) {
@@ -245,6 +246,51 @@ func TestTransformWikiLinksBareSlugGetsPageType(t *testing.T) {
 	}
 	if len(outlinks) != 2 {
 		t.Fatalf("outlinks = %#v, want 2", outlinks)
+	}
+}
+
+func TestFirstParagraph_ValidUTF8Truncation(t *testing.T) {
+	// 299 ASCII bytes followed by a three-byte UTF-8 character: a byte slice at
+	// 300 splits the character and yields invalid UTF-8.
+	input := strings.Repeat("a", 299) + "中"
+	got := firstParagraph(input)
+	if !utf8.ValidString(got) {
+		t.Fatalf("firstParagraph returned invalid UTF-8: %q", got)
+	}
+	if want := strings.Repeat("a", 299); got != want {
+		t.Fatalf("firstParagraph length = %d bytes, want 299-byte prefix", len(got))
+	}
+
+	// Multi-byte characters must stop at the last rune boundary within 300 bytes.
+	cjk := strings.Repeat("中", 101)
+	got = firstParagraph(cjk)
+	if !utf8.ValidString(got) {
+		t.Fatalf("firstParagraph(CJK) returned invalid UTF-8")
+	}
+	if want := strings.Repeat("中", 100); got != want {
+		t.Fatalf("firstParagraph(CJK) = %d bytes, want 300-byte rune-aligned prefix", len(got))
+	}
+
+	// The page topic is populated through the real buildPageProducts path.
+	md := "# Title\n\n" + input + "\n"
+	products := buildPageProducts("t1", "d1", md, []string{"c1"})
+	if len(products) == 0 {
+		t.Fatal("buildPageProducts returned no products")
+	}
+	topic, _ := products[0].Meta["topic"].(string)
+	if !utf8.ValidString(topic) {
+		t.Fatalf("page topic returned invalid UTF-8: %q", topic)
+	}
+	if topic != strings.Repeat("a", 299) {
+		t.Fatalf("page topic = %d bytes, want 299-byte prefix", len(topic))
+	}
+
+	// Short and exact-boundary ASCII input remain unchanged.
+	if got := firstParagraph(strings.Repeat("b", 300)); got != strings.Repeat("b", 300) {
+		t.Fatalf("exact 300-byte ASCII input changed")
+	}
+	if got := firstParagraph("short"); got != "short" {
+		t.Fatalf("short firstParagraph = %q, want short", got)
 	}
 }
 
