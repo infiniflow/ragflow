@@ -457,7 +457,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		VectorSimilarityWeight: req.VectorSimilarityWeight,
 		Highlight:              req.Highlight,
 		AllowDenseFallback:     req.AllowDenseFallback,
-		rejectPartialResults:   req.PromoteParents,
+		promoteParents:         req.PromoteParents,
 		VectorOnly:             req.VectorOnly,
 		Filter:                 req.Filter,
 		Language:               req.Language,
@@ -569,10 +569,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		}
 
 		resultChunk := make(map[string]interface{})
-		resultChunk["chunk_id"] = chunkID
-		if original, ok := searchResult.originalIDs[chunkID]; ok {
-			resultChunk["chunk_id"] = original
-		}
+		resultChunk["chunk_id"] = searchResult.storedID(chunkID)
 		if v, ok := chunk["content_ltks"]; ok {
 			resultChunk["content_ltks"] = v
 		}
@@ -963,8 +960,7 @@ type RetrievalSearchRequest struct {
 	EmbeddingModel         *models.EmbeddingModel
 	VectorSimilarityWeight *float64
 	AllowDenseFallback     *bool
-	// Parent-ranked pages must not be computed from an incomplete candidate set.
-	rejectPartialResults bool
+	promoteParents         bool
 	// Language is the dataset language ("" = English).
 	Language string
 }
@@ -1032,6 +1028,13 @@ type RetrievalSearchResult struct {
 	Aggregation []map[string]interface{}          // Doc aggregation by field
 	Options     map[string]interface{}            // Engine-specific options (e.g., total from get_total)
 	IndexNames  []string                          // Index names for second-pass queries (e.g., KNN scores)
+}
+
+func (r *RetrievalSearchResult) storedID(key string) string {
+	if original, ok := r.originalIDs[key]; ok {
+		return original
+	}
+	return key
 }
 
 // scopeDatasetHits gives duplicate chunk IDs distinct keys for ranking, filtering
@@ -1124,7 +1127,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		Limit:                limit,
 		Filter:               filters,
 		SelectFields:         src,
-		RejectPartialResults: req.rejectPartialResults,
+		RejectPartialResults: req.promoteParents,
 	}
 
 	// queryVector tracks the query vector for reranking
@@ -1312,8 +1315,23 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	}
 	hits := searchResult.Chunks
 	var originalIDs map[string]string
-	if s.docEngine.GetType() == string(engine.EngineOpenGauss) {
+	engineType := engine.Type(s.docEngine)
+	infinityPage := req.promoteParents && engineType == engine.EngineInfinity
+	if infinityPage || engineType == engine.EngineOpenGauss {
 		hits, originalIDs = scopeDatasetHits(hits)
+	}
+	if infinityPage && originalIDs != nil {
+		// Infinity ranks hits before returning them. Keep the first row for
+		// each table-local ID before GetFields can overwrite its score.
+		seen := make(map[string]bool, len(hits))
+		hits = slices.DeleteFunc(hits, func(hit map[string]any) bool {
+			id, _ := hit["id"].(string)
+			if seen[id] {
+				return true
+			}
+			seen[id] = true
+			return false
+		})
 	}
 	ids := s.docEngine.GetChunkIDs(hits)
 	common.Info("GetChunkIDs result", zap.Int("count", len(ids)), zap.Strings("ids", ids))
@@ -1334,7 +1352,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	}()), zap.Strings("ids_from_GetDocIDs", ids))
 
 	// Build Aggregation
-	aggregation := s.docEngine.GetAggregation(searchResult.Chunks, "docnm_kwd")
+	aggregation := s.docEngine.GetAggregation(hits, "docnm_kwd")
 
 	// Build Highlight using GetHighlight
 	highlight := make(map[string]string)
@@ -1446,6 +1464,14 @@ type datasetParent struct {
 	score    float64
 }
 
+func (r *RetrievalSearchResult) parentKey(i int) parentKey {
+	row := r.Field[r.IDs[i]]
+	momID, _ := row["mom_id"].(string)
+	docID, _ := row["doc_id"].(string)
+	kbID, _ := row["kb_id"].(string)
+	return parentKey{momID, docID, kbID}
+}
+
 // rankDatasetParents keeps the first hit of each resolved family as its
 // representative for pagination and document counts. A missing parent leaves
 // every child in place, so it must be resolved before calculating the offsets.
@@ -1453,17 +1479,10 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 	groups := make(map[parentKey]*datasetParent)
 	var keys []parentKey
 	for _, i := range valid {
-		row := result.Field[result.IDs[i]]
-		momID, _ := row["mom_id"].(string)
-		if momID == "" {
+		key := result.parentKey(i)
+		if key.momID == "" || key.docID == "" || key.kbID == "" {
 			continue
 		}
-		docID, _ := row["doc_id"].(string)
-		kbID, _ := row["kb_id"].(string)
-		if docID == "" || kbID == "" {
-			continue
-		}
-		key := parentKey{momID, docID, kbID}
 		if groups[key] == nil {
 			groups[key] = &datasetParent{}
 			keys = append(keys, key)
@@ -1478,12 +1497,26 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 		return nil, nil, err
 	}
 	parents := make(map[int]*datasetParent)
-	merged := make(map[int]bool)
-	for _, parent := range groups {
-		if parent.row == nil {
+	ranked := valid[:0]
+	for _, i := range valid {
+		key := result.parentKey(i)
+		// A re-enabled parent can itself be a hit. Its position matters for
+		// evidence and diversity, but only its children contribute scores.
+		direct := key.momID == ""
+		if direct {
+			key.momID = result.storedID(result.IDs[i])
+		}
+		parent := groups[key]
+		if parent == nil || parent.row == nil {
+			ranked = append(ranked, i)
 			continue
 		}
 		indices := parent.children
+		if parents[indices[0]] != nil || (direct && !keepOrder) {
+			continue
+		}
+		ranked = append(ranked, indices[0])
+		parents[indices[0]] = parent
 		if !keepOrder {
 			values := make([]float64, len(indices))
 			for j, i := range indices {
@@ -1491,24 +1524,17 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 			}
 			parent.score = common.PairwiseSum(values) / float64(len(indices))
 		}
-		parents[indices[0]] = parent
-		for _, i := range indices[1:] {
-			merged[i] = true
-		}
 	}
-	if len(merged) > 0 {
-		valid = slices.DeleteFunc(valid, func(i int) bool { return merged[i] })
-	}
-	if len(merged) > 0 && !keepOrder {
+	if len(ranked) < len(valid) && !keepOrder {
 		score := func(i int) float64 {
 			if parent, ok := parents[i]; ok {
 				return parent.score
 			}
 			return scores[i]
 		}
-		sort.SliceStable(valid, func(i, j int) bool { return score(valid[i]) > score(valid[j]) })
+		sort.SliceStable(ranked, func(i, j int) bool { return score(ranked[i]) > score(ranked[j]) })
 	}
-	return valid, parents, nil
+	return ranked, parents, nil
 }
 
 func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent) error {

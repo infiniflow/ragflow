@@ -417,6 +417,9 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 	entity.SetChunkImageRefs(p, []entity.ChunkImageRef{{ImageID: "kb-parent-image", TextOffset: 2}})
 	a, b, c := hit("a", "p", 0.95), hit("b", "p", 0.85), hit("c", "q", 0.70)
 	flat := hit("flat", "", 0.92)
+	live := parent("p")
+	live["available_int"], live["_score"] = 1, 0.80
+	entity.SetChunkImageRefs(live, entity.StoredChunkImageRefs(p))
 	wrong := parent("p")
 	wrong["kb_id"] = "other"
 	for _, tc := range []struct {
@@ -426,6 +429,11 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		parents int
 	}{
 		{"siblings", []map[string]any{a, b, c, p, q}, []string{"p@0.90", "q@0.70"}, 2},
+		{"direct parent and children", []map[string]any{a, b, live, c, q}, []string{"p@0.90", "q@0.70"}, 2},
+		{"direct parent alone", []map[string]any{live, c, q}, []string{"p@0.80", "q@0.70"}, 1},
+		{"direct parent before child", []map[string]any{live, c, hit("child", "p", 0.6), q}, []string{"q@0.70", "p@0.60"}, 2},
+		{"duplicate child", []map[string]any{a, a, hit("plain", "", 0.91), b, c, p, q}, []string{"plain@0.91", "p@0.90", "q@0.70"}, 2},
+		{"different scores for one child", []map[string]any{a, b, hit("a", "p", 0.55), p}, []string{"p@0.90"}, 1},
 		{"rerank after averaging", []map[string]any{a, flat, b, c, hit("low", "p", 0.1), p, q}, []string{"flat@0.92", "p@0.90", "q@0.70"}, 2},
 		{"missing", []map[string]any{a, b, c, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2},
 		{"out of scope", []map[string]any{a, b, c, wrong, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2},
@@ -608,6 +616,37 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		if r.Total != 3 || len(r.Chunks) != 2 || r.Chunks[0]["id"] != "p" || r.Chunks[1]["id"] != "q" {
 			t.Fatalf("diversified page=%v total=%d, want p and q before flat", r.Chunks, r.Total)
 		}
+		t.Run("direct parent keeps the first dataset position", func(t *testing.T) {
+			e.data.rows = []map[string]any{live, inSecondDataset(hit("x", "q", 0.75)), hit("child", "p", 0.6), inSecondDataset(parent("q"))}
+			r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: req.DatasetIDs, DiversifyDatasets: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Total != 2 || len(r.Chunks) != 2 || r.Chunks[0]["id"] != "p" || r.Chunks[1]["id"] != "q" || fmt.Sprint(r.Chunks[0]["similarity"]) != "0.6" {
+				t.Fatalf("expected p@0.60 before q, got %+v", r)
+			}
+		})
+		t.Run("same child ID in separate tables", func(t *testing.T) {
+			e.data.rows = []map[string]any{a, a, b, inSecondDataset(hit("a", "q", 0.80)), p, inSecondDataset(parent("q"))}
+			r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: req.DatasetIDs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Total != 2 || len(r.DocAggs) != 2 || len(r.Chunks) != 2 || r.Chunks[0]["id"] != "p" || r.Chunks[1]["id"] != "q" ||
+				fmt.Sprintf("%.2f %.2f", r.Chunks[0]["similarity"], r.Chunks[1]["similarity"]) != "0.90 0.80" {
+				t.Fatalf("expected p@0.90 and q@0.80, got %+v", r)
+			}
+			// With no stored parents, citations must still expose the original IDs.
+			e.data.rows = []map[string]any{a, inSecondDataset(hit("a", "q", 0.80))}
+			r, err = svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: req.DatasetIDs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Total != 2 || len(r.Chunks) != 2 || r.Chunks[0]["id"] != "a" || r.Chunks[1]["id"] != "a" ||
+				r.Chunks[0]["dataset_id"] != "kb" || r.Chunks[1]["dataset_id"] != "kb2" {
+				t.Fatalf("expected a in both datasets, got %+v", r)
+			}
+		})
 	})
 
 	t.Run("duplicate rows cannot hide another parent", func(t *testing.T) {

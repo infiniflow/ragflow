@@ -1493,8 +1493,8 @@ func TestSearchKeepsCompletenessPolicyAcrossFallbacks(t *testing.T) {
 		docEngine := &retryCaptureEngine{engineType: string(engine.EngineInfinity), totals: []int64{0, 0, 1}}
 		_, err := NewRetrievalService(docEngine, nil).Search(t.Context(), &RetrievalSearchRequest{
 			Question: "employee policy", TenantIDs: []string{"tenant"}, KbIDs: []string{"kb"},
-			EmbeddingModel:       &modelModule.EmbeddingModel{ModelDriver: &captureEmbeddingDriver{}},
-			rejectPartialResults: strict,
+			EmbeddingModel: &modelModule.EmbeddingModel{ModelDriver: &captureEmbeddingDriver{}},
+			promoteParents: strict,
 		})
 		if err != nil || len(docEngine.requests) != 3 {
 			t.Fatalf("strict=%v: search calls=%d err=%v; want initial, relaxed and dense-only", strict, len(docEngine.requests), err)

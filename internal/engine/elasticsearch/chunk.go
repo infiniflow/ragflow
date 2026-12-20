@@ -2608,6 +2608,9 @@ func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{},
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		return nil, fmt.Errorf("failed to parse KNN scores response: %w", err)
 	}
+	if err := esResp.CheckCompleteness(true); err != nil {
+		return nil, err
+	}
 
 	common.Info("KNNScores ES response", zap.Int("hitCount", len(esResp.Hits.Hits)), zap.Any("firstHit", func() interface{} {
 		if len(esResp.Hits.Hits) > 0 {

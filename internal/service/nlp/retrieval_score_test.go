@@ -18,6 +18,7 @@ package nlp
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -40,7 +41,7 @@ func (e *localRerankDocEngine) GetType() string { return e.engineType }
 
 func (e *localRerankDocEngine) KNNScores(context.Context, []map[string]interface{}, []float64, int) (map[string]interface{}, error) {
 	e.knnCalls++
-	return map[string]interface{}{}, nil
+	return nil, errors.New("incomplete search results")
 }
 
 func (e *localRerankDocEngine) GetScores(map[string]interface{}) map[string]float64 {
@@ -117,10 +118,13 @@ func TestScoreSearchResultLocalRerank(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		engineType string
+		wantKNN    int
 	}{
 		{name: "oceanbase", engineType: string(engine.EngineOceanBase)},
 		{name: "opengauss", engineType: string(engine.EngineOpenGauss)},
 		{name: "vastbase", engineType: string(engine.EngineVastbase)},
+		{name: "elasticsearch incomplete KNN", engineType: string(engine.EngineElasticsearch), wantKNN: 1},
+		{name: "opensearch incomplete KNN", engineType: string(engine.EngineOpenSearch), wantKNN: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docEngine := &localRerankDocEngine{engineType: tc.engineType}
@@ -134,8 +138,8 @@ func TestScoreSearchResultLocalRerank(t *testing.T) {
 			if err != nil {
 				t.Fatalf("scoreSearchResult failed: %v", err)
 			}
-			if docEngine.knnCalls != 0 || docEngine.scoreCalls != 0 {
-				t.Fatalf("KNN path called: KNNScores=%d GetScores=%d", docEngine.knnCalls, docEngine.scoreCalls)
+			if docEngine.knnCalls != tc.wantKNN || docEngine.scoreCalls != 0 {
+				t.Fatalf("KNNScores=%d GetScores=%d, want %d and 0", docEngine.knnCalls, docEngine.scoreCalls, tc.wantKNN)
 			}
 			if len(sim) != 2 || len(tsim) != 2 || len(vsim) != 2 {
 				t.Fatalf("score lengths = %d/%d/%d, want 2/2/2", len(sim), len(tsim), len(vsim))

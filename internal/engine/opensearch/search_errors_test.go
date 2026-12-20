@@ -209,6 +209,10 @@ func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
 				if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
 					t.Fatalf("result=%+v err=%v, want incomplete search error without results", result, err)
 				}
+				scores, err := engine.KNNScores(t.Context(), []map[string]any{{"_index": "tenant", "_id": "p"}}, []float64{1, 0}, 1)
+				if scores != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
+					t.Fatalf("expected local reranking after incomplete KNN response, got scores=%v err=%v", scores, err)
+				}
 			} else if err != nil || result == nil || result.Total != int64(tc.wantHits) || len(result.Chunks) != tc.wantHits {
 				t.Fatalf("result=%+v err=%v, want %d hits", result, err, tc.wantHits)
 			}
