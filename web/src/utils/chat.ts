@@ -26,7 +26,7 @@ import {
 } from '@/interfaces/database/chat';
 import type { CompletionChunk } from '@/services/chat-completion-stream';
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import { v4 as uuid } from 'uuid';
 import {
   buildCitationDisplayMap,
@@ -298,10 +298,51 @@ export const replaceTextByOldReg = (text: string) => {
   });
 };
 
+// Match the renderer's math spans and fences without typesetting them.
+// Tokenize in Markdown context so escaped dollars and code stay literal.
+const copyMarkdown = new Marked({
+  extensions: [
+    {
+      name: 'mathBlock',
+      level: 'block',
+      start(src) {
+        // A fence can interrupt a paragraph. Stop looking at the first blank
+        // line to avoid rescanning the rest of the answer for each paragraph.
+        const next = /\n( {0,3}\$\$|\n)/.exec(src);
+        if (next && next[1] !== '\n') return next.index + 1;
+      },
+      tokenizer(src) {
+        const fence = /^ {0,3}(\${2,})[^$\n]*(?:\n|$)/.exec(src);
+        if (!fence) return;
+        const end = /^ {0,3}(\${2,})[ \t]*$/gm;
+        end.lastIndex = fence[0].length;
+        for (let match; (match = end.exec(src));) {
+          if (match[1].length >= fence[1].length) {
+            return { type: 'mathBlock', raw: src.slice(0, end.lastIndex) };
+          }
+        }
+        return { type: 'mathBlock', raw: src };
+      },
+      renderer: () => '<pre></pre>',
+    },
+    {
+      name: 'mathSpan',
+      level: 'inline',
+      start: (src) => src.indexOf('$'),
+      tokenizer(src) {
+        // An inline closing delimiter must have exactly the opening width.
+        const span = /^(\$+)(?!\$)[\s\S]*?(?<!\$)\1(?!\$)/.exec(src);
+        if (span) return { type: 'mathSpan', raw: span[0] };
+      },
+      renderer: () => '<code></code>',
+    },
+  ],
+});
+
 function collectCitationMarkers(markdown: string) {
   // Scan rendered text so Markdown escapes and HTML blocks work alike.
   // Keep the fragment detached and skip entire code and link subtrees.
-  const html = marked.parse(preprocessLaTeX(markdown), { async: false });
+  const html = copyMarkdown.parse(preprocessLaTeX(markdown), { async: false });
   const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
   const excluded = 'a, code, pre, style, template, textarea';
   const walker = document.createTreeWalker(

@@ -140,6 +140,35 @@ describe('getAgentCopyText', () => {
     );
   });
 
+  it.each([
+    'Math $\\[ID:0]$.',
+    'Math $x[0]$ and $$[ID:0]$$.',
+    '$$\n[ID:0]\n$$',
+    'Formula:\n$$$\nx\n\n[ID:0]\n$$$$',
+    'Math \\(x[0]\\).',
+    '\\[\nx[0]\n\\]',
+    'Split [ID:$x$0].',
+  ])('excludes math but keeps the prose citation after %j', (example) => {
+    const text = example + '\n\nSee \\[ID:1].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:1] <https://example.org/b>',
+    );
+  });
+
+  it('preserves citations between escaped dollar signs', () => {
+    const text = 'Costs \\$5 [ID:0] to \\$10.';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
+  it('does not start math in code or hide a citation after an unmatched dollar', () => {
+    const text = 'Use `$` for dollars. Pay $5 [ID:0].';
+    expect(getAgentCopyText(text, reference)).toBe(
+      text + '\n\n- [ID:0] <https://example.org/a>',
+    );
+  });
+
   it('keeps the answer unchanged without a usable source URL', () => {
     const text = 'Answer [ID:0]';
     expect(getAgentCopyText('<think>hidden</think>' + text)).toBe(text);
