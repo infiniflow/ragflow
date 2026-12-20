@@ -43,6 +43,15 @@ export const McpServerPresets: McpServerPreset[] = [
     apiKeyUrl: 'https://aimlapi.com/app/keys',
     icon: 'llm/aimlapi',
   },
+  {
+    id: 'transcriptfetch',
+    label: 'TranscriptFetch',
+    name: 'transcriptfetch',
+    url: 'https://transcriptfetch.com/mcp',
+    server_type: ServerType.StreamableHttp,
+    apiKeyUrl: 'https://transcriptfetch.com/app/keys',
+    icon: 'mcp/transcriptfetch',
+  },
 ];
 
 export function getMcpServerPreset(id: string) {
