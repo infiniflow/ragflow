@@ -479,9 +479,6 @@ func BuildAskStreamOptions(searchID string, searchConfig map[string]interface{})
 		DocIDs:         stringSliceFromSearchConfig(searchConfig["doc_ids"]),
 		CrossLanguages: stringSliceFromSearchConfig(searchConfig["cross_languages"]),
 	}
-	if value, ok := searchConfig["use_kg"].(bool); ok {
-		opts.UseKG = &value
-	}
 	if value, ok := intFromSearchConfig(searchConfig["top_k"]); ok {
 		opts.TopK = &value
 	}

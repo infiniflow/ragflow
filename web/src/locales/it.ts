@@ -1142,9 +1142,6 @@ Questa funzionalità di auto-tagging migliora il recupero aggiungendo un ulterio
       howUseId: "Come usare l'ID chat?",
       description: "Descrizione dell'assistente",
       descriptionPlaceholder: 'Sono un assistente chat.',
-      useKnowledgeGraph: 'Usa grafo della conoscenza',
-      useKnowledgeGraphTip:
-        'Se usare il/i grafo/i della conoscenza nel/i dataset specificato/i durante il recupero per il question answering multi-hop. Quando abilitato, ciò comporterebbe ricerche iterative attraverso chunk di entità, relazioni e report di comunità, aumentando notevolmente il tempo di recupero.',
       keyword: 'Analisi parole chiave',
       keywordTip: `Usa LLM per analizzare le domande dell'utente, estrarre parole chiave che saranno enfatizzate durante il calcolo della rilevanza. Funziona bene con query lunghe ma aumenterà il tempo di risposta.`,
       languageTip:
