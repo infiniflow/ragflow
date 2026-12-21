@@ -23,7 +23,7 @@
 // one implementation is what keeps the two engines' benchmark rows comparable. A leaf has
 // to be where it lives: internal/agentic_rag pulls in internal/dao, which imports
 // internal/codexagent, so codexagent cannot import the engine.
-package retrievalaccount
+package agentic_rag
 
 import (
 	"regexp"

@@ -145,8 +145,7 @@ func findAgentTool(name string, fields map[string]any, componentID string) map[s
 
 // FindBeginComponentID returns the component_id of the canvas component
 // whose obj.component_name == "Begin". Returns ErrComponentNotFound if
-// no such component exists. Mirrors python Canvas.begin_component_id
-// (api/agent/canvas.py:180).
+// no such component exists.
 //
 // `Begin` is a component NAME (stored at obj.component_name), not a
 // component ID. The two are related but not identical; a canvas can
@@ -176,8 +175,7 @@ func FindBeginComponentID(dsl map[string]any) (string, error) {
 	return "", fmt.Errorf("%w: Begin component", ErrComponentNotFound)
 }
 
-// ExtractPrologue mirrors python Canvas.get_prologue, which returns
-// the Begin component's `_param.prologue`. In raw DSL terms this is
+// ExtractPrologue returns the Begin component's prologue:
 // dsl["components"][<begin_id>]["obj"]["params"]["prologue"].
 func ExtractPrologue(dsl map[string]any) (string, error) {
 	id, err := FindBeginComponentID(dsl)
@@ -194,7 +192,7 @@ func ExtractPrologue(dsl map[string]any) (string, error) {
 	return s, nil
 }
 
-// ExtractMode mirrors python Canvas.get_mode. In raw DSL terms this is
+// ExtractMode returns the Begin component's execution mode:
 // dsl["components"][<begin_id>]["obj"]["params"]["mode"].
 func ExtractMode(dsl map[string]any) (string, error) {
 	id, err := FindBeginComponentID(dsl)

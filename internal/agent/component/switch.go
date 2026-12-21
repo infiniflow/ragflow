@@ -28,8 +28,6 @@
 // MultiBranch wiring (see canvas/multibranch.go). The eino
 // `compose.NewGraphMultiBranch` integration is a thin pass-through:
 // the routing decision lives here, MultiBranch just wires the edges.
-//
-// Mirrors the Python agent/component/switch.py behavior.
 package component
 
 import (
@@ -77,11 +75,10 @@ func (s *SwitchComponent) Name() string { return s.name }
 // list yields the default / end_cpn_ids routing described above.
 //
 // The "to" field in each condition group can be a single string
-// or a list of strings — Python's Switch routes to ALL targets
-// in the "to" list simultaneously. The Go port mirrors this by
-// returning "_next" as a []any (list of cpn_ids). The canvas
-// scheduler's MultiBranch condition consumes this list via
-// NewGraphMultiBranch so every declared target fires.
+// or a list of strings — Switch routes to ALL targets in the "to"
+// list simultaneously by returning "_next" as a []any (list of
+// cpn_ids). The canvas scheduler's MultiBranch condition consumes
+// this list via NewGraphMultiBranch so every declared target fires.
 func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
@@ -117,10 +114,9 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			if len(targets) == 0 {
 				targets = []string{"matched_" + strconv.Itoa(i)}
 			}
-			// Return all targets as a list. Python's Switch routes
-			// to every cpn_id in the "to" list; the canvas
-			// scheduler's MultiBranch condition uses
-			// NewGraphMultiBranch to fire all of them.
+			// Return all targets as a list so the canvas scheduler's
+			// MultiBranch condition fires every cpn_id in "to" via
+			// NewGraphMultiBranch.
 			nextAny := make([]any, len(targets))
 			for j, t := range targets {
 				nextAny[j] = t
@@ -286,10 +282,9 @@ func normalizeSwitchOperator(op string) string {
 }
 
 // switchGroupTargets returns all cpn_ids from the group's "to" field.
-// The "to" field can be a single string or a list of strings —
-// Python's Switch routes to ALL targets simultaneously, and the
-// Go port mirrors this via NewGraphMultiBranch in the canvas
-// scheduler. Returns nil when "to" is absent or empty.
+// The "to" field can be a single string or a list of strings — Switch
+// routes to ALL targets simultaneously via NewGraphMultiBranch in the
+// canvas scheduler. Returns nil when "to" is absent or empty.
 func switchGroupTargets(group map[string]any) []string {
 	if group == nil {
 		return nil
@@ -505,8 +500,8 @@ func equalValues(a, b any) bool {
 
 // equalFoldValues is the case-insensitive variant of equalValues.
 // Used by the "==" / "!=" operators in evaluateClause so user-facing
-// labels like "Hello" and "hello" compare equal — matches Python's
-// Categorize / Switch node semantics.
+// labels like "Hello" and "hello" compare equal (consistent with
+// Categorize / Switch node semantics).
 func equalFoldValues(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil

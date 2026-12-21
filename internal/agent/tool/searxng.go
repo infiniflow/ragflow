@@ -77,7 +77,7 @@ func defaultSearXNGParams() searxngParams {
 	return searxngParams{TopN: defaultSearXNGTopN}
 }
 
-// NewSearXNGTool returns a SearXNG tool using Python's defaults.
+// NewSearXNGTool returns a SearXNG tool using the default configuration.
 func NewSearXNGTool() *SearXNGTool {
 	return newSearXNGToolWithDefaults(nil, defaultSearXNGParams())
 }

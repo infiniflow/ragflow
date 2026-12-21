@@ -59,8 +59,8 @@ var wikipediaLanguages = map[string]struct{}{
 	"th": {}, "tg": {}, "azb": {}, "tr": {}, "uk": {}, "ur": {}, "vi": {}, "war": {}, "zh": {}, "yue": {},
 }
 
-// WikipediaLanguageSupported mirrors Python WikipediaParam.check's accepted
-// language list.
+// WikipediaLanguageSupported reports whether language is in the supported
+// Wikipedia language set.
 func WikipediaLanguageSupported(language string) bool {
 	_, ok := wikipediaLanguages[strings.TrimSpace(language)]
 	return ok
@@ -76,8 +76,7 @@ type wikipediaParams struct {
 	MaxResults int    `json:"max_results,omitempty" schema:"-" component:"-"`
 }
 
-// wikipediaResult mirrors the fields Python passes to _retrieve_chunks:
-// title, url, and summary content.
+// wikipediaResult carries the title, URL, and summary content for a match.
 type wikipediaResult struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
@@ -96,8 +95,8 @@ type wikipediaResponse struct {
 	} `json:"query"`
 }
 
-// wikipediaEnvelope is what the model sees. The formalized_content field
-// is the canvas-facing equivalent of Python ToolBase._retrieve_chunks().
+// wikipediaEnvelope is what the model sees, with formalized_content
+// carrying the formatted search summary for downstream canvas nodes.
 type wikipediaEnvelope struct {
 	FormalizedContent string            `json:"formalized_content,omitempty"`
 	Results           []wikipediaResult `json:"results"`
@@ -129,7 +128,7 @@ func NewWikipediaToolWith(h *HTTPHelper) *WikipediaTool {
 }
 
 // NewWikipediaToolWithParams returns a WikipediaTool with node-level
-// parameters matching Python's WikipediaParam.top_n and language fields.
+// top_n and language parameters.
 func NewWikipediaToolWithParams(h *HTTPHelper, topN int, language string) *WikipediaTool {
 	if h == nil {
 		h = NewHTTPHelper()

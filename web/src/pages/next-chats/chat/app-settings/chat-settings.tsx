@@ -27,7 +27,10 @@ import {
   useUpdateChat,
 } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
-import { useFindLlmByUuid } from '@/hooks/use-llm-request';
+import {
+  useFetchDefaultModelDictionary,
+  useFindLlmByUuid,
+} from '@/hooks/use-llm-request';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import {
   useRevalidateStaleDatasetIds,
@@ -50,6 +53,10 @@ import { z } from 'zod';
 import ChatBasicSetting from './chat-basic-settings';
 import { ChatPromptEngine } from './chat-prompt-engine';
 import { resolveAgenticRagSubmitValue } from './agentic-rag-submit';
+import {
+  resolveDecisionModelFormValue,
+  resolveDecisionModelSubmitValue,
+} from './decision-model-value';
 import { SavingButton } from './saving-button';
 import { useChatSettingSchema } from './use-chat-setting-schema';
 import { useRevealSubmitErrors } from './use-reveal-submit-errors';
@@ -75,6 +82,8 @@ export function ChatSettings() {
     data?.tenant_id,
     chatLoading ? null : (data?.user_id ?? null),
   );
+  const defaultModelDictionary = useFetchDefaultModelDictionary();
+  const defaultDecisionId = defaultModelDictionary.decision_id ?? '';
   const queryClient = useQueryClient();
   const { id } = useParams();
 
@@ -162,9 +171,13 @@ export function ChatSettings() {
     // missing key / null as "inherit the tenant default" and would treat ''
     // as a literal empty model id. Normalise at the point where form values
     // become the wire payload, so clearing the override really persists.
-    if (nextValues.decision_id === '') {
-      nextValues.decision_id = null;
-    }
+    // A chat that never had an override also shows the tenant default; mapping
+    // that display value back to null keeps it inheriting future default changes.
+    nextValues.decision_id = resolveDecisionModelSubmitValue(
+      nextValues.decision_id,
+      defaultDecisionId,
+      data?.decision_id,
+    );
 
     updateChat({
       chatId: id!,
@@ -210,12 +223,16 @@ export function ChatSettings() {
       },
       ...llmSettingEnabledValues,
       keywords_similarity_weight: keywordsSimilarityWeight,
+      decision_id: resolveDecisionModelFormValue(
+        data.decision_id,
+        defaultDecisionId,
+      ),
     };
 
     if (!isEmpty(data)) {
       form.reset(nextData as FormSchemaType);
     }
-  }, [data, form]);
+  }, [data, form, defaultDecisionId]);
 
   useRevalidateStaleDatasetIds(form, datasetsFetched);
 

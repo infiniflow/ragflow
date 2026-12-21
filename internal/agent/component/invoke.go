@@ -67,9 +67,9 @@ const (
 	maxInvokeResponseBody  = 16 << 20 // 16 MiB; hard cap to avoid OOM
 )
 
-// invokeClockOrigin gives Invoke's _created_time the same monotonic-clock
-// semantics as Python's time.perf_counter(). Its absolute value is process
-// local; only elapsed durations are meaningful.
+// invokeClockOrigin gives Invoke's _created_time monotonic-clock
+// semantics. Its absolute value is process-local; only elapsed
+// durations are meaningful.
 var invokeClockOrigin = time.Now()
 
 // InvokeComponent is the HTTP client node. Its node configuration is immutable
@@ -542,7 +542,6 @@ func (i *InvokeComponent) Outputs() map[string]string {
 // everything between < and >. It is NOT a full HTML sanitizer and
 // should only be used for cleaning up response text for consumption
 // by downstream LLM nodes.
-// Mirrors Python's `strip_html_tags` helper (invoke.py).
 func stripHTMLTags(s string) string {
 	// Simple regexp-based approach: remove everything between < and >
 	re := strings.NewReplacer(

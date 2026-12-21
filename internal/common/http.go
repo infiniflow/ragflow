@@ -528,8 +528,7 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 // to an internal address between validation and the TCP connect.
 //
 // Used by host-based data sources (IMAP/MySQL/PostgreSQL) and by the ExeSQL /
-// test_db_connection host guards, mirroring common/ssrf_guard.py:
-// assert_host_is_safe.
+// test_db_connection host guards.
 var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
