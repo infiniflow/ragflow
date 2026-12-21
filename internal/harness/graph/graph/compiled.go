@@ -28,8 +28,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// CompiledStateGraph represents a compiled state graph with full subgraph support.
-// This corresponds to Python's CompiledStateGraph in graph/state.py
+// CompiledStateGraph represents a compiled state graph with hierarchical subgraph
+// support and parent-to-child checkpoint namespace mapping.
 type CompiledStateGraph struct {
 	*compiledGraph
 
