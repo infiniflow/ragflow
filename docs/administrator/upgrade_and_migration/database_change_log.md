@@ -15,13 +15,13 @@ implementation is `internal/migration/runner.go`.
 | `000001`–`000015` | Existing numbered metadata migrations | Explicit migration runner |
 | `000016` | Normalize legacy model configuration IDs | Explicit migration runner |
 | `000017`–`000019` | Upstream model repair, membership index and memory fact backfill | Explicit migration runner |
-| `000020` | Bot execution access settings (separate PR) | Not registered by this dataset-only build |
+| `000020` | Add memory pipeline columns and consolidation table | Explicit migration runner |
 | `000021` | Create enterprise dataset availability settings | Explicit migration runner; community no-op |
 | `000022` | Create enterprise per-user dataset expiry caps | Explicit migration runner; community no-op |
 | `000023` | Bind generated file-manager folders to datasets | Explicit migration runner |
 
-Versions 21–23 belong to this dataset build; version 20 is reserved by the
-separate bot feature. Deploy a cumulative build retaining every previously
+Versions 21–23 belong to this dataset build; version 20 is the upstream memory
+schema prerequisite. Deploy a cumulative build retaining every previously
 applied migration: missing IDs are filled only when its maximum registered
 version is at least the database maximum. A lower-version artifact is rejected.
 `--not-check-database` bypasses startup validation only; it does not run migrations.
@@ -41,10 +41,10 @@ Unresolved folders remain unbound; existing community listing rules can still
 return them. Shared roots and independent library originals retain their access
 contract. No document link alone transfers a library folder into dataset ownership.
 
-Version 20 is planned here, not registered or recorded by this dataset-only
-community build. The separate bot PR registers it as a community no-op and
-creates `bot_execution_access` in Enterprise. Missing settings retain existing
-execution eligibility; owner-only state preserves keys, grants and history.
+Migration 20 adds the memory pipeline schema to initialized databases. Its
+upgrade fixture records completed steps 0–19, so the missing-ID runner applies
+only the schema work still pending. Bot execution settings belong to a separate
+feature and must not reuse this upstream version.
 
 These are additive schema changes. An older backend without the corresponding
 access policy does not enforce restricted state; binary rollback alone is not
