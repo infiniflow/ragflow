@@ -337,6 +337,9 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 						if len(m.Features) > 0 {
 							remoteModel["features"] = m.Features
 						}
+						if m.FeaturesDeclared {
+							remoteModel["features_declared"] = true
+						}
 						remoteModels = append(remoteModels, remoteModel)
 					}
 				} else if bedrockAPIKeyAuth {
@@ -401,10 +404,11 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 // Remote entries override the catalog entry, with three exceptions: a remote
 // entry that carries no model types, or types the driver only guessed from the
 // model name (`model_types_inferred`), inherits the catalog's types; a remote
-// entry that declares no `features` inherits the catalog's, so a tool-capable
-// model stays tool-capable when the upstream listing is silent; and the
-// legacy `max_tokens` alias remains the input/context window. `max_output` is
-// kept as a separate provider generation ceiling.
+// entry that omits `features`, `tools`, or `thinking` inherits the catalog's
+// declared capability flags so tool-capable or thinking-capable models retain
+// their metadata when the upstream listing is silent; and the legacy
+// `max_tokens` alias remains the input/context window. `max_output` is kept as
+// a separate provider generation ceiling.
 func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
 	merged := make(map[string]map[string]interface{}, len(staticModels)+len(remoteModels))
 	for _, m := range staticModels {
@@ -436,6 +440,8 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 		name = strings.TrimSpace(name)
 		inferred, _ := m["model_types_inferred"].(bool)
 		delete(m, "model_types_inferred")
+		featuresDeclared, _ := m["features_declared"].(bool)
+		delete(m, "features_declared")
 		if existing, exists := merged[key]; exists {
 			if (len(providerModelMapTypes(m)) == 0 || inferred) && len(providerModelMapTypes(existing)) > 0 {
 				m["model_types"] = existing["model_types"]
@@ -443,8 +449,20 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
 				m["max_tokens"] = maxTokens
 			}
-			if _, ok := m["features"]; !ok && existing["features"] != nil {
-				m["features"] = existing["features"]
+			if !featuresDeclared {
+				if _, ok := m["features"]; !ok && existing["features"] != nil {
+					m["features"] = existing["features"]
+				}
+				if _, hasTools := m["tools"]; !hasTools {
+					if tools, ok := existing["tools"]; ok && tools != nil {
+						m["tools"] = tools
+					}
+				}
+			}
+			if _, hasThinking := m["thinking"]; !hasThinking {
+				if thinking, ok := existing["thinking"]; ok && thinking != nil {
+					m["thinking"] = thinking
+				}
 			}
 			if existingName, ok := existing["name"].(string); ok {
 				name = existingName
