@@ -191,11 +191,16 @@ export async function checkQueuedMessage(item: QueuedMessage) {
     if (receipt.creation !== 'deleted' && !receipt.released) return;
     const messages = await fetchSessionHistory(chatId, id);
     if (!owns(id) || session(id).isStreaming || !findItem(id, key)) return;
+    const idAliases =
+      receipt.creation === 'created' && receipt.id
+        ? { [receipt.id]: key }
+        : undefined;
     changeQueue(id, key);
     store().patchSession(id, {
       messages: mergeLocalFiles(
         buildMessageListWithUuid(messages) as IMessage[],
         session(id)?.messages ?? [],
+        idAliases,
       ),
       dispatchBlocked: receipt.creation !== 'deleted' && !receipt.saved,
       priority: undefined,
@@ -508,10 +513,15 @@ async function reconcile(
       () => undefined,
     );
     if (messages && active()) {
+      const idAliases =
+        receipt.creation === 'created' && receipt.id
+          ? { [receipt.id]: clientMessageId }
+          : undefined;
       store().patchSession(id, {
         messages: mergeLocalFiles(
           buildMessageListWithUuid(messages) as IMessage[],
           session(id)?.messages ?? [],
+          idAliases,
         ),
         paused: true,
         priority: undefined,

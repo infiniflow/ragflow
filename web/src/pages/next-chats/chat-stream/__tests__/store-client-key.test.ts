@@ -17,6 +17,7 @@
 import { MessageType } from '@/constants/chat';
 import { buildMessageUuidWithRole } from '@/utils/chat';
 import { useChatStreamStore } from '../store';
+import { mergeLocalFiles } from '../utils';
 
 describe('chat stream stable clientKey', () => {
   beforeEach(() => {
@@ -75,5 +76,132 @@ describe('chat stream stable clientKey', () => {
     expect(hydrated.map((m) => buildMessageUuidWithRole(m))).toEqual(
       beforeKeys,
     );
+  });
+
+  it('preserves optimistic clientKey via receipt idAliases and respects omitted has_turn_view', () => {
+    const local = [
+      {
+        id: 'client-msg-1',
+        clientKey: 'ck-1',
+        role: MessageType.User,
+        content: 'Question',
+      },
+      {
+        id: 'client-msg-1',
+        clientKey: 'ck-1',
+        role: MessageType.Assistant,
+        content: '',
+        turn_view: {
+          version: 1 as const,
+          turn_id: 'turn-1',
+          phase: 'completed' as const,
+          blocks: [
+            {
+              block_id: 'b1',
+              attempt_id: 'a1',
+              kind: 'reasoning' as const,
+              text: 'Hidden when operator disables views',
+            },
+          ],
+        },
+      },
+    ];
+
+    // Server omits has_turn_view (views disabled): local.turn_view must NOT be copied back,
+    // while clientKey is preserved across the receipt id alias.
+    const mergedWithoutView = mergeLocalFiles(
+      [
+        {
+          id: 'server-msg-99',
+          role: MessageType.User,
+          content: 'Question',
+        },
+        {
+          id: 'server-msg-99',
+          role: MessageType.Assistant,
+          content: 'Answer',
+        },
+      ],
+      local,
+      { 'server-msg-99': 'client-msg-1' },
+    );
+
+    expect(mergedWithoutView.map((m) => m.clientKey)).toEqual(['ck-1', 'ck-1']);
+    expect(mergedWithoutView[1].turn_view).toBeUndefined();
+
+    // When server confirms has_turn_view: true, local.turn_view is reused as cache.
+    const mergedWithView = mergeLocalFiles(
+      [
+        {
+          id: 'server-msg-99',
+          role: MessageType.Assistant,
+          content: 'Answer',
+          has_turn_view: true,
+        },
+      ],
+      local,
+      { 'server-msg-99': 'client-msg-1' },
+    );
+    expect(mergedWithView[0].turn_view?.blocks).toHaveLength(1);
+  });
+
+  it('skips restoring a sole reasoning block that duplicates the final answer', () => {
+    const store = useChatStreamStore.getState();
+    const controller = new AbortController();
+    store.ensureSession('session-dup', 'chat-1');
+    store.appendQuestion('session-dup', {
+      id: 'm1',
+      role: MessageType.User,
+      content: 'Hi',
+      conversationId: 'session-dup',
+    });
+    store.beginStream('session-dup', controller);
+
+    store.applyAnswer(
+      'session-dup',
+      {
+        id: 'm1',
+        answer: '',
+        turn_id: 'turn-dup',
+        phase: 'running',
+        turn_view: {
+          version: 1,
+          turn_id: 'turn-dup',
+          phase: 'running',
+          blocks: [
+            {
+              block_id: 'r1',
+              attempt_id: 'a1',
+              kind: 'reasoning',
+              text: 'Exact same final answer',
+            },
+          ],
+        },
+      },
+      controller,
+    );
+
+    store.applyAnswer(
+      'session-dup',
+      {
+        id: 'm1',
+        answer: 'Exact same final answer',
+        turn_id: 'turn-dup',
+        phase: 'completed',
+        turn_view: {
+          version: 1,
+          turn_id: 'turn-dup',
+          phase: 'completed',
+          blocks: [],
+        },
+      },
+      controller,
+    );
+    store.endStream('session-dup', controller);
+
+    const saved = useChatStreamStore
+      .getState()
+      .sessions['session-dup']?.messages.at(-1);
+    expect(saved?.turn_view?.blocks).toEqual([]);
   });
 });

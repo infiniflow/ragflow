@@ -14,11 +14,18 @@
  *  limitations under the License.
  */
 
+import { splitReasoningSegments } from '@/components/markdown-content/reasoning-segment';
 import type { IMessage, TurnBlock } from '@/interfaces/database/chat';
 import { cn } from '@/lib/utils';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isLiveTurnPhase, ToolLabelKeys } from './utils';
+import {
+  clearTurnStartTime,
+  getOrSeedTurnStart,
+  isLiveTurnPhase,
+  setTurnStartTime,
+  ToolLabelKeys,
+} from './utils';
 
 interface ChatWorkingBarProps {
   item: IMessage;
@@ -100,15 +107,16 @@ function deriveWorkingLabel(
   }
 
   if (item.content && item.content.trim().length > 0) {
-    const lastThinkOpen = item.content.lastIndexOf('<think>');
-    const lastThinkClose = item.content.lastIndexOf('</think>');
-    if (lastThinkOpen > lastThinkClose) {
-      return { key: 'thinking', label: t('chat.thinking') };
-    }
-    const lastRetOpen = item.content.lastIndexOf('<retrieving>');
-    const lastRetClose = item.content.lastIndexOf('</retrieving>');
-    if (lastRetOpen > lastRetClose) {
-      return { key: 'retrieving', label: t('chat.searching') };
+    const segments = splitReasoningSegments(item.content);
+    const trailingSegment = segments.at(-1);
+    if (
+      trailingSegment &&
+      trailingSegment.kind !== 'markdown' &&
+      !trailingSegment.closed
+    ) {
+      return trailingSegment.kind === 'retrieving'
+        ? { key: 'retrieving', label: t('chat.searching') }
+        : { key: 'thinking', label: t('chat.thinking') };
     }
     return { key: 'writing', label: t('chat.turn.writing') };
   }
@@ -119,30 +127,6 @@ function deriveWorkingLabel(
   }
 
   return { key: 'running', label: t('chat.turn.running') };
-}
-
-// Preserve live timer start baselines outside virtualized rows so scrolling
-// away from a running reply and returning does not restart the clock at 0.0s.
-const MaxTrackedTurnStarts = 64;
-const turnStartTimes = new Map<string, number>();
-
-function getOrSeedTurnStart(turnKey: string, serverElapsedMs: number): number {
-  const now = Date.now();
-  const existing = turnStartTimes.get(turnKey);
-  if (existing !== undefined) {
-    const adjusted = Math.min(existing, now - serverElapsedMs);
-    turnStartTimes.set(turnKey, adjusted);
-    return adjusted;
-  }
-  if (turnStartTimes.size >= MaxTrackedTurnStarts) {
-    const oldestKey = turnStartTimes.keys().next().value;
-    if (oldestKey !== undefined) {
-      turnStartTimes.delete(oldestKey);
-    }
-  }
-  const seeded = now - serverElapsedMs;
-  turnStartTimes.set(turnKey, seeded);
-  return seeded;
 }
 
 /**
@@ -168,7 +152,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
 
   useEffect(() => {
     if (!isLive) {
-      turnStartTimes.delete(turnKey);
+      clearTurnStartTime(turnKey);
       return;
     }
 
@@ -178,7 +162,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
       const localElapsed = now - startedAt;
       if (serverElapsedRef.current > localElapsed) {
         startedAt = now - serverElapsedRef.current;
-        turnStartTimes.set(turnKey, startedAt);
+        setTurnStartTime(turnKey, startedAt);
         setElapsedMs(serverElapsedRef.current);
       } else {
         setElapsedMs(localElapsed);

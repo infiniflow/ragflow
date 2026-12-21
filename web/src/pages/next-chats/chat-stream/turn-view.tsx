@@ -41,7 +41,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStreamStore } from './store';
 import { isLiveTurnPhase, ToolLabelKeys } from './utils';
@@ -171,6 +171,27 @@ const ProcessBlock = memo(function ProcessStep({
   );
 
   const duration = formatDuration(block.duration_ms);
+  const reasoningPreviewRef = useRef<HTMLDivElement>(null);
+  const isReasoningBlock =
+    block.kind !== 'truncated' &&
+    block.kind !== 'error' &&
+    block.kind !== 'interaction' &&
+    block.kind !== 'answer' &&
+    block.kind !== 'tool';
+  const reasoningOpen = userExpanded ?? isLiveStep;
+
+  // Keep the compact live reasoning preview scrolled to the newest text line.
+  useEffect(() => {
+    if (
+      isReasoningBlock &&
+      isLiveStep &&
+      reasoningOpen &&
+      reasoningPreviewRef.current
+    ) {
+      reasoningPreviewRef.current.scrollTop =
+        reasoningPreviewRef.current.scrollHeight;
+    }
+  }, [isReasoningBlock, isLiveStep, reasoningOpen, block.text]);
 
   if (block.kind === 'truncated') {
     return (
@@ -364,8 +385,6 @@ const ProcessBlock = memo(function ProcessStep({
 
   // Reasoning block: stays compactly previewed only while actively streaming
   // as the current step; auto-collapses once finished or superseded.
-  const reasoningOpen = userExpanded ?? isLiveStep;
-
   return (
     <ChatCollapsible
       open={reasoningOpen}
@@ -391,6 +410,7 @@ const ProcessBlock = memo(function ProcessStep({
       }
     >
       <div
+        ref={reasoningPreviewRef}
         className={cn(
           'text-xs leading-relaxed text-text-secondary',
           isLiveStep && 'max-h-28 overflow-y-auto pr-1 scrollbar-auto',

@@ -234,6 +234,7 @@ export interface TurnView {
 }
 
 export interface ChatTurn {
+  id?: string;
   mode_fallback?: { reason: string; actual_mode: string };
   queue_enabled?: boolean;
   turn_id?: string;

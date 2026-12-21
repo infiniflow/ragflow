@@ -15,7 +15,6 @@
  */
 
 import MessageItem from '@/components/message-item';
-import { MessageType } from '@/constants/chat';
 import type {
   IMessage,
   IReference,
@@ -33,6 +32,7 @@ interface ChatMessageRowProps {
   isLast: boolean;
   showProcessView: boolean;
   isLiveAnswer: boolean;
+  isRestoringTurn?: boolean;
   sendLoading: boolean;
   chatId: string;
   sessionId: string;
@@ -59,6 +59,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   isLast,
   showProcessView,
   isLiveAnswer,
+  isRestoringTurn = false,
   sendLoading,
   chatId,
   sessionId,
@@ -74,9 +75,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   regenerateMessage,
   highlighted,
 }: ChatMessageRowProps) {
-  const isAssistant = message.role === MessageType.Assistant;
+  // Only treat `message.phase` as live when an active lifecycle (streaming or
+  // server-turn polling) is tracking this turn; otherwise a disconnected stream
+  // whose reconciliation failed would leave the working bar stuck running.
   const isTurnLive =
-    isLiveAnswer || (isAssistant && isLiveTurnPhase(message.phase));
+    isLiveAnswer || (isRestoringTurn && isLiveTurnPhase(message.phase));
 
   const processView = showProcessView ? (
     <ChatTurnView

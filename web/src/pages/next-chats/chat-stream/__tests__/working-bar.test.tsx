@@ -238,4 +238,34 @@ describe('ChatWorkingBar', () => {
       jest.useRealTimers();
     }
   });
+
+  it('uses the reasoning parser so fenced <think> examples stay writing and uppercase <THINK> shows thinking', () => {
+    const { rerender } = render(
+      <ChatWorkingBar
+        item={{
+          id: 'm-code',
+          role: MessageType.Assistant,
+          content: '```xml\n<think>\n```',
+        }}
+        loading
+      />,
+    );
+    expect(screen.getByTestId('chat-working-bar')).toHaveTextContent(
+      'chat.turn.writing',
+    );
+
+    rerender(
+      <ChatWorkingBar
+        item={{
+          id: 'm-code',
+          role: MessageType.Assistant,
+          content: '<THINK>Inspecting records',
+        }}
+        loading
+      />,
+    );
+    expect(screen.getByTestId('chat-working-bar')).toHaveTextContent(
+      'chat.thinking',
+    );
+  });
 });
