@@ -6,6 +6,7 @@ import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
   agentToolFunctionName,
+  goAgentToolNames,
   isTinyFishOperator,
   isTinyFishToolRecord,
 } from './tinyfish-tool-name';
@@ -187,17 +188,14 @@ function clearToolParamsSecrets(
     if (!isPlainObject(entry) || !get(entry, 'api_key')) {
       continue;
     }
-    // An entry may name its own component; the Agent then builds the tool
-    // listed under this key from it, as BuildByName does for a function name.
-    // Otherwise the key or the tool it belongs to decides. BuildByName reads
-    // only `component_name` from these params, so `name` or `tool_name` on an
-    // entry must not change which tool the entry is taken for.
-    const entryComponent =
+    // Like BuildByName, only registered components override the tool name.
+    // An imported entry can say "Agent" even when its key selects Exa.
+    const component =
       typeof entry.component_name === 'string'
-        ? entry.component_name.trim()
+        ? normalizedToolKey(entry.component_name)
         : '';
-    const buildsOwnedTool = entryComponent
-      ? isToolRecord({ component_name: entryComponent, function_name: key })
+    const buildsOwnedTool = goAgentToolNames.has(component)
+      ? isOperator(component)
       : isOperator(key) || ownedNames.has(normalizedToolKey(key));
     if (buildsOwnedTool) {
       sanitized[key] = { ...entry, api_key: '' };

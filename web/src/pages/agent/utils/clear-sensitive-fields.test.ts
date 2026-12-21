@@ -424,6 +424,24 @@ describe('clearSensitiveFields', () => {
     expect(dsl.tool_params.exa.api_key).toBe('secret');
   });
 
+  it('falls back to the Exa tool name for unregistered tool_params components', () => {
+    const dsl = {
+      tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
+      tool_params: {
+        exa: { component_name: 'Agent', api_key: 'secret', top_n: 3 },
+        lookup: { component_name: 'CustomSearch', api_key: 'secret' },
+        exa_search: { component_name: 'Retrieval', api_key: 'other' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      exa: { component_name: 'Agent', api_key: '', top_n: 3 },
+      lookup: { component_name: 'CustomSearch', api_key: '' },
+      exa_search: { component_name: 'Retrieval', api_key: 'other' },
+    });
+    expect(dsl.tool_params.exa.api_key).toBe('secret');
+  });
+
   it('uses the Exa function name only when the component is unregistered', () => {
     const tools = [
       {

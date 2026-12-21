@@ -418,6 +418,7 @@ func TestBuildByName_ExaReadsCanvasParams(t *testing.T) {
 	}
 	for _, params := range []map[string]any{
 		{"api_key": 1},
+		{"query": 1},
 		{"search_type": "deep"},
 		{"search_type": 1},
 		{"include_domains": 1},

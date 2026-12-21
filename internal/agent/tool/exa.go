@@ -83,6 +83,7 @@ type exaArgs struct {
 }
 
 type exaDefaults struct {
+	Query          string
 	SearchType     string
 	IncludeDomains []string
 	ExcludeDomains []string
@@ -134,6 +135,7 @@ type ExaTool struct {
 }
 
 var _ ToolComponent = (*ExaTool)(nil)
+var _ ComponentInputResolver = (*ExaTool)(nil)
 var _ ReferenceBuilder = (*ExaTool)(nil)
 
 // NewExaTool returns an ExaTool with no API key and the default HTTPHelper.
@@ -357,6 +359,11 @@ func exaDomainsArg(name string, entries []string) ([]string, error) {
 	return domains, nil
 }
 
+// ResolveComponentInputs applies the standalone Canvas node's Query selection.
+func (e *ExaTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	return resolveSearchInputs(ctx, inputs, e.defaults.Query)
+}
+
 // ComponentSpec returns the ExaSearch Canvas surface.
 func (e *ExaTool) ComponentSpec() ComponentSpec {
 	return ComponentSpec{
@@ -368,7 +375,7 @@ func (e *ExaTool) ComponentSpec() ComponentSpec {
 			"json":               "Raw Exa result list.",
 		},
 		InputForm: map[string]any{
-			"query": map[string]any{"name": "Query", "type": "line"},
+			searchQueryFormKey(e.defaults.Query): map[string]any{"name": "Query", "type": "line"},
 		},
 	}
 }

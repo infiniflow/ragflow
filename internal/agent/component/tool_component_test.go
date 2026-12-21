@@ -1187,9 +1187,9 @@ func runOctenWorkflow(t *testing.T, c *canvas.Canvas, inputs map[string]any) []s
 	return append([]string(nil), searched...)
 }
 
-func octenSearchComponent(query string, upstream string) canvas.CanvasComponent {
+func searchComponent(name, query, upstream string) canvas.CanvasComponent {
 	return canvas.CanvasComponent{
-		Obj: canvas.CanvasComponentObj{ComponentName: "OctenSearch", Params: map[string]any{
+		Obj: canvas.CanvasComponentObj{ComponentName: name, Params: map[string]any{
 			"api_key": "key",
 			"query":   query,
 			"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
@@ -1198,15 +1198,12 @@ func octenSearchComponent(query string, upstream string) canvas.CanvasComponent 
 	}
 }
 
-// runOctenCanvas runs Begin -> [upstream] -> OctenSearch with the given Query
-// selection and returns the queries that reached the Octen API.
-func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[string]any) []string {
-	t.Helper()
-	beginDownstream, octenUpstream := "search_0", "begin"
+func searchCanvas(name, query string, withUpstream bool) *canvas.Canvas {
+	beginDownstream, searchUpstream := "search_0", "begin"
 	components := map[string]canvas.CanvasComponent{}
 	path := []string{"begin"}
 	if withUpstream {
-		beginDownstream, octenUpstream = "upstream_0", "upstream_0"
+		beginDownstream, searchUpstream = "upstream_0", "upstream_0"
 		components["upstream_0"] = canvas.CanvasComponent{
 			Obj:        canvas.CanvasComponentObj{ComponentName: "TestUpstream", Params: map[string]any{}},
 			Upstream:   []string{"begin"},
@@ -1218,8 +1215,8 @@ func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[st
 		Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
 		Downstream: []string{beginDownstream},
 	}
-	components["search_0"] = octenSearchComponent(query, octenUpstream)
-	return runOctenWorkflow(t, &canvas.Canvas{Components: components, Path: append(path, "search_0")}, inputs)
+	components["search_0"] = searchComponent(name, query, searchUpstream)
+	return &canvas.Canvas{Components: components, Path: append(path, "search_0")}
 }
 
 // octenCodeSandbox stands in for the CodeExec sandbox and returns value.
@@ -1277,7 +1274,7 @@ func TestToolBackedComponentOctenSearchesIterationItemOverUpstreamOutput(t *test
 				Downstream: []string{"code_0"},
 			},
 			"code_0":   octenCodeExecComponent("item", "iteration_start", "search_0"),
-			"search_0": octenSearchComponent("item", "code_0"),
+			"search_0": searchComponent("OctenSearch", "item", "code_0"),
 		},
 		NodeParents: map[string]string{"iteration_start": "iteration_0", "code_0": "iteration_0", "search_0": "iteration_0"},
 	}
@@ -1298,7 +1295,7 @@ func TestToolBackedComponentOctenSearchesOutputNameWithSpaces(t *testing.T) {
 				Downstream: []string{"CodeExec:Tidy"},
 			},
 			"CodeExec:Tidy": octenCodeExecComponent("search terms", "begin", "search_0"),
-			"search_0":      octenSearchComponent("CodeExec:Tidy@search terms", "CodeExec:Tidy"),
+			"search_0":      searchComponent("OctenSearch", "CodeExec:Tidy@search terms", "CodeExec:Tidy"),
 		},
 		Path: []string{"begin", "CodeExec:Tidy", "search_0"},
 	}
@@ -1325,8 +1322,63 @@ func TestToolBackedComponentOctenSearchesSelectedQuery(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := runOctenCanvas(t, tc.query, tc.withUpstream, inputs); !reflect.DeepEqual(got, tc.want) {
+			if got := runOctenWorkflow(t, searchCanvas("OctenSearch", tc.query, tc.withUpstream), inputs); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("searched %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Capture the arguments after Canvas resolution without contacting Exa.
+type recordingExaTool struct {
+	*agenttool.ExaTool
+	query string
+}
+
+func (e *recordingExaTool) InvokableRun(_ context.Context, args string, _ ...einotool.Option) (string, error) {
+	var request struct{ Query string }
+	if err := json.Unmarshal([]byte(args), &request); err != nil {
+		return "", err
+	}
+	e.query = request.Query
+	return `{"results":[]}`, nil
+}
+
+func TestToolBackedComponentExaSearchesSelectedQuery(t *testing.T) {
+	for _, tc := range []struct {
+		ref      string
+		upstream bool
+		want     string
+	}{
+		{"begin@terms", false, "selected terms"},
+		{"sys.query", true, "incoming question"},
+		{"upstream_0@content", true, "retrieved chunks"},
+		{"begin@missing", false, ""},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			recorder := &recordingExaTool{query: "not invoked"}
+			factory := func(name string, params map[string]any) (runtime.Component, error) {
+				if name == "TestUpstream" {
+					return octenTestUpstream{}, nil
+				}
+				c, err := New(name, params)
+				if err == nil && name == "ExaSearch" {
+					node := c.(*ToolBackedComponent)
+					recorder.ExaTool = node.tool.(*agenttool.ExaTool)
+					node.tool = recorder
+				}
+				return c, err
+			}
+			ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), runtime.NewCanvasState("exa", "task"))
+			compiled, err := canvas.Compile(ctx, searchCanvas("ExaSearch", tc.ref, tc.upstream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := compiled.Workflow.Invoke(ctx, map[string]any{"query": "incoming question", "terms": "selected terms"}); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.query != tc.want {
+				t.Fatalf("searched %q, want %q", recorder.query, tc.want)
 			}
 		})
 	}

@@ -992,6 +992,13 @@ func buildPerplexityTool(params map[string]any) (einotool.BaseTool, error) {
 
 func buildExaTool(params map[string]any) (einotool.BaseTool, error) {
 	defaults := exaDefaults{}
+	if value := params["query"]; value != nil {
+		query, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "exa")
+		}
+		defaults.Query = query
+	}
 	apiKey := ""
 	if value, ok := params["api_key"]; ok {
 		var valid bool
