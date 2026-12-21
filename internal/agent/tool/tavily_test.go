@@ -572,24 +572,27 @@ func TestTavilyExtract_FailedResults(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name     string
-		response string
-		wantErr  bool
-		wantRows []map[string]any
+		name      string
+		response  string
+		wantErr   string
+		wantRows  []map[string]any
+		forbidden []string
 	}{
 		{
 			name: "all failed",
 			response: `{"results":[],"failed_results":[
 				{"url":"https://a.example","error":"Timeout"},
 				{"url":"https://b.example","error":"Not found"}]}`,
-			wantErr:  true,
-			wantRows: []map[string]any{},
+			wantErr:   "tavily_extract: extraction failed for all URLs",
+			wantRows:  []map[string]any{},
+			forbidden: []string{"Timeout", "Not found", "a.example", "b.example"},
 		},
 		{
 			name: "partial success",
 			response: `{"results":[{"url":"https://a.example","raw_content":"alpha"}],
 				"failed_results":[{"url":"https://b.example","error":"Not found"}]}`,
-			wantRows: []map[string]any{{"url": "https://a.example", "raw_content": "alpha"}},
+			wantRows:  []map[string]any{{"url": "https://a.example", "raw_content": "alpha"}},
+			forbidden: []string{"Not found", "b.example"},
 		},
 		{
 			name:     "empty",
@@ -613,8 +616,13 @@ func TestTavilyExtract_FailedResults(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &env); err != nil {
 				t.Fatal(err)
 			}
-			if (env.Error != "") != tc.wantErr || !reflect.DeepEqual(env.Results, tc.wantRows) {
-				t.Fatalf("want _ERROR=%t and results %v, got %s", tc.wantErr, tc.wantRows, out)
+			if env.Error != tc.wantErr || !reflect.DeepEqual(env.Results, tc.wantRows) {
+				t.Fatalf("want _ERROR=%q and results %v, got %s", tc.wantErr, tc.wantRows, out)
+			}
+			for _, detail := range tc.forbidden {
+				if strings.Contains(out, detail) {
+					t.Fatalf("tool output leaked a failed extraction detail %q: %s", detail, out)
+				}
 			}
 		})
 	}
