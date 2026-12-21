@@ -681,6 +681,35 @@ A synchronous **PaddleOCR.local** service returns its response only when parsing
 
 ---
 
+### How do I use Uzhi-OCR Luma 3.1 for document parsing?
+
+RAGFlow integrates **Uzhi-OCR-Luma-3.1**, an Apache-2.0-licensed document parsing model from [KingdomAI](https://github.com/Uzhi-AI/uzhi-ocr-luma), through its stateless HTTP API (`POST /parse`). The provider accepts PDF and image uploads and returns per-page Markdown, including HTML tables and LaTeX formulas.
+
+**Step 1: Deploy the service**
+
+Follow the upstream deployment guide to start the vLLM backend and the HTTP API server. The default API server listens on port `18091`:
+
+```bash
+uzhi-ocr-luma serve --host 0.0.0.0 --port 18091
+```
+
+The vLLM backend is configured on the Uzhi-OCR service itself (including `--vllm-url`); RAGFlow sends documents only to the Uzhi-OCR HTTP API server. The API accepts PDF, PNG, JPEG, WebP, BMP, and TIFF files.
+
+**Step 2: Configure RAGFlow**
+
+- In **Model providers**, add the **Uzhi-OCR-Luma** provider.
+- Enter the base URL of the `uzhi-ocr-luma serve` service, for example `http://host.docker.internal:18091` when the service runs on the Docker host. Do not append `/parse`; RAGFlow appends it automatically.
+- The API key is optional. If a reverse proxy in front of the service requires bearer authentication, enter it as the provider API key; RAGFlow sends it as `Authorization: Bearer <key>`.
+- Add the `uzhi-ocr-luma-3.1` OCR model and verify the provider connection. Verification calls `GET /health`.
+
+**Step 3: Select the model**
+
+In the dataset **Ingestion pipeline** or the Parser component, select the configured **Uzhi-OCR-Luma** model for PDF document parsing or image OCR. The model accepts both PDF and image inputs.
+
+The service returns JSON with `md_content` (Markdown for the whole document) and `pages` (per-page `page_idx` and `md_content`). Uzhi-OCR-Luma-3.1 does not return bounding boxes through this API, so parsed pages carry ordered text without block coordinates. The model and serving code are released under [Apache-2.0](https://github.com/Uzhi-AI/uzhi-ocr-luma/blob/main/LICENSE).
+
+---
+
 ### How do I use Ollama with RAGFlow for local LLM inference?
 
 RAGFlow supports Ollama as a local model provider for private, offline inference.

@@ -1,0 +1,16 @@
+{
+  "name": "Uzhi-OCR-Luma",
+  "url_suffix": {
+    "ocr": "parse"
+  },
+  "url_hint": "http://host.docker.internal:18091",
+  "class": "local",
+  "models": [
+    {
+      "name": "uzhi-ocr-luma-3.1",
+      "model_types": [
+        "ocr"
+      ]
+    }
+  ]
+}
