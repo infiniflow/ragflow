@@ -139,7 +139,11 @@ func NewOctenToolWith(h *HTTPHelper, params map[string]any) (*OctenTool, error) 
 // variable, so a standalone node searches what its Query setting names rather
 // than whatever query field the upstream node happens to output.
 func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	ref := strings.TrimSpace(o.defaults.Query)
+	return resolveSearchInputs(ctx, inputs, o.defaults.Query)
+}
+
+func resolveSearchInputs(ctx context.Context, inputs map[string]any, queryRef string) (map[string]any, error) {
+	ref := strings.TrimSpace(queryRef)
 	if ref == "" {
 		return inputs, nil
 	}
@@ -147,7 +151,7 @@ func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[strin
 	// form); in a run, an upstream output must not shadow the selected variable.
 	query, ok := "", false
 	if runtime.IsComponentDebug(ctx) {
-		for _, key := range []string{o.queryFormKey(), "query"} {
+		for _, key := range []string{searchQueryFormKey(ref), "query"} {
 			if submitted := inputs[key]; submitted != nil {
 				query, ok = runtime.FormatDisplayValue(submitted), true
 				break
@@ -381,7 +385,7 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 			"json":               "Raw Octen search result list.",
 		},
 		InputForm: map[string]any{
-			o.queryFormKey(): map[string]any{"name": "Query", "type": "line"},
+			searchQueryFormKey(o.defaults.Query): map[string]any{"name": "Query", "type": "line"},
 			"time_range": map[string]any{
 				"name":    "Time range",
 				"type":    "options",
@@ -392,10 +396,10 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 	}
 }
 
-// queryFormKey names the debug input after the selected variable, which is
+// searchQueryFormKey names the debug input after the selected variable, which is
 // the key ResolveComponentInputs reads in a debug run.
-func (o *OctenTool) queryFormKey() string {
-	if ref := strings.TrimSpace(o.defaults.Query); isOctenVariableRef(ref) {
+func searchQueryFormKey(queryRef string) string {
+	if ref := strings.TrimSpace(queryRef); isOctenVariableRef(ref) {
 		return ref
 	}
 	return "query"

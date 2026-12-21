@@ -40,7 +40,7 @@ func TestChatChannelAgentColumnMigration(t *testing.T) {
 	if err := db.AutoMigrate(&entity.ChatChannel{}); err != nil {
 		t.Fatal(err)
 	}
-	row, err := NewChatChannel().GetByID(t.Context(), db, "existing")
+	row, err := NewChatChannelDAO().GetByID(t.Context(), db, "existing")
 	if err != nil || row.ChatID == nil || *row.ChatID != "chat" || row.AgentID != nil {
 		t.Fatalf("existing record changed: %+v %v", row, err)
 	}
@@ -72,7 +72,7 @@ func setupChatChannelTestDB(t *testing.T) *gorm.DB {
 func TestChatChannelDAO_CRUD(t *testing.T) {
 	db := setupChatChannelTestDB(t)
 	pushDB(t, db)
-	dao := NewChatChannel()
+	dao := NewChatChannelDAO()
 
 	// 1. Test Create
 	channelConfig := entity.JSONMap{
@@ -179,7 +179,7 @@ func TestChatChannelDAO_CRUD(t *testing.T) {
 func TestChatChannelDAO_ListByTenantID(t *testing.T) {
 	db := setupChatChannelTestDB(t)
 	pushDB(t, db)
-	dao := NewChatChannel()
+	dao := NewChatChannelDAO()
 
 	// Create a test dialog (chat assistant)
 	dialogName := "Dialog Assistant A"
