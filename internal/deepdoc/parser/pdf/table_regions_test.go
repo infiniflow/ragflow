@@ -86,6 +86,10 @@ func TestEnrichOnePageWithDeepDocKeepsHeadingOutsideSplitTables(t *testing.T) {
 				t.Errorf("table %d has rows %v, want only %q", i, rows, want)
 			}
 		}
+		html := finalCropHTML(t, annotated, tables)
+		if !strings.Contains(html, "</table>Detailed Review<table>") || strings.Count(html, "Detailed Review") != 1 {
+			t.Fatalf("expected one heading between tables, got %s", html)
+		}
 		result := tbl.ExtractTableAndReplace(annotated, tables)
 		if len(result) != 3 || result[0].LayoutType != pdf.LayoutTypeTable ||
 			result[1].LayoutType != pdf.LayoutTypeTitle || result[1].Text != "Detailed Review" ||

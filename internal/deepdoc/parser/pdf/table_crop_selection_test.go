@@ -610,14 +610,15 @@ func TestPartialTableKeepsMultilineField(t *testing.T) {
 					return cropGrid([]float64{160, 400, 435, tc.y, 495}, 40, 120, 240)
 				}
 			})
-			out := tbl.ExtractTableAndReplace(boxes, items)
 			if !tc.wrap {
-				if len(items) != 1 || len(out) != 2 || !strings.Contains(out[1].Text, ">"+tc.extra+"<") ||
-					!strings.Contains(out[1].Text, "<td>"+tc.label+"</td><td>"+tc.value+"</td>") {
-					t.Fatalf("expected two independent records, got %+v", out)
+				html := finalCropHTML(t, boxes, items)
+				if len(items) != 1 || !strings.Contains(html, ">"+tc.extra+"<") ||
+					!strings.Contains(html, "<td>"+tc.label+"</td><td>"+tc.value+"</td>") {
+					t.Fatalf("expected two independent records, got %s", html)
 				}
 				return
 			}
+			out := tbl.ExtractTableAndReplace(boxes, items)
 			if len(out) != 2 || !strings.Contains(out[1].Text, "<td>"+tc.label+" "+tc.extra+"</td><td>"+tc.value+"</td>") ||
 				!strings.Contains(out[1].Text, "<td>Folders</td><td>8</td>") {
 				t.Fatalf("expected multiline description and separate records: %+v", out)
@@ -780,6 +781,9 @@ func TestPanelKeepsSplitRecordSeparate(t *testing.T) {
 		{"close_fragment", 151, 148, "quiet", "field", []string{"Panel", "A", "quiet field"}},
 		{"tight_numeric_records", 151, 148, "27", "86", []string{"Panel", "A", "27", "86"}},
 		{"tight_decimal_records", 151, 148, "-27.5", "86.3", []string{"Panel", "A", "-27.5", "86.3"}},
+		{"same_currency", 151, 148, "€27", "€86", []string{"Panel", "A", "€27", "€86"}},
+		{"different_currency", 151, 148, "$27", "€86", []string{"Panel", "A", "$27 €86"}},
+		{"currency_fragment", 151, 148, "$27", "$.86", []string{"Panel", "A", "$27 $.86"}},
 		{"broken_number", 151, 148, "27", ".86", []string{"Panel", "A", "27 .86"}},
 		{"no_observed_boundary", 151, 150, "27", "86", []string{"Panel", "A", "27 86"}},
 	} {
@@ -1120,7 +1124,7 @@ func TestSparseTrimKeepsPriceOffCodeColumn(t *testing.T) {
 	}
 }
 
-func TestRejectUnrepairedCurrencyRecords(t *testing.T) {
+func TestRepairCurrencyRecords(t *testing.T) {
 	parent, upper, lower := cropRegion(100, 610), cropRegion(80, 230), cropRegion(380, 550)
 	boxes := []pdf.TextBox{cropText(60, 82, "Item"), cropText(175, 82, "Units"), cropText(60, 160, "Pencil"), cropText(175, 160, "11"), cropText(60, 400, "Code"), cropText(175, 400, "Price"), cropText(60, 435, "SKU-A"), cropText(175, 435, "13"), cropText(60, 470, "SKU-B"), cropText(175, 470, "$27"), cropText(60, 486, "SKU-C"), cropText(175, 486, "$86")}
 	markTableTestBoxes(boxes)
@@ -1139,7 +1143,8 @@ func TestRejectUnrepairedCurrencyRecords(t *testing.T) {
 		return cells
 	})
 	html := finalCropHTML(t, boxes, items)
-	if len(items) != 1 || !strings.Contains(html, ">SKU-C</td><td>$86<") || strings.Count(html, "$27") != 1 {
+	if len(items) != 2 || !strings.Contains(html, ">SKU-A</td><td>13<") ||
+		!strings.Contains(html, ">SKU-B</td><td>$27<") || !strings.Contains(html, ">SKU-C</td><td>$86<") {
 		t.Fatal(html)
 	}
 }

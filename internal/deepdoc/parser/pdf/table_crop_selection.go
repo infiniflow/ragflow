@@ -714,12 +714,24 @@ func hasNumericRecordBoundary(parent, child pageTableCrop, boxes []pdf.TextBox, 
 		for _, b := range lower {
 			if child.byBox[a].col == child.byBox[b].col && parent.byBox[a].col == parent.byBox[b].col &&
 				util.OverlapX(boxes[a], boxes[b]) >= 0.5 &&
-				isStandaloneNumber(boxes[a].Text) && isStandaloneNumber(boxes[b].Text) {
+				sameNumericUnit(boxes[a].Text, boxes[b].Text) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func sameNumericUnit(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	unit, size := utf8.DecodeRuneInString(a)
+	if unicode.Is(unicode.Sc, unit) {
+		if !strings.HasPrefix(b, a[:size]) {
+			return false
+		}
+		a, b = a[size:], b[size:]
+	}
+	return isStandaloneNumber(a) && isStandaloneNumber(b)
 }
 
 func isStandaloneNumber(text string) bool {
