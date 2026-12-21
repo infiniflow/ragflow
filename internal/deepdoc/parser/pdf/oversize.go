@@ -84,7 +84,7 @@ func (i *pageIssue) record(err error) {
 
 // Use a small layout overview and recognize each full-resolution region
 // independently. Core ownership avoids repeating words in the overlap.
-func (p *Parser) oversizedPage(ctx context.Context, engine pdf.PDFEngine, doc pdf.DocAnalyzer, tb pdf.TableBuilder, res pageResult, issue *pageIssue) pageResult {
+func (p *Parser) oversizedPage(ctx context.Context, engine pdf.PDFEngine, doc pdf.DocAnalyzer, res pageResult, issue *pageIssue) pageResult {
 	pg, chars := res.PageNumber, res.Chars
 	w, h := res.PageWidth, res.PageHeight
 	zoom := 4096 / math.Max(w, h)
@@ -103,7 +103,7 @@ func (p *Parser) oversizedPage(ctx context.Context, engine pdf.PDFEngine, doc pd
 		}
 		for _, tile := range tiles {
 			if err := ctx.Err(); err != nil {
-				res.Err = err
+				res.Err = errString(err)
 				return res
 			}
 			im, err := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
@@ -129,14 +129,14 @@ func (p *Parser) oversizedPage(ctx context.Context, engine pdf.PDFEngine, doc pd
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		res.Err = err
+		res.Err = errString(err)
 		return res
 	}
 	overview, err := engine.RenderPageImage(pg, zoom*72)
 	if err != nil {
 		issue.record(err)
 	} else if overview != nil {
-		res.Boxes, res.Tables, res.DLARegions = p.enrichOnePageWithDeepDoc(ctx, overview, res.Boxes, pg, nil, doc, tb, zoom)
+		res.Boxes, res.Tables, res.DLARegions = p.enrichOnePageWithDeepDoc(ctx, overview, res.Boxes, pg, nil, doc, zoom)
 	}
 	res.Issue = issue.err
 	return res

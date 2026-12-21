@@ -277,15 +277,6 @@ func maybeDispatchImage(
 // must fail the parse instead of being downgraded to a warning.
 var errImageInstanceResolution = errors.New("deepdoc instance resolution failed")
 
-// resolveImageDeepDocAnalyzerHook resolves the analyzer for the image DeepDoc
-// path from an instance reference. The default keeps the historical in-process
-// backend; a deployment may install a tenant-scoped resolver that honors the
-// unified layout_recognizer reference (startup URL / in-memory / tenant
-// instance).
-var resolveImageDeepDocAnalyzerHook = func(_ context.Context, _ *gorm.DB, _ string, _ string) (deepdoctype.DocAnalyzer, error) {
-	return parser.GetDocAnalyzer()
-}
-
 // resolveImagePageServiceHook resolves a page-level parser for the image path.
 // A nil result keeps the in-process analyzer path; a routing build installs it
 // so remote instances use the unified /parse/page protocol.

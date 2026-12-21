@@ -567,38 +567,6 @@ func emptyPDFResult(filename string) ParseResult {
 	}
 }
 
-// deepDocAnalyzerFromEnv resolves the configured DeepDoc analyzer. It is a thin
-// wrapper over resolveDocAnalyzer that feeds the registered in-process factory
-// (production is in-process only). The factory itself is owned by the
-// dependency-free deepdoctype package so the native backend can register
-// without the parser importing onnxruntime.
-func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
-	return resolveDocAnalyzer(deepdoctype.NativeDocAnalyzerFactory)
-}
-
-// resolveDocAnalyzer applies the DeepDoc backend policy:
-//   - the in-process factory is the ONLY production backend; it is used
-//     directly when registered (serving),
-//   - if it is unavailable it returns an error so parsing fails loudly
-//     instead of silently producing empty layout/table/OCR results.
-//
-// The external Python HTTP service (formerly selected via DEEPDOC_URL) has
-// been removed entirely from both the production path and the test suite, so
-// production is in-process only.
-//
-// It takes its inputs explicitly (the factory) rather than reading
-// globals, so the policy is unit-testable in isolation. It never returns a
-// mock: if no backend is available it returns an error (MockDocAnalyzer is
-// test-only infrastructure and must never sit in this production path).
-func resolveDocAnalyzer(factory func() (deepdoctype.DocAnalyzer, bool)) (deepdoctype.DocAnalyzer, error) {
-	if factory != nil {
-		if a, ok := factory(); ok {
-			return a, nil
-		}
-	}
-	return nil, fmt.Errorf("deepdoc: no in-process DeepDoc backend available: build with -tags cgo and provide ORT + models")
-}
-
 // ReportsPageProgress reports whether a PDF parse method drives the per-page
 // completion callback (ParserConfig.OnPageDone). The in-process "deepdoc" path
 // and the default method do; whole-document engines do not. This is the single
@@ -607,12 +575,6 @@ func resolveDocAnalyzer(factory func() (deepdoctype.DocAnalyzer, bool)) (deepdoc
 func ReportsPageProgress(method string) bool {
 	m := normalizePDFParseMethod(method)
 	return m == "" || m == "deepdoc"
-}
-
-// GetDocAnalyzer returns the configured in-process DeepDoc analyzer. It is the
-// in-process entry point used by PDF (deepdoc method) and non-PDF image parsers.
-func GetDocAnalyzer() (deepdoctype.DocAnalyzer, error) {
-	return deepDocAnalyzerFromEnv()
 }
 
 func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseResult, opts pdfPostProcessOptions) ParseResult {

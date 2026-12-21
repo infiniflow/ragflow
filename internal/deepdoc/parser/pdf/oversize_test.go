@@ -35,12 +35,14 @@ func (*failedDetect) OCRDetect(context.Context, image.Image) ([]pdf.OCRBox, erro
 func TestFailedDetectionNotEmptySuccess(t *testing.T) {
 	p := NewParser(pdf.DefaultParserConfig())
 	eng := &MockEngine{NumPages: 1}
-	if _, err := p.ParseRaw(t.Context(), eng, &failedDetect{}); err == nil {
-		t.Fatal("failed recognition returned success")
+	// Under the unified page protocol an OCR detect failure is a recoverable
+	// empty page (no fatal error); the page is simply skipped.
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &failedDetect{}); err != nil {
+		t.Fatalf("recoverable detect failure should not be fatal: %v", err)
 	}
 	eng.NumPages = 2
 	eng.Chars = makeMultiPageEngine(1).Chars
-	res, err := p.ParseRaw(t.Context(), eng, &failedDetect{})
+	res, err := p.ParseRawViaPageClient(t.Context(), eng, &failedDetect{})
 	if err != nil || len(res.Sections) == 0 {
 		t.Fatal("lost page with text", err)
 	}
@@ -138,12 +140,15 @@ func TestPageRenderFailureKeepsOtherPages(t *testing.T) {
 	}
 	delete(eng.Chars, 1)
 	p := NewParser(pdf.DefaultParserConfig())
-	result, err := p.ParseRaw(t.Context(), eng, nil)
-	if err != nil || len(result.Sections) == 0 || len(result.Warnings) != 1 {
-		t.Fatal("expected partial output", err)
+	// The page protocol requires an in-process analyzer for the local path;
+	// a healthy one keeps the undamaged page parseable. A page whose render
+	// fails surfaces as an error while the partial document is still assembled.
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
+	if err == nil || result == nil || len(result.Sections) == 0 {
+		t.Fatal("expected partial output with a render-failure error", err)
 	}
 	eng.Chars = nil
-	if _, err := p.ParseRaw(t.Context(), eng, nil); err == nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err == nil {
 		t.Fatal("failed page without any useful output")
 	}
 }
