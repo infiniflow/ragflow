@@ -1720,6 +1720,7 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 				for _, field := range []string{"similarity", "term_similarity", "vector_similarity", "vector", "content_ltks", "important_kwd"} {
 					group[field] = best[field]
 				}
+				group["vector"] = chunkVector(best)
 			}
 			continue
 		}
@@ -1777,25 +1778,23 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			group["highlight"] = hl
 		}
 		if engine.Type(docEngine) == engine.EngineOpenGauss {
-			group["vector"] = openGaussParentVector(parentMap, childList[0]["vector"])
+			group["vector"] = openGaussParentVector(parentMap, chunkVector(childList[0]))
 			continue
 		}
-		if group["matched_image_descriptions"] != nil && childList[0]["vector"] != nil {
-			group["vector"] = childList[0]["vector"]
+		if group["matched_image_descriptions"] != nil {
+			if vector := chunkVector(childList[0]); vector != nil {
+				group["vector"] = vector
+			}
 			continue
 		}
 		group["vector"] = make([]float64, vectorSize)
 		// Get vector from first child if available
 	childVecLoop:
 		for _, c := range childList {
-			for k := range c {
-				if strings.HasSuffix(k, "_vec") {
-					if vec, ok := c[k].([]float64); ok {
-						group["vector"] = vec
-						vectorSize = len(vec)
-						break childVecLoop
-					}
-				}
+			if vec, ok := chunkVector(c).([]float64); ok {
+				group["vector"] = vec
+				vectorSize = len(vec)
+				break childVecLoop
 			}
 		}
 	}
@@ -1810,6 +1809,18 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	}
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks
+}
+
+func chunkVector(chunk map[string]any) any {
+	if vector := chunk["vector"]; vector != nil {
+		return vector
+	}
+	for key, value := range chunk {
+		if common.IsVectorColumn(key) {
+			return value
+		}
+	}
+	return nil
 }
 
 // Keep only matches belonging to the current owner. Retrieval rank and

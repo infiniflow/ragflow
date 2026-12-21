@@ -2276,6 +2276,13 @@ func TestImageDescriptionVisibleOwner(t *testing.T) {
 			t.Error("lost winning vector or score")
 		}
 	}
+	qHit := maps.Clone(hit)
+	delete(qHit, "vector")
+	qHit["q_4_vec"] = []float64{1, 0, 0, 0}
+	got := RetrievalByChildren([]map[string]any{qHit, body}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 1 || !reflect.DeepEqual(got[0]["vector"], qHit["q_4_vec"]) {
+		t.Fatalf("lost vector column from image description: %v", got)
+	}
 	plain := map[string]any{"chunk_id": "plain", "similarity": 0.99}
 	stale := maps.Clone(hit)
 	stale["source_image_id"] = "kb-removed"
@@ -2298,7 +2305,7 @@ func TestImageDescriptionVisibleOwner(t *testing.T) {
 	weak := maps.Clone(hit)
 	weak["source_image_id"], weak["similarity"], weak["vector"] = "kb-B", 0.3, []float64{0, 1}
 	body["image_refs"] = append(refs, entity.ChunkImageRef{ImageID: "kb-B"})
-	got := RetrievalByChildrenKeepingOrder([]map[string]any{weak, plain, hit, body}, []string{"tenant"}, eng, t.Context())
+	got = RetrievalByChildrenKeepingOrder([]map[string]any{weak, plain, hit, body}, []string{"tenant"}, eng, t.Context())
 	if len(got) != 2 || got[0]["chunk_id"] != "p" || got[0]["similarity"] != 0.9 || !reflect.DeepEqual(got[0]["vector"], hit["vector"]) {
 		t.Fatalf("wrong winning evidence: %v", got)
 	}
