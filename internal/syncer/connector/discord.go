@@ -84,6 +84,11 @@ type discordChannel struct {
 	Type     int    `json:"type"`
 	GuildID  string `json:"guild_id"`
 	ParentID string `json:"parent_id"`
+	// ThreadMetadata carries the archive time. Archived threads are ordered and
+	// paged by it, not by id.
+	ThreadMetadata struct {
+		ArchiveTimestamp string `json:"archive_timestamp"`
+	} `json:"thread_metadata"`
 }
 
 // discordThreadsResponse is the archived-threads paginated payload.
@@ -474,6 +479,11 @@ func (c *DiscordConnector) listActiveThreads(ctx context.Context, guildID string
 }
 
 // listArchivedThreads paginates archived public or private threads of a channel.
+//
+// Discord returns them newest archive first and pages them by archive time: the
+// `before` parameter takes the ISO8601 archive_timestamp of the last thread of
+// the page just read, not its id. A page that does not move the cursor forward
+// is reported as an error rather than requested again.
 func (c *DiscordConnector) listArchivedThreads(ctx context.Context, channelID, kind string) ([]discordChannel, int, error) {
 	var out []discordChannel
 	before := ""
@@ -494,7 +504,11 @@ func (c *DiscordConnector) listArchivedThreads(ctx context.Context, channelID, k
 		if !resp.HasMore {
 			break
 		}
-		before = resp.Threads[len(resp.Threads)-1].ID
+		next := resp.Threads[len(resp.Threads)-1].ThreadMetadata.ArchiveTimestamp
+		if next == "" || next == before {
+			return nil, 0, fmt.Errorf("discord %s archived threads pagination did not advance for channel %s", kind, channelID)
+		}
+		before = next
 	}
 	return out, http.StatusOK, nil
 }
