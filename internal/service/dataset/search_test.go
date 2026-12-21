@@ -355,9 +355,15 @@ type pageSearchEngine struct {
 	failRead              int
 	parentErr             error
 	candidateErr          error
+	beforeWalk            func(*types.SearchRequest) error
 }
 
 func (e *pageSearchEngine) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
+	if e.beforeWalk != nil {
+		if err := e.beforeWalk(req); err != nil {
+			return err
+		}
+	}
 	result, err := e.data.Search(ctx, req)
 	if err != nil {
 		return err
@@ -490,6 +496,75 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		hidden := parent("p")
 		hidden["chunk_order_int"] = common.ParentChunkOrderBase
 		entity.SetChunkImageRefs(hidden, entity.StoredChunkImageRefs(p))
+		for _, lookup := range []struct{ name, filter string }{{"owner", "id"}, {"enabled child", "mom_id"}} {
+			t.Run(lookup.name+" lookup failure", func(t *testing.T) {
+				e.data.rows = []map[string]any{hidden, description(0.95), flat}
+				failure := errors.New("private index error")
+				defer func() { e.beforeWalk = nil }()
+				for _, strict := range []bool{true, false} {
+					failed := false
+					e.beforeWalk = func(req *types.SearchRequest) error {
+						if req.RejectPartialResults != strict {
+							t.Errorf("promote=%v, filter=%v, RejectPartialResults=%v", strict, req.Filter, req.RejectPartialResults)
+						}
+						if req.Filter[lookup.filter] != nil {
+							failed = true
+							return failure
+						}
+						return nil
+					}
+					if strict {
+						r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}})
+						if r != nil || !errors.Is(err, failure) || !strings.Contains(err.Error(), "restart the search from page one") || strings.Contains(err.Error(), failure.Error()) {
+							t.Errorf("partial page or unmasked error: response=%+v err=%v", r, err)
+						}
+					} else {
+						r, err := nlp.NewRetrievalService(e, svc.documentDAO).Retrieval(ctx, &nlp.RetrievalRequest{
+							Question: "alpha", TenantIDs: []string{owner}, KbIDs: []string{"kb"}, Page: 1, PageSize: 2,
+						})
+						if err != nil || len(r.Chunks) != 1 || r.Chunks[0]["chunk_id"] != "flat" {
+							t.Errorf("ordinary search should keep only the text hit: response=%+v err=%v", r, err)
+						}
+					}
+					if !failed {
+						t.Errorf("promote=%v: lookup was not exercised", strict)
+					}
+				}
+			})
+		}
+		t.Run("confirmed ineligible descriptions leave text results intact", func(t *testing.T) {
+			for _, rows := range [][]map[string]any{{description(0.95)}, {description(0.95), p}, {description(0.95), hidden}} {
+				e.data.rows = append(rows, flat)
+				r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}})
+				if err != nil || r.Total != 1 || len(r.Chunks) != 1 || r.Chunks[0]["id"] != "flat" {
+					t.Fatalf("rows=%v: response=%+v err=%v", rows, r, err)
+				}
+			}
+		})
+		t.Run("edited owner between search and parent read", func(t *testing.T) {
+			e.data.rows = []map[string]any{live, description(0.95)}
+			edited := hit("p", "", 0.80)
+			edited["content_with_weight"] = "new introduction\nparent p"
+			entity.SetChunkImageRefs(edited, []entity.ChunkImageRef{{ImageID: "kb-parent-image", TextOffset: 19}})
+			e.beforeWalk = func(*types.SearchRequest) error {
+				e.data.rows = []map[string]any{edited, description(0.95)}
+				return nil
+			}
+			defer func() { e.beforeWalk = nil }()
+			req := &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}}
+			r, err := svc.SearchDatasets(ctx, req)
+			if r != nil || err == nil || !strings.Contains(err.Error(), "restart the search from page one") {
+				t.Errorf("expected restart instead of mixed image offsets: response=%+v err=%v", r, err)
+			}
+			r, err = svc.SearchDatasets(ctx, req)
+			if err != nil || r.Total != 1 || len(r.Chunks) != 1 || r.Chunks[0]["content"] != "new introduction\nparent p" {
+				t.Fatalf("fresh search: response=%+v err=%v", r, err)
+			}
+			refs := entity.DecodeChunkImageRefs(r.Chunks[0])
+			if len(refs) != 1 || refs[0].TextOffset != 19 || refs[0].MatchRank != 1 {
+				t.Fatalf("fresh image evidence: %v", refs)
+			}
+		})
 		for _, tc := range []struct {
 			rows []map[string]any
 			want string

@@ -1576,17 +1576,8 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		if readErr != nil {
 			return nil, 0, fmt.Errorf("read elasticsearch error response: %w", readErr)
 		}
-		if res.StatusCode == http.StatusNotFound {
-			var failure struct {
-				Error struct {
-					Type string `json:"type"`
-				} `json:"error"`
-			}
-			// A tenant without indexed documents has no physical index yet.
-			// Preserve that empty result without hiding unrelated 404 errors.
-			if json.Unmarshal(bodyBytes, &failure) == nil && failure.Error.Type == "index_not_found_exception" {
-				return nil, 0, nil
-			}
+		if res.StatusCode == http.StatusNotFound && isMissingIndex(bodyBytes) {
+			return nil, 0, nil
 		}
 		common.Warn("Elasticsearch error response", zap.String("index", indexName), zap.String("body", string(bodyBytes)))
 		return nil, 0, fmt.Errorf("elasticsearch error response: %s", string(bodyBytes))
@@ -1603,6 +1594,16 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		return nil, 0, err
 	}
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
+}
+
+// A tenant without indexed documents has no physical index yet.
+func isMissingIndex(body []byte) bool {
+	var failure struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &failure) == nil && failure.Error.Type == "index_not_found_exception"
 }
 
 func (e *Engine) searchWithCompleteness(rejectPartial bool, opts ...func(*esapi.SearchRequest)) (*esapi.Response, error) {

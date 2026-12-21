@@ -2327,7 +2327,7 @@ func TestImageDescriptionPagination(t *testing.T) {
 		IndexNames: []string{"idx"},
 	}
 	service := &RetrievalService{docEngine: &parentChunkScopeEngine{parentChunk: owner}}
-	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result); err != nil {
+	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result, false); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(result.IDs, []string{"text"}) {

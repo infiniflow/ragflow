@@ -482,10 +482,10 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 	// Generated image descriptions must pass owner visibility before they are
-	// sent to a remote reranker. The filter also removes descriptions whose
-	// owner lookup fails while preserving ordinary passage hits.
-	if err := s.filterImageDescriptionsBeforeScoring(ctx, searchResult); err != nil {
-		return nil, err
+	// sent to a remote reranker. Dropping an unverified family would change
+	// page boundaries in promoted dataset searches.
+	if err := s.filterImageDescriptionsBeforeScoring(ctx, searchResult, req.PromoteParents); err != nil {
+		return nil, &datasetSearchError{message: "parent lookup failed, restart the search from page one", cause: err}
 	}
 	if searchResult.Total == 0 || len(searchResult.IDs) == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
@@ -1569,6 +1569,11 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 		indices := parent.children
 		visible := visibleImageOwner(parent.matches, parent.row)
 		if direct && visible {
+			// Image offsets from the parent reread must refer to the scored passage.
+			body := common.FirstEngineString(result.Field[result.IDs[i]]["content_with_weight"])
+			if body != common.FirstEngineString(parent.row["content_with_weight"]) {
+				return nil, nil, errors.New("image owner text changed during retrieval")
+			}
 			parent.direct = i
 		}
 		if parents[indices[0]] != nil || (!direct && i != indices[0]) || (direct && !keepOrder && !visible) {
@@ -1723,7 +1728,7 @@ func ImageEvidence(chunk map[string]any) string {
 
 // Check description candidates before paging so an unavailable passage
 // cannot displace a valid hit. Grouping rechecks ownership when reading the body.
-func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Context, result *RetrievalSearchResult) error {
+func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Context, result *RetrievalSearchResult, rejectPartial bool) error {
 	hasDescriptions := false
 	for _, id := range result.IDs {
 		if entity.SourceImageID(result.Field[id]) != "" {
@@ -1738,7 +1743,7 @@ func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Cont
 	for i := range ranked {
 		ranked[i] = i
 	}
-	valid, err := s.filterImageDescriptions(ctx, result, ranked)
+	valid, err := s.filterImageDescriptions(ctx, result, ranked, rejectPartial)
 	if err != nil {
 		return err
 	}
@@ -1774,7 +1779,7 @@ func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Cont
 	return nil
 }
 
-func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *RetrievalSearchResult, ranked []int) ([]int, error) {
+func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *RetrievalSearchResult, ranked []int, rejectPartial bool) ([]int, error) {
 	type match struct{ doc, owner, image string }
 	pending := make(map[string]map[match]int)
 	rejected := make(map[int]bool)
@@ -1814,16 +1819,20 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 			}
 			err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
 				IndexNames: result.IndexNames, KbIDs: []string{kb}, IncludeUnavailable: true,
-				SelectFields: []string{"id", "doc_id", "kb_id", "extra", "available_int", "chunk_order_int"},
-				Filter:       map[string]any{"id": ids},
+				RejectPartialResults: rejectPartial,
+				SelectFields:         []string{"id", "doc_id", "kb_id", "extra", "available_int", "chunk_order_int"},
+				Filter:               map[string]any{"id": ids},
 			}, func(rows []map[string]any) error {
 				for _, row := range rows {
 					if _, ok := ownerIDs[common.FirstEngineString(row["id"])]; !ok || common.FirstEngineString(row["kb_id"]) != kb || disabledImageOwner(row) {
 						continue
 					}
 					if isHiddenParent(row) {
-						enabled, childErr := s.hasEnabledTextChild(ctx, result.IndexNames, kb, row)
-						if childErr != nil || !enabled {
+						enabled, childErr := s.hasEnabledTextChild(ctx, result.IndexNames, kb, row, rejectPartial)
+						if childErr != nil && rejectPartial {
+							return childErr
+						}
+						if !enabled {
 							continue
 						}
 					}
@@ -1837,11 +1846,9 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 				}
 				return nil
 			})
-			if err != nil {
-				// Fail closed only for descriptions in this owner batch. Continue
-				// with other KBs so one unavailable index does not hide healthy
-				// description matches from the same request.
-				continue
+			// Ordinary retrieval can still use other verified matches.
+			if err != nil && rejectPartial {
+				return nil, err
 			}
 		}
 	}
@@ -1856,7 +1863,7 @@ func isHiddenParent(row map[string]any) bool {
 	return order >= common.ParentChunkOrderBase
 }
 
-func (s *RetrievalService) hasEnabledTextChild(ctx context.Context, indexes []string, kb string, parent map[string]any) (bool, error) {
+func (s *RetrievalService) hasEnabledTextChild(ctx context.Context, indexes []string, kb string, parent map[string]any, rejectPartial bool) (bool, error) {
 	parentID := common.FirstEngineString(parent["id"])
 	docID := common.FirstEngineString(parent["doc_id"])
 	if parentID == "" || docID == "" {
@@ -1865,8 +1872,9 @@ func (s *RetrievalService) hasEnabledTextChild(ctx context.Context, indexes []st
 	enabled := false
 	err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
 		IndexNames: indexes, KbIDs: []string{kb}, IncludeUnavailable: true,
-		SelectFields: []string{"id", "extra", "available_int"},
-		Filter:       map[string]any{"doc_id": docID, "mom_id": parentID}, Limit: 256,
+		RejectPartialResults: rejectPartial,
+		SelectFields:         []string{"id", "extra", "available_int"},
+		Filter:               map[string]any{"doc_id": docID, "mom_id": parentID}, Limit: 256,
 	}, func(children []map[string]any) error {
 		for _, child := range children {
 			if entity.SourceImageID(child) != "" {

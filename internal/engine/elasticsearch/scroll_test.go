@@ -196,6 +196,61 @@ func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
 	}
 }
 
+func TestWalkRejectsIncompletePages(t *testing.T) {
+	const first = `{"_scroll_id":"c1","hits":{"hits":[{"_id":"p"}]}}`
+	const partial = `{"_scroll_id":"c1","_shards":{"total":2,"successful":1,"failed":1},"hits":{"hits":[{"_id":"p"}]}}`
+	const missing = `{"error":{"type":"index_not_found_exception"}}`
+	index := []string{"idx"}
+	for _, tc := range []struct {
+		name       string
+		indices    []string
+		strict     bool
+		status     int
+		body       string
+		wantError  bool
+		wantRows   int
+		wantCursor string
+	}{
+		{"failed shard", index, true, 200, partial, true, 0, "c1"},
+		{"timeout on empty next page", index, true, 200, first, true, 1, "c2"},
+		{"ordinary walk", index, false, 200, partial, false, 1, "c2"},
+		{"missing index", index, true, 404, missing, false, 0, ""},
+		{"one index missing among several", []string{"idx", "other"}, true, 404, missing, true, 0, ""},
+		{"unexpected 404", index, true, 404, `{"error":{"type":"other"}}`, true, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var closed string
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodDelete:
+					closed = strings.TrimPrefix(r.URL.Path, "/_search/scroll/")
+					return searchErrorResponse(200, `{"succeeded":true}`), nil
+				case r.URL.Path == "/_search/scroll":
+					return searchErrorResponse(200, `{"_scroll_id":"c2","timed_out":true,"hits":{"hits":[]}}`), nil
+				default:
+					if tc.strict && r.URL.Query().Get("allow_partial_search_results") != "false" {
+						t.Errorf("expected strict search: %s", r.URL)
+					}
+					return searchErrorResponse(tc.status, tc.body), nil
+				}
+			})
+			rows := 0
+			err := engine.Walk(t.Context(), &types.SearchRequest{
+				IndexNames: tc.indices, RejectPartialResults: tc.strict,
+			}, func(page []map[string]any) error {
+				rows += len(page)
+				return nil
+			})
+			if (err != nil) != tc.wantError || rows != tc.wantRows {
+				t.Errorf("rows=%d err=%v, want rows=%d error=%v", rows, err, tc.wantRows, tc.wantError)
+			}
+			if closed != tc.wantCursor {
+				t.Errorf("cleared %v, want cursor %q", closed, tc.wantCursor)
+			}
+		})
+	}
+}
+
 // TestWalkMetadataScansWithScrollNotOffset pins the metadata scan on the doc-meta
 // index: SearchMetadata's from/size paging is refused past
 // index.max_result_window, so a caller that must read the whole store has to be
