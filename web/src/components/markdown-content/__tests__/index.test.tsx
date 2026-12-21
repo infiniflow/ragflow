@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import MarkdownContent from '..';
 
@@ -153,5 +153,28 @@ describe('MarkdownContent', () => {
     const combined = mockMarkdownRender.mock.calls.map((c) => c[0]).join('\n');
     expect(combined).toContain('`&lt;think&gt;`');
     expect(combined).toContain('&lt;think&gt;');
+  });
+
+  it('renders expanded completed reasoning disclosures through the citation-aware Markdown renderer', () => {
+    mockMarkdownRender.mockClear();
+    render(
+      <MarkdownContent
+        content={'<think>Checked [ID:0]</think>\n\nFinal answer'}
+        loading={false}
+        reference={undefined as any}
+      />,
+    );
+
+    const toggle = screen
+      .getByTestId('reasoning-segment-think')
+      .querySelector('button[aria-expanded]') as HTMLButtonElement;
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    mockMarkdownRender.mockClear();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(mockMarkdownRender).toHaveBeenCalledWith(
+      expect.stringContaining('Checked [ID:0]'),
+    );
   });
 });

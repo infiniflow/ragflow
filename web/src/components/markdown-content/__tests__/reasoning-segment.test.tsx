@@ -109,6 +109,31 @@ describe('splitReasoningSegments', () => {
       { kind: 'markdown', text: '\n\nB `' },
     ]);
   });
+
+  it('ignores inline backtick fences, escaped backticks, and HTML comments', () => {
+    expect(
+      splitReasoningSegments('```sample```\n<think>checking</think>'),
+    ).toEqual([
+      { kind: 'markdown', text: '```sample```\n' },
+      { kind: 'think', text: 'checking', closed: true },
+    ]);
+
+    expect(splitReasoningSegments('\\`<think>checking</think>\\`')).toEqual([
+      { kind: 'markdown', text: '\\`' },
+      { kind: 'think', text: 'checking', closed: true },
+      { kind: 'markdown', text: '\\`' },
+    ]);
+
+    expect(
+      splitReasoningSegments(
+        '<!-- <think>hidden</think> --><think>real</think>Answer',
+      ),
+    ).toEqual([
+      { kind: 'markdown', text: '<!-- <think>hidden</think> -->' },
+      { kind: 'think', text: 'real', closed: true },
+      { kind: 'markdown', text: 'Answer' },
+    ]);
+  });
 });
 
 describe('ReasoningSegment auto-collapse', () => {

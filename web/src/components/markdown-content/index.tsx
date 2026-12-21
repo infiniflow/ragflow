@@ -506,6 +506,21 @@ const MarkdownContent = ({
     [disableMath],
   );
 
+  const renderCompletedReasoningBody = useCallback(
+    (body: string) => (
+      <MarkdownSegmentView
+        rawText={body}
+        structured
+        loading={false}
+        isSoleSegment={false}
+        disableMath={disableMath}
+        rehypePlugins={rehypePlugins}
+        components={SettledMarkdownComponents}
+      />
+    ),
+    [disableMath, rehypePlugins],
+  );
+
   const lastSegmentIdx = renderedSegments.length - 1;
 
   return (
@@ -544,6 +559,7 @@ const MarkdownContent = ({
               text={segment.text}
               closed={segment.closed}
               loading={loading}
+              renderCompletedBody={renderCompletedReasoningBody}
             />
           ),
         )}

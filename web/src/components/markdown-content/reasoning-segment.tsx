@@ -17,7 +17,14 @@
 import { ChatCollapsible } from '@/components/chat-collapsible';
 import { cn } from '@/lib/utils';
 import { Brain, Search } from 'lucide-react';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 export type ContentSegment =
@@ -25,8 +32,14 @@ export type ContentSegment =
   | { kind: 'think' | 'retrieving'; text: string; closed: boolean };
 
 const OpenReasoningTagReg = /^<(think|retrieving)>/i;
-const FenceLineStartReg = /^ {0,3}(`{3,}|~{3,})/;
+const FenceLineStartReg = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const IndentedCodeLineReg = /^(?: {4}|\t)/;
+
+function isEscaped(content: string, index: number): boolean {
+  let backslashes = 0;
+  for (let j = index - 1; j >= 0 && content[j] === '\\'; j--) backslashes++;
+  return backslashes % 2 === 1;
+}
 
 /**
  * Finds the end index of the next backtick run whose exact length equals
@@ -119,7 +132,10 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
       prevLineBlank = false;
 
       const fenceMatch = FenceLineStartReg.exec(line);
-      if (fenceMatch) {
+      if (
+        fenceMatch &&
+        (fenceMatch[1][0] !== '`' || !fenceMatch[2].includes('`'))
+      ) {
         const fenceChar = fenceMatch[1][0];
         const fenceLen = fenceMatch[1].length;
         const closeReg = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
@@ -137,8 +153,12 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
       }
     }
 
-    // Skip inline code spans (`...`), matching complete backtick runs of equal length.
+    // Skip inline code spans (`...`), matching complete unescaped backtick runs.
     if (content[i] === '`') {
+      if (isEscaped(content, i)) {
+        i++;
+        continue;
+      }
       let tickEnd = i;
       while (tickEnd < len && content[tickEnd] === '`') tickEnd++;
       const tickLen = tickEnd - i;
@@ -148,6 +168,12 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
     }
 
     if (content[i] === '<') {
+      if (content.startsWith('<!--', i)) {
+        const commentEnd = content.indexOf('-->', i + 4);
+        i = commentEnd === -1 ? len : commentEnd + 3;
+        continue;
+      }
+
       const openMatch = OpenReasoningTagReg.exec(content.slice(i));
       if (openMatch) {
         flushMarkdown(i);
@@ -189,6 +215,8 @@ interface ReasoningSegmentProps {
   text: string;
   closed: boolean;
   loading: boolean;
+  /** Optional sanitized, citation-aware renderer used when a completed disclosure is expanded. */
+  renderCompletedBody?: (body: string) => ReactNode;
 }
 
 /**
@@ -202,6 +230,7 @@ export const ReasoningSegment = memo(function ReasoningSegment({
   text,
   closed,
   loading,
+  renderCompletedBody,
 }: ReasoningSegmentProps) {
   const { t } = useTranslation();
   const [userPinned, setUserPinned] = useState<boolean | undefined>(undefined);
@@ -263,11 +292,15 @@ export const ReasoningSegment = memo(function ReasoningSegment({
       <div
         ref={previewRef}
         className={cn(
-          'whitespace-pre-wrap break-words',
+          !isLiveSegment && open && renderCompletedBody
+            ? 'break-words'
+            : 'whitespace-pre-wrap break-words',
           isLiveSegment && 'max-h-28 overflow-y-auto pr-1 scrollbar-auto',
         )}
       >
-        {text.trim()}
+        {!isLiveSegment && open && renderCompletedBody
+          ? renderCompletedBody(text.trim())
+          : text.trim()}
       </div>
     </ChatCollapsible>
   );

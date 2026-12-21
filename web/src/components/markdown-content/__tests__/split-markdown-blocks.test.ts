@@ -200,4 +200,20 @@ describe('splitMarkdownBlocks', () => {
 
     expect(splitMarkdownBlocks(md)).toEqual([md]);
   });
+
+  it('handles double-backslash display math, EOL list markers, and inline triple-backticks', () => {
+    expect(
+      splitMarkdownBlocks('Intro\n\n\\\\[\na = 1\n\nb = 2\n\\\\]\n\nOutro'),
+    ).toEqual(['Intro', '\\\\[\na = 1\n\nb = 2\n\\\\]', 'Outro']);
+
+    expect(splitMarkdownBlocks('-\n  first\n\n  second\n\nOutro')).toEqual([
+      '-\n  first\n\n  second',
+      'Outro',
+    ]);
+
+    expect(splitMarkdownBlocks('```sample```\n\nNext paragraph')).toEqual([
+      '```sample```',
+      'Next paragraph',
+    ]);
+  });
 });

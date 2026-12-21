@@ -15,16 +15,16 @@
  */
 
 const ReferenceDefReg = /(?:^|\n)[ \t]*(?:>[ \t]*)*\[[^\]]+\]:\s*\S/;
-const FenceStartReg = /^ {0,3}(`{3,}|~{3,})/;
+const FenceStartReg = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const MathDollarOpenReg = /^ {0,3}(\${2,})(?:[^$\n]*)?$/;
 const MathDollarCloseReg = /^ {0,3}(\${2,})\s*$/;
-const MathBracketOpenReg = /^\s*\\\[\s*$/;
-const MathBracketCloseReg = /^\s*\\\]\s*$/;
+const MathBracketOpenReg = /^\s*\\{1,2}\[\s*$/;
+const MathBracketCloseReg = /^\s*\\{1,2}\]\s*$/;
 const HtmlBlockOpenReg =
   /<(?:details|table|div|section|article|aside|header|footer|main|nav|figure|figcaption|ul|ol|dl|pre|blockquote|form|fieldset|address|hgroup|search)\b/gi;
 const HtmlBlockCloseReg =
   /<\/(?:details|table|div|section|article|aside|header|footer|main|nav|figure|figcaption|ul|ol|dl|pre|blockquote|form|fieldset|address|hgroup|search)>/gi;
-const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
+const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])(?:\s|$)/;
 const IndentedContinuationReg = /^(?: {2,}|\t)/;
 const IndentedCodeLineReg = /^(?: {4}|\t)/;
 const BlockquoteLineReg = /^\s{0,3}>/;
@@ -207,7 +207,10 @@ export function splitMarkdownBlocks(content: string): string[] {
 
     if (!inHtmlComment) {
       const fenceMatch = FenceStartReg.exec(line);
-      if (fenceMatch) {
+      if (
+        fenceMatch &&
+        (fenceMatch[1][0] !== '`' || !fenceMatch[2].includes('`'))
+      ) {
         fenceChar = fenceMatch[1][0];
         fenceLen = fenceMatch[1].length;
         continue;
