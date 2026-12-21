@@ -269,3 +269,90 @@ func TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile(t *testing.T) 
 		t.Fatalf("code = %v, want 101", code)
 	}
 }
+
+func TestMemoryRetrieveParamsValidatesCanonicalTypesAndQuotaConflicts(t *testing.T) {
+	// All 7 canonical lowercase types are accepted.
+	allCanonical := []string{"raw", "memory_facts", "observation", "memory_topics", "memory_transcript", "entity", "link"}
+	for _, internal := range []bool{false, true} {
+		c, _ := retrieveContext(t)
+		if _, _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q", Types: allCanonical}, internal); !ok {
+			t.Fatalf("internal=%v rejected canonical types", internal)
+		}
+		// Empty slice is treated as omitted.
+		cEmpty, _ := retrieveContext(t)
+		filter, _, ok := memoryRetrieveParams(cEmpty, &memoryRetrieveRequest{Query: "q", Types: []string{}}, internal)
+		if !ok {
+			t.Fatalf("internal=%v rejected empty types", internal)
+		}
+		if _, exists := filter["message_type"]; exists {
+			t.Fatalf("empty types leaked into filter: %v", filter)
+		}
+	}
+
+	// Uppercase, embedded comma, spaces, empty items, and unknown names are rejected.
+	for _, bad := range [][]string{
+		{"MEMORY_FACTS"},
+		{"Memory_Facts"},
+		{"memory_facts,raw"},
+		{" memory_facts "},
+		{""},
+		{"facts"},
+		{"memory_entity"},
+		{"memory_link"},
+	} {
+		for _, internal := range []bool{false, true} {
+			c, rec := retrieveContext(t)
+			if _, _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q", Types: bad}, internal); ok {
+				t.Fatalf("internal=%v accepted invalid types %v", internal, bad)
+			}
+			if code := decodeBody(t, rec)["code"]; code != float64(101) {
+				t.Fatalf("code = %v, want 101", code)
+			}
+		}
+	}
+
+	// Internal overview_quota is accepted alone; mutual exclusion with topic_quota returns 101.
+	cOverview, _ := retrieveContext(t)
+	_, params, ok := memoryRetrieveParams(cOverview, &memoryRetrieveRequest{
+		Query: "q", Overrides: map[string]interface{}{"overview_quota": float64(3)},
+	}, true)
+	if !ok || params["overview_quota"] != 3 {
+		t.Fatalf("overview_quota rejected or malformed: ok=%v params=%v", ok, params)
+	}
+	cMutex, recMutex := retrieveContext(t)
+	if _, _, ok := memoryRetrieveParams(cMutex, &memoryRetrieveRequest{
+		Query: "q", Overrides: map[string]interface{}{"topic_quota": float64(2), "overview_quota": float64(2)},
+	}, true); ok {
+		t.Fatal("topic_quota and overview_quota both > 0 must be rejected")
+	}
+	if code := decodeBody(t, recMutex)["code"]; code != float64(101) {
+		t.Fatalf("code = %v, want 101", code)
+	}
+
+	// Explicit quota > 0 conflicting with types whitelist returns 101; explicit 0 is legal.
+	for _, tc := range []struct {
+		name      string
+		types     []string
+		overrides map[string]interface{}
+		wantOK    bool
+	}{
+		{"facts + topic_quota=2", []string{"memory_facts"}, map[string]interface{}{"topic_quota": float64(2)}, false},
+		{"facts + overview_quota=2", []string{"memory_facts"}, map[string]interface{}{"overview_quota": float64(2)}, false},
+		{"facts + raw_quota=2", []string{"memory_facts"}, map[string]interface{}{"raw_quota": float64(2)}, false},
+		{"raw + raw_quota=2", []string{"raw"}, map[string]interface{}{"raw_quota": float64(2)}, false},
+		{"facts + entity_quota=2", []string{"memory_facts"}, map[string]interface{}{"entity_quota": float64(2)}, false},
+		{"facts + zero quotas", []string{"memory_facts"}, map[string]interface{}{"topic_quota": float64(0), "overview_quota": float64(0), "raw_quota": float64(0), "entity_quota": float64(0)}, true},
+		{"transcript + raw_quota=2", []string{"memory_transcript"}, map[string]interface{}{"raw_quota": float64(2)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := retrieveContext(t)
+			_, _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q", Types: tc.types, Overrides: tc.overrides}, true)
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%v want=%v body=%s", ok, tc.wantOK, rec.Body.String())
+			}
+			if !tc.wantOK && decodeBody(t, rec)["code"] != float64(101) {
+				t.Fatalf("want code 101, got %s", rec.Body.String())
+			}
+		})
+	}
+}

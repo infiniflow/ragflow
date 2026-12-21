@@ -188,18 +188,73 @@ func MemoryPipelines() []map[string]any {
 	return out
 }
 
+// MemoryRetrievalConfig holds deployment-level hard caps for memory recall.
+type MemoryRetrievalConfig struct {
+	ArmCandidateCap int
+	FusionPoolCap   int
+	RerankPoolCap   int
+}
+
+const (
+	// DefaultMemoryArmCandidateCap bounds candidates fetched per recall arm.
+	DefaultMemoryArmCandidateCap = 120
+	// DefaultMemoryFusionPoolCap bounds fused candidates kept across all arms.
+	DefaultMemoryFusionPoolCap = 300
+	// DefaultMemoryRerankPoolCap bounds the reranked first-page head.
+	DefaultMemoryRerankPoolCap = 300
+	// memoryMinArmCandidateLimit keeps very small pages from starving fusion.
+	memoryMinArmCandidateLimit = 30
+	// memoryArmLimitFactor scales per-arm fetches with the requested page size.
+	memoryArmLimitFactor = 3
+)
+
+// DefaultMemoryRetrievalConfig returns the built-in recall hard caps.
+func DefaultMemoryRetrievalConfig() MemoryRetrievalConfig {
+	return MemoryRetrievalConfig{
+		ArmCandidateCap: DefaultMemoryArmCandidateCap,
+		FusionPoolCap:   DefaultMemoryFusionPoolCap,
+		RerankPoolCap:   DefaultMemoryRerankPoolCap,
+	}
+}
+
 // MemoryService handles business logic for memory operations
 // It provides methods for creating, updating, deleting, and querying memories
 type MemoryService struct {
-	memoryDAO     *dao.MemoryDAO
-	db            *gorm.DB
-	docEngine     engine.DocEngine
-	kvrocksClient *kvrocks.Client
-	mqEngine      engine.MessageQueue
+	memoryDAO       *dao.MemoryDAO
+	db              *gorm.DB
+	docEngine       engine.DocEngine
+	kvrocksClient   *kvrocks.Client
+	mqEngine        engine.MessageQueue
+	retrievalConfig MemoryRetrievalConfig
 }
 
 // MemoryServiceOption configures a MemoryService at construction time.
 type MemoryServiceOption func(*MemoryService)
+
+// WithMemoryRetrievalConfig binds the deployment-level retrieval hard caps.
+func WithMemoryRetrievalConfig(cfg MemoryRetrievalConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.retrievalConfig = cfg }
+}
+
+func (s *MemoryService) effectiveRetrievalConfig() MemoryRetrievalConfig {
+	cfg := DefaultMemoryRetrievalConfig()
+	if s == nil {
+		return cfg
+	}
+	if s.retrievalConfig.ArmCandidateCap > 0 {
+		cfg.ArmCandidateCap = s.retrievalConfig.ArmCandidateCap
+	}
+	if s.retrievalConfig.FusionPoolCap > 0 {
+		cfg.FusionPoolCap = s.retrievalConfig.FusionPoolCap
+	}
+	if s.retrievalConfig.RerankPoolCap > 0 {
+		cfg.RerankPoolCap = s.retrievalConfig.RerankPoolCap
+	}
+	if cfg.RerankPoolCap > cfg.FusionPoolCap {
+		cfg.RerankPoolCap = cfg.FusionPoolCap
+	}
+	return cfg
+}
 
 // WithMemoryKvrocks binds the kvrocks client used to mint raw-message ids for
 // the transient MemoryMessageService the MemoryService constructs. It keeps the
@@ -1357,6 +1412,10 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, memoryID string, 
 }
 
 func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+	return s.searchMessage(ctx, filterDict, params, true)
+}
+
+func (s *MemoryService) searchMessage(ctx context.Context, filterDict, params map[string]interface{}, explicitTypes bool) ([]map[string]interface{}, common.ErrorCode, error) {
 	for _, field := range []string{"similarity_threshold", "keywords_similarity_weight"} {
 		if value, exists := params[field]; exists {
 			number := memoryFloatParam(value, math.NaN())
@@ -1364,6 +1423,9 @@ func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params ma
 				return nil, common.CodeArgumentError, fmt.Errorf("%s must be a finite number between 0 and 1", field)
 			}
 		}
+	}
+	if _, err := memoryMessageTypes(filterDict["message_type"]); err != nil {
+		return nil, common.CodeArgumentError, err
 	}
 	memoryIDs := splitFilterValues(filterDict["memory_id"])
 	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
@@ -1377,7 +1439,7 @@ func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params ma
 		return nil, common.CodeArgumentError, err
 	}
 
-	return s.queryMessage(ctx, memories, filterDict, params)
+	return s.queryMessage(ctx, memories, filterDict, params, explicitTypes)
 }
 
 // SearchFacts returns a ranked page and optionally shortens raw replies on the returned rows.
@@ -1385,12 +1447,22 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 	if err := ValidateMemoryArms(params["arms"]); err != nil {
 		return nil, common.CodeArgumentError, err
 	}
+	requestedTypes, err := memoryMessageTypes(filterDict["message_type"])
+	if err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	if err := ValidateMemoryQuotaOverrides(requestedTypes, params); err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	explicitTypes := len(requestedTypes) > 0
 	scoped := make(map[string]interface{}, len(filterDict)+2)
 	for key, value := range filterDict {
 		scoped[key] = value
 	}
 	scoped["memory_id"] = []string{memoryID}
-	if len(splitFilterValues(scoped["message_type"])) == 0 {
+	if explicitTypes {
+		scoped["message_type"] = requestedTypes
+	} else {
 		scoped["message_type"] = s.factMessageTypes(ctx, memoryID)
 	}
 	// Fact recall defaults to the four-arm fusion: a fact question is exactly the
@@ -1400,7 +1472,7 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 	for key, value := range params {
 		searchParams[key] = value
 	}
-	rows, code, err := s.SearchMessage(ctx, scoped, searchParams)
+	rows, code, err := s.searchMessage(ctx, scoped, searchParams, explicitTypes)
 	// Raw rows carry the whole turn, which is not a page: a types filter that
 	// includes raw used to return entire conversations. A cap applies whenever
 	// the caller did not ask for the full text; an explicit 0 still means
@@ -1496,27 +1568,63 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 // through. Each element is negated on its own — ES/OpenSearch render one
 // must_not clause per element, Infinity and the SQL engines build one NOT(...)
 // per element.
-// memoryDerivedTypeRequested reports whether the caller asked for a row type the
-// recall arms never search. Those rows are read by type (the transcript channel,
-// the topic sequence, the entity channel), so a query on them is a filtered read,
-// not a recall.
-func memoryDerivedTypeRequested(filterDict map[string]interface{}) bool {
-	raw, ok := filterDict["message_type"]
-	if !ok {
+// IsValidMemoryMessageType reports whether name is one of the seven canonical
+// lowercase memory message types accepted at retrieval boundaries.
+func IsValidMemoryMessageType(name string) bool {
+	switch name {
+	case "raw", "memory_facts", memoryObservationType, memoryTopicsMessageType,
+		memoryTranscriptMessageType, memoryEntityMessageType, memoryLinkMessageType:
+		return true
+	default:
 		return false
 	}
-	var types []string
-	switch typed := raw.(type) {
-	case []string:
-		types = typed
-	case []interface{}:
-		for _, value := range typed {
-			if name, ok := value.(string); ok {
-				types = append(types, name)
-			}
+}
+
+// ValidateMemoryQuotaOverrides checks mutual exclusion and whitelist conflicts
+// for the explicit supplemental-channel quotas.
+func ValidateMemoryQuotaOverrides(requestedTypes []string, params map[string]interface{}) error {
+	topicQuota := memoryTopicQuotaParam(params)
+	overviewQuota := memoryOverviewQuotaParam(params)
+	rawQuota := memoryRawQuotaParam(params)
+	entityQuota := memoryEntityQuotaParam(params)
+	if topicQuota > 0 && overviewQuota > 0 {
+		return errors.New("topic_quota and overview_quota cannot both be greater than 0")
+	}
+	if len(requestedTypes) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(requestedTypes))
+	for _, name := range requestedTypes {
+		allowed[name] = struct{}{}
+	}
+	if topicQuota > 0 {
+		if _, ok := allowed[memoryTopicsMessageType]; !ok {
+			return fmt.Errorf("topic_quota requires %s in types", memoryTopicsMessageType)
 		}
 	}
-	for _, name := range types {
+	if overviewQuota > 0 {
+		if _, ok := allowed[memoryTopicsMessageType]; !ok {
+			return fmt.Errorf("overview_quota requires %s in types", memoryTopicsMessageType)
+		}
+	}
+	if rawQuota > 0 {
+		if _, ok := allowed[memoryTranscriptMessageType]; !ok {
+			return fmt.Errorf("raw_quota requires %s in types", memoryTranscriptMessageType)
+		}
+	}
+	if entityQuota > 0 {
+		if _, ok := allowed[memoryEntityMessageType]; !ok {
+			return fmt.Errorf("entity_quota requires %s in types", memoryEntityMessageType)
+		}
+	}
+	return nil
+}
+
+// memoryDerivedTypeRequested reports whether the validated message types ask
+// for a row type the recall arms never search. Those rows are read by type
+// through the engine path, not four-arm recall.
+func memoryDerivedTypeRequested(messageTypes []string) bool {
+	for _, name := range messageTypes {
 		switch name {
 		case memoryTopicsMessageType, memoryTranscriptMessageType, memoryEntityMessageType, memoryLinkMessageType:
 			return true
@@ -1542,7 +1650,7 @@ func memoryMessageExclusions(hideDerivedRows bool) []interface{} {
 	return exclusions
 }
 
-func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Memory, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Memory, filterDict, params map[string]interface{}, explicitTypes bool) ([]map[string]interface{}, common.ErrorCode, error) {
 	if s.docEngine == nil {
 		return nil, common.CodeServerError, errors.New("message store is not initialized")
 	}
@@ -1610,15 +1718,18 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		}
 	}
 
-	// Four-arm recall fuses in Go. The engine still does the per-arm search, so
-	// this branch needs nothing from the backend that the weighted_sum path does
-	// not already use. A caller that named a derived row type is excluded: the
-	// arms only search facts and observations, and answering
-	// `message_type=memory_topics` with whole sessions is the wrong rows for a
-	// precise request (measured: the same filter returns topics without a query
-	// and raw rows with one).
-	if question != "" && memorySearchFusionMode(params) == "rrf" && !memoryDerivedTypeRequested(filterDict) {
-		return s.searchFactsWithArms(ctx, memories, conditionDict, validity, question, topN, offset, params)
+	// Four-arm recall fuses in Go using the validated canonical types for both
+	// filtering and routing. Derived row types use the engine path instead of
+	// four-arm recall; Fact + raw stays on RRF.
+	if question != "" && memorySearchFusionMode(params) == "rrf" && !memoryDerivedTypeRequested(messageTypes) {
+		var allowedTypes map[string]struct{}
+		if explicitTypes && len(messageTypes) > 0 {
+			allowedTypes = make(map[string]struct{}, len(messageTypes))
+			for _, name := range messageTypes {
+				allowedTypes[name] = struct{}{}
+			}
+		}
+		return s.searchFactsWithArms(ctx, memories, conditionDict, allowedTypes, validity, question, topN, offset, params)
 	}
 
 	// The over-fetch is only the safety margin for rows the companions do not
@@ -1632,7 +1743,7 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 
 	matchExprs := make([]interface{}, 0, 3)
 	if question != "" {
-		matchText := memoryMessageTextExpr(question, similarityThreshold)
+		matchText := memoryMessageTextExpr(question, similarityThreshold, fetchLimit)
 		matchDense, err := s.memoryMessageDenseExpr(ctx, question, memories[0], topN, similarityThreshold)
 		if err != nil {
 			return nil, common.CodeServerError, err
@@ -1696,38 +1807,58 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
-// memoryMessageTypes normalises the message_type filter. Values are a memory
-// type or "raw"; unknown names are rejected so a typo never turns into "search
-// everything" (an empty UNKNOWN filter would otherwise be dropped).
+// memoryMessageTypes validates the message_type filter against the seven
+// canonical lowercase row types. Query strings accept comma-separated tokens;
+// slices require each element to be a single canonical lowercase value.
 func memoryMessageTypes(value interface{}) ([]string, error) {
-	values := splitFilterValues(value)
-	if len(values) == 0 {
+	if value == nil {
 		return nil, nil
 	}
-	out := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	appendOnce := func(name string) {
-		if _, dup := seen[name]; dup {
-			return
+	out := make([]string, 0)
+	seen := make(map[string]struct{})
+	appendCanonical := func(raw string) error {
+		if !IsValidMemoryMessageType(raw) {
+			return fmt.Errorf("message_type '%s' is not supported", raw)
 		}
-		seen[name] = struct{}{}
-		out = append(out, name)
+		if _, dup := seen[raw]; dup {
+			return nil
+		}
+		seen[raw] = struct{}{}
+		out = append(out, raw)
+		return nil
 	}
-	for _, raw := range values {
-		name := strings.ToLower(strings.TrimSpace(raw))
-		if name == "" {
-			continue
+	switch typed := value.(type) {
+	case string:
+		for _, part := range strings.Split(typed, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if err := appendCanonical(trimmed); err != nil {
+				return nil, err
+			}
 		}
-		if _, ok := dao.MemoryTypeMap[name]; !ok &&
-			name != memoryObservationType && name != memoryTopicsMessageType &&
-			name != memoryTranscriptMessageType &&
-			// The graph scaffolding is readable by type too: the entity channel
-			// renders it, and a caller asking for it explicitly is asking for the
-			// same rows the recall path already excluded from a fact page.
-			name != memoryEntityMessageType && name != memoryLinkMessageType {
-			return nil, fmt.Errorf("message_type '%s' is not supported", raw)
+	case []string:
+		for _, item := range typed {
+			if err := appendCanonical(item); err != nil {
+				return nil, err
+			}
 		}
-		appendOnce(name)
+	case []interface{}:
+		for _, raw := range typed {
+			item, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("message_type '%v' is not supported", raw)
+			}
+			if err := appendCanonical(item); err != nil {
+				return nil, err
+			}
+		}
+	default:
+		return nil, fmt.Errorf("message_type '%v' is not supported", value)
+	}
+	if len(out) == 0 {
+		return nil, nil
 	}
 	return out, nil
 }
@@ -2051,11 +2182,11 @@ func memorySearchIndexNames(memories []*entity.Memory, docEngine engine.DocEngin
 	return indexNames
 }
 
-func memoryMessageTextExpr(question string, similarityThreshold float64) *enginetypes.MatchTextExpr {
+func memoryMessageTextExpr(question string, similarityThreshold float64, topN int) *enginetypes.MatchTextExpr {
 	matchText := &enginetypes.MatchTextExpr{
 		Fields:       []string{"content"},
 		MatchingText: question,
-		TopN:         100,
+		TopN:         topN,
 		ExtraOptions: map[string]interface{}{"original_query": question},
 	}
 
@@ -2072,7 +2203,7 @@ func memoryMessageTextExpr(question string, similarityThreshold float64) *engine
 		matchText.ExtraOptions["original_query"] = question
 	}
 	matchText.Fields = []string{"content"}
-	matchText.TopN = 100
+	matchText.TopN = topN
 	return matchText
 }
 

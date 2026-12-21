@@ -35,6 +35,7 @@ type Config struct {
 	syncer    SyncerConfig
 	ingestor  IngestorConfig
 	deepdoc   DeepDocConfig
+	memory    MemoryConfig
 
 	log  LogConfig
 	smtp common.SMTPConfig

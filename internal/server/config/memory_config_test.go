@@ -1,0 +1,126 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package config
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/spf13/viper"
+)
+
+func TestParseMemoryConfigDefaults(t *testing.T) {
+	cfg := &Config{}
+	if err := cfg.ParseMemoryConfig(viper.New()); err != nil {
+		t.Fatalf("ParseMemoryConfig: %v", err)
+	}
+	got := cfg.GetMemoryConfig().Retrieval
+	if got.ArmCandidateCap != 120 || got.FusionPoolCap != 300 || got.RerankPoolCap != 300 {
+		t.Fatalf("defaults = %+v, want 120/300/300", got)
+	}
+}
+
+func TestParseMemoryConfigYAMLAndEnvOverrides(t *testing.T) {
+	v := viper.New()
+	v.Set("memory.retrieval", map[string]interface{}{
+		"arm_candidate_cap": 80,
+		"fusion_pool_cap":   200,
+		"rerank_pool_cap":   150,
+	})
+	cfg := &Config{}
+	if err := cfg.ParseMemoryConfig(v); err != nil {
+		t.Fatalf("ParseMemoryConfig YAML: %v", err)
+	}
+	got := cfg.GetMemoryConfig().Retrieval
+	if got.ArmCandidateCap != 80 || got.FusionPoolCap != 200 || got.RerankPoolCap != 150 {
+		t.Fatalf("YAML config = %+v, want 80/200/150", got)
+	}
+
+	t.Setenv("RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP", "60")
+	t.Setenv("RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP", "180")
+	t.Setenv("RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP", "90")
+	if err := cfg.ParseMemoryConfig(viper.New()); err != nil {
+		t.Fatalf("ParseMemoryConfig env-only: %v", err)
+	}
+	got = cfg.GetMemoryConfig().Retrieval
+	if got.ArmCandidateCap != 60 || got.FusionPoolCap != 180 || got.RerankPoolCap != 90 {
+		t.Fatalf("env-only config = %+v, want 60/180/90", got)
+	}
+
+	// Env overrides YAML values.
+	if err := cfg.ParseMemoryConfig(v); err != nil {
+		t.Fatalf("ParseMemoryConfig env over YAML: %v", err)
+	}
+	got = cfg.GetMemoryConfig().Retrieval
+	if got.ArmCandidateCap != 60 || got.FusionPoolCap != 180 || got.RerankPoolCap != 90 {
+		t.Fatalf("env over YAML = %+v, want 60/180/90", got)
+	}
+}
+
+func TestParseMemoryConfigRejectsInvalidValues(t *testing.T) {
+	t.Run("yaml zero and negative and non-integer", func(t *testing.T) {
+		for _, tc := range []struct {
+			key   string
+			value interface{}
+		}{
+			{"memory.retrieval.arm_candidate_cap", 0},
+			{"memory.retrieval.arm_candidate_cap", -5},
+			{"memory.retrieval.arm_candidate_cap", "many"},
+			{"memory.retrieval.arm_candidate_cap", 12.5},
+			{"memory.retrieval.arm_candidate_cap", true},
+			{"memory.retrieval.fusion_pool_cap", 0},
+			{"memory.retrieval.rerank_pool_cap", -1},
+		} {
+			v := viper.New()
+			v.Set(tc.key, tc.value)
+			err := (&Config{}).ParseMemoryConfig(v)
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("%s=%v: err=%v, want error naming %s", tc.key, tc.value, err, tc.key)
+			}
+		}
+	})
+
+	t.Run("env invalid values", func(t *testing.T) {
+		for _, tc := range []struct {
+			env   string
+			value string
+		}{
+			{"RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP", ""},
+			{"RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP", "0"},
+			{"RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP", "abc"},
+			{"RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP", "-2"},
+		} {
+			t.Run(tc.env+"="+tc.value, func(t *testing.T) {
+				t.Setenv(tc.env, tc.value)
+				err := (&Config{}).ParseMemoryConfig(viper.New())
+				if err == nil || !strings.Contains(err.Error(), tc.env) {
+					t.Fatalf("%s=%q: err=%v, want error naming %s", tc.env, tc.value, err, tc.env)
+				}
+			})
+		}
+	})
+
+	t.Run("rerank cap greater than fusion cap", func(t *testing.T) {
+		v := viper.New()
+		v.Set("memory.retrieval.fusion_pool_cap", 100)
+		v.Set("memory.retrieval.rerank_pool_cap", 101)
+		err := (&Config{}).ParseMemoryConfig(v)
+		if err == nil || !strings.Contains(err.Error(), "memory.retrieval.rerank_pool_cap") || !strings.Contains(err.Error(), "memory.retrieval.fusion_pool_cap") {
+			t.Fatalf("err=%v, want error naming both rerank_pool_cap and fusion_pool_cap", err)
+		}
+	})
+}

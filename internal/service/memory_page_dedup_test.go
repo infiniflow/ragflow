@@ -61,7 +61,7 @@ func TestMemoryFusionPoolReservesDuplicateAndBackfills(t *testing.T) {
 		map[string]interface{}{"meta": encodeMemoryRowMeta(memoryRowMeta{ObservationID: "obs"})})}
 	obs := &memoryFusionScore{Row: map[string]interface{}{"id": "obs", "message_id": "obs", "message_type": memoryObservationType, "content": "Same text", "valid_at": "2024-03-15"}}
 	other := &memoryFusionScore{Row: memoryTestRow("other", "Other", "2024-03-15", nil, nil)}
-	got := memoryFusionPool([]*memoryFusionScore{obs, fact, other}, 2)
+	got := memoryFusionPool([]*memoryFusionScore{obs, fact, other}, 2, 10)
 	if len(got) != 3 || memoryRowKey(got[2].Row) != "other" {
 		t.Fatalf("pool = %+v, want linked pair and extra candidate", got)
 	}

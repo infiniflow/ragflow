@@ -20,13 +20,18 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/elasticsearch"
 	enginetypes "ragflow/internal/engine/types"
@@ -415,7 +420,7 @@ func TestMemoryFourArmRecallAgainstRealES(t *testing.T) {
 	condition["must_not"] = memoryMessageExclusions(true)
 
 	recalled, code, err := service.searchFactsWithArms(
-		ctx, memories, condition, memoryValidityFilter{},
+		ctx, memories, condition, nil, memoryValidityFilter{},
 		"Where does Alice Zhang work now?", 10, 0,
 		map[string]interface{}{"arms": "bm25,graph,temporal"},
 	)
@@ -494,7 +499,7 @@ func TestMemoryTimeFiltersAgainstRealES(t *testing.T) {
 		row(5, "1969-12-30 00:00:00", ""),
 		row(6, memoryOpenEndText, ""),
 	}
-	for i := range memoryArmCandidateCap + 5 {
+	for i := range DefaultMemoryArmCandidateCap + 5 {
 		documents = append(documents, row(int64(10+i), "2026-03-01 00:00:00", ""))
 	}
 	if _, err := backend.InsertChunks(ctx, documents, index, mem.ID, ""); err != nil {
@@ -506,7 +511,7 @@ func TestMemoryTimeFiltersAgainstRealES(t *testing.T) {
 		t.Helper()
 		rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts"},
-		}, params)
+		}, params, true)
 		if err != nil || code != 0 {
 			t.Fatalf("recall returned code %v, error %v", code, err)
 		}
@@ -674,7 +679,7 @@ func TestMemoryArmAblationAgainstRealES(t *testing.T) {
 			params["boosts"] = boosts
 		}
 		out, code, err := service.searchFactsWithArms(
-			ctx, memories, condition, memoryValidityFilter{}, question, 10, 0, params,
+			ctx, memories, condition, nil, memoryValidityFilter{}, question, 10, 0, params,
 		)
 		if err != nil || code != 0 {
 			t.Fatalf("arms=%s question=%q: %v, code %v", arms, question, err, code)
@@ -725,4 +730,236 @@ func containsID(ids []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// TestMemoryRetrievalBatch3AgainstRealES verifies batch 3 contracts on a real
+// Elasticsearch instance: default recall omits supplemental channels, explicit
+// types constrain the full page and route properly, A-G cross-date pagination
+// stays duplicate-free and gap-free across offsets, on-demand overview_quota
+// attaches raw leads only for visible overview rows, and configured hard caps
+// bound per-arm and fusion results.
+func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	hosts, username, password := os.Getenv("ES_HOST"), os.Getenv("ES_USERNAME"), os.Getenv("ES_PASSWORD")
+	if hosts == "" {
+		hosts = "http://localhost:1200"
+	}
+	if username == "" {
+		username = "elastic"
+	}
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	esEngine, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: hosts, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatalf("connect elasticsearch: %v", err)
+	}
+	setupMemoryMessageTestDB(t)
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	embServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}],"model":"embd-es","usage":{"prompt_tokens":1,"total_tokens":1}}`)
+	}))
+	t.Cleanup(embServer.Close)
+	embExtra, err := json.Marshal(map[string]string{"base_url": embServer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []interface{}{
+		&entity.TenantModelProvider{ID: "es-emb-provider", UserID: "u-1", TenantID: "batch3-tenant", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "es-emb-instance", ProviderID: "es-emb-provider", InstanceName: "es-emb", APIKey: "fixture-key", Status: "active", Extra: string(embExtra)},
+		&entity.TenantModel{ID: "embd-es", ModelName: "embd-es", ProviderID: "es-emb-provider", InstanceID: "es-emb-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
+	} {
+		if err := dao.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mem := &entity.Memory{ID: "mem-1", TenantID: fmt.Sprintf("batch3%d", time.Now().UnixNano()), EmbdID: "embd-es"}
+	// Match embedding provider ownership to mem.TenantID for model resolution.
+	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("id = ?", "es-emb-provider").
+		Updates(map[string]interface{}{"user_id": mem.TenantID, "tenant_id": mem.TenantID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx = serviceTestContext(t, mem.TenantID, mem.TenantID)
+	index := MemoryIndexName(mem.TenantID)
+	if err := esEngine.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatalf("create memory index: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_ = esEngine.DropChunkStore(cleanupCtx, index, mem.ID)
+	})
+
+	insert := func(id int64, msgType, session, validAt, content string, meta memoryRowMeta) {
+		doc := buildExtractedMessage(0, mem.ID, MemoryMessage{UserID: "u-1", AgentID: "a-1", SessionID: session}, extractedMemory{
+			MessageID: id, MessageType: msgType, Content: content, ValidAt: validAt, Meta: meta,
+		})
+		doc["doc_id"] = mem.ID
+		if _, err := esEngine.InsertChunks(ctx, []map[string]interface{}{doc}, index, mem.ID, ""); err != nil {
+			t.Fatalf("insert %d: %v", id, err)
+		}
+	}
+
+	// Seven facts A..G: A..F share 2026-03-01, G is on 2026-02-01.
+	// Term frequency gives A (7x) > B (6x) > ... > G (1x) under BM25.
+	for i, ch := range []string{"A", "B", "C", "D", "E", "F", "G"} {
+		validAt := "2026-03-01 00:00:00"
+		if ch == "G" {
+			validAt = "2026-02-01 00:00:00"
+		}
+		repeats := 7 - i
+		content := "alpha " + strings.Repeat("zephyr ", repeats) + "marker-" + ch
+		insert(int64(i+1), "memory_facts", "s1", validAt, content, memoryRowMeta{FactType: "world"})
+	}
+	insert(101, memoryObservationType, "s1", "2026-03-01 00:00:00", "alpha zephyr observation note", memoryRowMeta{FactType: "world"})
+	insert(201, "raw", "s1", "2026-03-01 00:00:00", "alpha zephyr raw lead opening s1", memoryRowMeta{})
+	insert(202, "raw", "s2", "2026-03-02 00:00:00", "alpha zephyr raw lead opening s2", memoryRowMeta{})
+	insert(301, memoryTopicsMessageType, "s1", "2026-03-01 00:00:00", "topic headline s1", memoryRowMeta{TopicSeq: 0})
+	insert(302, memoryTopicsMessageType, "s2", "2026-03-02 00:00:00", "topic headline s2", memoryRowMeta{TopicSeq: 0})
+	insert(401, memoryTranscriptMessageType, "s1", "2026-03-01 00:00:00", "alpha zephyr transcript chunk", memoryRowMeta{})
+	insert(501, memoryEntityMessageType, "s1", "2026-03-01 00:00:00", "Alpha Entity", memoryRowMeta{SourceMessageIDs: []int64{1}})
+	insert(601, memoryLinkMessageType, "s1", "2026-03-01 00:00:00", "alpha link", memoryRowMeta{LinkType: memoryLinkTemporal})
+	time.Sleep(1500 * time.Millisecond)
+
+	svc := NewMemoryService(nil, esEngine)
+
+	t.Run("default omits supplemental rows", func(t *testing.T) {
+		rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			"message_type": []string{"memory_facts", memoryObservationType},
+		}, map[string]interface{}{
+			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 10,
+		}, false)
+		if err != nil || code != 0 || len(rows) == 0 {
+			t.Fatalf("default recall: len=%d code=%v err=%v", len(rows), code, err)
+		}
+		for _, row := range rows {
+			mt := memoryStringParam(row["message_type"])
+			if mt != "memory_facts" && mt != memoryObservationType {
+				t.Fatalf("unexpected supplemental row type %q in default recall", mt)
+			}
+		}
+	})
+
+	t.Run("explicit types whitelist and routing", func(t *testing.T) {
+		for _, tc := range []struct {
+			types       []string
+			wantRRF     bool
+			allowedOnly map[string]bool
+		}{
+			{[]string{"memory_facts"}, true, map[string]bool{"memory_facts": true}},
+			{[]string{"raw"}, true, map[string]bool{"raw": true}},
+			{[]string{"memory_facts", "raw"}, true, map[string]bool{"memory_facts": true, "raw": true}},
+			{[]string{"memory_facts", memoryTopicsMessageType}, false, map[string]bool{"memory_facts": true, memoryTopicsMessageType: true}},
+			{[]string{memoryTranscriptMessageType}, false, map[string]bool{memoryTranscriptMessageType: true}},
+			{[]string{memoryEntityMessageType}, false, map[string]bool{memoryEntityMessageType: true}},
+			{[]string{memoryLinkMessageType}, false, map[string]bool{memoryLinkMessageType: true}},
+		} {
+			rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+				"message_type": tc.types,
+			}, map[string]interface{}{
+				"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 10,
+			}, true)
+			if err != nil || code != 0 || len(rows) == 0 {
+				t.Fatalf("types=%v: len=%d code=%v err=%v", tc.types, len(rows), code, err)
+			}
+			for _, row := range rows {
+				mt := memoryStringParam(row["message_type"])
+				if !tc.allowedOnly[mt] {
+					t.Fatalf("types=%v leaked row type %q", tc.types, mt)
+				}
+				_, hasRetrieval := row["retrieval"]
+				if tc.wantRRF && !hasRetrieval {
+					t.Fatalf("types=%v expected RRF retrieval metadata, got %v", tc.types, row)
+				}
+				if !tc.wantRRF && hasRetrieval {
+					t.Fatalf("types=%v expected engine path without retrieval metadata, got %v", tc.types, row)
+				}
+			}
+		}
+	})
+
+	t.Run("A-G cross-date pagination is stable", func(t *testing.T) {
+		var collected []string
+		for _, offset := range []int{0, 6, 2, 4, 8} {
+			rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+				"message_type": []string{"memory_facts"},
+			}, map[string]interface{}{
+				"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 2, "offset": offset,
+			}, true)
+			if err != nil || code != 0 {
+				t.Fatalf("offset=%d: code=%v err=%v", offset, code, err)
+			}
+			if offset == 8 && len(rows) != 0 {
+				t.Fatalf("offset=8 expected empty page, got %d rows", len(rows))
+			}
+			if offset == 6 && len(rows) != 1 {
+				t.Fatalf("offset=6 expected 1 row, got %d rows", len(rows))
+			}
+			for _, row := range rows {
+				collected = append(collected, memoryStringParam(row["message_id"]))
+			}
+		}
+		slices.Sort(collected)
+		want := []string{"1", "2", "3", "4", "5", "6", "7"}
+		if !slices.Equal(collected, want) {
+			t.Fatalf("paginated IDs = %v, want each of %v once", collected, want)
+		}
+	})
+
+	t.Run("on-demand overview attaches raw leads lazily", func(t *testing.T) {
+		page0, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			"message_type": []string{"memory_facts"},
+		}, map[string]interface{}{
+			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 2, "offset": 0, "overview_quota": 2,
+		}, false)
+		if err != nil || code != 0 || len(page0) != 2 {
+			t.Fatalf("page0: len=%d code=%v err=%v", len(page0), code, err)
+		}
+		for _, row := range page0 {
+			if memoryStringParam(row["message_type"]) != memoryTopicsMessageType ||
+				!strings.Contains(memoryStringParam(row["content"]), "raw lead opening") {
+				t.Fatalf("overview row missing lazy raw excerpt: %v", row)
+			}
+		}
+		page1, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			"message_type": []string{"memory_facts"},
+		}, map[string]interface{}{
+			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 2, "offset": 2, "overview_quota": 2,
+		}, false)
+		if err != nil || code != 0 || len(page1) != 2 {
+			t.Fatalf("page1: len=%d code=%v err=%v", len(page1), code, err)
+		}
+		for _, row := range page1 {
+			if memoryStringParam(row["message_type"]) != "memory_facts" {
+				t.Fatalf("page1 expected facts after overview offset, got %v", row)
+			}
+		}
+	})
+
+	t.Run("configured hard caps bound results", func(t *testing.T) {
+		capped := NewMemoryService(nil, esEngine, WithMemoryRetrievalConfig(MemoryRetrievalConfig{
+			ArmCandidateCap: 2, FusionPoolCap: 3, RerankPoolCap: 3,
+		}))
+		rows, code, err := capped.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			"message_type": []string{"memory_facts"},
+		}, map[string]interface{}{
+			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 10,
+		}, true)
+		if err != nil || code != 0 {
+			t.Fatalf("capped recall: code=%v err=%v", code, err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("capped recall len=%d, want 2 (arm_candidate_cap)", len(rows))
+		}
+	})
 }

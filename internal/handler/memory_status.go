@@ -26,6 +26,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/service"
 )
 
 // memoryRetrieveLimitMax is the page cap every retrieval endpoint shares. Asking
@@ -92,6 +93,7 @@ var memoryRetrieveOverrides = map[string]string{
 	"boosts":            "string",
 	"fusion":            "enum:rrf,weighted_sum",
 	"topic_quota":       "int",
+	"overview_quota":    "int",
 	"entity_quota":      "int",
 	"raw_quota":         "int",
 	"observation_quota": "ratio",
@@ -240,6 +242,12 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 	}
 	filterDict := map[string]interface{}{}
 	if len(request.Types) > 0 {
+		for _, item := range request.Types {
+			if !service.IsValidMemoryMessageType(item) {
+				common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("message_type '%s' is not supported", item))
+				return nil, nil, false
+			}
+		}
 		filterDict["message_type"] = request.Types
 	}
 	// The body is the POST form of the same filters /facts takes; dropping
@@ -285,6 +293,10 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 			return nil, nil, false
 		}
 		if !applyMemoryRetrieveOverrides(c, params, request.Overrides) {
+			return nil, nil, false
+		}
+		if err := service.ValidateMemoryQuotaOverrides(request.Types, params); err != nil {
+			common.RespondError(c, common.CodeArgumentError, err.Error())
 			return nil, nil, false
 		}
 	}

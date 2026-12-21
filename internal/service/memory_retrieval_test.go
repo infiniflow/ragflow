@@ -21,6 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -282,24 +285,39 @@ func TestTemporalArmOnlyRunsOnAWindow(t *testing.T) {
 	}
 }
 
-// TestFusionDepthStaysDeeperThanThePage pins the pool depth for both reranker
-// states. It has to exceed the page or the date balance has nothing to cut from.
-func TestFusionDepthStaysDeeperThanThePage(t *testing.T) {
+// TestHeadDepthAndArmLimitPinBudgetBounds verifies fixed page-one head depths
+// (independent of offset) and dynamic per-arm scaling bounded by deployment caps.
+func TestHeadDepthAndArmLimitPinBudgetBounds(t *testing.T) {
+	cfg := DefaultMemoryRetrievalConfig()
 	const topN = 60
-	if got := memoryFusionDepth(0, topN, false); got <= topN {
-		t.Fatalf("depth without a reranker = %d, want more than the page %d", got, topN)
+	if got := memoryHeadDepth(topN, false, cfg); got != topN*memoryNoRerankDepthFactor {
+		t.Fatalf("head depth without reranker = %d, want %d", got, topN*memoryNoRerankDepthFactor)
 	}
-	if got := memoryFusionDepth(0, topN, false); got != topN*memoryNoRerankDepthFactor {
-		t.Fatalf("depth without a reranker = %d, want %d", got, topN*memoryNoRerankDepthFactor)
+	if got := memoryHeadDepth(topN, true, cfg); got != topN*memoryRerankDepthFactor {
+		t.Fatalf("head depth with reranker = %d, want %d", got, topN*memoryRerankDepthFactor)
 	}
-	if got := memoryFusionDepth(0, topN, true); got <= memoryFusionDepth(0, topN, false) {
-		t.Fatalf("a reranker must deepen the pool, got %d", got)
+	custom := MemoryRetrievalConfig{ArmCandidateCap: 25, FusionPoolCap: 80, RerankPoolCap: 40}
+	if got := memoryHeadDepth(100, true, custom); got != 40 {
+		t.Fatalf("capped rerank head depth = %d, want 40", got)
 	}
-	if got := memoryFusionDepth(0, 10000, true); got != memoryRerankPoolCap {
-		t.Fatalf("depth = %d, want the %d cap", got, memoryRerankPoolCap)
+	if got := memoryHeadDepth(100, false, custom); got != 80 {
+		t.Fatalf("capped no-rerank head depth = %d, want 80", got)
 	}
-	if got := memoryFusionDepth(60, 60, false); got <= 60+60 {
-		t.Fatalf("an offset page must still fetch past itself, got %d", got)
+
+	svc := NewMemoryService(nil, nil)
+	for _, tc := range []struct {
+		topN int
+		want int
+	}{
+		{1, 30}, {10, 30}, {20, 60}, {40, 120}, {100, 120},
+	} {
+		if got := svc.memoryArmLimit(tc.topN); got != tc.want {
+			t.Fatalf("memoryArmLimit(%d) = %d, want %d", tc.topN, got, tc.want)
+		}
+	}
+	cappedSvc := NewMemoryService(nil, nil, WithMemoryRetrievalConfig(custom))
+	if got := cappedSvc.memoryArmLimit(10); got != 25 {
+		t.Fatalf("capped memoryArmLimit(10) = %d, want 25", got)
 	}
 }
 
@@ -427,9 +445,9 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 		},
 	})
 	rows, code, err := service.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
-		map[string]interface{}{"message_type": []string{"memory_facts"}}, memoryValidityFilter{},
+		map[string]interface{}{"message_type": []string{"memory_facts"}}, nil, memoryValidityFilter{},
 		"Summarize the project", 3, 0,
-		map[string]interface{}{"arms": "bm25", "fact_trace_id": "test-trace"})
+		map[string]interface{}{"arms": "bm25", "raw_quota": 1, "fact_trace_id": "test-trace"})
 	if err != nil || code != 0 || len(rows) != 3 || rows[0]["message_type"] != "raw" ||
 		rows[1]["message_id"] != "11" || rows[2]["message_id"] != "12" {
 		t.Fatalf("recall returned rows %v, code %v, error %v", rows, code, err)
@@ -523,7 +541,7 @@ func TestMemoryTemporalRelativeWindowChangesOnlyTemporalCandidates(t *testing.T)
 			svc := memoryFactsTestService(backend)
 			params := map[string]interface{}{"query_date": tc.date, "arms": tc.arms, "raw_quota": 0, "topic_quota": 0}
 			rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
-				map[string]interface{}{"message_type": []string{"memory_facts"}}, validity, tc.question, 10, 0, params)
+				map[string]interface{}{"message_type": []string{"memory_facts"}}, nil, validity, tc.question, 10, 0, params)
 			if err != nil || code != 0 {
 				t.Fatalf("recall returned code %v, error %v", code, err)
 			}
@@ -597,9 +615,11 @@ func TestMemoryExplicitValidityFiltersSupplementalEvidence(t *testing.T) {
 		params := map[string]interface{}{"arms": "bm25", "raw_quota": 6, "entity_quota": 2}
 		if explicitTopicQuota {
 			params["topic_quota"] = 2
+		} else {
+			params["overview_quota"] = 2
 		}
 		rows, code, err := service.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
-			map[string]interface{}{"message_type": []string{"memory_facts"}}, validity, "Tell me what happened", 12, 0, params)
+			map[string]interface{}{"message_type": []string{"memory_facts"}}, nil, validity, "Tell me what happened", 12, 0, params)
 		if err != nil || code != 0 {
 			t.Fatalf("recall returned code %v, error %v", code, err)
 		}
@@ -667,13 +687,12 @@ func TestSearchFactsWithArmsBuildsTheGraphHop(t *testing.T) {
 		t.Context(),
 		memoryFactsTestMemories(),
 		map[string]interface{}{"memory_id": []string{"mem-1"}, "message_type": []string{"memory_facts"}},
+		nil,
 		memoryValidityFilter{},
 		"Where does Alice work?",
 		10,
 		0,
-		// raw_quota 0 turns the transcript channel off, so this test keeps
-		// measuring the graph hop alone.
-		map[string]interface{}{"arms": "bm25,graph", "raw_quota": 0},
+		map[string]interface{}{"arms": "bm25,graph"},
 	)
 	if err != nil || code != 0 {
 		t.Fatalf("searchFactsWithArms() = %v, code %v", err, code)
@@ -719,6 +738,7 @@ func TestSearchFactsWithArmsIsFailOpen(t *testing.T) {
 		t.Context(),
 		memoryFactsTestMemories(),
 		map[string]interface{}{"memory_id": []string{"mem-1"}},
+		nil,
 		memoryValidityFilter{},
 		"Who leads infrastructure?",
 		10,
@@ -736,6 +756,7 @@ func TestSearchFactsWithArmsIsFailOpen(t *testing.T) {
 		t.Context(),
 		memoryFactsTestMemories(),
 		map[string]interface{}{"memory_id": []string{"mem-1"}},
+		nil,
 		memoryValidityFilter{},
 		"Who leads infrastructure?",
 		10,
@@ -890,6 +911,7 @@ func TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks(t *testing.T) {
 	})
 	rows, err := service.searchMemoryRaw(t.Context(), memoryFactsTestMemories(),
 		map[string]interface{}{"memory_id": []string{"mem-1"}, "message_type": []string{"memory_facts"}},
+		nil,
 		"summarize the project", 0.2, 6)
 	if err != nil {
 		t.Fatalf("searchMemoryRaw() error = %v", err)
@@ -975,11 +997,12 @@ func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing
 			t.Context(),
 			memoryFactsTestMemories(),
 			map[string]interface{}{"message_type": []string{"memory_facts"}},
+			nil,
 			memoryValidityFilter{},
 			"What targets did I set?",
 			30,
 			0,
-			map[string]interface{}{"arms": "bm25"},
+			map[string]interface{}{"arms": "bm25", "raw_quota": 6},
 		)
 		if err != nil || code != 0 || len(rows) != 30 {
 			t.Fatalf("searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
@@ -1056,11 +1079,12 @@ func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing
 			t.Context(),
 			memoryFactsTestMemories(),
 			map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}},
+			nil,
 			memoryValidityFilter{},
 			"Give me a project update",
 			10,
 			0,
-			map[string]interface{}{"arms": "bm25", "raw_quota": 4, "observation_quota": 0.4},
+			map[string]interface{}{"arms": "bm25", "raw_quota": 4, "overview_quota": 1, "observation_quota": 0.4},
 		)
 		if err != nil || code != 0 || len(rows) != 10 {
 			t.Fatalf("searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
@@ -1087,10 +1111,10 @@ func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing
 	})
 }
 
-// TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN pins that automatic
-// prefix channels cannot squeeze out the fact page when topN is small (such as
-// AnswerMemory's default top_n=8), while explicit caller quotas remain honored.
-func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
+// TestSearchFactsDefaultDisablesAutoSupplementsAndHonorsExplicitQuotas pins
+// that omitted supplemental quotas issue zero topic/transcript/raw/entity reads
+// while explicit quotas remain honored on demand.
+func TestSearchFactsDefaultDisablesAutoSupplementsAndHonorsExplicitQuotas(t *testing.T) {
 	topics := []map[string]interface{}{
 		{"id": "t1", "message_id": int64(101), "message_type": memoryTopicsMessageType, "session_id": "s1", "valid_at": "2024-01-01 00:00:00", "content": "topic 1"},
 		{"id": "t2", "message_id": int64(102), "message_type": memoryTopicsMessageType, "session_id": "s2", "valid_at": "2024-02-01 00:00:00", "content": "topic 2"},
@@ -1101,7 +1125,7 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 		facts = append(facts, memoryTestRow(fmt.Sprintf("f%d", i), fmt.Sprintf("fact %d", i), "2024-03-01 00:00:00", nil, nil))
 	}
 
-	service := memoryFactsTestService(&armsRecordingEngine{
+	backend := &armsRecordingEngine{
 		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
 			types, _ := req.Filter["message_type"].([]string)
 			switch {
@@ -1125,37 +1149,37 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 				return facts, nil
 			}
 		},
-	})
+	}
+	service := memoryFactsTestService(backend)
 
-	// TopN=8 gives four auto transcript rows and four fact rows.
+	// Default recall (limit=10) queries only main arms with scaled arm_limit=30 and MatchTextExpr.TopN=30.
 	rows, code, err := service.searchFactsWithArms(
 		t.Context(),
 		memoryFactsTestMemories(),
 		map[string]interface{}{"message_type": []string{"memory_facts"}},
+		nil,
 		memoryValidityFilter{},
 		"In which order did I discuss these topics?",
-		8,
+		10,
 		0,
 		map[string]interface{}{"arms": "bm25"},
 	)
 	if err != nil || code != 0 || len(rows) != 8 {
-		t.Fatalf("searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
+		t.Fatalf("default searchFactsWithArms() len=%d code=%v err=%v", len(rows), code, err)
 	}
-	factsKept := 0
-	topicsKept := 0
-	transcriptsKept := 0
+	if len(backend.requests) != 1 {
+		t.Fatalf("default limit=10 issued %d searches, want 1 (no supplemental reads)", len(backend.requests))
+	}
+	if backend.requests[0].Limit != 30 {
+		t.Fatalf("default limit=10 arm Limit=%d, want 30", backend.requests[0].Limit)
+	}
+	if expr, ok := backend.requests[0].MatchExprs[0].(*enginetypes.MatchTextExpr); !ok || expr.TopN != 30 {
+		t.Fatalf("default limit=10 MatchTextExpr.TopN=%#v, want 30", backend.requests[0].MatchExprs[0])
+	}
 	for _, row := range rows {
-		switch row["message_type"] {
-		case "memory_facts":
-			factsKept++
-		case memoryTopicsMessageType:
-			topicsKept++
-		case "raw", memoryTranscriptMessageType:
-			transcriptsKept++
+		if row["message_type"] != "memory_facts" {
+			t.Fatalf("unexpected row type %q in default recall", row["message_type"])
 		}
-	}
-	if factsKept != 4 || topicsKept != 3 || transcriptsKept != 1 {
-		t.Fatalf("got facts=%d topics=%d transcripts=%d, want 4/3/1", factsKept, topicsKept, transcriptsKept)
 	}
 
 	// Explicit caller raw_quota=6 on topN=8 stays honored (6 transcript + 2 facts).
@@ -1163,6 +1187,7 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 		t.Context(),
 		memoryFactsTestMemories(),
 		map[string]interface{}{"message_type": []string{"memory_facts"}},
+		nil,
 		memoryValidityFilter{},
 		"What targets did I set?",
 		8,
@@ -1195,7 +1220,7 @@ func TestMemoryRetrievalPagesRetainDeferredObservations(t *testing.T) {
 	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 0, "observation_quota": 0.25, "fact_pool_tokens": 0}
 	seen := make(map[string]bool)
 	for offset := 0; offset < len(input); offset += 4 {
-		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, memoryValidityFilter{}, "project update", 4, offset, params)
+		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, nil, memoryValidityFilter{}, "project update", 4, offset, params)
 		if err != nil || code != 0 {
 			t.Fatalf("offset %d: code=%v err=%v", offset, code, err)
 		}
@@ -1232,7 +1257,7 @@ func TestMemoryRetrievalPaginationIncludesPrefixOnlyOnce(t *testing.T) {
 	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 1, "fact_pool_tokens": 0}
 	seen := make(map[string]bool)
 	for offset := 0; offset < 7; offset += 3 {
-		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, memoryValidityFilter{}, "project update", 3, offset, params)
+		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, nil, memoryValidityFilter{}, "project update", 3, offset, params)
 		if err != nil || code != 0 {
 			t.Fatalf("offset %d: code=%v err=%v", offset, code, err)
 		}
@@ -1315,5 +1340,383 @@ func TestAttachSessionLeadExcerptsMatchesBySession(t *testing.T) {
 	}
 	if got := memoryStringParam(outlines[1].Row["content"]); got != "outline-2" {
 		t.Fatalf("s2 content = %q, want outline unchanged", got)
+	}
+}
+
+func TestSearchFactsRRFAGCrossDatePagination(t *testing.T) {
+	rows := []map[string]interface{}{
+		memoryTestRow("A", "row A", "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("B", "row B", "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("C", "row C", "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("D", "row D", "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("E", "row E", "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("F", "row F", "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("G", "row G", "2026-02-01 00:00:00", nil, map[string]interface{}{"session_id": "s2"}),
+	}
+	svc := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			return rows, nil
+		},
+	})
+	wantPages := map[int][]string{
+		0: {"A", "B"},
+		2: {"C", "D"},
+		4: {"E", "F"},
+		6: {"G"},
+		8: {},
+	}
+	var merged []string
+	// Interleaved offset order ensures pagination never depends on call history.
+	for _, offset := range []int{0, 6, 2, 8, 4} {
+		page, code, err := svc.searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(),
+			map[string]interface{}{"message_type": []string{"memory_facts"}},
+			map[string]struct{}{"memory_facts": {}},
+			memoryValidityFilter{}, "q", 2, offset,
+			map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("offset=%d code=%v err=%v", offset, code, err)
+		}
+		var ids []string
+		for _, row := range page {
+			ids = append(ids, memoryStringParam(row["message_id"]))
+		}
+		if len(ids) == 0 && len(wantPages[offset]) == 0 {
+			continue
+		}
+		if !slices.Equal(ids, wantPages[offset]) {
+			t.Fatalf("offset=%d got %v, want %v", offset, ids, wantPages[offset])
+		}
+	}
+	for _, offset := range []int{0, 2, 4, 6} {
+		merged = append(merged, wantPages[offset]...)
+	}
+	if !slices.Equal(merged, []string{"A", "B", "C", "D", "E", "F", "G"}) {
+		t.Fatalf("merged=%v", merged)
+	}
+}
+
+func TestSearchFactsRerankHeadConstantAcrossOffsetsAndTailReachable(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	seedMemoryMessages(t)
+	t.Setenv("ALLOW_ANY_HOST", "1")
+
+	var seenDocs [][]string
+	failRerank := false
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		if failRerank {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "boom")
+			return
+		}
+		var parsed struct {
+			Documents []string `json:"documents"`
+		}
+		_ = json.Unmarshal(body, &parsed)
+		seenDocs = append(seenDocs, parsed.Documents)
+		results := make([]map[string]interface{}, len(parsed.Documents))
+		for i := range parsed.Documents {
+			// Reverse the head order so reranked positions clearly differ from RRF order.
+			results[i] = map[string]interface{}{
+				"index":           i,
+				"relevance_score": float64(i+1) / float64(len(parsed.Documents)),
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"results": results})
+	}))
+	t.Cleanup(provider.Close)
+
+	extra, err := json.Marshal(map[string]string{"base_url": provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []interface{}{
+		&entity.TenantModelProvider{ID: "rr-provider", UserID: "user-1", TenantID: "user-1", ProviderName: "Jina"},
+		&entity.TenantModelInstance{ID: "rr-instance", ProviderID: "rr-provider", InstanceName: "rr-fixture", APIKey: "fixture-key", Status: "active", Extra: string(extra)},
+		&entity.TenantModel{ID: "rr-model", ModelName: "rr-model", ProviderID: "rr-provider", InstanceID: "rr-instance", ModelType: int(entity.ModelTypeRerank), Status: "active", Extra: "{}"},
+	} {
+		if err := dao.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 14 facts on one day so date balance does not reshuffle; limit=2 gives rerank head=10 and tail=4.
+	rows := make([]map[string]interface{}, 0, 14)
+	for i := 1; i <= 14; i++ {
+		rows = append(rows, memoryTestRow(fmt.Sprintf("%d", i), fmt.Sprintf("fact %02d", i), "2026-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}))
+	}
+	rerankID := "rr-model"
+	mem := &entity.Memory{ID: "mem-owned", TenantID: "user-1", EmbdID: "emb-1", RerankID: &rerankID}
+	svc := &MemoryService{
+		memoryDAO: dao.NewMemoryDAO(),
+		db:        dao.DB,
+		docEngine: &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) { return rows, nil }},
+	}
+
+	seen := make(map[string]bool)
+	var collected []string
+	for _, offset := range []int{0, 2, 4, 6, 8, 10, 12, 14} {
+		page, code, err := svc.searchFactsWithArms(
+			t.Context(), []*entity.Memory{mem},
+			map[string]interface{}{"message_type": []string{"memory_facts"}},
+			map[string]struct{}{"memory_facts": {}},
+			memoryValidityFilter{}, "q", 2, offset,
+			map[string]interface{}{"arms": "bm25"},
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("offset=%d code=%v err=%v", offset, code, err)
+		}
+		if offset == 14 && len(page) != 0 {
+			t.Fatalf("offset=14 got %d rows, want 0", len(page))
+		}
+		for _, row := range page {
+			id := memoryStringParam(row["message_id"])
+			if seen[id] {
+				t.Fatalf("offset=%d duplicated id %s", offset, id)
+			}
+			seen[id] = true
+			collected = append(collected, id)
+		}
+	}
+	if len(collected) != 14 {
+		t.Fatalf("collected %d rows, want all 14 (head+tail): %v", len(collected), collected)
+	}
+	// Every offset call must hand the exact same 10-row head to the reranker.
+	if len(seenDocs) != 8 {
+		t.Fatalf("rerank calls=%d, want 8", len(seenDocs))
+	}
+	for i, docs := range seenDocs {
+		if len(docs) != 10 {
+			t.Fatalf("call %d reranked %d docs, want 10", i, len(docs))
+		}
+		if !slices.Equal(docs, seenDocs[0]) {
+			t.Fatalf("call %d rerank docs %v != call 0 docs %v", i, docs, seenDocs[0])
+		}
+	}
+
+	// Rerank outage falls back gracefully to the fused order without dropping rows.
+	failRerank = true
+	fallback, code, err := svc.searchFactsWithArms(
+		t.Context(), []*entity.Memory{mem},
+		map[string]interface{}{"message_type": []string{"memory_facts"}},
+		map[string]struct{}{"memory_facts": {}},
+		memoryValidityFilter{}, "q", 2, 0,
+		map[string]interface{}{"arms": "bm25"},
+	)
+	if err != nil || code != 0 || len(fallback) != 2 {
+		t.Fatalf("fallback failed: len=%d code=%v err=%v", len(fallback), code, err)
+	}
+}
+
+func TestSearchFactsOnDemandOverviewSharesTopicsAndLazyLoadsRawLeads(t *testing.T) {
+	topics := []map[string]interface{}{
+		{"id": "t1", "message_id": int64(101), "message_type": memoryTopicsMessageType, "session_id": "s1", "valid_at": "2024-01-01 00:00:00", "content": "topic 1"},
+		{"id": "t2", "message_id": int64(102), "message_type": memoryTopicsMessageType, "session_id": "s2", "valid_at": "2024-02-01 00:00:00", "content": "topic 2"},
+		{"id": "t3", "message_id": int64(103), "message_type": memoryTopicsMessageType, "session_id": "s3", "valid_at": "2024-03-01 00:00:00", "content": "topic 3"},
+	}
+	facts := []map[string]interface{}{
+		memoryTestRow("f1", "The user deployed bootstrap routes in production.", "2024-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+		memoryTestRow("f2", "The user never deployed bootstrap routes in production.", "2024-03-01 00:00:00", nil, map[string]interface{}{"session_id": "s1"}),
+	}
+	runCase := func(t *testing.T, factRows []map[string]interface{}, topN, offset int, params map[string]interface{}) ([]map[string]interface{}, int, int, int) {
+		t.Helper()
+		topicCalls, rawLeadCalls, maxTopicLimit := 0, 0, 0
+		backend := &armsRecordingEngine{
+			answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+				types, _ := req.Filter["message_type"].([]string)
+				switch {
+				case len(types) == 1 && types[0] == memoryTopicsMessageType:
+					topicCalls++
+					if req.Limit > maxTopicLimit {
+						maxTopicLimit = req.Limit
+					}
+					return topics, nil
+				case len(types) == 1 && types[0] == "raw":
+					rawLeadCalls++
+					sid := memoryStringParam(req.Filter["session_id"])
+					return []map[string]interface{}{
+						memoryTestRow("raw-"+sid, "opening of "+sid, "2024-01-01 00:00:00", nil, map[string]interface{}{"message_type": "raw", "session_id": sid}),
+					}, nil
+				case len(types) == 1 && types[0] == memoryTranscriptMessageType:
+					sid := memoryStringParam(req.Filter["session_id"])
+					return []map[string]interface{}{
+						memoryTestRow("tx-"+sid, "transcript "+sid, "2024-01-01 00:00:00", nil, map[string]interface{}{"message_type": memoryTranscriptMessageType, "session_id": sid}),
+					}, nil
+				default:
+					return factRows, nil
+				}
+			},
+		}
+		rows, code, err := memoryFactsTestService(backend).searchFactsWithArms(
+			t.Context(), memoryFactsTestMemories(),
+			map[string]interface{}{"message_type": []string{"memory_facts"}},
+			nil, memoryValidityFilter{}, "status", topN, offset, params,
+		)
+		if err != nil || code != 0 {
+			t.Fatalf("code=%v err=%v", code, err)
+		}
+		return rows, topicCalls, rawLeadCalls, maxTopicLimit
+	}
+
+	// overview_quota + raw_quota share ONE topics read and fetch raw leads ONLY for the 2 visible overview rows.
+	nonConflictFacts := []map[string]interface{}{facts[0]}
+	rows, topicCalls, rawLeadCalls, maxTopicLimit := runCase(t, nonConflictFacts, 2, 0, map[string]interface{}{
+		"arms": "bm25", "overview_quota": 3, "raw_quota": 2,
+	})
+	if topicCalls != 1 {
+		t.Fatalf("topicCalls=%d, want 1 shared read", topicCalls)
+	}
+	if maxTopicLimit != (memorySessionTopicMaxRows+1)*memoryTopicScanSessions {
+		t.Fatalf("maxTopicLimit=%d, want %d", maxTopicLimit, (memorySessionTopicMaxRows+1)*memoryTopicScanSessions)
+	}
+	if rawLeadCalls != 2 || len(rows) != 2 {
+		t.Fatalf("rawLeadCalls=%d len=%d, want 2 visible leads", rawLeadCalls, len(rows))
+	}
+
+	// Offset skipping past overview rows issues ZERO raw lead reads.
+	_, topicCalls, rawLeadCalls, _ = runCase(t, nonConflictFacts, 2, 3, map[string]interface{}{
+		"arms": "bm25", "overview_quota": 3,
+	})
+	if topicCalls != 1 || rawLeadCalls != 0 {
+		t.Fatalf("skipped overview issued topicCalls=%d rawLeadCalls=%d, want 1/0", topicCalls, rawLeadCalls)
+	}
+
+	// Conflict pairing clears overview rows and issues ZERO raw lead reads.
+	_, topicCalls, rawLeadCalls, _ = runCase(t, facts, 5, 0, map[string]interface{}{
+		"arms": "bm25", "overview_quota": 2,
+	})
+	if topicCalls != 1 || rawLeadCalls != 0 {
+		t.Fatalf("conflict-cleared overview issued topicCalls=%d rawLeadCalls=%d, want 1/0", topicCalls, rawLeadCalls)
+	}
+
+	// topic_quota > memoryTopicScanSessions keeps scan limit bounded.
+	_, _, _, maxTopicLimit = runCase(t, nonConflictFacts, 2, 0, map[string]interface{}{
+		"arms": "bm25", "topic_quota": 100,
+	})
+	if maxTopicLimit != memorySessionTopicMaxRows*memoryTopicScanSessions {
+		t.Fatalf("topic_quota=100 expanded scan limit to %d, want %d", maxTopicLimit, memorySessionTopicMaxRows*memoryTopicScanSessions)
+	}
+}
+
+func TestSearchFactsExplicitTypesAndQuotaConflictsAndTopN(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	seedMemoryMessages(t)
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	embServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3,0.4]}],"model":"embd-1","usage":{"prompt_tokens":1,"total_tokens":1}}`)
+	}))
+	t.Cleanup(embServer.Close)
+	embExtra, err := json.Marshal(map[string]string{"base_url": embServer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []interface{}{
+		&entity.TenantModelProvider{ID: "emb-provider", UserID: "user-1", TenantID: "user-1", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "emb-instance", ProviderID: "emb-provider", InstanceName: "emb-fixture", APIKey: "fixture-key", Status: "active", Extra: string(embExtra)},
+		&entity.TenantModel{ID: "embd-1", ModelName: "embd-1", ProviderID: "emb-provider", InstanceID: "emb-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
+	} {
+		if err := dao.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	backend := &armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			types, _ := req.Filter["message_type"].([]string)
+			switch {
+			case len(types) == 1 && types[0] == memoryEntityMessageType:
+				return []map[string]interface{}{
+					memoryTestRow("90", "Alice", "2026-03-01 00:00:00", nil, map[string]interface{}{
+						"message_type": memoryEntityMessageType,
+						"meta":         encodeMemoryRowMeta(memoryRowMeta{SourceMessageIDs: []int64{1}}),
+					}),
+				}, nil
+			case len(types) == 1 && types[0] == "memory_facts":
+				return []map[string]interface{}{
+					memoryTestRow("1", "Alice fact", "2026-03-01 00:00:00", nil, nil),
+				}, nil
+			default:
+				return []map[string]interface{}{
+					memoryTestRow("1", "Alice fact", "2026-03-01 00:00:00", nil, nil),
+					memoryTestRow("2", "Alice raw", "2026-03-01 00:00:00", nil, map[string]interface{}{"message_type": "raw"}),
+				}, nil
+			}
+		},
+	}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: backend}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+
+	// Quota conflicts rejected directly at service layer.
+	for _, tc := range []struct {
+		types  []string
+		params map[string]interface{}
+	}{
+		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "topic_quota": 1}},
+		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "overview_quota": 1}},
+		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "raw_quota": 1}},
+		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "entity_quota": 1}},
+		{nil, map[string]interface{}{"query": "q", "topic_quota": 1, "overview_quota": 1}},
+	} {
+		_, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": tc.types}, tc.params)
+		if err == nil || code != 101 {
+			t.Fatalf("types=%v params=%v expected code 101, got code=%v err=%v", tc.types, tc.params, code, err)
+		}
+	}
+
+	// Graph entity seed runs internally while returned rows stay strictly memory_facts.
+	backend.requests = nil
+	rows, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{"memory_facts"}}, map[string]interface{}{
+		"query": "Where is Alice?", "arms": "bm25,graph", "top_n": 10,
+	})
+	if err != nil || code != 0 || len(rows) != 1 || rows[0]["message_type"] != "memory_facts" {
+		t.Fatalf("graph with explicit facts whitelist: rows=%v code=%v err=%v", rows, code, err)
+	}
+	sawEntitySeed := false
+	for _, req := range backend.requests {
+		if types, _ := req.Filter["message_type"].([]string); slices.Equal(types, []string{memoryEntityMessageType}) {
+			sawEntitySeed = true
+		}
+	}
+	if !sawEntitySeed {
+		t.Fatal("expected internal graph entity seed lookup")
+	}
+
+	// Fact + raw stays on RRF; Fact + memory_topics uses engine path (weighted_sum).
+	backend.requests = nil
+	rrfRows, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{"memory_facts", "raw"}}, map[string]interface{}{
+		"query": "Alice", "arms": "bm25", "top_n": 10,
+	})
+	if err != nil || code != 0 || len(rrfRows) == 0 || rrfRows[0]["retrieval"] == nil {
+		t.Fatalf("facts+raw should use RRF: rows=%v code=%v err=%v", rrfRows, code, err)
+	}
+	backend.requests = nil
+	engineRows, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{"memory_facts", memoryTopicsMessageType}}, map[string]interface{}{
+		"query": "Alice", "top_n": 10,
+	})
+	if err != nil || code != 0 || len(engineRows) == 0 || engineRows[0]["retrieval"] != nil {
+		t.Fatalf("facts+topics should use engine path: rows=%v code=%v err=%v", engineRows, code, err)
+	}
+
+	// memoryMessageTextExpr honors arbitrary TopN instead of hardcoded 100.
+	if got := memoryMessageTextExpr("q", 0.2, 120).TopN; got != 120 {
+		t.Fatalf("memoryMessageTextExpr TopN=%d, want 120", got)
+	}
+	if got := memoryMessageTextExpr("q", 0.2, 30).TopN; got != 30 {
+		t.Fatalf("memoryMessageTextExpr TopN=%d, want 30", got)
+	}
+	// weighted_sum with active validity passes fetchLimit (> 100) into MatchTextExpr.TopN.
+	backend.requests = nil
+	_, code, err = svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{memoryTopicsMessageType}}, map[string]interface{}{
+		"query": "Alice", "top_n": 20, "offset": 60, "valid_at_from": "2026-01-01 00:00:00",
+	})
+	if err != nil || code != 0 || len(backend.requests) != 1 {
+		t.Fatalf("weighted_sum validity request failed: reqs=%d code=%v err=%v", len(backend.requests), code, err)
+	}
+	if expr, ok := backend.requests[0].MatchExprs[0].(*enginetypes.MatchTextExpr); !ok || expr.TopN != 160 {
+		t.Fatalf("weighted_sum MatchTextExpr.TopN=%#v, want 160", backend.requests[0].MatchExprs[0])
 	}
 }

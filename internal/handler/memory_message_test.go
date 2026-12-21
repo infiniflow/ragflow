@@ -287,6 +287,7 @@ func TestParseListMemoryFactsParamsRejectsExperimentKnobs(t *testing.T) {
 		"boosts=none",
 		"raw_quota=0",
 		"topic_quota=8",
+		"overview_quota=4",
 		"entity_quota=0",
 		"observation_quota=0.4",
 		"evidence_floor=0.1",
@@ -462,5 +463,57 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 				t.Errorf("%s value %q: status=%d response=%s", req.Method, value, w.Code, w.Body.String())
 			}
 		}
+	}
+}
+
+func TestGetEndpointsValidateCanonicalMessageTypes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupMemoryMessageTestDB := func() *MemoryHandler {
+		return NewMemoryHandler(service.NewMemoryService(dao.DB, engine.Get()))
+	}
+	h := setupMemoryMessageTestDB()
+
+	for _, query := range []string{
+		"?message_type=MEMORY_FACTS",
+		"?message_type=memory_facts,Raw",
+		"?message_type=facts",
+	} {
+		for _, ep := range []struct {
+			name string
+			call func(*gin.Context)
+			path string
+		}{
+			{"facts", h.ListMemoryFacts, "/memories/mem-1/facts" + query},
+			{"search", h.SearchMessage, "/messages/search" + query},
+		} {
+			t.Run(ep.name+query, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Set("user", &entity.User{ID: "user-1"})
+				c.Params = gin.Params{{Key: "memory_id", Value: "mem-1"}}
+				c.Request = httptest.NewRequest(http.MethodGet, ep.path, nil)
+				ep.call(c)
+				var payload struct{ Code int }
+				if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Code != int(common.CodeArgumentError) {
+					t.Fatalf("%s %s: response=%s, want code 101", ep.name, query, w.Body.String())
+				}
+			})
+		}
+	}
+
+	// Repeated and comma-separated canonical lowercase values remain accepted.
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?message_type=raw,memory_facts&message_type=observation", nil)
+	filterDict, _, ok := parseListMemoryFactsParams(c)
+	if !ok {
+		t.Fatalf("canonical GET list rejected: %s", w.Body.String())
+	}
+	got, _ := filterDict["message_type"].([]string)
+	if strings.Join(got, ",") != "raw,memory_facts,observation" {
+		t.Fatalf("parsed message_type = %v", got)
 	}
 }

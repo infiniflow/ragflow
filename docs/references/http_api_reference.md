@@ -6563,7 +6563,7 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Restricts the result by stored message type. Supported values are `raw`, `memory_facts`, `memory_transcript`, `memory_topics`, `observation`, `entity`, and `link`. By default, the search excludes transcript, topic, entity, and link rows. Pass `raw` for a raw-only search.
+  Restricts the result by stored message type. Supported canonical lowercase values are `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. Uppercase and unknown values are rejected with code `101`. Query strings accept repeated keys and comma-separated values. By default, the search excludes transcript, topic, entity, and link rows. Pass `raw` for a raw-only search.
 
 - `as_of`: `timestamp`, *Optional*
 
@@ -6723,7 +6723,7 @@ The response has the same shape as Get memory consolidation, and reports the sta
 
 **GET** `/api/v1/memories/{memory_id}/facts?limit={limit}&offset={offset}&query={query}`
 
-Lists or searches the facts one memory has extracted. The default recall can include topic and transcript passages. To search stored raw conversations, include `raw` in `message_type`.
+Lists or searches the facts one memory has extracted. By default, recall searches the memory's fact types and observations without automatically adding topic, transcript, or raw session-lead rows. To search stored raw conversations, include `raw` in `message_type`.
 
 #### Request
 
@@ -6751,7 +6751,11 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Selects row types for the main recall query. Defaults to the memory's fact types and observations. The default fusion path can supplement those rows with topic and transcript passages.
+  Whitelist for every row returned on the page. Accepted canonical lowercase values are `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. Repeated query keys and comma-separated values are supported; empty values are treated as omitted. Uppercase and unknown values are rejected with code `101`.
+
+  When omitted, recall searches the memory's configured fact types and observations without adding automatic topic, transcript, or raw session-lead supplements. Combining `memory_facts` with `raw` stays on the four-arm RRF path; including `memory_topics`, `memory_transcript`, `entity`, or `link` routes through the engine query path.
+
+  On the RRF path, each arm fetches `min(arm_candidate_cap, max(30, limit × 3))` candidates (bounded by deployment config `memory.retrieval`, defaults `120` / `300` / `300`), ranks a fixed page-one head (`min(limit × 3, fusion_pool_cap)` without a reranker or `min(limit × 5, rerank_pool_cap)` with one), keeps the unranked fused tail, deduplicates once, and slices by `offset`. For a fixed `limit`, candidate set, and reranker output, paging across offsets consumes the same bounded sequence once.
 
 - `agent_id`, `session_id`, `user_id`: `string`, *Optional*
 
@@ -6906,7 +6910,7 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 - `query`: `string`, *Optional*. A natural-language question. Empty lists facts newest first.
 - `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request; values below or equal to `0` fall back to the default.
 - `offset`: `int`, *Optional*. Rows to skip. Default `0`. Negative values are rejected with code `101`.
-- `types`: `list[string]`, *Optional*. Row types for the main recall query, with the same behavior as `message_type` in [List Memory Facts](#list-memory-facts).
+- `types`: `list[string]`, *Optional*. Whole-page row-type whitelist with the same canonical lowercase values and routing rules as `message_type` in [List Memory Facts](#list-memory-facts). Each array element must be a single canonical lowercase type; uppercase values, embedded commas, whitespace-padded entries, empty items, and unknown values are rejected with code `101`. An omitted or empty list is treated as omitted.
 - `agent_id`, `session_id`, `user_id`: `string`, *Optional*. Narrow the recall the same way the query parameters on [List Memory Facts](#list-memory-facts) do.
 - `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*. Temporal filters with the same semantics as [List Memory Facts](#list-memory-facts). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time.
 - `query_date`: `string`, *Optional*. Anchors relative dates in Temporal recall, as described in [List Memory Facts](#list-memory-facts). With the internal recency boost enabled, `YYYY-MM-DD HH:MM:SS` in the server's local time also supplies the boost reference date.
@@ -6916,13 +6920,13 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 
 The response is the same row shape as [List Memory Facts](#list-memory-facts).
 
-> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `topic_quota`, `entity_quota`, `raw_quota`, `observation_quota`, `evidence_floor`, `superseded_last`). These experiment controls can change without notice. Unknown override names are rejected with code `101` (`unknown override: <name>`).
+> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `topic_quota`, `overview_quota`, `entity_quota`, `raw_quota`, `observation_quota`, `evidence_floor`, `superseded_last`). Supplemental channels are off (`0`) by default; `overview_quota > 0` enables session topic outlines with lazy raw lead excerpts for visible rows only, and cannot be combined with `topic_quota > 0` (code `101`). Explicit `*_quota > 0` values that conflict with `types` return code `101` (`topic_quota`/`overview_quota` require `memory_topics`, `raw_quota` requires `memory_transcript`, `entity_quota` requires `entity`); explicit `0` is allowed. These experiment controls can change without notice. Unknown override names are rejected with code `101` (`unknown override: <name>`).
 
 ### Answer Memory
 
 **POST** `/api/v1/memories/{memory_id}/answer`
 
-Answers one question from one memory. Recall is the same four-arm path [List Memory Facts](#list-memory-facts) uses (semantic, BM25, graph, temporal), followed by the memory's reranker; the rows are then cut to a token budget and a chat model answers from those rows alone. When nothing is recalled the endpoint says so instead of letting the model fill the gap from its own knowledge, and `context_truncated` separates "the memory does not record it" from "the budget left it out".
+Answers one question from one memory. Recall uses the same default four-arm path as [List Memory Facts](#list-memory-facts) (semantic, BM25, graph, temporal over the memory's fact types and observations, with no automatic topic, transcript, or raw session-lead supplements), followed by the memory's reranker; the rows are then cut to a token budget and a chat model answers from those rows alone. When nothing is recalled the endpoint says so instead of letting the model fill the gap from its own knowledge, and `context_truncated` separates "the memory does not record it" from "the budget left it out".
 
 #### Request
 

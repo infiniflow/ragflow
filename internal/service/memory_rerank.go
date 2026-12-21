@@ -54,14 +54,6 @@ const (
 	// cut from something deeper than the page or it has nothing to cut. Three
 	// times the page leaves room to backfill exact fact/observation duplicates.
 	memoryNoRerankDepthFactor = 3
-	// memoryRerankPoolCap bounds that pool. It is a fixed number rather than
-	// memoryArmCandidateCap*4 (480): every judged row is one decision-model
-	// question, so the cap is a cost ceiling, not a free depth increase.
-	memoryRerankPoolCap = 300
-	// A reranker's score is a ranking, not a gate: it is normalised inside the
-	// pool and ordered, so no absolute floor is applied. The old floor — a
-	// probability borrowed from another calibration — split the page into two
-	// bands and handed every tie inside a band to a date sort.
 	// memoryRerankMaxChars caps the passage sent to the judge. The calibration
 	// judged passages up to 6000 characters, so a longer row must be cut to the
 	// same span rather than judged on a different one.

@@ -1109,16 +1109,19 @@ func ids(extracts []map[string]interface{}) []string {
 // off the recall path: asking for topic rows must not run four-arm fusion, while
 // asking for facts must.
 func TestMemoryDerivedTypeRequested(t *testing.T) {
-	if !memoryDerivedTypeRequested(map[string]interface{}{"message_type": []string{memoryTopicsMessageType}}) {
+	if !memoryDerivedTypeRequested([]string{memoryTopicsMessageType}) {
 		t.Fatal("topics is a derived type and must bypass recall")
 	}
-	if !memoryDerivedTypeRequested(map[string]interface{}{"message_type": []interface{}{memoryTranscriptMessageType}}) {
-		t.Fatal("transcript is a derived type and must bypass recall")
+	if !memoryDerivedTypeRequested([]string{"memory_facts", memoryTranscriptMessageType}) {
+		t.Fatal("mixed facts + transcript must bypass recall")
 	}
-	if memoryDerivedTypeRequested(map[string]interface{}{"message_type": []string{"memory_facts"}}) {
-		t.Fatal("facts must still use the recall arms")
+	if !memoryDerivedTypeRequested([]string{memoryEntityMessageType}) || !memoryDerivedTypeRequested([]string{memoryLinkMessageType}) {
+		t.Fatal("entity and link must bypass recall")
 	}
-	if memoryDerivedTypeRequested(map[string]interface{}{}) {
+	if memoryDerivedTypeRequested([]string{"memory_facts", "raw"}) {
+		t.Fatal("facts + raw must still use the recall arms")
+	}
+	if memoryDerivedTypeRequested(nil) {
 		t.Fatal("no requested type is not a derived request")
 	}
 }

@@ -41,12 +41,20 @@ func TestMemoryMessageTypesValidatesNames(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "absent selects nothing", value: nil, want: ""},
+		{name: "empty slice selects nothing", value: []string{}, want: ""},
 		{name: "single type", value: []string{"raw"}, want: "raw"},
 		{name: "keeps the caller order", value: []string{"memory_facts", "raw"}, want: "memory_facts,raw"},
 		{name: "pipeline id stays alone", value: []string{"memory_facts"}, want: "memory_facts"},
-		{name: "derived rows are selectable", value: []string{"observation", "memory_topics"}, want: "observation,memory_topics"},
-		{name: "case and spaces normalised", value: []string{" Memory_Facts "}, want: "memory_facts"},
+		{name: "derived rows are selectable", value: []string{"observation", "memory_topics", "memory_transcript", "entity", "link"}, want: "observation,memory_topics,memory_transcript,entity,link"},
+		{name: "query string supports comma separation", value: "raw, memory_facts", want: "raw,memory_facts"},
+		{name: "query string empty is omitted", value: " , ", want: ""},
 		{name: "duplicates collapse", value: []string{"raw", "raw"}, want: "raw"},
+		{name: "uppercase rejected", value: []string{"MEMORY_FACTS"}, wantErr: true},
+		{name: "mixed case and spaces rejected in slice", value: []string{" Memory_Facts "}, wantErr: true},
+		{name: "embedded comma rejected in slice", value: []string{"memory_facts,raw"}, wantErr: true},
+		{name: "empty item rejected in slice", value: []string{""}, wantErr: true},
+		{name: "uppercase rejected in query string", value: "Memory_Facts", wantErr: true},
+		{name: "non-string rejected in slice", value: []interface{}{123}, wantErr: true},
 		{name: "retired shape rejected", value: []string{"semantic"}, wantErr: true},
 		{name: "unknown rejected", value: []string{"raw", "working"}, wantErr: true},
 	}

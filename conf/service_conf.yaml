@@ -253,3 +253,8 @@ audit:
 #  secret_id: 'tencent_secret_id'
 #  secret_key: 'tencent_secret_key'
 #  region: 'tencent_region'
+# memory:
+#   retrieval:
+#     arm_candidate_cap: 120 # env: RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP (> 0)
+#     fusion_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP (> 0)
+#     rerank_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP (> 0, <= fusion_pool_cap)
