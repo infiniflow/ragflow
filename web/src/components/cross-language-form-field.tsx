@@ -41,23 +41,26 @@ export const Languages = [
   'Dutch',
   'Slovak',
   'Czech',
-  'Portuguese',
 ];
+
+const RetrievalLanguages = [...Languages, 'Portuguese'];
 
 /**
  * Builds localized language labels while preserving the English language names
- * as option values sent to the retrieval API.
+ * as submitted values. The default list is shared with the PDF OCR picker.
  */
-export function useCrossLanguageOptions() {
+export function useCrossLanguageOptions(
+  languages: readonly string[] = Languages,
+) {
   const { t } = useTranslation();
 
   return useMemo(
     () =>
-      Languages.map((x) => ({
+      languages.map((x) => ({
         label: t('language.' + toLower(x)),
         value: x,
       })),
-    [t],
+    [languages, t],
   );
 }
 
@@ -74,7 +77,7 @@ export const CrossLanguageFormField = ({
 }: CrossLanguageItemProps) => {
   const { t } = useTranslation();
   const form = useFormContext();
-  const crossLanguageOptions = useCrossLanguageOptions();
+  const crossLanguageOptions = useCrossLanguageOptions(RetrievalLanguages);
 
   return (
     <FormField
