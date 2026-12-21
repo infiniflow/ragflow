@@ -22,20 +22,62 @@ import (
 	"reflect"
 )
 
+// PageRenderer renders pages for a single PDF document, reusing any native
+// document handle across pages until Close is called.
+type PageRenderer interface {
+	RenderPage(pageNum int, dpi float64) (image.Image, error)
+	Close() error
+}
+
 // renderFn is the active page-rendering function.  It defaults to
 // fallbackRender (pure Go, engine-provided RenderPageImage).  When
 // pdfium is available (*_cgo build), renderer_pdfium.go replaces it
 // with pdfiumRender via its init().
 var renderFn = fallbackRender
 
-// renderPageToImage renders a page at 216 DPI for downstream DLA/TSR/OCR.
+// openPageRendererFn opens a document-scoped PageRenderer. When pdfium is
+// available (cgo build), renderer_pdfium.go replaces it with
+// openPDFiumPageRenderer via its init().
+var openPageRendererFn = openFallbackPageRenderer
+
+// RenderPageToImage renders a page at 216 DPI for downstream DLA/TSR/OCR.
 func RenderPageToImage(engine pdf.PDFEngine, pageNum int) (image.Image, error) {
 	return renderFn(engine, pageNum)
 }
 
+// OpenPageRenderer opens a reusable PageRenderer for engine. Callers must call
+// Close when done rendering pages for the document.
+func OpenPageRenderer(engine pdf.PDFEngine) (PageRenderer, error) {
+	return openPageRendererFn(engine)
+}
+
+type fallbackPageRenderer struct {
+	engine pdf.PDFEngine
+}
+
+func openFallbackPageRenderer(engine pdf.PDFEngine) (PageRenderer, error) {
+	if engine == nil {
+		return nil, ErrNoPDFData
+	}
+	return &fallbackPageRenderer{engine: engine}, nil
+}
+
+func (r *fallbackPageRenderer) RenderPage(pageNum int, dpi float64) (image.Image, error) {
+	return fallbackRenderAtDPI(r.engine, pageNum, dpi)
+}
+
+func (r *fallbackPageRenderer) Close() error { return nil }
+
 // fallbackRender uses the engine's own RenderPageImage (no C dependency).
 func fallbackRender(engine pdf.PDFEngine, pageNum int) (image.Image, error) {
-	img, err := engine.RenderPageImage(pageNum, pdf.DlaDPI)
+	return fallbackRenderAtDPI(engine, pageNum, pdf.DlaDPI)
+}
+
+func fallbackRenderAtDPI(engine pdf.PDFEngine, pageNum int, dpi float64) (image.Image, error) {
+	if engine == nil {
+		return nil, ErrNoPDFData
+	}
+	img, err := engine.RenderPageImage(pageNum, dpi)
 	if err != nil {
 		return nil, err
 	}
