@@ -26,10 +26,10 @@ import (
 	"testing"
 )
 
-// The fixture records parameter names from the 2026-11-16 AnySearch catalog.
+// The fixture records parameter names from the live REST catalog at topology 25.
 // Synthetic values prove transport fidelity, not vendor-side validity.
 func TestAnySearchCatalogParameterForwarding(t *testing.T) {
-	raw, err := os.ReadFile("testdata/anysearch-catalog-2026-11-16.json")
+	raw, err := os.ReadFile("testdata/anysearch-catalog-2026-12-22.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +74,8 @@ func TestAnySearchCatalogParameterForwarding(t *testing.T) {
 			}
 		})
 	}
-	if parameterCount != 190 {
-		t.Fatalf("catalog has %d parameters, want 190", parameterCount)
+	if parameterCount != 171 {
+		t.Fatalf("catalog has %d parameters, want 171", parameterCount)
 	}
 }
 
@@ -116,8 +116,8 @@ func TestAnySearchVerticalSourceAndConditionalFields(t *testing.T) {
 	}
 }
 
-// These cases exercise the public tool boundary with controlled responses.
-// They do not establish vendor acceptance, filtering, or source provenance.
+// These cases replay historical arguments through the public tool boundary
+// with controlled responses. Live discovery defines today's source options.
 func TestAnySearchCatalogContractCases(t *testing.T) {
 	raw, err := os.ReadFile("testdata/anysearch-contracts.json")
 	if err != nil {
@@ -167,7 +167,7 @@ func TestAnySearchCatalogContractCases(t *testing.T) {
 				args := map[string]any{"query": query, "tag": tag.Tag, "params": params, "max_results": 3}
 				// This response checks preservation of structured vertical data and references.
 				// It makes no assertion about what a particular vendor source returns.
-				const results = `[{"title":"Controlled vertical result","url":"https://example.com/contract","content":"Contract result text","source":{"name":"fixture","count":2}}]`
+				const results = `[{"title":"Controlled vertical result","url":"https://example.com/contract","content":"Contract result text","published_at":"3 hours ago","source":{"name":"fixture","count":2}}]`
 				handler := anySearchOK(results)
 				if tc.UpstreamError {
 					handler = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
@@ -194,8 +194,8 @@ func TestAnySearchCatalogContractCases(t *testing.T) {
 				expected := map[string]any{"query": query, "tag": tag.Tag, "max_results": 3}
 				expectedParams := maps.Clone(params)
 				if tag.Tag == "travel.flight_status" {
-					if _, present := expectedParams["departure"]; !present {
-						expectedParams["departure"] = ""
+					if departure, present := expectedParams["departure"].(string); present && strings.TrimSpace(departure) == "" {
+						delete(expectedParams, "departure")
 					}
 				}
 				if len(expectedParams) > 0 {
