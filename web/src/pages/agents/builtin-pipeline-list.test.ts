@@ -1,5 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
-  shouldShowBuiltinForRaw,
+  shouldShowBuiltinForCategory,
   filterBuiltinByKeyword,
   toBuiltinListItem,
   resolveAgentsEmptyState,
@@ -32,62 +48,20 @@ const sample = [
   },
 ];
 
-describe('shouldShowBuiltinForRaw', () => {
-  it('shows builtin in the "All" view (no category filter)', () => {
-    expect(shouldShowBuiltinForRaw(undefined)).toBe(true);
+describe('shouldShowBuiltinForCategory', () => {
+  it('shows builtin in the Pipeline (dataflow) tab', () => {
+    expect(shouldShowBuiltinForCategory(AgentCategory.DataflowCanvas)).toBe(
+      true,
+    );
   });
 
-  it('shows builtin in the Pipeline (dataflow) view', () => {
-    expect(shouldShowBuiltinForRaw(AgentCategory.DataflowCanvas)).toBe(true);
-    expect(shouldShowBuiltinForRaw([AgentCategory.DataflowCanvas])).toBe(true);
+  it('hides builtin in the Workflow tab', () => {
+    expect(shouldShowBuiltinForCategory(AgentCategory.AgentCanvas)).toBe(false);
   });
 
-  it('shows builtin when dataflow is among several selected categories', () => {
+  it('hides builtin in the Compilation tab', () => {
     expect(
-      shouldShowBuiltinForRaw([
-        AgentCategory.AgentCanvas,
-        AgentCategory.DataflowCanvas,
-      ]),
-    ).toBe(true);
-  });
-
-  it('hides builtin in the pure Agent view', () => {
-    expect(shouldShowBuiltinForRaw(AgentCategory.AgentCanvas)).toBe(false);
-    expect(shouldShowBuiltinForRaw([AgentCategory.AgentCanvas])).toBe(false);
-  });
-
-  it('hides builtin in the compilation template group view', () => {
-    expect(shouldShowBuiltinForRaw('compilation_template_group')).toBe(false);
-    expect(shouldShowBuiltinForRaw(['compilation_template_group'])).toBe(false);
-  });
-
-  it('hides builtin when only non-dataflow categories are selected', () => {
-    expect(
-      shouldShowBuiltinForRaw([
-        AgentCategory.AgentCanvas,
-        'compilation_template_group',
-      ]),
-    ).toBe(false);
-  });
-
-  it('hides builtin for an array carrying no plain ids', () => {
-    // An array of structured filters has no plain category ids, so the
-    // "All"/"Pipeline" intent cannot be assumed and built-ins stay hidden.
-    expect(
-      shouldShowBuiltinForRaw([
-        { operator: 'or', values: [] } as unknown as string,
-      ]),
-    ).toBe(false);
-  });
-
-  it('hides builtin for a structured (non-string) category filter', () => {
-    // A Record-typed filter carries no plain ids; the "All"/"Pipeline" intent
-    // cannot be assumed, so built-ins stay hidden rather than guessing.
-    expect(
-      shouldShowBuiltinForRaw({
-        operator: 'or',
-        values: [AgentCategory.DataflowCanvas],
-      }),
+      shouldShowBuiltinForCategory(AgentListItemType.CompilationTemplateGroup),
     ).toBe(false);
   });
 });

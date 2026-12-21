@@ -24,14 +24,13 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"ragflow/internal/common"
-	"ragflow/internal/engine"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 
@@ -135,16 +134,9 @@ type multiQueriesResult struct {
 // sub-queries → recurse. Accumulates chunks into a shared chunkInfo map.
 type DeepResearcher struct {
 	ChatModel       *modelModule.ChatModel
-	PromptConfig    map[string]interface{}
 	KBRetrieve      KBRetrieveFunc
 	InternetEnabled bool
 	WebSearch       *webSearchProviderConfig
-
-	// Fields needed for KG retrieval (mirrors async_chat.go usage).
-	DocEngine engine.DocEngine
-	KbIDs     []string
-	TenantIDs []string
-	EmbModel  *modelModule.EmbeddingModel
 
 	maxDepth  int // default 3
 	mu        sync.Mutex
@@ -157,21 +149,12 @@ func NewDeepResearcher(
 	promptConfig map[string]interface{},
 	kbRetrieve KBRetrieveFunc,
 	internetEnabled bool,
-	docEngine engine.DocEngine,
-	kbIDs []string,
-	tenantIDs []string,
-	embModel *modelModule.EmbeddingModel,
 ) *DeepResearcher {
 	return &DeepResearcher{
 		ChatModel:       chatModel,
-		PromptConfig:    promptConfig,
 		KBRetrieve:      kbRetrieve,
 		InternetEnabled: internetEnabled,
 		WebSearch:       resolveWebSearchProvider(promptConfig),
-		DocEngine:       docEngine,
-		KbIDs:           kbIDs,
-		TenantIDs:       tenantIDs,
-		EmbModel:        embModel,
 		maxDepth:        3,
 		tavilyURL:       "https://api.tavily.com/search",
 	}
@@ -384,28 +367,6 @@ func (dr *DeepResearcher) retrieveInformation(ctx context.Context, query string)
 			if aggs, ok := webRes["doc_aggs"].([]interface{}); ok {
 				existing, _ := kbinfos["doc_aggs"].([]interface{})
 				kbinfos["doc_aggs"] = append(existing, aggs...)
-			}
-		}
-	}
-
-	// 3. Knowledge graph retrieval
-	if useKG, _ := dr.PromptConfig["use_kg"].(bool); useKG && dr.ChatModel != nil && len(dr.KbIDs) > 0 {
-		kgPipeline := graph.NewPipeline(dr.DocEngine, dr.KbIDs, dr.TenantIDs, query)
-		kgPipeline.SetChatModel(dr.ChatModel)
-		if dr.EmbModel != nil {
-			kgPipeline.SetEmbModel(dr.EmbModel)
-		}
-		kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-		if kgErr != nil {
-			common.Warn("DeepResearcher: KG retrieval failed", zap.Error(kgErr))
-		} else if kgChunk != nil {
-			if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-				if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-					newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-					newChunks = append(newChunks, kgChunk)
-					newChunks = append(newChunks, existingChunks...)
-					kbinfos["chunks"] = newChunks
-				}
 			}
 		}
 	}
@@ -760,8 +721,13 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 		cnt += drawNode("URL", getMapString(m, "url"))
 
 		if meta, ok := m["document_metadata"].(map[string]interface{}); ok {
-			for k, v := range meta {
-				cnt += drawNode(k, v)
+			keys := make([]string, 0, len(meta))
+			for k := range meta {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				cnt += drawNode(k, meta[k])
 			}
 		}
 

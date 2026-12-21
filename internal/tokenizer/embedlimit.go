@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -631,21 +632,15 @@ func IsOverLimitError(err error) bool {
 }
 
 func containsAnyMarker(msg string, markers []string) bool {
-	for _, marker := range markers {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(markers, func(marker string) bool {
+		return strings.Contains(msg, marker)
+	})
 }
 
 func containsAnyCode(msg string, codes []string) bool {
-	for _, code := range codes {
-		if hasDelimitedNumber(msg, code) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(codes, func(code string) bool {
+		return hasDelimitedNumber(msg, code)
+	})
 }
 
 // hasDelimitedNumber reports whether s contains num as a whole number: neither
@@ -716,7 +711,7 @@ func RefuseUnavailableCounter(tokenizerID, calibrationKey string) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"model tokenizer %q is declared for %s but its asset is unavailable (check that ragflow_deps/huggingface.co is present; run `uv run ragflow_deps/download_deps.py`): refusing to count with the calibrated estimate",
+		"model tokenizer %q is declared for %s but its asset is unavailable (check that deps/huggingface.co is present; run `uv run deps/download_deps.py`): refusing to count with the calibrated estimate",
 		tokenizerID, calibrationKey)
 }
 
@@ -740,7 +735,7 @@ func OwnTokenMax(texts []string, counter Counter) int {
 type cl100kCounter struct{ id string }
 
 // CountCL100K is the cl100k_base counter, backed by the BPE table shipped in
-// ragflow_deps (see bpe_loader.go).
+// deps (see bpe_loader.go).
 func CountCL100K() Counter { return cl100kCounter{id: CounterCL100K} }
 
 func (c cl100kCounter) ID() string { return c.id }

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -18,9 +34,9 @@ func TestCreateDataset_RequiresParseType(t *testing.T) {
 
 	// No parse_type, no parser_id, no pipeline_id. The previous code silently
 	// defaulted to BuiltIn; now this must be rejected.
-	_, code, err := testDatasetCreateService(t).CreateDataset(t.Context(), &service.CreateDatasetRequest{
+	_, code, err := testDatasetCreateService(t).CreateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), &service.CreateDatasetRequest{
 		Name: "ds-no-parse-type",
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err == nil {
 		t.Fatal("expected parse_type required error")
 	}
@@ -38,10 +54,10 @@ func TestCreateDataset_BuiltinRequiresParserID(t *testing.T) {
 	insertCreateDatasetTenant(t, "tenant-1")
 
 	parseType := 1
-	_, code, err := testDatasetCreateService(t).CreateDataset(t.Context(), &service.CreateDatasetRequest{
+	_, code, err := testDatasetCreateService(t).CreateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), &service.CreateDatasetRequest{
 		Name:      "ds-builtin-no-parser",
 		ParseType: &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err == nil {
 		t.Fatal("expected parser_id required error for BuiltIn mode")
 	}
@@ -59,10 +75,10 @@ func TestCreateDataset_PipelineRequiresPipelineID(t *testing.T) {
 	insertCreateDatasetTenant(t, "tenant-1")
 
 	parseType := 2
-	_, code, err := testDatasetCreateService(t).CreateDataset(t.Context(), &service.CreateDatasetRequest{
+	_, code, err := testDatasetCreateService(t).CreateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), &service.CreateDatasetRequest{
 		Name:      "ds-pipeline-no-id",
 		ParseType: &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err == nil {
 		t.Fatal("expected pipeline_id required error for Pipeline mode")
 	}
@@ -80,10 +96,10 @@ func TestCreateDataset_RejectsInvalidParseType(t *testing.T) {
 	insertCreateDatasetTenant(t, "tenant-1")
 
 	parseType := 3
-	_, code, err := testDatasetCreateService(t).CreateDataset(t.Context(), &service.CreateDatasetRequest{
+	_, code, err := testDatasetCreateService(t).CreateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), &service.CreateDatasetRequest{
 		Name:      "ds-bad-parse-type",
 		ParseType: &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err == nil {
 		t.Fatal("expected invalid parse_type error")
 	}
@@ -102,11 +118,11 @@ func TestCreateDataset_BuiltinSucceedsWithParseType(t *testing.T) {
 
 	parseType := 1
 	parserID := "general"
-	result, code, err := testDatasetCreateService(t).CreateDataset(t.Context(), &service.CreateDatasetRequest{
+	result, code, err := testDatasetCreateService(t).CreateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), &service.CreateDatasetRequest{
 		Name:      "ds-builtin-ok",
 		ParseType: &parseType,
 		ParserID:  &parserID,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err != nil {
 		t.Fatalf("CreateDataset failed: %v", err)
 	}

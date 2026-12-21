@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 //go:build e2e
@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func setupTestDocEngine(t *testing.T, engineType engine.EngineType, tenantID, da
 			Username: esUser,
 			Password: esPassword,
 		}
-		docEngine, err = elasticsearch.NewEngine(cfg)
+		docEngine, err = elasticsearch.NewEngine(t.Context(), cfg)
 		if err != nil {
 			t.Skipf("Could not create Elasticsearch engine: %v (skipping ES subtest)", err)
 			return nil, func() {}
@@ -96,7 +97,7 @@ func setupTestDocEngine(t *testing.T, engineType engine.EngineType, tenantID, da
 			DBName:       "ragflow_e2e_test",
 			PostgresPort: 5432,
 		}
-		docEngine, err = infinity.NewEngine(cfg)
+		docEngine, err = infinity.NewEngine(t.Context(), cfg)
 		if err != nil {
 			t.Skipf("Could not create Infinity engine: %v (skipping Infinity subtest)", err)
 			return nil, func() {}
@@ -151,7 +152,7 @@ func toLowerSnakeCase(s string) string {
 }
 
 func isPortOpen(host string, port int) bool {
-	addr := fmt.Sprintf("%s:%d", host, port)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	conn, err := net.DialTimeout("tcp", addr, 1*time.Second)
 	if err != nil {
 		return false
@@ -209,7 +210,7 @@ func TestPipelineE2E_PipelineExecutor(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetByID failed: %v", err)
 			}
-			taskCtx, err := LoadFromIngestionTask(ctx, ingestionTask)
+			taskCtx, err := LoadFromIngestionTask(ctx, dao.DB, ingestionTask)
 			if err != nil {
 				t.Fatalf("LoadFromIngestionTask failed: %v", err)
 			}

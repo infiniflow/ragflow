@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -316,11 +332,13 @@ func TestOCR_MergeChars(t *testing.T) {
 		}
 		chars := []pdf.TextChar{{X0: 10, X1: 20, Top: 10, Bottom: 20, Text: "A", PageNumber: 0}}
 		boxes := p.ocrMergeChars(t.Context(), dummyImg, chars, mock, 0, pdf.DlaScale)
-		if len(boxes) != 1 {
-			t.Fatalf("expected 1 box (OCR), got %d", len(boxes))
+		// The OCR box is filled from the image; the native char no detect box
+		// covers is kept (detection must not drop native text).
+		if len(boxes) != 2 {
+			t.Fatalf("expected 2 boxes (OCR + uncovered native), got %d", len(boxes))
 		}
-		if boxes[0].Text != "OCR" {
-			t.Errorf("expected OCR text 'OCR', got %q", boxes[0].Text)
+		if boxes[0].Text != "A" || boxes[1].Text != "OCR" {
+			t.Errorf("expected native 'A' then OCR 'OCR', got %q,%q", boxes[0].Text, boxes[1].Text)
 		}
 	})
 
@@ -332,8 +350,9 @@ func TestOCR_MergeChars(t *testing.T) {
 		}
 		chars := []pdf.TextChar{{X0: 10, X1: 20, Top: 10, Bottom: 20, Text: "A", PageNumber: 0}}
 		boxes := p.ocrMergeChars(t.Context(), dummyImg, chars, mock, 0, pdf.DlaScale)
-		if len(boxes) != 0 {
-			t.Fatalf("expected 0 boxes (empty OCR), got %d", len(boxes))
+		// Empty OCR output is dropped; the uncovered native char survives.
+		if len(boxes) != 1 || boxes[0].Text != "A" {
+			t.Fatalf("expected 1 native box 'A', got %+v", boxes)
 		}
 	})
 

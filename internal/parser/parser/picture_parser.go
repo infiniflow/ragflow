@@ -25,12 +25,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"ragflow/internal/parser/media"
 )
 
-// imageExtensions mirrors Python's visual extensions used in
-// utility.FilenameType and the picture.py:chunk() image branch.
-// Video extensions (.mp4, .mov, ...) are excluded — those are
-// handled by maybeDispatchVideo.
+// imageExtensions lists the image file extensions accepted by PictureParser.
+// Video extensions (.mp4, .mov, ...) are excluded — those are handled by
+// maybeDispatchVideo.
 var imageExtensions = map[string]bool{
 	"jpg": true, "jpeg": true, "png": true, "gif": true,
 	"bmp": true, "tiff": true, "tif": true, "webp": true,
@@ -38,28 +39,15 @@ var imageExtensions = map[string]bool{
 	"apng": true, "icon": true, "pcx": true, "tga": true,
 	"exif": true, "fpx": true, "psd": true, "cdr": true,
 	"pcd": true, "dxf": true, "ufo": true, "eps": true,
-	"ai": true, "raw": true, "wmf": true,
+	"ai": true, "raw": true, "wmf": true, "emf": true, "wmz": true, "emz": true,
 }
 
 // PictureParser emits image files for optional vision enhancement.
-type PictureParser struct {
-	OutputFormat string
-}
+type PictureParser struct{}
 
 // NewPictureParser constructs a PictureParser.
 func NewPictureParser() *PictureParser {
 	return &PictureParser{}
-}
-
-// ConfigureFromSetup reads picture-specific configuration from the
-// parser setup map.
-func (p *PictureParser) ConfigureFromSetup(setup map[string]any) {
-	if p == nil || setup == nil {
-		return
-	}
-	if v, ok := setup["output_format"].(string); ok && v != "" {
-		p.OutputFormat = v
-	}
 }
 
 // ParseWithResult validates the image extension and returns its image payload.
@@ -69,8 +57,7 @@ func (p *PictureParser) ParseWithResult(ctx context.Context, filename string, da
 		ext = ext[1:]
 	}
 
-	// Video extensions: defer to maybeDispatchVideo. The picture.py
-	// Python path handles both, but Go routes video separately.
+	// Video extensions are routed separately through maybeDispatchVideo.
 	if ext != "" && isVideoExtension(ext) {
 		return ParseResult{
 			Err: fmt.Errorf("picture: video file %q should be routed through video parser, not picture", filename),
@@ -82,23 +69,27 @@ func (p *PictureParser) ParseWithResult(ctx context.Context, filename string, da
 			Err: fmt.Errorf("picture: unsupported extension %q (filename: %s); accepted: .jpg/.jpeg/.png/.gif/.bmp/.tiff/.tif/.webp/.svg/.ico/.avif/.heic/...", ext, filename),
 		}
 	}
-	if len(data) == 0 || len(data) > MaxImagePayloadBytes {
-		return ParseResult{Err: fmt.Errorf("picture: image payload size %d is outside the %d-byte limit", len(data), MaxImagePayloadBytes)}
-	}
-
-	// Parser output is normalized to JSON at the component boundary, so an
-	// absent backend format defaults to JSON here as well.
-	outFmt := p.OutputFormat
-	if outFmt == "" {
-		outFmt = "json"
+	if len(data) == 0 || len(data) > media.ImageMaxBytes() {
+		return ParseResult{Err: fmt.Errorf("picture: image payload size %d is outside the %d-byte limit", len(data), media.ImageMaxBytes())}
 	}
 
 	release, err := AcquireImageMedia(ctx)
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	imagePayload := "data:" + pictureMIME(ext) + ";base64," + base64.StdEncoding.EncodeToString(data)
-	release()
+	defer release()
+	imageData := data
+	mime := media.MetafileMIMEForExtension("." + ext)
+	if mime == "" {
+		mime = pictureMIME(ext)
+	} else {
+		if outMIME, raster, transcoded, err := media.TranscodeImage(ctx, mime, data); err != nil {
+			return ParseResult{Err: fmt.Errorf("picture: %w", err)}
+		} else if transcoded {
+			mime, imageData = outMIME, raster
+		}
+	}
+	imagePayload := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(imageData)
 	item := map[string]any{
 		"text":         "",
 		"image":        imagePayload,
@@ -108,13 +99,12 @@ func (p *PictureParser) ParseWithResult(ctx context.Context, filename string, da
 		return ParseResult{Err: err}
 	}
 	return ParseResult{
-		OutputFormat: outFmt,
 		File: map[string]any{
 			"name":         filename,
 			"size":         len(data),
 			"doc_type_kwd": DocTypeImage,
 		},
-		JSON: []map[string]any{item},
+		JSON: []DocItem{DocItemFromMap(item)},
 	}
 }
 
@@ -145,8 +135,8 @@ func pictureMIME(ext string) string {
 	}
 }
 
-// isVideoExtension returns true when the extension is a video format
-// that Python's picture.py routes through the video branch.
+// isVideoExtension reports whether ext is a video format handled by the
+// video parser rather than PictureParser.
 func isVideoExtension(ext string) bool {
 	switch ext {
 	case "mp4", "mov", "avi", "flv", "mpeg", "mpg",

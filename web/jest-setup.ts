@@ -21,7 +21,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
   Object.assign(globalThis, { TransformStream });
 }
 
-// jsdom does not implement CSS.supports; css-support.ts calls it at module scope
+// jsdom does not implement CSS.supports; login-next/card.tsx calls it on render
 if (typeof globalThis.CSS === 'undefined') {
   (globalThis as Record<string, unknown>).CSS = {};
 }

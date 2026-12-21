@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { NodeCollapsible } from '@/components/collapse';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
+import { RetrievalFrom } from '@/constants/agent';
 import {
   useFetchDatasetsByIds,
   useStaleDatasetIds,
@@ -12,8 +29,7 @@ import { get } from 'lodash';
 import { TriangleAlert } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router';
-import { NodeHandleId, RetrievalFrom } from '../../constant';
+import { NodeHandleId } from '../../constant';
 import { RetrievalFormSchemaType } from '../../form/retrieval-form/next';
 import { useGetVariableLabelOrTypeByValue } from '../../hooks/use-get-begin-query';
 import { LabelCard } from './card';
@@ -39,24 +55,17 @@ function InnerRetrievalNode({
 
   const persistedDatasetIds = isMemory ? [] : knowledgeBaseIds;
 
-  // Names resolve through resources usable by both the canvas owner and the
-  // current user.
-  const { id: canvasID } = useParams();
-
   // Resolve names/avatars for the persisted ids directly: the paginated
   // knowledge list can miss them (unloaded pages, emptied datasets filtered
   // out). Shares the byIds query with the staleness check below.
-  const { data: datasets } = useFetchDatasetsByIds(
-    persistedDatasetIds,
-    canvasID,
-  );
+  const { data: datasets } = useFetchDatasetsByIds(persistedDatasetIds);
 
   // Mirror the form's stale-dataset validation: a persisted id referencing a
   // dataset that has since been deleted or emptied of chunks is flagged on
   // the node as well. Stays empty while the lookup is in flight.
-  const { staleDatasetIds } = useStaleDatasetIds(persistedDatasetIds, canvasID);
+  const { staleDatasetIds } = useStaleDatasetIds(persistedDatasetIds);
 
-  const memoryList = useFetchAllMemoryList(canvasID);
+  const memoryList = useFetchAllMemoryList();
 
   return (
     <ToolBar selected={selected} id={id} label={data.label}>

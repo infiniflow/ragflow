@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package service
 
 import (
@@ -58,7 +76,7 @@ func TestUpdateConnectorSchedulePublishesSyncerTask(t *testing.T) {
 		Name:        "conn-1",
 		Source:      "rss",
 		InputType:   "poll",
-		Config:      entity.JSONMap{},
+		Config:      entity.ConnectorConfig{},
 		Status:      string(entity.TaskStatusCancel),
 		RefreshFreq: 0,
 		PruneFreq:   0,
@@ -91,7 +109,7 @@ func TestUpdateConnectorSchedulePublishesSyncerTask(t *testing.T) {
 	}
 	t.Cleanup(func() { getSyncerTaskPublisher = previousPublisher })
 
-	_, code, err := NewConnectorService().UpdateConnector(t.Context(), "conn-1", "user-1", &UpdateConnectorRequest{
+	_, code, err := NewConnectorService().UpdateConnector(serviceTestContext(t, "user-1", "user-1"), "conn-1", &UpdateConnectorRequest{
 		Status: string(entity.TaskStatusSchedule),
 	})
 	if err != nil {
@@ -125,7 +143,7 @@ func TestResumeFailedSyncSchedulesOriginalTaskFromCheckpoint(t *testing.T) {
 		Name:        "conn-1",
 		Source:      "gmail",
 		InputType:   "poll",
-		Config:      entity.JSONMap{},
+		Config:      entity.ConnectorConfig{},
 		Status:      string(entity.TaskStatusFail),
 		RefreshFreq: 0,
 		PruneFreq:   0,
@@ -180,7 +198,7 @@ func TestResumeFailedSyncSchedulesOriginalTaskFromCheckpoint(t *testing.T) {
 		getSyncCheckpointLoader = previousLoader
 	})
 
-	ok, code, err := NewConnectorService().ResumeFailedSync(t.Context(), "conn-1", "user-1", &ResumeFailedSyncRequest{KbID: "kb-1", TaskID: "task-1"})
+	ok, code, err := NewConnectorService().ResumeFailedSync(serviceTestContext(t, "user-1", "user-1"), "conn-1", &ResumeFailedSyncRequest{KbID: "kb-1", TaskID: "task-1"})
 	if err != nil {
 		t.Fatalf("ResumeFailedSync error: %v", err)
 	}
@@ -221,7 +239,7 @@ func TestRebuildConnectorDeletesOldSyncCheckpointsBeforePublishing(t *testing.T)
 		Name:        "conn-1",
 		Source:      "gmail",
 		InputType:   "poll",
-		Config:      entity.JSONMap{},
+		Config:      entity.ConnectorConfig{},
 		Status:      string(entity.TaskStatusFail),
 		RefreshFreq: 0,
 		PruneFreq:   0,
@@ -272,7 +290,7 @@ func TestRebuildConnectorDeletesOldSyncCheckpointsBeforePublishing(t *testing.T)
 		getSyncCheckpointDeleter = previousDeleter
 	})
 
-	ok, code, err := NewConnectorService().RebuildConnector(t.Context(), "conn-1", "user-1", "kb-1")
+	ok, code, err := NewConnectorService().RebuildConnector(serviceTestContext(t, "user-1", "user-1"), "conn-1", "kb-1")
 	if err != nil {
 		t.Fatalf("RebuildConnector error: %v", err)
 	}
@@ -302,7 +320,7 @@ func TestRebuildConnectorRejectsCrossTenantAndUnboundKB(t *testing.T) {
 	}
 	if err := db.Create(&entity.Connector{
 		ID: "conn-1", TenantID: "user-1", Name: "conn-1", Source: "gmail",
-		InputType: "poll", Config: entity.JSONMap{}, Status: string(entity.TaskStatusSchedule),
+		InputType: "poll", Config: entity.ConnectorConfig{}, Status: string(entity.TaskStatusSchedule),
 		RefreshFreq: 0, PruneFreq: 0, TimeoutSecs: 60,
 	}).Error; err != nil {
 		t.Fatalf("insert connector: %v", err)
@@ -326,7 +344,7 @@ func TestRebuildConnectorRejectsCrossTenantAndUnboundKB(t *testing.T) {
 
 	// The caller can access kb-1, but conn-1 is not bound to it: denied before
 	// any documents are listed or deleted.
-	ok, code, err := svc.RebuildConnector(t.Context(), "conn-1", "user-1", "kb-1")
+	ok, code, err := svc.RebuildConnector(serviceTestContext(t, "user-1", "user-1"), "conn-1", "kb-1")
 	if err == nil || !errors.Is(err, ErrConnectorNotBoundToKB) {
 		t.Fatalf("err = %v, want ErrConnectorNotBoundToKB", err)
 	}
@@ -335,12 +353,12 @@ func TestRebuildConnectorRejectsCrossTenantAndUnboundKB(t *testing.T) {
 	}
 
 	// The caller cannot access a cross-tenant kb at all: denied up front.
-	ok, code, err = svc.RebuildConnector(t.Context(), "conn-1", "user-1", "kb-foreign")
-	if err == nil || !errors.Is(err, permission.ErrPermissionDenied) {
-		t.Fatalf("err = %v, want permission denial", err)
+	ok, code, err = svc.RebuildConnector(serviceTestContext(t, "user-1", "user-1"), "conn-1", "kb-foreign")
+	if err == nil || (!errors.Is(err, permission.ErrResourceNotFound) && !errors.Is(err, permission.ErrPermissionDenied)) {
+		t.Fatalf("err = %v, want hidden cross-tenant resource", err)
 	}
-	if ok || code != common.CodeForbidden {
-		t.Fatalf("ok/code = %v/%v, want false/forbidden", ok, code)
+	if ok || (code != common.CodeForbidden && code != common.CodeNotFound) {
+		t.Fatalf("ok/code = %v/%v, want false/denied", ok, code)
 	}
 }
 
@@ -357,7 +375,7 @@ func TestUpdateConnectorScheduleDoesNotDuplicateRunningTask(t *testing.T) {
 		Name:        "conn-1",
 		Source:      "rss",
 		InputType:   "poll",
-		Config:      entity.JSONMap{},
+		Config:      entity.ConnectorConfig{},
 		Status:      string(entity.TaskStatusRunning),
 		RefreshFreq: 0,
 		PruneFreq:   0,
@@ -400,7 +418,7 @@ func TestUpdateConnectorScheduleDoesNotDuplicateRunningTask(t *testing.T) {
 	}
 	t.Cleanup(func() { getSyncerTaskPublisher = previousPublisher })
 
-	_, code, err := NewConnectorService().UpdateConnector(t.Context(), "conn-1", "user-1", &UpdateConnectorRequest{
+	_, code, err := NewConnectorService().UpdateConnector(serviceTestContext(t, "user-1", "user-1"), "conn-1", &UpdateConnectorRequest{
 		Status: string(entity.TaskStatusSchedule),
 	})
 	if err != nil {

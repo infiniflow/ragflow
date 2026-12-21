@@ -1,16 +1,35 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
@@ -47,7 +66,7 @@ func setupSyncDocumentTest(t *testing.T, existing bool) (*DocumentService, *gorm
 	t.Cleanup(func() { factory.SetStorage(original) })
 	svc := testDocumentService(t)
 	input := service.DocumentUpsertInput{
-		TaskContext: service.SyncTaskContext{Knowledgebase: *kb, Connector: entity.Connector{TenantID: "tenant-1"}},
+		TaskContext: service.SyncTaskContext{Knowledgebase: *kb, Connector: entity.Connector{UserID: "user-1", TenantID: "tenant-1"}},
 		SourceType:  "github_connector-1",
 		DocumentID:  "doc-sync",
 		SourceDocument: syncerconnector.SourceDocument{
@@ -83,6 +102,77 @@ func assertSyncDocumentState(t *testing.T, db *gorm.DB, store *fakeUploadStorage
 		t.Fatalf("published blob = %q, err = %v", blob, err)
 	}
 	return doc
+}
+
+func TestSyncDocumentUpsertUTF8Filename(t *testing.T) {
+	tests := []struct {
+		name      string
+		title     string
+		extension string
+		want      string
+	}{
+		{
+			name:      "cyrillic_page_hierarchy",
+			title:     "Wiki / Parent / " + strings.Repeat("П", 150),
+			extension: ".txt",
+			want:      "Wiki _ Parent _ " + strings.Repeat("П", 117) + ".txt",
+		},
+		{
+			name:      "chinese_inside_rune",
+			title:     strings.Repeat("文", 100),
+			extension: ".txt",
+			want:      strings.Repeat("文", 83) + ".txt",
+		},
+		{
+			name:      "emoji_with_existing_extension",
+			title:     strings.Repeat("📄", 80) + ".TXT",
+			extension: ".txt",
+			want:      strings.Repeat("📄", 62) + ".TXT",
+		},
+		{
+			name:      "cut_at_rune_boundary",
+			title:     "AB" + strings.Repeat("文", 84),
+			extension: ".txt",
+			want:      "AB" + strings.Repeat("文", 83) + ".txt",
+		},
+		{
+			name:      "already_at_byte_limit",
+			title:     "AB" + strings.Repeat("文", 83) + ".txt",
+			extension: ".txt",
+			want:      "AB" + strings.Repeat("文", 83) + ".txt",
+		},
+		{
+			name:      "ascii_over_byte_limit",
+			title:     strings.Repeat("a", 260),
+			extension: ".md",
+			want:      strings.Repeat("a", 252) + ".md",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, false)
+			input.SourceDocument.SemanticIdentifier = tt.title
+			input.SourceDocument.Extension = tt.extension
+			result, err := svc.Upsert(t.Context(), input)
+			if err != nil || result.Action != service.DocumentActionAdded {
+				t.Fatalf("Upsert = %+v, err = %v, want added document", result, err)
+			}
+			doc := assertSyncDocumentState(t, db, store, input, input.SourceDocument.Fingerprint)
+			if doc.Name == nil {
+				t.Fatal("persisted document has no name")
+			}
+			got := *doc.Name
+			if !utf8.ValidString(got) {
+				t.Fatalf("persisted document name is invalid UTF-8 (last bytes %q)", got[max(0, len(got)-8):])
+			}
+			if len(got) > 255 {
+				t.Fatalf("persisted document name is %d bytes, want at most 255", len(got))
+			}
+			if got != tt.want {
+				t.Fatalf("persisted document name = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestSyncDocumentDownstreamFailurePreservesPublishedBlobAndRetries(t *testing.T) {
@@ -190,39 +280,33 @@ func TestSyncDocumentRunningParseRetryAndSourceRevert(t *testing.T) {
 	}
 }
 
-func TestSyncDocumentInsertLinkRollbackCleanup(t *testing.T) {
-	for _, rollbackFails := range []bool{false, true} {
-		name := "rollback-success"
-		if rollbackFails {
-			name = "rollback-failure"
+// TestSyncDocumentInsertLinkFailureLeavesNothing pins the transactional insert: a
+// synced document whose file-manager link cannot be written is rolled back whole,
+// so it leaves no row, no blob and no version behind.
+//
+// The old compensating delete (and the case where it failed, leaving an
+// unlinked document behind) no longer exists: the link is written in the same
+// transaction as the row, so there is no second write to fail.
+func TestSyncDocumentInsertLinkFailureLeavesNothing(t *testing.T) {
+	svc, db, store, input := setupSyncDocumentTest(t, false)
+	if err := db.Callback().Create().Before("gorm:create").Register("link-fault", func(tx *gorm.DB) {
+		if file, ok := tx.Statement.Dest.(*entity.File); ok && file.Type != "folder" {
+			tx.AddError(errors.New("file link failed"))
 		}
-		t.Run(name, func(t *testing.T) {
-			svc, db, store, input := setupSyncDocumentTest(t, false)
-			if err := db.Callback().Create().Before("gorm:create").Register("link-fault", func(tx *gorm.DB) {
-				if file, ok := tx.Statement.Dest.(*entity.File); ok && file.Type != "folder" {
-					tx.AddError(errors.New("file link failed"))
-				}
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if rollbackFails {
-				if err := db.Callback().Delete().Before("gorm:delete").Register("rollback-fault", func(tx *gorm.DB) {
-					if tx.Statement.Table == "document" {
-						tx.AddError(errors.New("rollback failed"))
-					}
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := svc.Upsert(t.Context(), input); err == nil {
-				t.Fatal("expected file link failure")
-			}
-			if rollbackFails {
-				assertSyncDocumentState(t, db, store, input, "")
-			} else if len(store.objects) != 0 {
-				t.Fatalf("rolled-back document left %d unreferenced blobs", len(store.objects))
-			}
-		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Upsert(t.Context(), input); err == nil {
+		t.Fatal("expected file link failure")
+	}
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID); !dao.IsNotFoundErr(err) {
+		t.Fatalf("document row survives the failed insert: %v", err)
+	}
+	if len(store.objects) != 0 {
+		t.Fatalf("rolled-back document left %d unreferenced blobs", len(store.objects))
+	}
+	if versions := datasetVersionCountForTest(t, db, input.TaskContext.Knowledgebase.ID); versions != 0 {
+		t.Fatalf("failed insert recorded %d versions, want none", versions)
 	}
 }
 
@@ -395,8 +479,246 @@ func TestSyncDocumentAcknowledgesParseEnqueueAfterCancellation(t *testing.T) {
 	if len(publisher.messages) != 1 {
 		t.Fatalf("parse publications = %d, want 1", len(publisher.messages))
 	}
+	task, err := svc.ingestionTaskDAO.GetByID(t.Context(), db, publisher.messages[0].TaskID)
+	if err != nil {
+		t.Fatalf("load enqueued ingestion task: %v", err)
+	}
+	if task.UserID != input.TaskContext.Connector.UserID {
+		t.Fatalf("ingestion task user id = %q, want connector owner %q", task.UserID, input.TaskContext.Connector.UserID)
+	}
 	result, err = svc.Upsert(t.Context(), input)
 	if err != nil || result.Action != service.DocumentActionSkipped || len(publisher.messages) != 1 {
 		t.Fatalf("completed revision retried enqueue: result = %+v err = %v publications = %d", result, err, len(publisher.messages))
+	}
+}
+
+func TestSyncDocumentReparseRespectsExecutionContext(t *testing.T) {
+	svc, _, _, input := setupSyncDocumentTest(t, true)
+	input.AutoParse = true
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	svc.docEngine = &rerunDeleteDocEngine{
+		afterSourceDelete: func(deleteCtx context.Context) error {
+			if got, ok := deleteCtx.Deadline(); !ok || !got.Equal(deadline) {
+				t.Errorf("source deletion deadline = %v, want %v", got, deadline)
+			}
+			cancel()
+			return deleteCtx.Err()
+		},
+	}
+
+	if _, err := svc.Upsert(ctx, input); !errors.Is(err, context.Canceled) {
+		t.Errorf("Upsert error = %v, want connector context cancellation", err)
+	}
+	if len(publisher.messages) != 0 {
+		t.Fatalf("parse publications = %d, want none", len(publisher.messages))
+	}
+}
+
+func TestSyncDocumentAutoParseRejectsMissingConnectorOwner(t *testing.T) {
+	svc, db, _, input := setupSyncDocumentTest(t, false)
+	input.AutoParse = true
+	input.TaskContext.Connector.UserID = ""
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	if _, err := svc.Upsert(t.Context(), input); err == nil || !strings.Contains(err.Error(), "no owner user_id") {
+		t.Fatalf("Upsert error = %v, want missing connector owner", err)
+	}
+	if len(publisher.messages) != 0 {
+		t.Fatalf("parse publications = %d, want none", len(publisher.messages))
+	}
+	var taskCount int64
+	if err := db.Model(&entity.IngestionTask{}).Where("document_id = ?", input.DocumentID).Count(&taskCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if taskCount != 0 {
+		t.Fatalf("ingestion tasks = %d, want none", taskCount)
+	}
+}
+
+func TestSyncDocumentReenqueuesParseWithConnectorOwner(t *testing.T) {
+	svc, db, _, input := setupSyncDocumentTest(t, true)
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("sync document before parse retry: %v", err)
+	}
+	input.AutoParse = true
+	result, err := svc.Upsert(t.Context(), input)
+	if err != nil || result.Action != service.DocumentActionSkipped {
+		t.Fatalf("parse retry = %+v, err = %v", result, err)
+	}
+	if len(publisher.messages) != 1 {
+		t.Fatalf("parse publications = %d, want 1", len(publisher.messages))
+	}
+	task, err := svc.ingestionTaskDAO.GetByID(t.Context(), db, publisher.messages[0].TaskID)
+	if err != nil {
+		t.Fatalf("load enqueued ingestion task: %v", err)
+	}
+	if task.UserID != input.TaskContext.Connector.UserID {
+		t.Fatalf("ingestion task user id = %q, want connector owner %q", task.UserID, input.TaskContext.Connector.UserID)
+	}
+}
+
+func TestSyncDocumentParseContextUsesConnectorIdentity(t *testing.T) {
+	ctx := permission.WithIdentity(t.Context(), "request-user", "request-tenant")
+	parseCtx, err := syncDocumentParseContext(ctx, service.SyncTaskContext{
+		Connector: entity.Connector{ID: "connector-1", UserID: "connector-owner", TenantID: "connector-tenant"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := permission.UserIDFromContext(parseCtx); got != "connector-owner" {
+		t.Fatalf("parse context user id = %q, want connector-owner", got)
+	}
+	if got := permission.TenantIDFromContext(parseCtx); got != "connector-tenant" {
+		t.Fatalf("parse context tenant id = %q, want connector-tenant", got)
+	}
+}
+
+type syncPublicationBinding struct {
+	DocumentID string `gorm:"primaryKey"`
+	SourceID   string
+}
+
+type syncPublicationPolicy struct {
+	service.SyncIdentityPolicy
+	bind func(context.Context, *gorm.DB, string, string) error
+}
+
+func (*syncPublicationPolicy) GuardPublication(context.Context, *gorm.DB, string, string) error {
+	return nil
+}
+
+func (p *syncPublicationPolicy) BindPublication(ctx context.Context, tx *gorm.DB, sourceID, documentID string) error {
+	return p.bind(ctx, tx, sourceID, documentID)
+}
+
+func TestSyncDocumentIdentityBindingRollback(t *testing.T) {
+	for _, mode := range []string{"insert", "update", "unchanged"} {
+		t.Run(mode, func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, mode != "insert")
+			if err := db.AutoMigrate(&syncPublicationBinding{}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "unchanged" {
+				input.SourceDocument.Fingerprint = "old-hash"
+				input.SourceDocument.Blob = []byte("old content")
+			}
+			input.SourceDocument.SemanticIdentifier = "renamed"
+			fault := errors.New("binding publication failed")
+			input.IdentityPolicy = &syncPublicationPolicy{bind: func(ctx context.Context, tx *gorm.DB, sourceID, documentID string) error {
+				if err := tx.WithContext(ctx).Create(&syncPublicationBinding{DocumentID: documentID, SourceID: sourceID}).Error; err != nil {
+					return err
+				}
+				return fault
+			}}
+			if _, err := svc.Upsert(t.Context(), input); !errors.Is(err, fault) {
+				t.Fatalf("Upsert error = %v, want binding failure", err)
+			}
+			var count int64
+			if err := db.Model(&syncPublicationBinding{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("rolled back bindings = %d, err = %v", count, err)
+			}
+			doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID)
+			if mode == "insert" {
+				if !dao.IsNotFoundErr(err) || len(store.objects) != 0 {
+					t.Fatalf("failed insert left document/blob: doc=%+v err=%v blobs=%d", doc, err, len(store.objects))
+				}
+				return
+			}
+			if err != nil || doc.Name == nil || *doc.Name != "source.txt" || doc.ContentHash == nil || *doc.ContentHash != "old-hash" {
+				t.Fatalf("failed publication changed prior metadata: doc=%+v err=%v", doc, err)
+			}
+		})
+	}
+}
+
+func TestSyncDocumentIdentityBindingSurvivesPostWriteRetry(t *testing.T) {
+	svc, db, store, input := setupSyncDocumentTest(t, false)
+	if err := db.AutoMigrate(&syncPublicationBinding{}); err != nil {
+		t.Fatal(err)
+	}
+	input.IdentityPolicy = &syncPublicationPolicy{bind: func(ctx context.Context, tx *gorm.DB, sourceID, documentID string) error {
+		return tx.WithContext(ctx).Where("document_id = ?", documentID).FirstOrCreate(&syncPublicationBinding{DocumentID: documentID, SourceID: sourceID}).Error
+	}}
+	fault := errors.New("metadata unavailable")
+	engine := &syncMetadataFaultEngine{err: fault}
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	input.SourceDocument.Metadata = map[string]interface{}{"category": "changed"}
+	if _, err := svc.Upsert(t.Context(), input); !errors.Is(err, fault) {
+		t.Fatalf("Upsert error = %v, want post-write failure", err)
+	}
+	var count int64
+	if err := db.Model(&syncPublicationBinding{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("committed binding count = %d, err = %v", count, err)
+	}
+	assertSyncDocumentState(t, db, store, input, "")
+	engine.err = nil
+	if result, err := svc.Upsert(t.Context(), input); err != nil || result.Action != service.DocumentActionUpdated {
+		t.Fatalf("retry = %+v, err = %v", result, err)
+	}
+	blobCount := len(store.objects)
+	if err := db.Delete(&syncPublicationBinding{}, "document_id = ?", input.DocumentID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if result, err := svc.Upsert(t.Context(), input); err != nil || result.Action != service.DocumentActionSkipped {
+		t.Fatalf("unchanged adoption = %+v, err = %v", result, err)
+	}
+	if err := db.Model(&syncPublicationBinding{}).Count(&count).Error; err != nil || count != 1 || len(store.objects) != blobCount {
+		t.Fatalf("unchanged adoption binding=%d blobs=%d, err=%v", count, len(store.objects), err)
+	}
+	assertSyncDocumentState(t, db, store, input, "new-hash")
+}
+
+func TestSyncDocumentDisplayPathPreservedWithSafeStorageKey(t *testing.T) {
+	for _, displayName := range []string{"", "Folder / Original.txt"} {
+		t.Run(fmt.Sprintf("display=%q", displayName), func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, false)
+			input.SourceDocument.SemanticIdentifier = "Folder / Original.txt"
+			input.SourceDocument.DisplayName = displayName
+			want := "Folder _ Original.txt"
+			if displayName != "" {
+				want = displayName
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				result, err := svc.Upsert(t.Context(), input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if attempt == 1 && result.Action != service.DocumentActionSkipped {
+					t.Fatalf("unchanged action=%s", result.Action)
+				}
+				doc := assertSyncDocumentState(t, db, store, input, "new-hash")
+				if doc.Name == nil || *doc.Name != want {
+					t.Fatalf("display name=%v, want %q", doc.Name, want)
+				}
+				if strings.Contains(*doc.Location, "Folder") || strings.Contains(*doc.Location, "Original") || strings.Contains(*doc.Location, "..") {
+					t.Fatalf("source display path reached storage key: %s", *doc.Location)
+				}
+			}
+		})
+	}
+	for _, displayName := range []string{"../Original.txt", "Folder/../Original.txt", "Folder\\Original.txt", "Folder//Original.txt", "Original\x00.txt"} {
+		t.Run(fmt.Sprintf("invalid=%q", displayName), func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, false)
+			input.SourceDocument.DisplayName = displayName
+			if _, err := svc.Upsert(t.Context(), input); err == nil {
+				t.Fatal("invalid source display path was accepted")
+			}
+			if len(store.objects) != 0 {
+				t.Fatal("invalid display path wrote a blob")
+			}
+			if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID); !dao.IsNotFoundErr(err) {
+				t.Fatalf("invalid display path wrote metadata: %v", err)
+			}
+		})
 	}
 }

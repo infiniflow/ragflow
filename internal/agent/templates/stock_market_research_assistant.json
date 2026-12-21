@@ -113,12 +113,7 @@
                         "max_retries": 3,
                         "max_rounds": 1,
                         "max_tokens": 256,
-                        "mcp": [
-                            {
-                                "mcp_id": "30d6ef8ea8d511f0828382e3548809fa",
-                                "tools": {}
-                            }
-                        ],
+                        "mcp": [],
                         "message_history_window_size": 12,
                         "outputs": {
                             "content": {
@@ -196,7 +191,6 @@
                                                 "rerank_id": "",
                                                 "similarity_threshold": 0.2,
                                                 "top_n": 8,
-                                                "use_kg": false,
                                                 "rerank_candidates_count": 64
                                             }
                                         }
@@ -573,16 +567,6 @@
                     "targetHandle": "end",
                     "type": "buttonEdge",
                     "zIndex": 1001
-                },
-                {
-                    "data": {
-                        "isHovered": false
-                    },
-                    "id": "xy-edge__Agent:SadDodosRescuetool-Tool:ClearKiwisRollend",
-                    "source": "Agent:SadDodosRescue",
-                    "sourceHandle": "tool",
-                    "target": "Tool:ClearKiwisRoll",
-                    "targetHandle": "end"
                 }
             ],
             "nodes": [
@@ -801,12 +785,7 @@
                             "max_retries": 3,
                             "max_rounds": 1,
                             "max_tokens": 256,
-                            "mcp": [
-                                {
-                                    "mcp_id": "30d6ef8ea8d511f0828382e3548809fa",
-                                    "tools": {}
-                                }
-                            ],
+                            "mcp": [],
                             "message_history_window_size": 12,
                             "outputs": {
                                 "content": {
@@ -1020,8 +999,7 @@
                                         "rerank_id": "",
                                         "similarity_threshold": 0.2,
                                         "top_k": 1024,
-                                        "top_n": 8,
-                                        "use_kg": false
+                                        "top_n": 8
                                     },
                                     "id": "Retrieval:BrightHoursRise"
                                 }
@@ -1113,28 +1091,6 @@
                     "sourcePosition": "right",
                     "targetPosition": "left",
                     "type": "switchNode"
-                },
-                {
-                    "data": {
-                        "form": {
-                            "description": "This is an agent for a specific task.",
-                            "user_prompt": "This is the order you need to send to the agent."
-                        },
-                        "label": "Tool",
-                        "name": "flow.tool_2"
-                    },
-                    "id": "Tool:ClearKiwisRoll",
-                    "measured": {
-                        "height": 44,
-                        "width": 200
-                    },
-                    "position": {
-                        "x": 592.0210917308762,
-                        "y": 294.6374701767713
-                    },
-                    "sourcePosition": "right",
-                    "targetPosition": "left",
-                    "type": "toolNode"
                 },
                 {
                     "data": {

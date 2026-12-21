@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package syncer
 
 import (
@@ -149,21 +165,36 @@ func TestSyncJobExecutorCloseSettlesQueuedJobs(t *testing.T) {
 		executor.Close()
 		close(closed)
 	}()
-	close(release)
 
+	// Keep the only worker blocked on `release` so queued jobs cannot be
+	// dispatched away while shutdown settles them. At most one job fits in the
+	// worker channel buffer; the rest must be replied with the closed error.
+	queued := results[1:]
+	settled := make(chan syncJobResult, len(queued))
+	for _, result := range queued {
+		go func(r <-chan syncJobResult) { settled <- <-r }(result)
+	}
 	closedErrs := 0
-	for _, result := range results {
+	deadline := time.After(time.Second)
+	for closedErrs == 0 {
 		select {
-		case item := <-result:
+		case item := <-settled:
 			if errors.Is(item.err, errSyncJobExecutorClosed) {
 				closedErrs++
 			}
-		case <-time.After(time.Second):
-			t.Fatalf("timed out waiting for shutdown result")
+		case <-deadline:
+			t.Fatal("queued jobs were not settled with closed error")
 		}
 	}
-	if closedErrs == 0 {
-		t.Fatalf("queued jobs were not settled with closed error")
+	close(release)
+
+	select {
+	case item := <-first:
+		if item.err != nil {
+			t.Fatalf("first job result: %v", item.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for first job result")
 	}
 	select {
 	case <-closed:

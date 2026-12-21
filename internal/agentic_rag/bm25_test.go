@@ -36,7 +36,6 @@ func TestBm25Adapter_TextOnlyMatchExpr(t *testing.T) {
 	adapter := NewBm25Adapter(fe)
 
 	_, err := adapter.SearchBm25(context.Background(), runtime.Bm25Request{
-		TenantID:   "t",
 		Queries:    []string{"alpha beta", "gamma"},
 		DatasetIDs: []string{"kb1"},
 	})
@@ -82,7 +81,7 @@ func TestBm25Adapter_MergesDedupesSkipsGraph(t *testing.T) {
 	adapter := NewBm25Adapter(&fakeTwoResultEngine{grepFakeEngine: base})
 
 	chunks, err := adapter.SearchBm25(context.Background(), runtime.Bm25Request{
-		TenantID: "t", Queries: []string{"q1", "q2"}, DatasetIDs: []string{"kb1"},
+		Queries: []string{"q1", "q2"}, DatasetIDs: []string{"kb1"},
 	})
 	if err != nil {
 		t.Fatalf("SearchBm25: %v", err)
@@ -120,7 +119,7 @@ func TestSearchBm25ChunksTool_ArgsBounds(t *testing.T) {
 	stub := &bm25StubService{}
 	runtime.SetBm25Service(stub)
 	defer runtime.SetBm25Service(nil)
-	tool := NewSearchBm25ChunksTool("t", []string{"kb1"})
+	tool := NewSearchBm25ChunksTool([]string{"kb1"})
 
 	// Empty queries -> <tool_error> result (the loop keeps running; the
 	// model reads the reason and can fix its arguments).
@@ -164,13 +163,8 @@ func TestUnifiedSnippetHelpers(t *testing.T) {
 		strings.Repeat("tail ", 200)
 
 	first, last, ok := termMatchSpan([]string{"bronner"}, content)
-	if !ok || !strings.Contains(strings.ToLower(content[first:last]), "bronner") {
-		t.Fatalf("term span wrong: ok=%v [%d,%d)", ok, first, last)
-	}
-	// Span must extend to the LAST occurrence's end, not the first.
-	lastFirst := strings.Index(strings.ToLower(content), "bronner")
-	if last <= lastFirst+len("bronner") {
-		t.Fatalf("span end %d did not cover the latest occurrence (first end at %d)", last, lastFirst+len("bronner"))
+	if !ok || strings.Count(string([]rune(content)[first:last]), "Bronner") != 2 {
+		t.Fatalf("term span did not cover both matches: ok=%v [%d,%d)", ok, first, last)
 	}
 	snip, truncated := snippetForMatches(content, first, last)
 	lower := strings.ToLower(snip)
@@ -209,6 +203,32 @@ func TestUnifiedSnippetHelpers(t *testing.T) {
 	}
 }
 
+func TestSnippetKeepsKeywordParagraphAcrossUnicodeCaseChanges(t *testing.T) {
+	const paragraph = "Quartz is the reference mineral."
+	const want = "..." + paragraph + "..."
+	keyword := regexp.MustCompile("Quartz")
+	for _, tc := range []struct{ before, after string }{
+		{"İzmir", "Ⱥ"},
+		{"Ⱥ", "İzmir"},
+	} {
+		// İ lowercases to a shorter UTF-8 encoding and Ⱥ to a longer one.
+		// The changes cancel across the chunk but shift the keyword's byte offset.
+		content := strings.Repeat(tc.before+" station. ", 40) + "\n\n" + paragraph + "\n\n" +
+			strings.Repeat(tc.after+" station. ", 40)
+		hits := snippetHitsFor([]runtime.RetrievalChunk{{Content: content}}, []string{"QUARTZ"})
+		if got := hits[0].snippet; got != want {
+			t.Errorf("BM25 snippet after %s = %.80q, want %q", tc.before, got, want)
+		}
+		first, last, ok := regexMatchSpan(keyword, content)
+		if !ok {
+			t.Fatal("missing regex match for Quartz")
+		}
+		if got, _ := snippetForMatches(content, first, last); got != want {
+			t.Errorf("grep snippet after %s = %.80q, want %q", tc.before, got, want)
+		}
+	}
+}
+
 type bm25StubService struct {
 	lastReq runtime.Bm25Request
 }
@@ -244,7 +264,6 @@ func TestBm25Adapter_TokenizedMatchExpr(t *testing.T) {
 	adapter.SetQueryBuilder(&fakeQueryTokenizer{})
 
 	if _, err := adapter.SearchBm25(context.Background(), runtime.Bm25Request{
-		TenantID:   "t",
 		Queries:    []string{"mineralizer"},
 		DatasetIDs: []string{"kb1"},
 	}); err != nil {
@@ -278,7 +297,6 @@ func TestBm25Adapter_TokenizesWithDatasetLanguage(t *testing.T) {
 	adapter := NewBm25Adapter(&grepFakeEngine{})
 	adapter.SetQueryBuilder(qt)
 	if _, err := adapter.SearchBm25(context.Background(), runtime.Bm25Request{
-		TenantID:   "t",
 		Queries:    []string{"škola"},
 		DatasetIDs: []string{"kb1"},
 	}); err != nil {

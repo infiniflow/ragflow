@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   Accordion,
   AccordionContent,
@@ -52,7 +68,11 @@ export function AccordionOperators({
       operators.filter((operator) => !blocked.has(operator));
   }, [getOperatorTypeFromId, nodeId]);
 
-  const foundation = allow([Operator.Agent, Operator.Retrieval]);
+  const foundation = allow([
+    Operator.Agent,
+    Operator.Retrieval,
+    Operator.ScoredSwitch,
+  ]);
   const dialog = allow([Operator.Message, Operator.UserFillUp]);
   const flow = allow([
     Operator.Switch,
@@ -90,11 +110,20 @@ export function AccordionOperators({
     Operator.SearXNG,
     Operator.KeenableSearch,
     Operator.YouComSearch,
+    Operator.PerplexitySearch,
     Operator.SofyaSearch,
     Operator.Search1APISearch,
     Operator.Search1APICrawl,
+    Operator.SearchApiSearch,
+    Operator.TinyFishSearch,
+    Operator.OctenSearch,
+    Operator.ExaSearch,
+    Operator.SpecStreamSearch,
+    Operator.SpecStreamExtract,
+    Operator.AnySearchSearch,
+    Operator.AnySearchExtract,
+    Operator.Datacircle,
     Operator.DocGenerator,
-    Operator.Browser,
   ]);
 
   return (
@@ -187,7 +216,7 @@ export function PipelineAccordionOperators({
   );
   const sourceOperator = getOperatorTypeFromId(nodeId) as Operator | undefined;
 
-  const { operators, chunkerOperators, showChunker } = useMemo(
+  const { operators } = useMemo(
     () =>
       buildPipelineNextOperators(
         sourceOperator,
@@ -197,33 +226,10 @@ export function PipelineAccordionOperators({
   );
 
   return (
-    <>
-      <OperatorItemList
-        operators={operators}
-        isCustomDropdown={isCustomDropdown}
-        mousePosition={mousePosition}
-      ></OperatorItemList>
-      {showChunker && (
-        <Accordion
-          type="single"
-          collapsible
-          className="w-full px-4"
-          defaultValue="item-1"
-        >
-          <AccordionItem value="item-1">
-            <AccordionTrigger className="translate-y-2 hover:no-underline text-text-primary font-normal">
-              Chunker
-            </AccordionTrigger>
-            <AccordionContent className="flex flex-col gap-4">
-              <OperatorItemList
-                operators={chunkerOperators}
-                isCustomDropdown={isCustomDropdown}
-                mousePosition={mousePosition}
-              ></OperatorItemList>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
-      )}
-    </>
+    <OperatorItemList
+      operators={operators}
+      isCustomDropdown={isCustomDropdown}
+      mousePosition={mousePosition}
+    ></OperatorItemList>
   );
 }

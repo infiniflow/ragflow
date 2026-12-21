@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package component
@@ -21,6 +21,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	_ "image/gif"
+	_ "image/jpeg"
 	"image/png"
 	"io"
 	"strings"
@@ -28,24 +30,14 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
-	_ "image/gif"
-	_ "image/jpeg"
 
+	"ragflow/internal/parser/media"
 	parserlib "ragflow/internal/parser/parser"
 )
 
-const (
-	maxVisionImageBytes = parserlib.MaxImagePayloadBytes
+var (
+	maxVisionImageBytes = media.ImageMaxBytes()
 	maxVLMEncodedBytes  = (maxVisionImageBytes+2)/3*4 + 256
-	// maxVLMCropPixels and maxVLMCropEdge bound the raster of PDF page crops
-	// rendered for the vision model (see vision_enhancement_cgo.go). They are a
-	// pixel budget for the VLM crop path and are intentionally separate from
-	// the file/inline image parser, which now uses the opt-in raster-byte limit
-	// (RAGFLOW_IMAGE_RASTER_MAX_BYTES, default 0 = unlimited). These keep their
-	// historical values because a 0-byte ceiling would map to a 0-pixel crop
-	// budget and reject every VLM crop.
-	maxVLMCropPixels = 40_000_000
-	maxVLMCropEdge   = 12_000
 )
 
 func materializeInlineVisionImage(raw string) (*visionImage, error) {
@@ -99,7 +91,7 @@ func inspectVisionImagePayload(payload string) (string, error) {
 	}
 	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
 		decoder := base64.NewDecoder(encoding, &visionPayloadReader{source: payload})
-		config, format, err := image.DecodeConfig(io.LimitReader(decoder, maxVisionImageBytes+1))
+		config, format, err := image.DecodeConfig(io.LimitReader(decoder, int64(maxVisionImageBytes)+1))
 		if err != nil {
 			continue
 		}
@@ -129,7 +121,7 @@ func decodeVisionPayload(raw string) ([]byte, error) {
 	}
 	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
 		decoder := base64.NewDecoder(encoding, &visionPayloadReader{source: encoded})
-		data, err := io.ReadAll(io.LimitReader(decoder, maxVisionImageBytes+1))
+		data, err := io.ReadAll(io.LimitReader(decoder, int64(maxVisionImageBytes)+1))
 		if err != nil {
 			continue
 		}
@@ -178,7 +170,7 @@ func imageWithinVisionLimits(img image.Image) bool {
 	if width <= 0 || height <= 0 {
 		return false
 	}
-	// Edge is unbounded (mirrors Python); only the opt-in raster-byte ceiling applies.
+	// Edge is unbounded (mirrors ); only the opt-in raster-byte ceiling applies
 	return parserlib.CheckImageRasterLimit(width, height) == nil
 }
 

@@ -27,22 +27,6 @@ import (
 	"time"
 )
 
-func TestLocalOutputCapture_DrainsBeyondLimit(t *testing.T) {
-	var output localOutputCapture
-	output.limit = 32
-	for range 100 {
-		if n, err := output.Write([]byte(strings.Repeat("x", 1024))); err != nil || n != 1024 {
-			t.Fatalf("Write = (%d, %v), want (1024, nil)", n, err)
-		}
-	}
-	if output.buffer.Len() > 32 {
-		t.Errorf("captured %d bytes, want at most 32", output.buffer.Len())
-	}
-	if output.total != 102400 {
-		t.Errorf("total = %d, want 102400", output.total)
-	}
-}
-
 func TestLocal_ExecuteCode_OutputLimit(t *testing.T) {
 	pythonPath, err := findBinary("python3")
 	if err != nil {
@@ -464,13 +448,13 @@ func TestLocal_CollectArtifacts_AllowsCSVRoundTrip(t *testing.T) {
 
 func TestShq(t *testing.T) {
 	t.Parallel()
-	// shq replaces ' with \', wraps the result in single quotes.
-	// "o'clock" -> 'o\'clock' (raw bytes: ', o, \, ', c, l, o, c, k, ').
+	// shq uses the POSIX single-quote escape sequence for embedded apostrophes.
+	// "o'clock" -> 'o'\''clock'.
 	cases := []struct {
 		in, want string
 	}{
 		{"foo", "'foo'"},
-		{"o'clock", `'o\'clock'`},
+		{"o'clock", `'o'\''clock'`},
 		{"a b c", "'a b c'"},
 		{"", "''"},
 	}

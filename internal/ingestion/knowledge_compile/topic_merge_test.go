@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compile
 
 import (
@@ -36,13 +52,13 @@ func TestMergeTopicProductsPreservesEvidenceAndStableTopicIdentity(t *testing.T)
 	if !strings.Contains(merged[0].Content, "first") || !strings.Contains(merged[0].Content, "second") {
 		t.Fatalf("merged content lost evidence: %q", merged[0].Content)
 	}
-	if got := metaString(merged[0].Meta, "slug"); got != "topic/history-a" {
+	if got := kccommon.MetaString(merged[0].Meta, "slug"); got != "topic/history-a" {
 		t.Fatalf("topic slug = %q, want existing slug", got)
 	}
-	if got := metaString(merged[0].Meta, "title"); got != "History" {
+	if got := kccommon.MetaString(merged[0].Meta, "title"); got != "History" {
 		t.Fatalf("topic title = %q, want existing title", got)
 	}
-	if got := metaStringSlice(merged[0].Meta, "entity_names"); len(got) != 2 {
+	if got := kccommon.MetaStringSlice(merged[0].Meta, "entity_names"); len(got) != 2 {
 		t.Fatalf("entity names = %v, want both entities", got)
 	}
 }

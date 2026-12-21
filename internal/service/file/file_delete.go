@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -16,7 +32,7 @@ import (
 
 // DeleteFiles deletes files and folders by ID after authorizing every entry in
 // each selected folder tree.
-func (s *FileService) DeleteFiles(ctx context.Context, userID string, fileIDs []string) error {
+func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, fileIDs)
 	if err != nil {
 		return err
@@ -29,15 +45,15 @@ func (s *FileService) DeleteFiles(ctx context.Context, userID string, fileIDs []
 	for _, fileID := range fileIDs {
 		file, ok := filesByID[fileID]
 		if !ok {
-			return errors.New("File or Folder not found!")
+			return errors.New("file or Folder not found")
 		}
 		if file.TenantID == "" {
-			return errors.New("Tenant not found!")
+			return errors.New("tenant not found")
 		}
 		if file.ParentID == file.ID {
-			return errors.New("Root folder cannot be deleted.")
+			return errors.New("root folder cannot be deleted")
 		}
-		if err := s.checkFileTreeAccess(ctx, userID, file, permission.OperationDelete); err != nil {
+		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete); err != nil {
 			return err
 		}
 	}
@@ -48,18 +64,17 @@ func (s *FileService) DeleteFiles(ctx context.Context, userID string, fileIDs []
 			continue
 		}
 		if file.Type == FileTypeFolder {
-			if err := s.deleteFolderRecursive(ctx, file); err != nil {
-				return fmt.Errorf("Failed to delete folder: %w", err)
+			if err = s.deleteFolderRecursive(ctx, file); err != nil {
+				return fmt.Errorf("failed to delete folder: %w", err)
 			}
-		} else if err := s.deleteSingleFile(ctx, file); err != nil {
-			return fmt.Errorf("Failed to delete file: %w", err)
+		} else if err = s.deleteSingleFile(ctx, file); err != nil {
+			return fmt.Errorf("failed to delete file: %w", err)
 		}
 	}
 	return nil
 }
 
-// deleteSingleFile deletes a single file (not folder)
-// Matches Python's _delete_single_file function
+// deleteSingleFile deletes a single file (not folder).
 func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) error {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if err := removeFileObject(ctx, storageImpl, file); err != nil {
@@ -72,14 +87,6 @@ func removeFileObject(ctx context.Context, storageImpl storage.Storage, file *en
 	if file.Location != nil && *file.Location != "" {
 		if storageImpl == nil {
 			return fmt.Errorf("storage is not configured for file %s", file.ID)
-		}
-		exists, err := storageImpl.ObjectExists(ctx, file.ParentID, *file.Location)
-		if err != nil {
-			return fmt.Errorf("check file %s: %w", file.ID, err)
-		}
-		if !exists {
-			common.Warn("File object already missing", zap.String("file", fileNameAndID(file)), zap.String("file_id", file.ID), zap.String("bucket", file.ParentID))
-			return nil
 		}
 		if err := storageImpl.Remove(ctx, file.ParentID, *file.Location); err != nil {
 			return fmt.Errorf("remove file %s: %w", file.ID, err)
@@ -108,7 +115,7 @@ func (s *FileService) deleteSingleFileRecords(ctx context.Context, file *entity.
 			}
 		}
 
-		// Delete file2document mapping (outside the loop, called once - matching Python behavior)
+		// Delete all file2document mappings for the file once outside the loop.
 		if err = s.file2DocumentDAO.DeleteByFileID(ctx, dao.DB, file.ID); err != nil {
 			return fmt.Errorf("failed to delete file2document mapping: %w", err)
 		}
@@ -123,8 +130,7 @@ func (s *FileService) deleteSingleFileRecords(ctx context.Context, file *entity.
 	return nil
 }
 
-// deleteFolderRecursive recursively deletes a folder and its contents
-// Matches Python's _delete_folder_recursive function
+// deleteFolderRecursive recursively deletes a folder and its contents.
 func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.File) error {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {

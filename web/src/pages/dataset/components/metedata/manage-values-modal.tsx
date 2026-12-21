@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
@@ -8,7 +24,6 @@ import { Button } from '@/components/ui/button';
 import { DatePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/modal/modal';
-import { formatDate } from '@/utils/date';
 import dayjs from 'dayjs';
 import { Plus, Trash2 } from 'lucide-react';
 import { memo, useMemo, useRef, useState } from 'react';
@@ -79,7 +94,7 @@ const ValueInputItem = memo(
               onChange={(value) => {
                 onValueChange(
                   index,
-                  formatDate(value, 'YYYY-MM-DDTHH:mm:ss'),
+                  dayjs(value).format('YYYY-MM-DDTHH:mm:ss'),
                   true,
                 );
               }}
@@ -90,8 +105,34 @@ const ValueInputItem = memo(
             <Input
               value={value as string}
               type={type === 'number' ? 'number' : 'text'}
-              onChange={(e) => onValueChange(index, e.target.value)}
-              onBlur={() => onBlur(index)}
+              onChange={(e) => onValueChange(index, String(e.target.value))}
+              onKeyDown={(e) => {
+                if (
+                  type === 'number' &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey &&
+                  e.key.length === 1 &&
+                  !/[\d.-]/.test(e.key)
+                ) {
+                  e.preventDefault();
+                }
+              }}
+              onPaste={(e) => {
+                if (type !== 'number') return;
+                const text = e.clipboardData.getData('text').trim();
+                if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) {
+                  e.preventDefault();
+                }
+              }}
+              onBlur={() => {
+                const trimmedValue = String(value).trim();
+                if (trimmedValue !== item) {
+                  onValueChange(index, trimmedValue, true);
+                } else {
+                  onBlur(index);
+                }
+              }}
             />
           )}
         </div>
@@ -131,6 +172,7 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
     metaData,
     tempValues,
     valueError,
+    saveError,
     deleteDialogContent,
     handleClearValues,
     handleChange,
@@ -337,6 +379,17 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
             <div className="text-state-error text-sm">{valueError.values}</div>
           </div>
         )}
+        {/* Last line before the footer: a refused save is explained next to
+            Confirm instead of in a toast that disappears. */}
+        {saveError && (
+          <div
+            role="alert"
+            data-testid="metadata-values-error"
+            className="sticky bottom-0 bg-bg-base text-state-error text-sm"
+          >
+            {saveError}
+          </div>
+        )}
         {deleteDialogContent.visible && (
           <ConfirmDeleteDialog
             open={deleteDialogContent.visible}
@@ -357,3 +410,9 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
     </Modal>
   );
 };
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Restrict numeric value input across browsers and trim surrounding whitespace;
+ *   ValueInputItem has no enterprise overlay for its input event handling.
+ */

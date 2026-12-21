@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -10,6 +26,10 @@ import (
 // CropTextSectionPositions preserves whole rasterized lines around estimated
 // text boundaries. Source positions stay unchanged; only preview pixels expand.
 func CropTextSectionPositions(positions []pdf.Position, pages map[int]image.Image, zoom float64) string {
+	return cropTextSectionPositionsLimited(positions, pages, zoom, defaultMaxChunkCropPixels)
+}
+
+func cropTextSectionPositionsLimited(positions []pdf.Position, pages map[int]image.Image, zoom float64, maxPixels int64) string {
 	plan, ok := buildSectionRasterPlan(positions, pages, zoom)
 	if !ok {
 		return ""
@@ -57,7 +77,7 @@ func CropTextSectionPositions(positions []pdf.Position, pages map[int]image.Imag
 		}
 		bottom.y1, _ = snapTextBoundary(pages[bottom.page], bottom.x0, bottom.x1, bottom.y1, 1, radius)
 	}
-	if !measureSectionRasterPlan(plan, pages) {
+	if !measureSectionRasterPlan(plan, pages) || rasterPlanExceedsLimit(plan, maxPixels) {
 		return ""
 	}
 	return encodeCroppedImage(renderSectionRaster(plan, pages))

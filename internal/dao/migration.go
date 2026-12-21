@@ -19,16 +19,65 @@ package dao
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
+
+// migrateMemoryDecisionColumns renames the memory table's decision model columns.
+//
+// They were introduced as decision_llm_id / tenant_decision_llm_id while the
+// field was treated as a chat model, which it is not: a decision model is its own
+// model type, and chat, tenant and the agentic judge all name it decision_id. The
+// rename keeps an operator's configuration instead of letting AutoMigrate add the
+// correctly named columns empty.
+//
+// It runs before AutoMigrate and is idempotent: a fresh table has no old column
+// to rename, and a table that already carries the new name is left alone.
+func migrateMemoryDecisionColumns(ctx context.Context, db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Memory{}) {
+		return nil
+	}
+	table := entity.Memory{}.TableName()
+	renames := [][2]string{
+		{"decision_llm_id", "decision_id"},
+		{"tenant_decision_llm_id", "tenant_decision_id"},
+	}
+	for _, rename := range renames {
+		oldColumn, newColumn := rename[0], rename[1]
+		if !migrator.HasColumn(&entity.Memory{}, oldColumn) {
+			continue
+		}
+		if migrator.HasColumn(&entity.Memory{}, newColumn) {
+			// A startup that skipped this step created the new column first. Copy
+			// what the old one holds rather than dropping the operator's choice;
+			// the orphan column stays, which AutoMigrate does not touch.
+			copySQL := fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s IS NULL", table, newColumn, oldColumn, newColumn)
+			if err := db.WithContext(ctx).Exec(copySQL).Error; err != nil {
+				return fmt.Errorf("copy %s into %s: %w", oldColumn, newColumn, err)
+			}
+			common.Warn(fmt.Sprintf("memory: both %s and %s exist, copied the old values into %s and left %s in place", oldColumn, newColumn, newColumn, oldColumn))
+			continue
+		}
+		if err := migrator.RenameColumn(&entity.Memory{}, oldColumn, newColumn); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", oldColumn, newColumn, err)
+		}
+		common.Info(fmt.Sprintf("memory: renamed %s to %s", oldColumn, newColumn))
+	}
+	return nil
+}
 
 // RunMigrations runs all manual database migrations
 // These are migrations that cannot be handled by AutoMigrate alone
@@ -39,10 +88,10 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 	}
 
 	// Rename columns (correct typos)
-	if err := renameColumnIfExists(ctx, db, "task", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename task.process_duation: %w", err)
 	}
-	if err := renameColumnIfExists(ctx, db, "document", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, &entity.Document{}, "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename document.process_duation: %w", err)
 	}
 
@@ -51,14 +100,47 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 		return fmt.Errorf("failed to add unique index on user.email: %w", err)
 	}
 
+	// Restore the SQL default on the legacy user.role_id column
+	if err := restoreLegacyUserRoleIDDefault(ctx, db); err != nil {
+		return fmt.Errorf("failed to restore default on user.role_id: %w", err)
+	}
+
+	// Restore other business defaults that older Go releases removed while
+	// preserving the stored column shape. SET DEFAULT is metadata-only on MySQL.
+	if err := restoreLegacyColumnDefaults(ctx, db,
+		append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...)); err != nil {
+		return fmt.Errorf("failed to restore legacy column defaults: %w", err)
+	}
+
 	// Add unique index on ingestion_task.document_id
 	if err := migrateIngestionTaskDocumentIDUnique(ctx, db); err != nil {
 		return fmt.Errorf("failed to add unique index on ingestion_task.document_id: %w", err)
 	}
 
+	// Drop the legacy unique index on tenant_model_instance before api_key is
+	// widened: MySQL rebuilds the index on the ALTER, and the widened key
+	// exceeds the InnoDB length limit, so the upgrade aborts while it exists.
+	if err := dropLegacyTenantModelInstanceAPIKeyIndex(ctx, db); err != nil {
+		return fmt.Errorf("failed to drop legacy tenant_model_instance api_key index: %w", err)
+	}
+
 	// Modify column types that AutoMigrate may not handle correctly
 	if err := modifyColumnTypes(ctx, db); err != nil {
 		return fmt.Errorf("failed to modify column types: %w", err)
+	}
+
+	// The tenant model backfill below copies tenant_llm keys into
+	// tenant_model_instance.api_key, so it must not run against a column the
+	// widening above failed to bring to the bound the backfill reads through.
+	// The widening reports a failed ALTER as fatal, and this check makes the
+	// ordering explicit: the backfill is refused outright when the column is
+	// still narrower than the bound, whichever step would have widened it.
+	if err := requireTenantModelInstanceAPIKeyWidened(ctx, db); err != nil {
+		return fmt.Errorf("tenant_model_instance.api_key is not widened: %w", err)
+	}
+
+	if err := migrateColumnWidths(ctx, db); err != nil {
+		return fmt.Errorf("failed to widen columns: %w", err)
 	}
 
 	// Add case-insensitive unique constraint on knowledgebase (tenant_id, name)
@@ -75,23 +157,28 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 		return fmt.Errorf("failed to migrate general chunker parser configs: %w", err)
 	}
 
+	if err := migrateConnectorCredentials(ctx, db); err != nil {
+		return fmt.Errorf("failed to encrypt connector credentials: %w", err)
+	}
+
 	// Backfill the tenant model tables from the legacy tenant_llm table.
 	if err := migrateModelData(ctx, db); err != nil {
 		return fmt.Errorf("failed to migrate tenant model data: %w", err)
 	}
 
-	// Drop the unused tenant-level model group tables. Failover is configured
-	// per conversation instead, so nothing reads or writes these any more.
-	if err := dropModelGroupTables(ctx, db); err != nil {
-		return fmt.Errorf("failed to drop tenant model group tables: %w", err)
+	// Drop the tables left behind by the abandoned tenant-level model group
+	// feature. Failover is configured per conversation instead, so nothing
+	// read or wrote them any more.
+	if err := dropAbandonedModelGroupTables(ctx, db); err != nil {
+		return fmt.Errorf("failed to drop abandoned model group tables: %w", err)
 	}
 
 	common.Info("All manual migrations completed successfully")
 	return nil
 }
 
-// dropModelGroupTables removes tenant_model_group and
-// tenant_model_group_mapping.
+// dropAbandonedModelGroupTables removes tenant_model_group_mapping, and a
+// tenant_model_group table that still carries the abandoned feature's schema.
 //
 // The tables were created by AutoMigrate for a tenant-scoped failover-group
 // feature that was never shipped: no service read them, and the per-conversation
@@ -99,18 +186,101 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 // without this they would linger in every existing database with no way to remove
 // them. AutoMigrate cannot express a drop, hence the explicit migration.
 //
-// Guarded by HasTable so a database that never had them is a no-op, and
-// mapping-first because it references the group table.
-func dropModelGroupTables(ctx context.Context, db *gorm.DB) error {
+// The enterprise model-group feature now owns the tenant_model_group name
+// (entity.TenantModelGroup, auto-migrated together with tenant_model_group_map),
+// so the group table must never be dropped blindly. It is removed only when the
+// feature's map table is absent: the feature always creates both tables in one
+// auto-migrate pass, so their presence proves the table is live, while their
+// absence proves the table is the abandoned feature's leftover and safe to drop
+// before AutoMigrate recreates it with the current definition.
+func dropAbandonedModelGroupTables(ctx context.Context, db *gorm.DB) error {
 	migrator := db.WithContext(ctx).Migrator()
-	for _, table := range []string{"tenant_model_group_mapping", "tenant_model_group"} {
-		if !migrator.HasTable(table) {
+	if migrator.HasTable("tenant_model_group_mapping") {
+		if err := migrator.DropTable("tenant_model_group_mapping"); err != nil {
+			return fmt.Errorf("drop tenant_model_group_mapping: %w", err)
+		}
+		common.Info("Dropped unused table", zap.String("table", "tenant_model_group_mapping"))
+	}
+	if migrator.HasTable("tenant_model_group") && !migrator.HasTable("tenant_model_group_map") {
+		if err := migrator.DropTable("tenant_model_group"); err != nil {
+			return fmt.Errorf("drop tenant_model_group: %w", err)
+		}
+		common.Info("Dropped unused table", zap.String("table", "tenant_model_group"))
+	}
+	return nil
+}
+
+// migrateColumnWidths widens columns whose values are copied from a wider
+// source or carry a new, longer format. It is idempotent: it reads the
+// current width and only issues DDL when the column is narrower than the
+// target.
+//
+// On MySQL with utf8mb4, widening pipeline_title from varchar(32) to
+// varchar(255) crosses the 1-byte/2-byte length-prefix boundary and requires
+// ALGORITHM=COPY. tenant.name stays inside the 2-byte-prefix range (varchar(100)
+// to varchar(128)) and uses ALGORITHM=INPLACE, which may still rebuild the
+// table in place. Both are full-table-copy level, so run them through the
+// standalone --migrate action during a maintenance window.
+func migrateColumnWidths(ctx context.Context, db *gorm.DB) error {
+	specs := []struct {
+		model  any
+		field  string
+		table  string
+		column string
+		width  int64
+	}{
+		{&entity.PipelineOperationLog{}, "PipelineTitle", "pipeline_operation_log", "pipeline_title", common.PipelineTitleLimit},
+		{&entity.Tenant{}, "Name", "tenant", "name", common.TenantNameLimit},
+		// The tenant_*id model-reference columns hold a tenant_model id or,
+		// since the model group feature, a gp-<group_id> reference that does
+		// not fit the legacy varchar(32) width.
+		{&entity.UserTenant{}, "TenantLLMID", "user_tenant", "tenant_llm_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantEmbdID", "user_tenant", "tenant_embd_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantASRID", "user_tenant", "tenant_asr_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantImg2TxtID", "user_tenant", "tenant_img2txt_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantRerankID", "user_tenant", "tenant_rerank_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantTTSID", "user_tenant", "tenant_tts_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantOCRID", "user_tenant", "tenant_ocr_id", common.GroupModelRefWidth},
+		{&entity.UserTenant{}, "TenantDecisionID", "user_tenant", "tenant_decision_id", common.GroupModelRefWidth},
+		{&entity.Chat{}, "TenantLLMID", "dialog", "tenant_llm_id", common.GroupModelRefWidth},
+		{&entity.Chat{}, "TenantDecisionID", "dialog", "tenant_decision_id", common.GroupModelRefWidth},
+		{&entity.Chat{}, "TenantRerankID", "dialog", "tenant_rerank_id", common.GroupModelRefWidth},
+		{&entity.Knowledgebase{}, "TenantEmbdID", "knowledgebase", "tenant_embd_id", common.GroupModelRefWidth},
+		{&entity.Memory{}, "TenantEmbdID", "memory", "tenant_embd_id", common.GroupModelRefWidth},
+		{&entity.Memory{}, "TenantLLMID", "memory", "tenant_llm_id", common.GroupModelRefWidth},
+		{&entity.SkillSearchConfig{}, "TenantRerankID", "skill_search_configs", "tenant_rerank_id", common.GroupModelRefWidth},
+	}
+
+	migrator := db.WithContext(ctx).Migrator()
+	for _, spec := range specs {
+		if !migrator.HasTable(spec.model) {
 			continue
 		}
-		if err := migrator.DropTable(table); err != nil {
-			return fmt.Errorf("drop %s: %w", table, err)
+		types, err := migrator.ColumnTypes(spec.model)
+		if err != nil {
+			return fmt.Errorf("read %s columns: %w", spec.table, err)
 		}
-		common.Info("Dropped unused table", zap.String("table", table))
+		for _, ct := range types {
+			if ct.Name() != spec.column {
+				continue
+			}
+			length, ok := ct.Length()
+			if !ok {
+				// Dialects that cannot report a width are left to AutoMigrate.
+				break
+			}
+			if length >= spec.width {
+				break
+			}
+			if err := migrator.AlterColumn(spec.model, spec.field); err != nil {
+				return fmt.Errorf("widen %s.%s to %d: %w", spec.table, spec.column, spec.width, err)
+			}
+			common.Info("Widened column",
+				zap.String("table", spec.table),
+				zap.String("column", spec.column),
+				zap.Int64("width", spec.width))
+			break
+		}
 	}
 	return nil
 }
@@ -262,17 +432,8 @@ func migrateIngestionTaskDocumentIDUnique(ctx context.Context, db *gorm.DB) erro
 		return nil
 	}
 
-	var duplicateCount int64
-	if err = db.WithContext(ctx).Raw(`
-		SELECT COUNT(*) FROM (
-			SELECT document_id FROM ingestion_task GROUP BY document_id HAVING COUNT(*) > 1
-		) AS duplicates
-	`).Scan(&duplicateCount).Error; err != nil {
+	if err = repairDuplicateIngestionTasks(ctx, db); err != nil {
 		return err
-	}
-	if duplicateCount > 0 {
-		common.Warn("Found duplicate document_id values in ingestion_task, cannot add unique index", zap.Int64("count", duplicateCount))
-		return nil
 	}
 
 	// A non-unique index under the same name would block the unique one.
@@ -281,6 +442,132 @@ func migrateIngestionTaskDocumentIDUnique(ctx context.Context, db *gorm.DB) erro
 	}
 
 	return addUniqueIndex(ctx, db, "ingestion_task", indexName, columns)
+}
+
+// repairDuplicateIngestionTasks keeps the task selected by GetByDocumentID and
+// removes older terminal rows before the unique document index is created.
+// Active duplicates and terminal rows whose bound pipeline log is still open
+// require operator intervention because deleting them could orphan a worker or
+// run ledger.
+func repairDuplicateIngestionTasks(ctx context.Context, db *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var documentIDs []string
+		if err := tx.Model(&entity.IngestionTask{}).
+			Select("document_id").
+			Group("document_id").
+			Having("COUNT(*) > 1").
+			Order("document_id").
+			Pluck("document_id", &documentIDs).Error; err != nil {
+			return fmt.Errorf("find duplicate ingestion_task.document_id values: %w", err)
+		}
+		if len(documentIDs) == 0 {
+			return nil
+		}
+
+		hasPipelineLogID := tx.Migrator().HasColumn(&entity.IngestionTask{}, "pipeline_log_id")
+		columns := "id, document_id, status, create_time"
+		if hasPipelineLogID {
+			columns += ", pipeline_log_id"
+		}
+
+		var staleTasks []entity.IngestionTask
+		for _, documentID := range documentIDs {
+			var tasks []entity.IngestionTask
+			if err := tx.Model(&entity.IngestionTask{}).
+				Select(columns).
+				Where("document_id = ?", documentID).
+				Order("COALESCE(create_time, 0) DESC").
+				Order("id DESC").
+				Find(&tasks).Error; err != nil {
+				return fmt.Errorf("load duplicate ingestion tasks for document %s: %w", documentID, err)
+			}
+			if len(tasks) < 2 {
+				continue
+			}
+			for _, task := range tasks[1:] {
+				if !common.IsTerminalTaskStatus(task.Status) {
+					return fmt.Errorf(
+						"cannot add unique index on ingestion_task.document_id: duplicate task %s for document %s is %s; stop ingestors and resolve the duplicate task before upgrading",
+						task.ID, task.DocumentID, task.Status,
+					)
+				}
+				if hasPipelineLogID && task.PipelineLogID != nil && *task.PipelineLogID != "" {
+					if err := requireSettledDuplicateTaskRun(tx, task); err != nil {
+						return err
+					}
+				}
+				staleTasks = append(staleTasks, task)
+			}
+		}
+
+		for _, task := range staleTasks {
+			result := tx.Where("id = ? AND status = ?", task.ID, task.Status).
+				Delete(&entity.IngestionTask{})
+			if result.Error != nil {
+				return fmt.Errorf("delete duplicate ingestion task %s: %w", task.ID, result.Error)
+			}
+			if result.RowsAffected != 1 {
+				return fmt.Errorf(
+					"cannot delete duplicate ingestion task %s for document %s: task changed during migration",
+					task.ID, task.DocumentID,
+				)
+			}
+		}
+		common.Warn(
+			"Removed duplicate terminal ingestion tasks before adding the unique document index",
+			zap.Int("rows", len(staleTasks)),
+		)
+		return nil
+	})
+}
+
+func requireSettledDuplicateTaskRun(tx *gorm.DB, task entity.IngestionTask) error {
+	if !tx.Migrator().HasTable("pipeline_operation_log") {
+		return fmt.Errorf(
+			"cannot add unique index on ingestion_task.document_id: duplicate task %s for document %s references pipeline log %s, but pipeline_operation_log is missing",
+			task.ID, task.DocumentID, *task.PipelineLogID,
+		)
+	}
+
+	var operationStatus string
+	err := tx.Table("pipeline_operation_log").
+		Select("operation_status").
+		Where("id = ? AND document_id = ?", *task.PipelineLogID, task.DocumentID).
+		Take(&operationStatus).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf(
+			"cannot add unique index on ingestion_task.document_id: duplicate task %s for document %s references missing pipeline log %s",
+			task.ID, task.DocumentID, *task.PipelineLogID,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("load pipeline log %s for duplicate task %s: %w", *task.PipelineLogID, task.ID, err)
+	}
+	if isOpenPipelineOperationStatus(operationStatus) {
+		return fmt.Errorf(
+			"cannot add unique index on ingestion_task.document_id: duplicate task %s for document %s is bound to open pipeline log %s; settle the log before upgrading",
+			task.ID, task.DocumentID, *task.PipelineLogID,
+		)
+	}
+	if !isTerminalPipelineOperationStatus(operationStatus) {
+		return fmt.Errorf(
+			"cannot add unique index on ingestion_task.document_id: duplicate task %s for document %s is bound to pipeline log %s with unknown status %q",
+			task.ID, task.DocumentID, *task.PipelineLogID, operationStatus,
+		)
+	}
+	return nil
+}
+
+func isOpenPipelineOperationStatus(status string) bool {
+	return slices.Contains(expandPipelineOperationStatuses(OpenPipelineOperationStatuses()), status)
+}
+
+func isTerminalPipelineOperationStatus(status string) bool {
+	return slices.Contains(expandPipelineOperationStatuses([]string{
+		string(entity.TaskStatusCancel),
+		string(entity.TaskStatusDone),
+		string(entity.TaskStatusFail),
+	}), status)
 }
 
 // migrateIngestionTaskPipelineLogID adds ingestion_task.pipeline_log_id when
@@ -314,10 +601,9 @@ func migrateIngestionTaskPipelineLogID(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
-// migrateIngestionLogRunIdentity adds the columns and indexes that make each
-// ingestion event belong to one immutable pipeline-operation-log run. It is
-// deliberately explicit: the runtime startup path auto-migrates ingestion
-// tables and cannot be trusted to converge an existing schema safely.
+// migrateIngestionLogRunIdentity adds the run identity and pipeline version
+// columns. It is explicit because runtime AutoMigrate cannot be trusted to
+// converge an existing schema safely.
 func migrateIngestionLogRunIdentity(ctx context.Context, db *gorm.DB) error {
 	migrator := db.WithContext(ctx).Migrator()
 	if migrator.HasTable(&entity.PipelineOperationLog{}) {
@@ -330,6 +616,13 @@ func migrateIngestionLogRunIdentity(ctx context.Context, db *gorm.DB) error {
 		}
 		if err := createIngestionLogIndexIfMissing(migrator, &entity.PipelineOperationLog{}, "idx_pipeline_operation_log_document_run", "add pipeline_operation_log document/run index"); err != nil {
 			return err
+		}
+		if !migrator.HasColumn(&entity.PipelineOperationLog{}, "pipeline_version_id") {
+			if err := db.WithContext(ctx).Exec(
+				"ALTER TABLE pipeline_operation_log ADD COLUMN pipeline_version_id varchar(32) NULL",
+			).Error; err != nil && !isDuplicateColumnError(err) {
+				return fmt.Errorf("add pipeline_operation_log.pipeline_version_id: %w", err)
+			}
 		}
 	}
 
@@ -370,12 +663,17 @@ func createIngestionLogIndexIfMissing(migrator ingestionLogSchemaMigrator, model
 	return nil
 }
 
+// isDuplicateColumnError reports whether err means the column is already
+// there: MySQL's Error 1060 on the MySQL wire, or the duplicate-object
+// SQLSTATEs on the Vastbase connection. A bare "already exists" text match is
+// deliberately absent — unrelated failures phrase themselves that way too.
 func isDuplicateColumnError(err error) bool {
 	if err == nil {
 		return false
 	}
 	text := err.Error()
-	return strings.Contains(text, "Error 1060") && strings.Contains(text, "Duplicate column name")
+	return (strings.Contains(text, "Error 1060") && strings.Contains(text, "Duplicate column name")) ||
+		isPostgresDuplicateObjectErr(err)
 }
 
 // migrateKnowledgebaseNameUnique adds a case-insensitive unique constraint on
@@ -495,14 +793,13 @@ func migrateUserCanvasTitleUnique(ctx context.Context, db *gorm.DB) error {
 }
 
 // knowledgebaseParserConfigTargetVersion is the database version a completed
-// knowledgebase parser config cleanup brings the database to. It is stored in
-// system_settings under mysql_migration.database.version, the marker shared with
-// the other versioned steps, so work already performed by a previous run is
-// skipped.
+// ingestion/parser config migration brings the database to. It is stored in
+// the shared system_settings migration marker and precedes the tenant-model
+// max_tokens backfill.
 const knowledgebaseParserConfigTargetVersion = "v1.0.0-rc2.dev1"
 
 // removedParserConfigKeys are the top level knowledgebase parser config keys the
-// v1.0.0-rc2.dev1 step deletes. raptor and graphrag moved out of the dataset
+// cleanup deletes. raptor and graphrag moved out of the dataset
 // parser config, so the stored sections are dead data.
 var removedParserConfigKeys = []string{"raptor", "graphrag"}
 
@@ -559,7 +856,7 @@ func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
 		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
 			return batchDB.Transaction(func(tx *gorm.DB) error {
 				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
+					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok || !dropRemovedParserConfigKeys(config) {
 						continue
 					}
@@ -578,18 +875,25 @@ func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
 	return migrated, nil
 }
 
-// parseParserConfig decodes one stored parser config. It reports false for a
-// missing, empty or non-object payload, which no cleanup can apply to.
-func parseParserConfig(raw *string) (map[string]interface{}, bool) {
+// DecodeMigrationParserConfig accepts a JSON object or one string-wrapped
+// object. Preserve numbers in unrelated settings when rewriting the row.
+func DecodeMigrationParserConfig(raw *string) (entity.JSONMap, bool) {
 	if raw == nil {
 		return nil, false
 	}
 	trimmed := strings.TrimSpace(*raw)
-	if trimmed == "" {
+	if strings.HasPrefix(trimmed, `"`) {
+		if err := json.Unmarshal([]byte(trimmed), &trimmed); err != nil {
+			return nil, false
+		}
+	}
+	if !json.Valid([]byte(trimmed)) {
 		return nil, false
 	}
-	config := make(map[string]interface{})
-	if err := json.Unmarshal([]byte(trimmed), &config); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
+	var config entity.JSONMap
+	if err := decoder.Decode(&config); err != nil {
 		return nil, false
 	}
 	return config, true
@@ -608,32 +912,44 @@ func dropRemovedParserConfigKeys(config map[string]interface{}) bool {
 	return removed
 }
 
-// modifyColumnTypes aligns columns whose stored type must match the Python
-// models in api/db/db_models.py. The target types are also declared on the Go
-// entities, so AutoMigrate converges on the same definition and the two paths
-// cannot fight over the column.
+// modifyColumnTypes aligns columns whose stored type must match the shared
+// schema. The target types are also declared on the Go entities, so
+// AutoMigrate converges on the same definition and the two paths cannot
+// fight over the column.
 func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
+	// The specs carry MySQL type names (int, longtext, datetime) compared
+	// against COLUMN_TYPE to keep the shared schema aligned. On Vastbase the
+	// columns are created by AutoMigrate's postgres
+	// mapping, whose reported type names (integer, bigint, timestamp) never
+	// compare equal to the specs, so every startup would re-issue the MODIFY
+	// and AutoMigrate would flip the column back — an ALTER loop measured on
+	// a live instance (spec int NOT NULL vs stored bigint YES). The columns
+	// are already correct there; there is nothing to align.
+	if isVastbaseMetaDB(db) {
+		return nil
+	}
+
 	specs := []columnSpec{
-		// dialog.top_k mirrors Python's IntegerField(default=1024).
-		{
-			table: "dialog", column: "top_k",
-			columnType: "int", nullable: false,
-			definition: "int NOT NULL DEFAULT 1024",
-		},
-		// tenant_llm.api_key mirrors Python's TextField(null=True).
+		// dialog.top_k is deliberately absent. The entity field is int64, and the
+		// MySQL driver maps an int64 to bigint by width (getSchemaIntAndUnitType
+		// switches on field.Size, so a `type:int` tag cannot override it).
+		// AutoMigrate therefore rewrote the column back to bigint immediately
+		// after this pass ran, and the two owners traded the column on every
+		// startup. AutoMigrate is the single owner now.
+		// tenant_llm.api_key is a nullable text column.
 		{
 			table: "tenant_llm", column: "api_key",
 			columnType: "text", nullable: true,
 			definition: "text",
 		},
-		// api_token.dialog_id mirrors Python's CharField(max_length=32, null=True).
+		tenantModelInstanceAPIKeyColumnSpec,
+		// api_token.dialog_id is a nullable varchar(32) column.
 		{
 			table: "api_token", column: "dialog_id",
 			columnType: "varchar(32)", nullable: true,
 			definition: "varchar(32)",
 		},
-		// canvas_template.title/description mirror Python's JSONField, which is a
-		// nullable LONGTEXT.
+		// canvas_template.title/description are nullable LONGTEXT columns for JSON data.
 		{
 			table: "canvas_template", column: "title",
 			columnType: "longtext", nullable: true,
@@ -644,13 +960,13 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 			columnType: "longtext", nullable: true,
 			definition: "longtext NULL",
 		},
-		// system_settings.value mirrors Python's EmptyStringTextField(null=False).
+		// system_settings.value is a non-nullable text column.
 		{
 			table: "system_settings", column: "value",
 			columnType: "text", nullable: false,
 			definition: "text NOT NULL",
 		},
-		// knowledgebase task timestamps mirror Python's DateTimeField.
+		// knowledgebase task timestamps are nullable datetime columns.
 		{
 			table: "knowledgebase", column: "raptor_task_finish_at",
 			columnType: "datetime", nullable: true,
@@ -664,20 +980,115 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 	}
 	specs = append(specs, tenantModelIDColumnSpecs()...)
 
-	for _, spec := range specs {
-		if err := applyColumnSpec(ctx, db, spec); err != nil {
-			return err
-		}
-	}
+	return applyColumnSpecs(ctx, db, specs)
+}
 
-	return nil
+// tenantModelIDLength is the width of a tenant_model row id. The model-reference
+// columns hold either one of these or a GroupModelRefWidth-long gp-<group_id>
+// reference, so both shapes are valid values in the same column.
+const tenantModelIDLength = 32
+
+// tenantModelInstanceAPIKeyColumnSpec widens tenant_model_instance.api_key
+// ahead of the base-step backfill. migrateModelData — and with it
+// migrateTenantModelInstances, which copies tenant_llm keys into the column
+// with a raw INSERT — runs before AutoMigrate, so on an upgrade whose table
+// still holds the legacy varchar(512) a provider key longer than 512
+// characters (for example, IONOS keys exceeding 1,700 characters) fails the
+// INSERT in strict mode and with it the whole startup, before AutoMigrate
+// could converge the entity's declaration; non-strict sessions truncate the
+// key silently. The target stays a bounded varchar(4096) rather than TEXT,
+// so the column keeps a declared maximum; the legacy unique index that
+// would break the widening is dropped first (dropLegacyTenantModelInstanceAPIKeyIndex).
+// The spec is guarded like every other: it issues no DDL when the table or
+// column is missing or already carries the target shape.
+var tenantModelInstanceAPIKeyColumnSpec = columnSpec{
+	table:      "tenant_model_instance",
+	column:     "api_key",
+	columnType: "varchar(4096)",
+	nullable:   false,
+	definition: "varchar(4096) NOT NULL",
+	// The backfill below reads the column through this bound, so a failed
+	// widening must stop the migration instead of being logged and ignored:
+	// the narrow column left in place is what makes the backfill fail (strict
+	// mode) or truncate the credential (non-strict mode).
+	strict: true,
+}
+
+// requireTenantModelInstanceAPIKeyWidened refuses to let the tenant model
+// backfill run against a tenant_model_instance.api_key column that is still
+// narrower than the bound the backfill reads through. The backfill copies
+// tenant_llm keys into the column with a raw INSERT, so a column left at the
+// legacy varchar(512) either aborts the whole startup (MySQL strict mode,
+// Error 1406) or stores a truncated credential (non-strict session).
+//
+// The check is a verification, not a second widening: modifyColumnTypes has
+// already brought the column to the target shape, and this only confirms it.
+// It is deliberately separate from that step so the ordering requirement — the
+// widening happens before the backfill, and the backfill does not run without
+// it — is enforced by the migration flow rather than by the order two
+// independent helpers happen to be called in.
+//
+// A missing table or column is not an error: a fresh or pre-split install has
+// no such table yet, and AutoMigrate creates it with the entity's declaration
+// afterwards. The backfill creates the table itself when it runs
+// (ensureTenantModelTables), so the column it writes is the entity's.
+func requireTenantModelInstanceAPIKeyWidened(ctx context.Context, db *gorm.DB) error {
+	if !db.WithContext(ctx).Migrator().HasTable(tenantModelInstanceAPIKeyColumnSpec.table) {
+		return nil
+	}
+	currentType, _, exists, err := columnDefinition(ctx, db,
+		tenantModelInstanceAPIKeyColumnSpec.table, tenantModelInstanceAPIKeyColumnSpec.column)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if normalizeColumnType(currentType) == normalizeColumnType(tenantModelInstanceAPIKeyColumnSpec.columnType) {
+		return nil
+	}
+	return fmt.Errorf("column %s.%s is %s, want %s",
+		tenantModelInstanceAPIKeyColumnSpec.table,
+		tenantModelInstanceAPIKeyColumnSpec.column,
+		currentType,
+		tenantModelInstanceAPIKeyColumnSpec.columnType)
+}
+
+// dropLegacyTenantModelInstanceAPIKeyIndex removes the composite unique index
+// idx_api_key_provider_id (provider_id, api_key) that the releases between
+// #13922 and #15460 declared through the entity's uniqueIndex tags and that
+// later releases dropped again. Databases created in that window still carry
+// it, and it must go before api_key is widened anywhere in the upgrade:
+// MODIFY COLUMN past the legacy varchar(512) makes MySQL rebuild the index,
+// and the widened key (4096 chars of utf8mb4 on api_key plus provider_id)
+// exceeds the 3072-byte InnoDB key length limit, so the ALTER — and with it
+// the whole startup — fails while the index is in place. Uniqueness of
+// api_key was never part of the contract the current schema keeps: keys are
+// freely shared between instances. Guarded by HasTable like every other
+// step; dropIndexIfExists is a no-op once the index is gone.
+func dropLegacyTenantModelInstanceAPIKeyIndex(ctx context.Context, db *gorm.DB) error {
+	if !db.WithContext(ctx).Migrator().HasTable("tenant_model_instance") {
+		return nil
+	}
+	return dropIndexIfExists(ctx, db, "tenant_model_instance", "idx_api_key_provider_id")
 }
 
 // tenantModelIDColumnSpecs projects tenantModelIDFields into column specs for
 // the tenant model id columns. These columns were once declared *int64, so a
 // database built by one of those releases holds them as bigint and the daily
-// cast back to varchar(32) is what lets AutoMigrate succeed at all. Sharing
+// cast back to varchar is what lets AutoMigrate succeed at all. Sharing
 // tenantModelIDFields keeps this list and the backfill reading one inventory.
+//
+// The width is GroupModelRefWidth, the same one migrateColumnWidths enforces:
+// the columns hold a tenant_model id (32 chars) or a gp-<group_id> reference
+// (35). Declaring the legacy 32 here would narrow every group reference on boot
+// and let the widening migration restore it, so the two would fight over the
+// same columns on every startup.
+//
+// Widening a legacy varchar(32) column to varchar(35) changes its type and so
+// runs the orphan sweep. Both reference shapes must survive that sweep: the
+// 32-character ids already stored and the gp- references the wider column
+// exists for.
 func tenantModelIDColumnSpecs() []columnSpec {
 	tables := tenantModelIDFieldTables()
 
@@ -686,15 +1097,17 @@ func tenantModelIDColumnSpecs() []columnSpec {
 		total += len(tenantModelIDFields[table])
 	}
 
+	keepLengths := []int{tenantModelIDLength, int(common.GroupModelRefWidth)}
+	definition := fmt.Sprintf("varchar(%d)", common.GroupModelRefWidth)
 	specs := make([]columnSpec, 0, total)
 	for _, table := range tables {
 		for _, field := range tenantModelIDFields[table] {
 			specs = append(specs, columnSpec{
 				table:      table,
 				column:     field.tenantIDColumn,
-				columnType: "varchar(32)", nullable: true,
-				definition: "varchar(32)",
-				keepLength: 32,
+				columnType: definition, nullable: true,
+				definition:  definition,
+				keepLengths: keepLengths,
 			})
 		}
 	}
@@ -713,11 +1126,13 @@ func tenantModelIDFieldTables() []string {
 }
 
 // renameColumnIfExists renames a column if it exists and the new column doesn't exist
-func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, newName string) error {
-	if !db.WithContext(ctx).Migrator().HasTable(tableName) {
+func renameColumnIfExists(ctx context.Context, db *gorm.DB, model interface{ TableName() string }, oldName, newName string) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(model) {
 		return nil
 	}
 
+	tableName := model.TableName()
 	oldExists, err := columnExists(ctx, db, tableName, oldName)
 	if err != nil {
 		return err
@@ -736,14 +1151,14 @@ func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, 
 			zap.String("table", tableName),
 			zap.String("oldColumn", oldName),
 			zap.String("newColumn", newName))
-		return db.WithContext(ctx).Migrator().DropColumn(tableName, oldName)
+		return migrator.DropColumn(model, oldName)
 	}
 
 	common.Info("Renaming column",
 		zap.String("table", tableName),
 		zap.String("oldColumn", oldName),
 		zap.String("newColumn", newName))
-	return db.WithContext(ctx).Migrator().RenameColumn(tableName, oldName, newName)
+	return migrator.RenameColumn(model, oldName, newName)
 }
 
 // addColumnIfNotExists adds a column if it doesn't exist
@@ -776,6 +1191,16 @@ func addColumnIfNotExists(ctx context.Context, db *gorm.DB, tableName, columnNam
 // dereferences the unparsed Statement.Schema.
 func columnExists(ctx context.Context, db *gorm.DB, table, column string) (bool, error) {
 	var count int64
+	if db.Dialector.Name() == "sqlite" {
+		// SQLite exposes the same information through a table-valued pragma;
+		// INFORMATION_SCHEMA does not exist there.
+		if err := db.WithContext(ctx).Raw(
+			"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", table, column,
+		).Scan(&count).Error; err != nil {
+			return false, err
+		}
+		return count > 0, nil
+	}
 	if err := db.WithContext(ctx).Raw(`
 		SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
@@ -800,6 +1225,91 @@ func columnDefinition(ctx context.Context, db *gorm.DB, table, column string) (c
 		return "", false, false, err
 	}
 	return row.ColumnType, strings.EqualFold(row.IsNullable, "YES"), row.ColumnType != "", nil
+}
+
+// restoreLegacyUserRoleIDDefault restores DEFAULT 1 on the legacy, still NOT
+// NULL user.role_id column. Python created it with that default; Go releases
+// that declared the field without a default made GORM drop the stored default,
+// so inserts that omit the column failed with MySQL Error 1364. Fresh installs
+// have no role_id column and need no repair. SET DEFAULT is metadata-only on
+// MySQL and does not copy the table.
+func restoreLegacyUserRoleIDDefault(ctx context.Context, db *gorm.DB) error {
+	if db.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	var row struct {
+		ColumnType    string
+		ColumnDefault *string
+	}
+	if err := db.WithContext(ctx).Raw(`
+		SELECT COLUMN_TYPE AS column_type, COLUMN_DEFAULT AS column_default
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+	`, "user", "role_id").Scan(&row).Error; err != nil {
+		return err
+	}
+	if row.ColumnType == "" {
+		return nil
+	}
+	if row.ColumnDefault != nil && strings.TrimSpace(*row.ColumnDefault) != "" {
+		return nil
+	}
+	return db.WithContext(ctx).Exec("ALTER TABLE user ALTER COLUMN role_id SET DEFAULT 1").Error
+}
+
+// legacyColumnDefault describes a NOT NULL column whose SQL default must be
+// restored because the Go model declares one and older releases removed it.
+// literal is the exact SQL literal used by SET DEFAULT.
+type legacyColumnDefault struct {
+	table   string
+	column  string
+	literal string
+}
+
+// legacyColumnDefaults holds the shared schema's business defaults. The EE
+// billing defaults are supplied by legacyColumnDefaultsEE in database_ee.go.
+// Every entry is a compatibility repair for stored columns whose default was
+// removed by an earlier Go migration; fresh installs already have the default.
+var legacyColumnDefaults = []legacyColumnDefault{
+	{"tenant", "credit", "512"},
+	{"file", "source_type", "''"},
+	{"user_canvas", "tags", "''"},
+	{"user_canvas", "release", "0"},
+	{"user_canvas_version", "release", "0"},
+	{"compilation_template", "is_builtin", "0"},
+	{"user", "color_schema", "'Bright'"},
+}
+
+// restoreLegacyColumnDefaults restores missing SQL defaults in place. On MySQL,
+// ALTER COLUMN ... SET DEFAULT is a metadata-only operation and does not copy
+// the table. Columns that are missing (fresh installs or edition-specific
+// tables) and columns that already have a default are left untouched.
+func restoreLegacyColumnDefaults(ctx context.Context, db *gorm.DB, specs []legacyColumnDefault) error {
+	if db.Dialector.Name() != "mysql" {
+		return nil
+	}
+	for _, spec := range specs {
+		var row struct {
+			ColumnType    string
+			ColumnDefault *string
+		}
+		if err := db.WithContext(ctx).Raw(`
+			SELECT COLUMN_TYPE AS column_type, COLUMN_DEFAULT AS column_default
+			FROM INFORMATION_SCHEMA.COLUMNS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+		`, spec.table, spec.column).Scan(&row).Error; err != nil {
+			return fmt.Errorf("inspect %s.%s: %w", spec.table, spec.column, err)
+		}
+		if row.ColumnType == "" || row.ColumnDefault != nil {
+			continue
+		}
+		statement := fmt.Sprintf("ALTER TABLE `%s` ALTER COLUMN `%s` SET DEFAULT %s",
+			spec.table, spec.column, spec.literal)
+		if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
+			return fmt.Errorf("restore default on %s.%s: %w", spec.table, spec.column, err)
+		}
+	}
+	return nil
 }
 
 // isAutoIncrementColumn reports whether the column is declared AUTO_INCREMENT.
@@ -1009,40 +1519,131 @@ type columnSpec struct {
 	columnType string // compared against INFORMATION_SCHEMA.COLUMNS.COLUMN_TYPE
 	nullable   bool
 	definition string // used verbatim when an ALTER is required
-	keepLength int    // when non-zero, values wider or narrower than this are orphaned by the type change and reset to NULL
+	// keepLengths lists the value lengths that survive the type change this
+	// spec performs. A conversion from a numeric column leaves its old values
+	// behind (an int column keeps "3"), which every reader then treats as an
+	// unresolved model reference rather than as the unset value it has become,
+	// so a value whose length is missing from this list is reset to NULL. An
+	// empty list means the change cannot invalidate values and skips the sweep.
+	keepLengths []int
+	// strict makes a failed ALTER fatal instead of a warning. It is set for the
+	// specs whose widening a later step depends on: the backfill that copies
+	// tenant_llm keys into tenant_model_instance.api_key runs after this and
+	// reads the column through the bound it establishes. A swallowed ALTER
+	// error would leave the narrow column in place and let the backfill write
+	// a key the column cannot hold — MySQL strict mode aborts the whole
+	// backfill, a non-strict session truncates the credential silently.
+	strict bool
 }
 
-// applyColumnSpec aligns a column with its expected definition, issuing DDL only
-// when the stored definition differs so that a steady-state startup runs no
-// ALTER at all.
+// applyColumnSpec aligns a single column with its expected definition.
 func applyColumnSpec(ctx context.Context, db *gorm.DB, spec columnSpec) error {
-	if !db.WithContext(ctx).Migrator().HasTable(spec.table) {
+	return applyColumnSpecs(ctx, db, []columnSpec{spec})
+}
+
+type pendingColumnSpec struct {
+	spec        columnSpec
+	currentType string
+	nullable    bool
+}
+
+// applyColumnSpecs aligns consecutive specs on the same table with one ALTER.
+// Each separate ALTER rebuilds the table on MySQL, so a group of columns that
+// all need the same kind of change must be issued together. Specs that are
+// already converged are left out of the statement, and a failed non-strict
+// batch falls back to the original per-column attempts so one bad column cannot
+// suppress the others.
+func applyColumnSpecs(ctx context.Context, db *gorm.DB, specs []columnSpec) error {
+	for start := 0; start < len(specs); {
+		end := start + 1
+		for end < len(specs) && specs[end].table == specs[start].table {
+			end++
+		}
+		if err := applyColumnSpecGroup(ctx, db, specs[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func applyColumnSpecGroup(ctx context.Context, db *gorm.DB, group []columnSpec) error {
+	if len(group) == 0 {
+		return nil
+	}
+	table := group[0].table
+	if !db.WithContext(ctx).Migrator().HasTable(table) {
 		return nil
 	}
 
-	currentType, nullable, exists, err := columnDefinition(ctx, db, spec.table, spec.column)
-	if err != nil {
-		return err
+	pending := make([]pendingColumnSpec, 0, len(group))
+	for _, spec := range group {
+		currentType, nullable, exists, err := columnDefinition(ctx, db, table, spec.column)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		// Older Go migrations widened these credentials. Narrowing them is not
+		// needed by readers and can truncate a key before the model backfill.
+		if table == "tenant_llm" && spec.column == "api_key" && nullable &&
+			normalizeColumnType(currentType) == "longtext" {
+			continue
+		}
+		if normalizeColumnType(currentType) == normalizeColumnType(spec.columnType) && nullable == spec.nullable {
+			continue
+		}
+		common.Info("Modifying column type",
+			zap.String("table", table),
+			zap.String("column", spec.column),
+			zap.String("from", currentType),
+			zap.String("to", spec.columnType))
+		pending = append(pending, pendingColumnSpec{spec: spec, currentType: currentType, nullable: nullable})
 	}
-	if !exists {
+	if len(pending) == 0 {
+		return nil
+	}
+
+	clauses := make([]string, 0, len(pending))
+	for _, item := range pending {
+		clauses = append(clauses, fmt.Sprintf("MODIFY COLUMN %s %s", item.spec.column, item.spec.definition))
+	}
+	if err := db.WithContext(ctx).Exec("ALTER TABLE " + table + " " + strings.Join(clauses, ", ")).Error; err == nil {
+		for _, item := range pending {
+			discardOrphanedColumnValues(ctx, db, item.spec)
+		}
+		return nil
+	}
+
+	for _, item := range pending {
+		if err := applyColumnSpecSingle(ctx, db, item.spec, item.currentType, item.nullable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyColumnSpecSingle performs the original one-column ALTER. It is only used
+// as the fallback after a batched ALTER fails.
+func applyColumnSpecSingle(ctx context.Context, db *gorm.DB, spec columnSpec, currentType string, nullable bool) error {
+	if spec.table == "tenant_llm" && spec.column == "api_key" && nullable &&
+		normalizeColumnType(currentType) == "longtext" {
 		return nil
 	}
 	if normalizeColumnType(currentType) == normalizeColumnType(spec.columnType) && nullable == spec.nullable {
 		return nil
 	}
-
-	common.Info("Modifying column type",
-		zap.String("table", spec.table),
-		zap.String("column", spec.column),
-		zap.String("from", currentType),
-		zap.String("to", spec.columnType))
-	if err = db.WithContext(ctx).Exec(
+	if err := db.WithContext(ctx).Exec(
 		fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", spec.table, spec.column, spec.definition),
 	).Error; err != nil {
 		common.Warn("Failed to modify column",
 			zap.String("table", spec.table),
 			zap.String("column", spec.column),
 			zap.Error(err))
+		if spec.strict {
+			return fmt.Errorf("widen %s.%s to %s: %w", spec.table, spec.column, spec.columnType, err)
+		}
 		return nil
 	}
 	discardOrphanedColumnValues(ctx, db, spec)
@@ -1055,14 +1656,25 @@ func applyColumnSpec(ctx context.Context, db *gorm.DB, spec columnSpec) error {
 // hex-id column keeps "3", which every reader treats as an unresolved model
 // reference rather than as the unset value it has become.
 //
-// LENGTH() is NULL on NULL rows and NULL <> any number is not true, so rows
+// Only lengths that cannot be a live reference are discarded, which is why the
+// spec carries a set: widening varchar(32) to varchar(35) must keep the
+// 32-character ids already stored while still clearing an int column's
+// leftovers.
+//
+// LENGTH() is NULL on NULL rows and NULL NOT IN (...) is not true, so rows
 // already unset are never counted or rewritten.
 func discardOrphanedColumnValues(ctx context.Context, db *gorm.DB, spec columnSpec) {
-	if spec.keepLength <= 0 {
+	if len(spec.keepLengths) == 0 {
 		return
 	}
 
-	stale := fmt.Sprintf("SELECT COUNT(1) FROM %s WHERE LENGTH(%s) <> %d", spec.table, spec.column, spec.keepLength)
+	accepted := make([]string, 0, len(spec.keepLengths))
+	for _, length := range spec.keepLengths {
+		accepted = append(accepted, fmt.Sprint(length))
+	}
+	keepList := strings.Join(accepted, ", ")
+
+	stale := fmt.Sprintf("SELECT COUNT(1) FROM %s WHERE LENGTH(%s) NOT IN (%s)", spec.table, spec.column, keepList)
 	var count int64
 	if err := db.WithContext(ctx).Raw(stale).Scan(&count).Error; err != nil {
 		common.Warn("Failed to count orphaned values",
@@ -1080,7 +1692,7 @@ func discardOrphanedColumnValues(ctx context.Context, db *gorm.DB, spec columnSp
 		zap.String("column", spec.column),
 		zap.Int64("count", count))
 	result := db.WithContext(ctx).Exec(
-		fmt.Sprintf("UPDATE %s SET %s = NULL WHERE LENGTH(%s) <> %d", spec.table, spec.column, spec.column, spec.keepLength),
+		fmt.Sprintf("UPDATE %s SET %s = NULL WHERE LENGTH(%s) NOT IN (%s)", spec.table, spec.column, spec.column, keepList),
 	)
 	if result.Error != nil {
 		common.Warn("Failed to discard orphaned values",

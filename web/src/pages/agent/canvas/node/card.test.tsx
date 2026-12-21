@@ -15,7 +15,9 @@
  */
 
 import { render, screen } from '@testing-library/react';
-import { OwnerTenantIdContext } from '../../context';
+import i18n from '@/locales/config';
+import { ResourceTenantIdContext } from '../../context';
+import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { CompilationTemplateLabelCard, LLMLabelCard } from './card';
 
 const mockUseModelValidIds = jest.fn();
@@ -37,6 +39,9 @@ const mockOwnerModels = [
 ];
 
 jest.mock('@/hooks/use-llm-request', () => ({
+  ModelResourceAccessUserIdContext: jest
+    .requireActual('react')
+    .createContext(undefined),
   useModelValidIds: (...args: unknown[]) => mockUseModelValidIds(...args),
   // The display name resolves through the owner's list; validity does not.
   useFetchAllAddedModels: () => ({ data: mockOwnerModels }),
@@ -49,24 +54,45 @@ jest.mock('@/hooks/use-compilation-template-group-request', () => ({
     mockUseCompilationTemplateGroupValidIds(...args),
 }));
 
+// The card resolves a builtin compiler id to its display name; no case here
+// references one, so an empty catalog is enough.
+jest.mock('@/hooks/use-compilation-template-request', () => ({
+  useFetchBuiltinCompilationTemplates: () => ({ data: [], loading: false }),
+}));
+
 // LlmIcon relies on theme hooks that jsdom cannot satisfy.
 jest.mock('@/components/svg-icon', () => ({
   LlmIcon: () => null,
 }));
 
+jest.mock('@/ee/components/model-reference-label', () => {
+  const LLMLabel = jest.requireActual(
+    '@/components/llm-select/llm-label',
+  ).default;
+  return {
+    ModelReferenceLabel: ({
+      value,
+      ownerTenantId,
+    }: {
+      value?: string;
+      ownerTenantId?: string;
+    }) => <LLMLabel value={value} resourceTenantId={ownerTenantId} />,
+  };
+});
+
 function renderCard(llmId?: string) {
   return render(
-    <OwnerTenantIdContext.Provider value="owner-tenant">
+    <ResourceTenantIdContext.Provider value="owner-tenant">
       <LLMLabelCard llmId={llmId} />
-    </OwnerTenantIdContext.Provider>,
+    </ResourceTenantIdContext.Provider>,
   );
 }
 
 function renderGroupCard(groupId?: string) {
   return render(
-    <OwnerTenantIdContext.Provider value="owner-tenant">
+    <ModelResourceAccessUserIdContext.Provider value="owner-user">
       <CompilationTemplateLabelCard groupId={groupId} />
-    </OwnerTenantIdContext.Provider>,
+    </ModelResourceAccessUserIdContext.Provider>,
   );
 }
 
@@ -80,7 +106,9 @@ describe('LLMLabelCard', () => {
     const { container } = renderCard('owner-model');
 
     expect(screen.getByText('deepseek-v4-flash')).toBeInTheDocument();
-    expect(screen.getByTitle('common.modelUnavailable')).toBeInTheDocument();
+    expect(
+      screen.getByTitle(i18n.t('common.modelUnavailable')),
+    ).toBeInTheDocument();
     expect(container.querySelector('.border-state-error')).not.toBeNull();
     expect(container.querySelector('svg.text-state-error')).not.toBeNull();
   });
@@ -132,9 +160,32 @@ describe('LLMLabelCard', () => {
     renderCard('m1');
 
     expect(mockUseModelValidIds).toHaveBeenCalledWith(
-      ['chat', 'vision'],
+      ['chat', 'vlm'],
       'owner-tenant',
     );
+  });
+
+  it('accepts decision models when Categorize includes them', () => {
+    mockUseModelValidIds.mockImplementation((types: string[]) => ({
+      validIds: new Set(types.includes('decision') ? ['decision-model'] : []),
+      isFetched: true,
+    }));
+
+    const { container } = render(
+      <ResourceTenantIdContext.Provider value="owner-tenant">
+        <LLMLabelCard
+          llmId="decision-model"
+          modelTypes={['chat', 'vlm', 'decision']}
+        />
+      </ResourceTenantIdContext.Provider>,
+    );
+
+    expect(mockUseModelValidIds).toHaveBeenCalledWith(
+      ['chat', 'vlm', 'decision'],
+      'owner-tenant',
+    );
+    expect(screen.queryByTitle('common.modelUnavailable')).toBeNull();
+    expect(container.querySelector('.border-state-error')).toBeNull();
   });
 });
 
@@ -158,7 +209,7 @@ describe('CompilationTemplateLabelCard', () => {
     expect(screen.getByText('gone')).toBeInTheDocument();
     expect(
       screen.getByTitle(
-        'knowledgeConfiguration.compilationTemplateUnavailable',
+        i18n.t('knowledgeConfiguration.compilationTemplateUnavailable'),
       ),
     ).toBeInTheDocument();
     expect(container.querySelector('.border-state-error')).not.toBeNull();
@@ -216,7 +267,7 @@ describe('CompilationTemplateLabelCard', () => {
     expect(container.querySelector('svg.text-state-error')).toBeNull();
   });
 
-  it('resolves names and validity against the canvas owner tenant', () => {
+  it('resolves names and validity against the canvas owner user', () => {
     mockUseCompilationTemplateGroupValidIds.mockReturnValue({
       validIds: new Set(['g1']),
       isFetched: true,
@@ -225,10 +276,10 @@ describe('CompilationTemplateLabelCard', () => {
     renderGroupCard('g1');
 
     expect(mockUseCompilationTemplateGroupOptions).toHaveBeenCalledWith(
-      'owner-tenant',
+      'owner-user',
     );
     expect(mockUseCompilationTemplateGroupValidIds).toHaveBeenCalledWith(
-      'owner-tenant',
+      'owner-user',
     );
   });
 });

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import "strings"
@@ -9,10 +25,10 @@ import "strings"
 func FilterOrphanRelations(products []Product) []Product {
 	entities := make(map[string]struct{}, len(products))
 	for _, product := range products {
-		if product.Meta == nil || strings.TrimSpace(metaString(product.Meta, "kind")) != "entity" {
+		if product.Meta == nil || strings.TrimSpace(MetaString(product.Meta, "kind")) != "entity" {
 			continue
 		}
-		name := normalizeRelationEndpoint(metaString(product.Meta, "name"))
+		name := normalizeRelationEndpoint(MetaString(product.Meta, "name"))
 		if name != "" {
 			entities[relationScope(product)+"\x00"+name] = struct{}{}
 		}
@@ -20,9 +36,9 @@ func FilterOrphanRelations(products []Product) []Product {
 
 	filtered := make([]Product, 0, len(products))
 	for _, product := range products {
-		from := normalizeRelationEndpoint(metaString(product.Meta, "from"))
-		to := normalizeRelationEndpoint(metaString(product.Meta, "to"))
-		isRelation := strings.TrimSpace(metaString(product.Meta, "kind")) == "relation" || (from != "" || to != "")
+		from := normalizeRelationEndpoint(MetaString(product.Meta, "from"))
+		to := normalizeRelationEndpoint(MetaString(product.Meta, "to"))
+		isRelation := strings.TrimSpace(MetaString(product.Meta, "kind")) == "relation" || (from != "" || to != "")
 		if isRelation && (from == "" || to == "" || !hasRelationEntity(entities, product, from) || !hasRelationEntity(entities, product, to)) {
 			continue
 		}
@@ -37,7 +53,7 @@ func hasRelationEntity(entities map[string]struct{}, product Product, name strin
 }
 
 func relationScope(product Product) string {
-	compileKind := metaString(product.Meta, "compile_kwd")
+	compileKind := MetaString(product.Meta, "compile_kwd")
 	if compileKind == "" {
 		compileKind = string(product.Variant)
 	}
@@ -52,7 +68,7 @@ func normalizeRelationEndpoint(value string) string {
 	return strings.ToLower(strings.Join(strings.Fields(value), " "))
 }
 
-func metaString(meta map[string]any, key string) string {
+func MetaString(meta map[string]any, key string) string {
 	value, _ := meta[key].(string)
 	return value
 }

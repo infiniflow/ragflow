@@ -1,18 +1,18 @@
-/*
- *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
- *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- */
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package agentic_rag
 
@@ -151,13 +151,13 @@ func TestGrepChunksSplitsExplodingAlternation(t *testing.T) {
 	runtime.SetGrepService(svc)
 	defer runtime.SetGrepService(nil)
 
-	out, err := NewGrepChunksTool("t", []string{"kb1"}).InvokableRun(context.Background(),
+	out, err := NewGrepChunksTool([]string{"kb1"}).InvokableRun(context.Background(),
 		`{"query":"Boston.*home|Cambridge.*home"}`)
 	if err != nil {
 		t.Fatalf("split must recover, got error: %v", err)
 	}
-	if !strings.Contains(out, toolErrorMarker) || !strings.Contains(out, "ES regexp query was rejected") {
-		t.Errorf("an exact split must explain the ES rejection, got %.200q", out)
+	if !strings.Contains(out, toolErrorMarker) || !strings.Contains(out, "regexp query was rejected by the engine") {
+		t.Errorf("an exact split must explain the engine rejection, got %.200q", out)
 	}
 	if !strings.Contains(out, `chunk_id="c1"`) {
 		t.Errorf("branch hits must ship, got %.200q", out)
@@ -185,13 +185,13 @@ func TestGrepChunksSanitizesLuceneUnsafePattern(t *testing.T) {
 
 	// The pattern must still have at least two runes after sanitizing: `\b`-only
 	// text would leave nothing to search.
-	out, err := NewGrepChunksTool("t", []string{"kb1"}).InvokableRun(context.Background(),
+	out, err := NewGrepChunksTool([]string{"kb1"}).InvokableRun(context.Background(),
 		`{"query":"\\bBoston\\b"}`)
 	if err != nil {
 		t.Fatalf("sanitized retry must recover, got error: %v", err)
 	}
-	if !strings.Contains(out, toolErrorMarker) || !strings.Contains(out, "ES regexp query was rejected") {
-		t.Errorf("a sanitized fallback must explain the ES rejection, got %.200q", out)
+	if !strings.Contains(out, toolErrorMarker) || !strings.Contains(out, "regexp query was rejected by the engine") {
+		t.Errorf("a sanitized fallback must explain the engine rejection, got %.200q", out)
 	}
 	if got := svc.calls[len(svc.calls)-1]; strings.Contains(got, `\b`) {
 		t.Errorf("retry pattern must be sanitized, got %q", got)
@@ -218,14 +218,14 @@ func TestGrepChunksDegradesToLexicalPrefilter(t *testing.T) {
 		runtime.SetBm25Service(nil)
 	}()
 
-	out, err := NewGrepChunksTool("t", []string{"kb1"}).InvokableRun(context.Background(),
+	out, err := NewGrepChunksTool([]string{"kb1"}).InvokableRun(context.Background(),
 		`{"query":"Maple.*Park"}`)
 	if err != nil {
 		t.Fatalf("lexical prefilter must recover, got error: %v", err)
 	}
 	if !strings.Contains(out, `<tool_error tool="grep_chunks" severity="warn">`) ||
 		!strings.Contains(out, "APPROXIMATE") ||
-		!strings.Contains(out, "ES regexp query was rejected") {
+		!strings.Contains(out, "regexp query was rejected by the engine") {
 		t.Errorf("expected a warn notice about approximate coverage, got %.300q", out)
 	}
 	if !strings.Contains(out, `chunk_id="c1"`) {
@@ -250,7 +250,7 @@ func TestGrepChunksUnrecoverablePushdownStaysAnError(t *testing.T) {
 	runtime.SetBm25Service(nil)
 	defer runtime.SetGrepService(nil)
 
-	out, err := NewGrepChunksTool("t", []string{"kb1"}).InvokableRun(context.Background(),
+	out, err := NewGrepChunksTool([]string{"kb1"}).InvokableRun(context.Background(),
 		`{"query":"A.*B"}`)
 	if err != nil {
 		t.Fatalf("failures become results, got error: %v", err)

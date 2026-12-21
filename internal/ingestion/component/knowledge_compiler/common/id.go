@@ -1,10 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"strings"
 )
 
 // StableRowID returns a deterministic, collision-resistant hex id from the
@@ -25,17 +40,15 @@ import (
 // changes after GA, a backfill/migration of existing compiled rows is
 // required before rollout.
 //
-// CROSS-RUNTIME: Python's stable_row_id
-// (rag/advanced_rag/knowlege_compile/_common.py) hashes ":"-joined parts with
-// xxhash64, so the two runtimes mint DIFFERENT ids for the same logical row.
-// This is deliberate rather than an oversight: this side keeps the 256-bit
-// digest (M10) and the length-prefixed encoding, which a part containing ":"
-// cannot forge. Ids are only ever compared within a runtime — cleanup is scoped
-// by doc/template columns, never by id — so a document later recompiled by the
-// other runtime rewrites its rows instead of leaving duplicates behind.
-// Unifying the algorithms would mean giving up one of those two properties for
-// no functional gain; revisit only if rows ever need to be addressable across
-// runtimes.
+// ID FORMAT: the digest is a 256-bit SHA-256 over the length-prefixed parts
+// above, so every id is exactly 64 hex characters. A 64-bit hash of ":"-joined
+// parts would be cheaper, but a part containing ":" could forge another row's
+// id; the length-prefixed encoding above is what closes that forgery gap (M10),
+// and the 256-bit digest keeps distinct products from colliding.
+//
+// Ids are only ever compared within a runtime — cleanup is scoped by
+// doc/template columns, never by id — so a document recompiled under a
+// different row-id scheme has its rows rewritten instead of duplicated.
 func StableRowID(parts ...string) string {
 	h := sha256.New()
 	var lenBuf [4]byte
@@ -44,14 +57,5 @@ func StableRowID(parts ...string) string {
 		h.Write(lenBuf[:])
 		h.Write([]byte(p))
 	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// ContentHash returns a stable hash of arbitrary text, used as a dedup key
-// component for row ids and for in-run equality checks. SHA-256 for the same
-// collision-resistance reason as StableRowID (M10).
-func ContentHash(text string) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(strings.TrimSpace(text)))
 	return hex.EncodeToString(h.Sum(nil))
 }

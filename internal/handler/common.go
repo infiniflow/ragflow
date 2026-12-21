@@ -17,10 +17,13 @@
 package handler
 
 import (
+	"errors"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -36,7 +39,7 @@ func permissionErrorResult(err error, hideResource bool) (common.ErrorCode, stri
 
 func respondPermissionError(c *gin.Context, err error, hideResource bool) {
 	code, message := permissionErrorResult(err, hideResource)
-	common.ResponseWithCodeData(c, code, nil, message)
+	common.RespondError(c, code, message)
 }
 
 func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool {
@@ -47,14 +50,24 @@ func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool
 	return true
 }
 
-func respondPermissionFailure(c *gin.Context, err error, hideResource bool) {
-	code, message := permissionErrorResult(err, hideResource)
-	common.ErrorWithCode(c, code, message)
+// respondCodedError writes a synchronous validation error with its application
+// code (e.g. 102 for bad input, 404 for a missing target). Permission errors
+// keep their usual handler; anything else is a server error.
+func respondCodedError(c *gin.Context, err error) {
+	if respondPermissionErrorIf(c, err, false) {
+		return
+	}
+	var coded service.ErrorCoder
+	if errors.As(err, &coded) {
+		common.RespondError(c, coded.Code(), err.Error())
+		return
+	}
+	common.RespondError(c, common.CodeServerError, err.Error())
 }
 
 func respondHTTPPermissionError(c *gin.Context, err error, hideResource bool) {
 	code, message := permissionErrorResult(err, hideResource)
-	common.ResponseWithHttpCodeData(c, int(code), code, nil, message)
+	common.Respond(c, int(code), code, nil, message)
 }
 
 // sortTermsFromQuery reads the `sort` parameter, a comma separated list of

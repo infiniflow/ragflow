@@ -12,11 +12,13 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package chunker
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"testing"
 )
 
@@ -74,7 +76,7 @@ func invokeTokenChunkerJSON(t *testing.T, texts ...string) string {
 		t.Fatalf("TokenChunker returned _ERROR: %s", msg)
 	}
 
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("chunks = %#v, want one merged chunk", out["chunks"])
 	}

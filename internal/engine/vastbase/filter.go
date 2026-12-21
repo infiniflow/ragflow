@@ -19,11 +19,14 @@ package vastbase
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/engine/types"
 )
 
 var placeholderRegex = regexp.MustCompile(`\$(\d+)`)
@@ -93,7 +96,7 @@ func buildFilter(condition map[string]interface{}, kind string, columns map[stri
 		return "", nil, fmt.Errorf("vastbase: _id is not a filterable column, use id")
 	}
 	filter := &filterBuilder{}
-	for _, rawKey := range sortedKeys(condition) {
+	for _, rawKey := range slices.Sorted(maps.Keys(condition)) {
 		key := rawKey
 		if kind == "memory" {
 			key = mapMemoryField(key)
@@ -119,28 +122,37 @@ func buildFilter(condition map[string]interface{}, kind string, columns map[stri
 			}
 			filter.appendExists(column, columns)
 		case "must_not":
-			object, ok := value.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			column, ok := object["exists"].(string)
-			if !ok {
-				continue
-			}
-			if kind == "memory" {
-				column = mapMemoryField(column)
-			}
-			meta, known := columns[column]
-			if !known {
-				// A column the table lacks is NULL on every row, so the
-				// must_not clause holds everywhere.
-				continue
-			}
-			quoted := quoteIdent(column)
-			if isTextColumn(meta.dataType) {
-				filter.raw("(" + quoted + " IS NULL OR " + quoted + " = '')")
-			} else {
-				filter.raw(quoted + " IS NULL")
+			// Each exclusion is negated on its own: the list form carries
+			// independent exclusions, and negating their conjunction would let
+			// a row that satisfies only one of them through.
+			for _, exclusion := range types.FilterExclusions(value) {
+				if column, ok := types.LoneExistsField(exclusion); ok {
+					if kind == "memory" {
+						column = mapMemoryField(column)
+					}
+					meta, known := columns[column]
+					if !known {
+						// A column the table lacks is NULL on every row, so the
+						// must_not clause holds everywhere.
+						continue
+					}
+					quoted := quoteIdent(column)
+					if isTextColumn(meta.dataType) {
+						filter.raw("(" + quoted + " IS NULL OR " + quoted + " = '')")
+					} else {
+						filter.raw(quoted + " IS NULL")
+					}
+					continue
+				}
+				part, partArgs, err := buildFilter(exclusion, kind, columns)
+				if err != nil {
+					return "", nil, err
+				}
+				if part == "" || part == "1=1" {
+					continue
+				}
+				filter.raw("NOT (" + shiftPlaceholders(part, len(filter.args)) + ")")
+				filter.args = append(filter.args, partArgs...)
 			}
 		case "metadata_filtering_conditions":
 			if err := filter.appendMetadataFilteringConditions(value); err != nil {
@@ -350,14 +362,4 @@ func isEmptyFilterValue(value interface{}) bool {
 		return rv.Float() == 0
 	}
 	return false
-}
-
-// sortedKeys lists a map's keys in sorted order for deterministic SQL.
-func sortedKeys(source map[string]interface{}) []string {
-	keys := make([]string, 0, len(source))
-	for key := range source {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }

@@ -18,10 +18,13 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
@@ -70,6 +73,62 @@ func TestMessage_ResolveListReferenceAsJSON(t *testing.T) {
 	}
 	if got, _ := out["content"].(string); got != `["user: 1"]` {
 		t.Fatalf("content = %q, want JSON list", got)
+	}
+}
+
+func TestMessage_IndexesAgentToolCallsBeforeAndAfterCheckpoint(t *testing.T) {
+	state := canvas.NewCanvasState("run-list", "task-list")
+	state.SetVar("Agent:review", "tool_calls", extractToolCalls(&schema.Message{
+		ToolCalls: []schema.ToolCall{{
+			ID: "lookup-1", Type: "function",
+			Function: schema.FunctionCall{Name: "lookup"},
+		}},
+	}))
+	state.SetVar("List:review", "result", []any{"fallback"})
+	wire, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("marshal checkpoint: %v", err)
+	}
+	var restored canvas.CanvasState
+	if err := json.Unmarshal(wire, &restored); err != nil {
+		t.Fatalf("restore checkpoint: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		state *canvas.CanvasState
+	}{
+		{name: "same run", state: state},
+		{name: "restored", state: &restored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message, err := NewMessageComponent(nil)
+			if err != nil {
+				t.Fatalf("new Message: %v", err)
+			}
+			ctx := withStateForTest(t.Context(), tc.state)
+			out, err := message.Invoke(ctx, nil, map[string]any{
+				"text":   "First: {{Agent:review@tool_calls.0.name}}; generic: {{List:review@result.0}}",
+				"stream": false,
+			})
+			if err != nil {
+				t.Fatalf("Message.Invoke: %v", err)
+			}
+			if got, want := out["content"], "First: lookup; generic: fallback"; got != want {
+				t.Fatalf("content = %q, want %q", got, want)
+			}
+
+			for _, index := range []string{"5", "-1", "0abc"} {
+				ref := "Agent:review@tool_calls." + index + ".name"
+				_, err := message.Invoke(ctx, nil, map[string]any{
+					"text":   "Missing: {{" + ref + "}}",
+					"stream": false,
+				})
+				if err == nil || !strings.Contains(err.Error(), ref) {
+					t.Errorf("index %q: want unresolved reference error, got %v", index, err)
+				}
+			}
+		})
 	}
 }
 
@@ -354,6 +413,47 @@ func TestMessage_ConsumesDeferredAgentStream(t *testing.T) {
 	}
 }
 
+func TestMessage_MaterializesDeferredAgentStructured(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	state := canvas.NewCanvasState("run-deferred-structured", "task-deferred-structured")
+	opened := false
+	state.SetVar("Agent:HungryLiliesDance", "content", &runtime.DeferredStream{
+		Open: func(_ context.Context, _ runtime.AgentDeltaSink) (map[string]any, error) {
+			opened = true
+			return map[string]any{
+				"content": `{"findings":[{"ruleId":"r1"}],"opinion":{"conclusion":"PASS"}}`,
+				"structured": map[string]any{
+					"findings": []any{map[string]any{"ruleId": "r1"}},
+					"opinion":  map[string]any{"conclusion": "PASS"},
+				},
+			}, nil
+		},
+	})
+	ctx := runtime.WithDeferredNodeRegistry(withStateForTest(t.Context(), state))
+	completed := false
+	runtime.RegisterDeferredNode(ctx, "Agent:HungryLiliesDance", func(error) { completed = true })
+
+	out, err := c.Invoke(ctx, nil, map[string]any{
+		"text": "{{Agent:HungryLiliesDance@structured}}",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if !opened {
+		t.Fatal("deferred Agent stream was not opened for @structured")
+	}
+	if !completed {
+		t.Fatal("deferred Agent node was not completed")
+	}
+	got, _ := out["content"].(string)
+	if !strings.Contains(got, `"findings"`) || !strings.Contains(got, `"ruleId":"r1"`) {
+		t.Fatalf("content = %q, want structured JSON", got)
+	}
+	if v, _ := state.GetVar("Agent:HungryLiliesDance@structured"); v == nil {
+		t.Fatal("structured missing from state after materialize")
+	}
+}
+
 func TestMessage_DeferredStreamThinkingEvents(t *testing.T) {
 	c, _ := NewMessageComponent(nil)
 	state := canvas.NewCanvasState("run-deferred-thinking", "task-deferred-thinking")
@@ -425,14 +525,18 @@ func TestMessage_DeferredStreamSurfacesResultError(t *testing.T) {
 	})
 	ctx := runtime.WithDeferredNodeRegistry(withStateForTest(t.Context(), state))
 	completed := false
-	runtime.RegisterDeferredNode(ctx, "agent_0", func() { completed = true })
+	var completedErr error
+	runtime.RegisterDeferredNode(ctx, "agent_0", func(err error) {
+		completed = true
+		completedErr = err
+	})
 
 	_, err := c.Invoke(ctx, nil, map[string]any{"text": "{{agent_0@content}}"})
 	if err == nil || !strings.Contains(err.Error(), "upstream 402") {
 		t.Fatalf("Invoke error = %v, want upstream 402", err)
 	}
-	if completed {
-		t.Fatal("deferred node completed after result _ERROR")
+	if !completed || completedErr == nil || !strings.Contains(completedErr.Error(), "upstream 402") {
+		t.Fatalf("expected deferred node completion with error, got completed=%v, err=%v", completed, completedErr)
 	}
 }
 
@@ -457,6 +561,41 @@ func TestMessage_DeferredStreamOpenFailure(t *testing.T) {
 				}
 			} else if got := deferred.FailureText(); got != "**ERROR**: agent failed: model unavailable" {
 				t.Fatalf("failure text = %q, want chat error envelope", got)
+			}
+		})
+	}
+}
+
+func TestMessage_DeferredStreamErrorPersistsOutputsBeforeCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result map[string]any
+		err    error
+	}{
+		{name: "provider error", result: map[string]any{"tool_invocations": []map[string]any{{"tool_name": "search"}}}, err: errors.New("provider failed")},
+		{name: "step exhaustion", result: map[string]any{"_ERROR": "**ERROR**: exceeds max steps", "tool_invocations": []map[string]any{{"tool_name": "search"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := NewMessageComponent(nil)
+			state := canvas.NewCanvasState("run-deferred-output", "task-deferred-output")
+			state.SetVar("agent_0", "content", &runtime.DeferredStream{
+				Open: func(context.Context, runtime.AgentDeltaSink) (map[string]any, error) {
+					return tc.result, tc.err
+				},
+			})
+			ctx := runtime.WithDeferredNodeRegistry(withStateForTest(t.Context(), state))
+			var outputAtCompletion any
+			runtime.RegisterDeferredNode(ctx, "agent_0", func(error) {
+				outputAtCompletion, _ = state.GetVar("agent_0@tool_invocations")
+			})
+
+			_, err := c.Invoke(ctx, nil, map[string]any{"text": "{{agent_0@content}}"})
+			if err == nil {
+				t.Fatal("expected deferred stream failure")
+			}
+			invocations, ok := outputAtCompletion.([]map[string]any)
+			if !ok || len(invocations) != 1 || invocations[0]["tool_name"] != "search" {
+				t.Fatalf("tool_invocations at completion = %#v, want recorded search invocation", outputAtCompletion)
 			}
 		})
 	}

@@ -1,6 +1,18 @@
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package models
 
@@ -35,6 +47,28 @@ func TestMinerUProviderConfigFromAPIKey(t *testing.T) {
 		cfg := MinerUProviderConfigFromAPIKey(raw)
 		if cfg.AccessToken != "bearer-secret" {
 			t.Fatalf("AccessToken = %q", cfg.AccessToken)
+		}
+	})
+
+	t.Run("provider JSON with UI mineru_api_token", func(t *testing.T) {
+		raw := `{"mineru_apiserver":"https://mineru.net","mineru_api_token":"sk-ui-token","mineru_backend":"vlm-engine"}`
+		cfg := MinerUProviderConfigFromAPIKey(raw)
+		if !cfg.IsProviderJSON {
+			t.Fatal("expected provider JSON")
+		}
+		if cfg.AccessToken != "sk-ui-token" {
+			t.Fatalf("AccessToken = %q, want sk-ui-token", cfg.AccessToken)
+		}
+		if cfg.Backend != "vlm-engine" {
+			t.Fatalf("Backend = %q", cfg.Backend)
+		}
+	})
+
+	t.Run("mineru_api_token wins over mineru_api_key", func(t *testing.T) {
+		raw := `{"mineru_api_token":"from-ui","mineru_api_key":"legacy"}`
+		cfg := MinerUProviderConfigFromAPIKey(raw)
+		if cfg.AccessToken != "from-ui" {
+			t.Fatalf("AccessToken = %q, want from-ui", cfg.AccessToken)
 		}
 	})
 

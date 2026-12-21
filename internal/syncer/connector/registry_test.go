@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -7,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"strconv"
@@ -51,6 +68,34 @@ func TestRegistryOpenUsesTaskFactory(t *testing.T) {
 	}
 }
 
+func TestRegisterBuiltInsDecryptsStoredCredentials(t *testing.T) {
+	t.Setenv(common.EnvRAGFlowConnectorKey, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+	stored, err := common.EncryptConnectorCredentials(map[string]any{
+		"credentials":      map[string]any{"github_access_token": "tok-123"},
+		"repository_owner": "ada",
+	})
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	registry := NewRegistry()
+	RegisterBuiltIns(registry)
+	taskContext := dao.SyncTaskContext{Connector: entity.Connector{Source: "github", Config: entity.ConnectorConfig(stored)}}
+
+	connector, err := registry.Open(context.Background(), taskContext)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	github, ok := connector.(*GitHubConnector)
+	if !ok || github.token != "tok-123" || github.owner != "ada" {
+		t.Fatalf("connector = %#v, want a GitHub connector with the decrypted token", connector)
+	}
+
+	t.Setenv(common.EnvRAGFlowConnectorKey, "")
+	if _, err := registry.Open(context.Background(), taskContext); err == nil || !strings.Contains(err.Error(), "RAGFLOW_CONNECTOR_KEY is not set") {
+		t.Fatalf("Open without key error = %v, want the missing key error", err)
+	}
+}
+
 func TestRegistryS3SourceHonorsBucketType(t *testing.T) {
 	registry := NewRegistry()
 	RegisterBuiltIns(registry)
@@ -67,7 +112,7 @@ func TestRegistryS3SourceHonorsBucketType(t *testing.T) {
 			t.Fatalf("OpenFromConfig failed: %v", err)
 		}
 		fromTask, err := registry.Open(context.Background(), dao.SyncTaskContext{
-			Connector: entity.Connector{Source: "s3", Config: entity.JSONMap(config)},
+			Connector: entity.Connector{Source: "s3", Config: entity.ConnectorConfig(config)},
 		})
 		if err != nil {
 			t.Fatalf("Open failed: %v", err)

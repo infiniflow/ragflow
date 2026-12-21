@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -155,11 +171,10 @@ func runFlowAgentWithIsolatedSession(ctx context.Context, fa *flowAgent, input *
 
 	isolatedSession := &runSession{
 		Values:   make(map[string]any),
-		valuesMx: &sync.Mutex{},
+		valuesMx: &sync.RWMutex{},
 	}
 	if parentSession != nil {
-		isolatedSession.Values = parentSession.Values
-		isolatedSession.valuesMx = parentSession.valuesMx
+		isolatedSession.shareValuesFrom(parentSession)
 	}
 
 	rootInput := input
@@ -200,11 +215,10 @@ func resumeFlowAgentWithIsolatedSession(ctx context.Context, fa *flowAgent, info
 
 	isolatedSession := &runSession{
 		Values:   make(map[string]any),
-		valuesMx: &sync.Mutex{},
+		valuesMx: &sync.RWMutex{},
 	}
 	if parentSession != nil {
-		isolatedSession.Values = parentSession.Values
-		isolatedSession.valuesMx = parentSession.valuesMx
+		isolatedSession.shareValuesFrom(parentSession)
 	}
 	// Restore events from deterministic transfer state
 	for _, ev := range state.EventList {
@@ -312,7 +326,7 @@ func GenTransferMessages(ctx context.Context, agentName string) (*schema.Message
 	return msg, toolMsg
 }
 
-// ---- Message ID utilities (ported from ADK internal/message_id.go) ----
+// ---- Message ID utilities ----
 
 const EinoMsgIDKey = "_eino_msg_id"
 

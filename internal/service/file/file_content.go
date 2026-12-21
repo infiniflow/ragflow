@@ -1,12 +1,33 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/license"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/permission"
@@ -15,21 +36,46 @@ import (
 	"strings"
 )
 
-// GetFileContent gets file metadata and checks permission for download
-// Matches Python's file_api_service.get_file_content function
-func (s *FileService) GetFileContent(ctx context.Context, uid, fileID string) (*entity.File, error) {
+// GetFileContent gets file metadata and checks permission for download.
+func (s *FileService) GetFileContent(ctx context.Context, fileID string) (*entity.File, error) {
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil || file == nil {
 		return nil, fmt.Errorf("document not found")
 	}
-	if err := checkFileAccess(ctx, uid, file, permission.OperationRead); err != nil {
+	if err := checkFileAccess(ctx, file, permission.OperationRead); err != nil {
 		return nil, err
 	}
 	return file, nil
 }
 
-// GetStorageAddress gets storage address for a file (fallback for when direct blob is empty)
-// Matches Python's File2DocumentService.get_storage_address function
+// ReadMirroredFile reads the bytes behind a mirrored file-manager row (the
+// zero-copy view of a source document). The row has no object key; its source
+// locator is resolved through the blob layer, which enforces the source's
+// containment and size limits. An unreadable source is reported as a client
+// error instead of an internal failure.
+func (s *FileService) ReadMirroredFile(ctx context.Context, file *entity.File) ([]byte, error) {
+	if file == nil || file.SourceLocator == nil || *file.SourceLocator == "" {
+		return nil, common.NewCodedError(common.CodeDataError, "file has no source locator")
+	}
+	locator := *file.SourceLocator
+	// Resolve as a locator directly: the file row's source type is the
+	// connector's "<source>/<connectorID>" namespace.
+	doc := &entity.Document{SourceType: file.SourceType, SourceLocator: &locator}
+	ref, err := storage.Resolve(ctx, nil, doc)
+	if err != nil {
+		return nil, common.NewCodedError(common.CodeDataError, "source file address is invalid: "+err.Error())
+	}
+	data, err := storage.Fetch(ctx, ref)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, common.NewCodedError(common.CodeNotFound, "source file is no longer available")
+		}
+		return nil, common.NewCodedError(common.CodeDataError, "cannot read source file: "+err.Error())
+	}
+	return data, nil
+}
+
+// GetStorageAddress gets storage address for a file (fallback for when direct blob is empty).
 func (s *FileService) GetStorageAddress(ctx context.Context, fileID string) (*StorageAddress, error) {
 	// Get file2document mapping
 	f2d, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
@@ -79,13 +125,17 @@ func (s *FileService) GetStorageAddress(ctx context.Context, fileID string) (*St
 }
 
 // DownloadAgentFile downloads an agent-generated file directly from MinIO without querying the database.
-func (s *FileService) DownloadAgentFile(ctx context.Context, tenantID, location string) ([]byte, error) {
+func (s *FileService) DownloadAgentFile(ctx context.Context, location string) ([]byte, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		return nil, fmt.Errorf("storage not initialized")
 	}
 
-	bucketName := fmt.Sprintf("%s-downloads", tenantID)
+	bucketName := fmt.Sprintf("%s-downloads", userID)
 
 	blob, err := storageImpl.Get(ctx, bucketName, location)
 	if err != nil {
@@ -110,8 +160,11 @@ func (s *FileService) DownloadAgentFile(ctx context.Context, tenantID, location 
 //
 // Blobs are stored directly in "{created_by}-downloads/{id}" in object
 // storage WITHOUT a corresponding File entity row in the database.
-// Mirrors Python's FileService.get_files → get_blob(user_id, file_id).
-func (s *FileService) GetFileContents(ctx context.Context, uid string, fileDicts []map[string]interface{}) (texts []string, images []string, err error) {
+func (s *FileService) GetFileContents(ctx context.Context, fileDicts []map[string]interface{}) (texts []string, images []string, err error) {
+	uid := permission.UserIDFromContext(ctx)
+	if uid == "" {
+		return nil, nil, permission.ErrUnauthenticated
+	}
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		return nil, nil, fmt.Errorf("storage not initialized")
@@ -139,6 +192,13 @@ func (s *FileService) GetFileContents(ctx context.Context, uid string, fileDicts
 		}
 
 		ft := utility.FilenameType(name)
+		if utility.IsVideoFilename(name) {
+			// Uploads accept video, but no parser implements video analysis.
+			// Report that instead of inlining the container as a bogus image
+			// data URI (the old visual classification) or dumping raw bytes.
+			texts = append(texts, fmt.Sprintf("\n -----------------\nFile: %s\nContent as following: \n(video content is not supported)\n", name))
+			continue
+		}
 		if ft == utility.FileTypeVISUAL {
 			mediaType := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
 			if mediaType == "" {
@@ -147,7 +207,10 @@ func (s *FileService) GetFileContents(ctx context.Context, uid string, fileDicts
 			}
 			images = append(images, "data:"+mediaType+";base64,"+base64.StdEncoding.EncodeToString(data))
 		} else {
-			content := parseFileContent(ctx, name, data)
+			content, err := parseFileContent(ctx, name, data)
+			if err != nil {
+				return nil, nil, fmt.Errorf("file %q: %w", name, err)
+			}
 			texts = append(texts, fmt.Sprintf("\n -----------------\nFile: %s\nContent as following: \n%s", name, content))
 		}
 	}
@@ -156,7 +219,11 @@ func (s *FileService) GetFileContents(ctx context.Context, uid string, fileDicts
 
 // ParseAgentUploads resolves descriptors returned by upload_info from the
 // caller's downloads bucket and converts them to sys.files values.
-func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, fileDicts []map[string]interface{}, layoutRecognize string) ([]string, error) {
+func (s *FileService) ParseAgentUploads(ctx context.Context, fileDicts []map[string]interface{}, layoutRecognize string) ([]string, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		return nil, fmt.Errorf("storage not initialized")
@@ -183,6 +250,14 @@ func (s *FileService) ParseAgentUploads(ctx context.Context, userID string, file
 			return nil, fmt.Errorf("file %q: upload is empty", name)
 		}
 
+		// Reject video filenames before the MIME-based image branch: a
+		// mislabeled video (e.g. clip.mp4 declaring image/png) would otherwise
+		// be inlined as a bogus image data URI without ever reaching the
+		// parser-level video check.
+		if utility.IsVideoFilename(name) {
+			return nil, fmt.Errorf("file %q: video content is not supported", name)
+		}
+
 		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
 		if strings.HasPrefix(mediaType, "image/") {
 			contents = append(contents, "data:"+mediaType+";base64,"+base64.StdEncoding.EncodeToString(data))
@@ -202,9 +277,12 @@ func parseAgentUploadContent(ctx context.Context, filename string, data []byte, 
 	content := string(data)
 	fileType := utility.GetFileType(filename)
 	if fileType != utility.FileTypeOTHER {
-		fp, err := parser.GetParser(fileType)
+		fp, actual, err := parser.GetTextOnlyParser(fileType, data)
 		if err != nil {
 			return "", err
+		}
+		if actual != fileType {
+			common.Warn(fmt.Sprintf("file %q: requested format %s; detected %s; continuing with the %s parser", filename, fileType, actual, actual))
 		}
 		if configurable, ok := fp.(interface{ ConfigureFromSetup(map[string]any) }); ok {
 			configurable.ConfigureFromSetup(map[string]any{"layout_recognize": layoutRecognize})
@@ -223,68 +301,57 @@ func parseAgentUploadContent(ctx context.Context, filename string, data []byte, 
 }
 
 // parseResultText converts a parser result into the readable text expected by
-// sys.files. JSON results are flattened in item order, preferring each item's
-// text field and serializing items without one as a final fallback.
+// sys.files. Every parser result is structured JSON, so the items are flattened
+// in order, preferring each item's text field and rendering tables; items
+// without either are serialized as a final fallback.
 func parseResultText(res parser.ParseResult) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(res.OutputFormat)) {
-	case "text":
-		return res.Text, nil
-	case "markdown":
-		return res.Markdown, nil
-	case "html":
-		return res.HTML, nil
-	case "json":
-		if len(res.JSON) > 0 {
-			parts := make([]string, 0, len(res.JSON))
-			for _, item := range res.JSON {
-				if text, ok := item["text"].(string); ok {
-					parts = append(parts, text)
-					continue
-				}
-				if td, ok := item["table"].(*entity.TableData); ok && td != nil {
-					parts = append(parts, tableutil.RenderTableHTML(td))
-					continue
-				}
-				raw, err := json.Marshal(item)
-				if err != nil {
-					return "", err
-				}
-				parts = append(parts, string(raw))
-			}
-			return strings.Join(parts, "\n"), nil
+	parts := make([]string, 0, len(res.JSON))
+	for _, item := range res.JSON {
+		m := item.ToMap()
+		if text, ok := m["text"].(string); ok {
+			parts = append(parts, text)
+			continue
 		}
-		// Some legacy parsers mark the result as JSON while only populating a
-		// rendered companion field. Preserve that content instead of returning
-		// an empty sys.files value.
-		for _, fallback := range []string{res.Markdown, res.HTML, res.Text} {
-			if fallback != "" {
-				return fallback, nil
-			}
+		if td, ok := m["table"].(*entity.TableData); ok && td != nil {
+			parts = append(parts, tableutil.RenderTableHTML(td))
+			continue
 		}
-		return "", nil
-	default:
-		return "", fmt.Errorf("unsupported parser output format %q", res.OutputFormat)
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, string(raw))
 	}
+	return strings.Join(parts, "\n"), nil
 }
 
 // parseFileContent tries to parse a file's contents using the appropriate parser.
 // Falls back to returning raw text if no parser is available.
-func parseFileContent(ctx context.Context, filename string, data []byte) string {
+func parseFileContent(ctx context.Context, filename string, data []byte) (string, error) {
 	fileType := utility.GetFileType(filename)
 	if fileType == utility.FileTypeOTHER {
-		return string(data)
+		return string(data), nil
 	}
-	fp, err := parser.GetParser(fileType)
+	fp, actual, err := parser.GetTextOnlyParser(fileType, data)
 	if err != nil {
-		return string(data)
+		if errors.Is(err, license.ErrFeatureDisabled) {
+			return "", err
+		}
+		return string(data), nil
+	}
+	if actual != fileType {
+		common.Warn(fmt.Sprintf("file %q: requested format %s; detected %s; continuing with the %s parser", filename, fileType, actual, actual))
 	}
 	res := fp.ParseWithResult(ctx, filename, data)
 	if res.Err != nil {
-		return string(data)
+		if errors.Is(res.Err, license.ErrFeatureDisabled) {
+			return "", res.Err
+		}
+		return string(data), nil
 	}
 	content, err := parseResultText(res)
 	if err != nil {
-		return string(data)
+		return string(data), nil
 	}
-	return content
+	return content, nil
 }

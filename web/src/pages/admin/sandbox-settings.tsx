@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FormEvent, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -65,10 +81,8 @@ const PROVIDER_ICONS: Record<string, React.ElementType> = {
   e2b: LucideZap,
   tenki: LucideCloudLightning,
   ucloud_agent_sandbox: LucideCloud,
+  kosa8: LucideCloudLightning,
 };
-
-// Local executes code on the host process without isolation; hide it from selection.
-const HiddenProviders = ['local'];
 
 const SandboxKeys = {
   providers: () => ['admin/listSandboxProviders'] as const,
@@ -103,8 +117,6 @@ function AdminSandboxSettings() {
   const { data: providers = [], isLoading: providersLoading } = useQuery({
     queryKey: SandboxKeys.providers(),
     queryFn: async () => (await listSandboxProviders()).data.data,
-    select: (data) =>
-      data.filter((provider) => !HiddenProviders.includes(provider.id)),
   });
 
   // Fetch current config
@@ -986,7 +998,7 @@ function AdminSandboxSettings() {
 
           {testResult === null ? (
             <div className="flex items-center justify-center py-8">
-              <LucideLoader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+              <LucideLoader2 className="w-8 h-8 animate-spin text-text-secondary" />
             </div>
           ) : (
             <div className="space-y-4">
@@ -1008,7 +1020,7 @@ function AdminSandboxSettings() {
                 <div className="space-y-3">
                   {/* Exit code and execution time */}
                   <div className="grid grid-cols-2 gap-2 text-sm">
-                    <div className="p-2 bg-muted rounded">
+                    <div className="p-2 bg-bg-card rounded">
                       <span className="font-medium">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.exitCode',
@@ -1017,7 +1029,7 @@ function AdminSandboxSettings() {
                       </span>{' '}
                       {testResult.details.exit_code}
                     </div>
-                    <div className="p-2 bg-muted rounded">
+                    <div className="p-2 bg-bg-card rounded">
                       <span className="font-medium">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.executionTime',
@@ -1030,8 +1042,8 @@ function AdminSandboxSettings() {
 
                   {/* Standard output */}
                   {testResult.details.stdout && (
-                    <div className="p-3 bg-muted rounded">
-                      <p className="text-xs font-medium mb-2 text-muted-foreground">
+                    <div className="p-3 bg-bg-card rounded">
+                      <p className="text-xs font-medium mb-2 text-text-secondary">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.stdout',
                         )}

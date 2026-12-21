@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package tableutil
 
@@ -43,6 +45,39 @@ func TestParseTableHTMLHappyPath(t *testing.T) {
 		{"Name", "Age"},
 		{"Alice", "30"},
 		{"Bob", "25"},
+	}
+	assertRowsEqual(t, td.CellTexts(), want)
+}
+
+// HTML 4 required <tfoot> before <tbody>, and a browser still draws it
+// below the body, so its rows read last; a footer of <th> cells is not part
+// of the header either.
+func TestParseTableHTMLFooterRowsComeLast(t *testing.T) {
+	html := `<table><thead><tr><th>Item</th><th>Qty</th></tr></thead>` +
+		`<tfoot><tr><th>Total</th><th>3</th></tr></tfoot>` +
+		`<tbody><tr><td>pen</td><td>1</td></tr><tr><td>ink</td><td>2</td></tr></tbody></table>`
+	td := mustParse(t, html)
+	if td.HeaderRows != 1 {
+		t.Fatalf("HeaderRows = %d, want 1", td.HeaderRows)
+	}
+	want := [][]string{
+		{"Item", "Qty"},
+		{"pen", "1"},
+		{"ink", "2"},
+		{"Total", "3"},
+	}
+	assertRowsEqual(t, td.CellTexts(), want)
+}
+
+func TestParseTableHTMLFooterRowsStayWithTheirTable(t *testing.T) {
+	html := `<table><tfoot><tr><td>Total</td><td>1</td></tr></tfoot>` +
+		`<tbody><tr><td>A</td><td>1</td></tr></tbody></table>` +
+		`<table><tr><td>B</td><td>2</td></tr></table>`
+	td := mustParse(t, html)
+	want := [][]string{
+		{"A", "1"},
+		{"Total", "1"},
+		{"B", "2"},
 	}
 	assertRowsEqual(t, td.CellTexts(), want)
 }

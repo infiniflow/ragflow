@@ -29,42 +29,41 @@ export const PptPreviewer: React.FC<PptPreviewerProps> = ({
   url,
 }) => {
   // const url = useGetDocumentUrl();
-  const wrapper = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const fetchDocument = async () => {
-    const res = await request(url, {
-      method: 'GET',
-      responseType: 'blob',
-      onError: () => {
-        message.error('Document parsing failed');
-        console.error('Error loading document:', url);
-      },
-    });
-    try {
-      const arrayBuffer = await res.data.arrayBuffer();
-
-      if (containerRef.current) {
-        let width = 500;
-        let height = 900;
-        if (containerRef.current) {
-          width = containerRef.current.clientWidth - 50;
-          height = containerRef.current.clientHeight - 50;
-        }
-        const pptxPrviewer = init(containerRef.current, {
-          width: width,
-          height: height,
-        });
-        pptxPrviewer.preview(arrayBuffer);
-      }
-    } catch {
-      message.error('ppt parse failed');
-    }
-  };
 
   useEffect(() => {
-    if (url) {
-      fetchDocument();
-    }
+    if (!url) return;
+    let cancelled = false;
+
+    const fetchDocument = async () => {
+      const res = await request(url, {
+        method: 'GET',
+        responseType: 'blob',
+        onError: () => {
+          message.error('Document parsing failed');
+          console.error('Error loading document:', url);
+        },
+      });
+      try {
+        const arrayBuffer = await res.data.arrayBuffer();
+        if (cancelled || !containerRef.current) return;
+        // init() always appends a fresh wrapper; clear any previous render so
+        // React StrictMode's double-invoked effect doesn't stack two containers.
+        containerRef.current.innerHTML = '';
+        const width = containerRef.current.clientWidth - 50;
+        const height = containerRef.current.clientHeight - 50;
+        const pptxPreviewer = init(containerRef.current, { width, height });
+        pptxPreviewer.preview(arrayBuffer);
+      } catch {
+        message.error('ppt parse failed');
+      }
+    };
+
+    fetchDocument();
+
+    return () => {
+      cancelled = true;
+    };
   }, [url]);
 
   return (
@@ -72,14 +71,10 @@ export const PptPreviewer: React.FC<PptPreviewerProps> = ({
       ref={containerRef}
       className={classNames(
         'relative w-full h-full p-4 bg-background-paper border border-border-normal rounded-md ppt-previewer',
+        // Preserve the slide renderer's image dimensions inside its crop boxes.
+        '[&_.pptx-preview-slide-wrapper_img]:max-w-none [&_.pptx-preview-slide-wrapper_img]:[height:revert-layer]',
         className,
       )}
-    >
-      <div className="overflow-auto p-2">
-        <div className="flex flex-col gap-4">
-          <div ref={wrapper} />
-        </div>
-      </div>
-    </div>
+    />
   );
 };

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { AgentCategory } from '@/constants/agent';
 import { useFetchBuiltinPipelines } from '@/hooks/use-agent-request';
 import {
@@ -7,33 +23,10 @@ import {
 } from '@/interfaces/database/agent';
 import { useMemo } from 'react';
 
-// Whether the built-in pipeline section should be shown for the given
-// canvas_category filter as stored on the agents list's filter value. Built-in
-// pipelines are parsing methods => dataflow canvases, so they appear in the
-// "All" view (undefined) and the "Pipeline" view, but not the pure "Agent" or
-// "Compilation template group" views. A structured (Record-typed) filter
-// carries no plain ids, so the "All"/"Pipeline" intent cannot be assumed and
-// built-ins stay hidden rather than guessing. This mirrors how PR #20603
-// surfaces built-in pipelines only alongside user pipelines.
-export function shouldShowBuiltinForRaw(
-  rawCategory?: string | string[] | Record<string, string[]>,
-): boolean {
-  if (!rawCategory) {
-    return true; // "All" view
-  }
-  if (typeof rawCategory === 'string') {
-    return rawCategory === AgentCategory.DataflowCanvas;
-  }
-  if (Array.isArray(rawCategory)) {
-    const ids = rawCategory.filter((x): x is string => typeof x === 'string');
-    if (ids.length === 0) {
-      return false; // structured filter with no plain ids => hide
-    }
-    return ids.includes(AgentCategory.DataflowCanvas);
-  }
-  // A single structured (Record) filter carries no plain ids; the "All"/
-  // "Pipeline" intent cannot be assumed, so built-ins stay hidden.
-  return false;
+// Built-in pipelines are parsing methods, so they appear only in the Pipeline
+// tab alongside user-owned dataflow canvases.
+export function shouldShowBuiltinForCategory(canvasCategory: string): boolean {
+  return canvasCategory === AgentCategory.DataflowCanvas;
 }
 
 // Filters built-in pipelines by a case-insensitive keyword over title and
@@ -69,22 +62,23 @@ export function toBuiltinListItem(
 
 // Shared hook that resolves the filtered, rendered built-in pipeline items for
 // the given category view and search keyword. Both the section and the
-// agents-list empty-state probe call this with the same arguments; React Query
-// dedupes the underlying catalog request by key, so the request fires once.
+// agents-list empty-state decision call this with the same arguments; React
+// Query dedupes the underlying catalog request by key, so the request fires
+// once.
 export function useBuiltinItems(
-  rawCategory?: string | string[] | Record<string, string[]>,
+  canvasCategory: string,
   searchString?: string,
-): { items: IBuiltinPipelineListItem[]; loading: boolean } {
-  const { data: builtinData, loading } = useFetchBuiltinPipelines();
+): { items: IBuiltinPipelineListItem[]; loading: boolean; isError: boolean } {
+  const { data: builtinData, loading, isError } = useFetchBuiltinPipelines();
   const items = useMemo(() => {
-    if (!shouldShowBuiltinForRaw(rawCategory)) {
+    if (!shouldShowBuiltinForCategory(canvasCategory)) {
       return [];
     }
     return filterBuiltinByKeyword(builtinData?.canvas ?? [], searchString).map(
       toBuiltinListItem,
     );
-  }, [rawCategory, builtinData, searchString]);
-  return { items, loading };
+  }, [canvasCategory, builtinData, searchString]);
+  return { items, loading, isError };
 }
 
 export type AgentsEmptyState = 'content' | 'search-empty' | 'loading' | 'empty';

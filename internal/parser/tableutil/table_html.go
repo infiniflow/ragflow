@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package tableutil converts between table markup and the structured
 // entity.TableData contract. It intentionally mirrors the legacy chunker
@@ -24,6 +26,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
+
 	"ragflow/internal/entity"
 )
 
@@ -49,9 +52,15 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	if err != nil {
 		return nil, err
 	}
-	var rows [][]cellInput
+	var rows [][]CellInput
 	var headerFlags []bool
 	var caption string
+	// A <tfoot> shows below the body wherever the markup puts it, and HTML 4
+	// required it before <tbody>, so its rows are collected apart and placed
+	// last; read in source order, a "Total" row came before the data it sums.
+	var footRows [][]CellInput
+	var footFlags []bool
+	inFoot := false
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode && isInertElement(n.Data) {
@@ -61,20 +70,44 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			caption = cellText(n)
 			return
 		}
+		// A table's footer goes below that table's own body, not below every table
+		// the fragment holds
+		if isHTMLElement(n, "table") && !inFoot {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c)
+			}
+			rows = append(rows, footRows...)
+			headerFlags = append(headerFlags, footFlags...)
+			footRows, footFlags = nil, nil
+			return
+		}
+		if isHTMLElement(n, "tfoot") && !inFoot {
+			inFoot = true
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c)
+			}
+			inFoot = false
+			return
+		}
 		if isHTMLElement(n, "tr") {
-			var cells []cellInput
+			var cells []CellInput
 			anyTh := false
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				if isHTMLElement(c, "td") || isHTMLElement(c, "th") {
 					if isHTMLElement(c, "th") {
 						anyTh = true
 					}
-					cells = append(cells, cellInput{
+					cells = append(cells, CellInput{
 						Text:    cellText(c),
 						ColSpan: attrInt(c, "colspan", maxColSpan),
 						RowSpan: attrInt(c, "rowspan", maxRowSpan),
 					})
 				}
+			}
+			if inFoot {
+				footRows = append(footRows, cells)
+				footFlags = append(footFlags, anyTh)
+				return
 			}
 			rows = append(rows, cells)
 			headerFlags = append(headerFlags, anyTh)
@@ -88,6 +121,22 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 		}
 	}
 	walk(doc)
+	rows = append(rows, footRows...)
+	headerFlags = append(headerFlags, footFlags...)
+	return BuildTableData(rows, headerFlags, caption), nil
+}
+
+// BuildTableData assembles the canonical TableData from collected cell rows,
+// per-row header flags and a caption. It owns the header-row count (leading
+// consecutive run, defaulting to 1 when the table has any rows) and the shared
+// grid normalization (buildGrid). Both ParseTableHTML and the deepdoc direct
+// converter (ToTableData) route through it, so the two produce identical grids
+// by construction rather than by a runtime comparison.
+//
+// ColSpan/RowSpan inputs are clamped to [1, max] to match ParseTableHTML's
+// attribute parser and to keep a hostile or malformed span from driving a
+// multi-gigabyte allocation inside buildGrid's width pre-pass.
+func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) *entity.TableData {
 	headerCount := 0
 	for headerCount < len(headerFlags) && headerFlags[headerCount] {
 		headerCount++
@@ -95,15 +144,32 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	if len(rows) > 0 && headerCount == 0 {
 		headerCount = 1
 	}
+	for r := range rows {
+		for i := range rows[r] {
+			rows[r][i].ColSpan = clampSpan(rows[r][i].ColSpan, maxColSpan)
+			rows[r][i].RowSpan = clampSpan(rows[r][i].RowSpan, maxRowSpan)
+		}
+	}
 	return &entity.TableData{
 		Grid:       buildGrid(rows),
 		HeaderRows: headerCount,
 		Caption:    caption,
-	}, nil
+	}
 }
 
-// cellInput is one cell as collected from a <tr> before grid normalization.
-type cellInput struct {
+// clampSpan bounds a span extent to [1, max].
+func clampSpan(v, max int) int {
+	if v < 1 {
+		return 1
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
+// CellInput is one cell as collected from a <tr> before grid normalization.
+type CellInput struct {
 	Text    string
 	ColSpan int
 	RowSpan int
@@ -132,7 +198,7 @@ type origin struct {
 // (the legacy computation), an ancestor rowspan would push a later row's cells
 // past the width and its trailing real cells would be silently dropped by the
 // column guard — both losing data and regressing the legacy Rows text view.
-func buildGrid(rows [][]cellInput) [][]entity.TableCell {
+func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 	// Pre-pass: discover the columns that ancestor rowspans occupy in each
 	// later row (recorded in `covered`) and the true grid width. The placement
 	// here mirrors the main loop below exactly so the width matches what the

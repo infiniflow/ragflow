@@ -26,50 +26,37 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/utility"
 )
 
-var modelProviderManager *models.ProviderManager
-var modelProviderManagerMu sync.Mutex
+// modelProviderLoadOnce guards the fallback load for callers that run without
+// InitDB. The catalog itself is published atomically by the models package.
+var modelProviderLoadOnce sync.Once
 
 // GetModelProviderManager returns the process-wide model provider catalog.
 // The catalog is parsed from the provider JSON files under conf/models, so it
 // has no SQL backend and no connection of its own; InitDB seeds it at startup
 // and the fallback below covers callers that run without InitDB.
 func GetModelProviderManager() *models.ProviderManager {
-	if modelProviderManager != nil {
-		return modelProviderManager
+	if pm := models.GetProviderManager(); pm != nil {
+		return pm
 	}
-
-	modelProviderManagerMu.Lock()
-	defer modelProviderManagerMu.Unlock()
-	if modelProviderManager != nil {
-		return modelProviderManager
-	}
-	if existing := models.GetProviderManager(); existing != nil {
-		modelProviderManager = existing
-		return modelProviderManager
-	}
-	modelConfigDir, err := findModelConfigDir()
-	if err != nil {
-		common.Fatal("Failed to locate model providers", zap.Error(err))
-	}
-	if err = models.InitProviderManager(modelConfigDir); err != nil {
-		common.Fatal("Failed to load model providers", zap.Error(err))
-	}
-	modelProviderManager = models.GetProviderManager()
-	return modelProviderManager
+	modelProviderLoadOnce.Do(func() {
+		modelConfigDir, err := findModelConfigDir()
+		if err != nil {
+			common.Fatal("Failed to locate model providers", zap.Error(err))
+		}
+		if err = models.InitProviderManager(modelConfigDir); err != nil {
+			common.Fatal("Failed to load model providers", zap.Error(err))
+		}
+	})
+	return models.GetProviderManager()
 }
 
 func findModelConfigDir() (string, error) {
-	candidates := []string{
-		"conf/models",
-		filepath.Join("..", "..", "conf", "models"),
-		filepath.Join("..", "..", "..", "conf", "models"),
+	dir := filepath.Join(utility.ConfDir(), "models")
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return dir, nil
 	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			return candidate, nil
-		}
-	}
-	return "", fmt.Errorf("conf/models not found")
+	return "", fmt.Errorf("model provider catalog not found under %s", dir)
 }

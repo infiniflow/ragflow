@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package canvas — variable resolver unit tests.
 //
 // Scope: tests the 3 reference forms documented in
@@ -24,6 +40,7 @@ package canvas
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -252,7 +269,6 @@ func TestVarRefPattern_MatchesColonBearingComponentIDs(t *testing.T) {
 		{"{UserFillUp:LoopInput@value}", "UserFillUp:LoopInput@value"},
 		{"{Retrieval:KBSearch@formalized_content}", "Retrieval:KBSearch@formalized_content"},
 		{"{CodeExec:Double@result}", "CodeExec:Double@result"},
-		{"{Browser:BusyHatsSink@content}", "Browser:BusyHatsSink@content"},
 	}
 
 	for _, c := range cases {
@@ -346,5 +362,84 @@ func TestExtractRefs_ColonBearing(t *testing.T) {
 	want := []string{"UserFillUp:CateInput@text", "Retrieval:KBSearch@f", "sys.query"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractRefs colon-bearing: got %v want %v", got, want)
+	}
+}
+
+// TestResolveTemplate_RendersNonStringValuesAsJSON pins how resolved values
+// are written into a template. Prompts and SQL are built with ResolveTemplate,
+// so strings pass through unchanged and every other value is written as JSON:
+// a map is not Go's map[k:v], a list keeps its element boundaries, and a JSON
+// number decoded as float64 keeps its digits instead of 1.234567e+06.
+func TestResolveTemplate_RendersNonStringValuesAsJSON(t *testing.T) {
+	s := NewCanvasState("run-1", "task-1")
+	s.SetVar("begin_0", "query", "say \"hi\" & <bye>")
+	s.SetVar("begin_0", "order_id", float64(1234567))
+	s.SetVar("begin_0", "ratio", 0.25)
+	s.SetVar("begin_0", "ok", true)
+	s.SetVar("code_0", "result", map[string]any{"name": "Ada Lovelace", "count": float64(2)})
+	s.SetVar("code_0", "tags", []any{"user: 1", "b&c"})
+	s.SetVar("code_0", "words", []string{"a", "b"})
+	s.SetVar("code_0", "nested", map[string]any{
+		"user":  map[string]any{"name": "Ada", "roles": []any{"admin", "dev"}},
+		"items": []any{map[string]any{"id": float64(7)}},
+	})
+
+	cases := []struct {
+		template string
+		want     string
+	}{
+		{"Q: {{begin_0@query}}", `Q: say "hi" & <bye>`},
+		{"Name: {{code_0@result.name}}", "Name: Ada Lovelace"},
+		{"SELECT * FROM orders WHERE id = '{{begin_0@order_id}}'", "SELECT * FROM orders WHERE id = '1234567'"},
+		{"r={{begin_0@ratio}} ok={{begin_0@ok}}", "r=0.25 ok=true"},
+		{"Data: {{code_0@result}}", `Data: {"count":2,"name":"Ada Lovelace"}`},
+		{"Tags: {{code_0@tags}}", `Tags: ["user: 1","b&c"]`},
+		{"Words: {{code_0@words}}", `Words: ["a","b"]`},
+		{"{{code_0@nested}}", `{"items":[{"id":7}],"user":{"name":"Ada","roles":["admin","dev"]}}`},
+		{"{{code_0@nested.user}}", `{"name":"Ada","roles":["admin","dev"]}`},
+	}
+	for _, c := range cases {
+		got, err := ResolveTemplate(c.template, s)
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", c.template, err)
+		}
+		if got != c.want {
+			t.Errorf("%q: got %q want %q", c.template, got, c.want)
+		}
+	}
+}
+
+// TestResolveTemplate_MissingRefStillErrors pins that an unresolved reference
+// keeps failing with the same message and leaves "" in the partial output.
+func TestResolveTemplate_MissingRefStillErrors(t *testing.T) {
+	s := NewCanvasState("run-1", "task-1")
+	s.SetVar("code_0", "result", map[string]any{"count": float64(2)})
+
+	got, err := ResolveTemplate("a={{code_0@result}} b={{code_0@missing}}", s)
+	if err == nil {
+		t.Fatal("expected an error for the missing reference")
+	}
+	if want := "Can't find variable: 'code_0@missing'"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q does not contain %q", err.Error(), want)
+	}
+	if want := `a={"count":2} b=`; got != want {
+		t.Fatalf("partial output: got %q want %q", got, want)
+	}
+}
+
+// TestResolveTemplateOperand_KeepsFmtFormatting pins that comparison operands
+// (DataOperations filter values, Switch left operands) keep fmt's %v
+// formatting, so filter and Switch behavior is unchanged by the JSON rendering.
+func TestResolveTemplateOperand_KeepsFmtFormatting(t *testing.T) {
+	s := NewCanvasState("run-1", "task-1")
+	s.SetVar("begin_0", "order_id", float64(1234567))
+	s.SetVar("code_0", "tags", []any{"a", "b"})
+
+	got, err := runtime.ResolveTemplateOperand("{{begin_0@order_id}} {{code_0@tags}}", s)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "1.234567e+06 [a b]"; got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

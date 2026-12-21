@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -402,7 +402,7 @@ func (c *SalesforceConnector) requestAccessToken(ctx context.Context) (salesforc
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 400 {
-		detail := salesforceTokenErrorDetail(body)
+		detail := oauth2TokenErrorDetail(body)
 		return salesforceToken{}, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Failed to acquire Salesforce access token (HTTP %d): %s", resp.StatusCode, detail)}
 	}
 	var payload struct {
@@ -424,7 +424,9 @@ func (c *SalesforceConnector) requestAccessToken(ctx context.Context) (salesforc
 	}, nil
 }
 
-func salesforceTokenErrorDetail(body []byte) string {
+// oauth2TokenErrorDetail extracts a short reason from an OAuth 2.0 token
+// endpoint error response.
+func oauth2TokenErrorDetail(body []byte) string {
 	var payload struct {
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`
@@ -437,11 +439,8 @@ func salesforceTokenErrorDetail(body []byte) string {
 			return payload.Error
 		}
 	}
-	text := strings.TrimSpace(string(body))
-	if len(text) > 200 {
-		text = text[:200]
-	}
-	return text
+	// Cap by runes: a byte cut can split a multi-byte character.
+	return truncateRunes(strings.TrimSpace(string(body)), 200)
 }
 
 // apiURL builds the full Salesforce REST URL for a service-relative path from

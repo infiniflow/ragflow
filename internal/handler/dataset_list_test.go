@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -15,7 +31,10 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	dataset "ragflow/internal/service/dataset"
+	"ragflow/internal/testutil"
 )
 
 const (
@@ -28,6 +47,7 @@ func setupListDatasetsTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -72,6 +92,9 @@ func insertListDatasetsTestKB(t *testing.T, id, tenantID, name string) {
 	if err := dao.DB.Create(kb).Error; err != nil {
 		t.Fatalf("insert test kb: %v", err)
 	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, tenantID, tenantID); err != nil {
+		t.Fatalf("prepare dataset list permission fixture: %v", err)
+	}
 }
 
 func newListDatasetsTestRouter() *gin.Engine {
@@ -80,16 +103,17 @@ func newListDatasetsTestRouter() *gin.Engine {
 	r := gin.New()
 	r.GET("/api/v1/datasets", func(c *gin.Context) {
 		c.Set("user", &entity.User{ID: "user-1"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 		h.ListDatasets(c)
 	})
 	return r
 }
 
 type listDatasetsTestResponse struct {
-	Code          int                      `json:"code"`
-	Data          []map[string]interface{} `json:"data"`
-	Message       string                   `json:"message"`
-	TotalDatasets int64                    `json:"total_datasets"`
+	Code    int                      `json:"code"`
+	Data    []map[string]interface{} `json:"data"`
+	Message string                   `json:"message"`
+	Total   int64                    `json:"total"`
 }
 
 func getListDatasets(t *testing.T, r *gin.Engine, rawQuery string) listDatasetsTestResponse {
@@ -120,8 +144,8 @@ func TestDatasetsHandlerListDatasetsFiltersByIDs(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 || len(body.Data) != 1 {
-		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.TotalDatasets, len(body.Data))
+	if body.Total != 1 || len(body.Data) != 1 {
+		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.Total, len(body.Data))
 	}
 	if body.Data[0]["id"] != listDatasetsTestKBID {
 		t.Fatalf("expected dataset id %q, got %#v", listDatasetsTestKBID, body.Data[0]["id"])
@@ -138,8 +162,8 @@ func TestDatasetsHandlerListDatasetsFiltersMissingIDs(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 || len(body.Data) != 1 {
-		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.TotalDatasets, len(body.Data))
+	if body.Total != 1 || len(body.Data) != 1 {
+		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.Total, len(body.Data))
 	}
 	if body.Data[0]["id"] != listDatasetsTestKBID {
 		t.Fatalf("expected dataset id %q, got %#v", listDatasetsTestKBID, body.Data[0]["id"])
@@ -168,7 +192,7 @@ func TestDatasetsHandlerListDatasetsRejectsDuplicateIDs(t *testing.T) {
 	if body.Code != int(common.CodeArgumentError) {
 		t.Fatalf("code=%d want=%d", body.Code, common.CodeArgumentError)
 	}
-	expected := fmt.Sprintf("Duplicate ids: '%s'", listDatasetsTestKBID)
+	expected := fmt.Sprintf("duplicate ids: '%s'", listDatasetsTestKBID)
 	if body.Message != expected {
 		t.Fatalf("message=%q want=%q", body.Message, expected)
 	}
@@ -185,8 +209,8 @@ func TestDatasetsHandlerListDatasetsAcceptsSort(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 {
-		t.Fatalf("expected the dataset to be listed, got total=%d", body.TotalDatasets)
+	if body.Total != 1 {
+		t.Fatalf("expected the dataset to be listed, got total=%d", body.Total)
 	}
 }
 

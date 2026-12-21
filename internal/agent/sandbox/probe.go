@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package sandbox
 
 import (
@@ -10,6 +26,7 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
+	"ragflow/internal/utility"
 )
 
 const connectionProbeCode = `import json
@@ -102,6 +119,5 @@ func testConnectionWithProvider(ctx context.Context, provider SandboxProvider) (
 }
 
 func preview(value string) string {
-	runes := []rune(strings.TrimSpace(value))
-	return string(runes[:min(200, len(runes))])
+	return utility.TruncateRunes(strings.TrimSpace(value), 200)
 }

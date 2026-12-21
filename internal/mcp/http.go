@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package mcp
 
 import (
@@ -11,9 +27,12 @@ import (
 	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"ragflow/internal/permission"
 )
 
-// Options selects the Python-equivalent transport and response modes.
+// Options selects the MCP HTTP transport (SSE and/or StreamableHTTP) and
+// JSONResponse modes.
 type Options struct{ SSE, StreamableHTTP, JSONResponse bool }
 
 type sseSession struct {
@@ -30,8 +49,9 @@ type Handler struct {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.handler.ServeHTTP(w, r) }
 func (h *Handler) Close() error                                     { h.cancel(); return nil }
 
-// Credential extracts Python-supported credentials without accepting arbitrary
-// Authorization schemes. Self-host mode supplies its key in the resolver.
+// Credential extracts supported Bearer or API-key header credentials without
+// accepting arbitrary Authorization schemes. Self-host mode supplies its key
+// in the resolver.
 func Credential(headers http.Header) string {
 	auth := strings.TrimSpace(headers.Get("Authorization"))
 	if len(auth) >= 7 && strings.EqualFold(auth[:7], "Bearer ") {
@@ -49,13 +69,12 @@ func Credential(headers http.Header) string {
 
 // NewHandler authenticates every request and binds legacy SSE sessions to their
 // owner. Wire framing, initialization and dispatch remain SDK responsibilities.
-func NewHandler(resolve func(context.Context, string) (string, error), connector func(string) Connector, opts Options) *Handler {
+func NewHandler(resolve func(context.Context, string) (string, error), connector func() Connector, opts Options) *Handler {
 	lifetime, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	sessions := make(map[string]sseSession)
-	type identityKey struct{}
 	streamable := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		return newServer(r.Context(), connector(r.Context().Value(identityKey{}).(string)))
+		return newServer(r.Context(), connector())
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: opts.JSONResponse, MaxRequestBodyBytes: 1 << 20, PropagateRequestCancellation: true})
 	mux := http.NewServeMux()
 	if opts.StreamableHTTP {
@@ -66,13 +85,13 @@ func NewHandler(resolve func(context.Context, string) (string, error), connector
 		mux.HandleFunc("GET /sse", func(w http.ResponseWriter, r *http.Request) {
 			id := rand.Text()
 			transport := &sdk.SSEServerTransport{Endpoint: "/messages/?session_id=" + url.QueryEscape(id), Response: w, MaxRequestBodyBytes: 1 << 20}
-			owner := r.Context().Value(identityKey{}).(string)
+			owner := permission.UserIDFromContext(r.Context())
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			// Hold the registry lock through Connect: it publishes the endpoint before
 			// returning, so a fast client's first POST must wait until it is ready.
 			mu.Lock()
-			session, err := newServer(r.Context(), connector(owner)).Connect(r.Context(), transport, nil)
+			session, err := newServer(r.Context(), connector()).Connect(r.Context(), transport, nil)
 			if err == nil {
 				sessions[id] = sseSession{owner, transport}
 			}
@@ -98,7 +117,7 @@ func NewHandler(resolve func(context.Context, string) (string, error), connector
 			mu.Lock()
 			session, ok := sessions[id]
 			mu.Unlock()
-			if !ok || session.owner != r.Context().Value(identityKey{}).(string) {
+			if !ok || session.owner != permission.UserIDFromContext(r.Context()) {
 				http.Error(w, "session not found", http.StatusNotFound)
 				return
 			}
@@ -132,7 +151,8 @@ func NewHandler(resolve func(context.Context, string) (string, error), connector
 			http.Error(w, "invalid authorization", http.StatusUnauthorized)
 			return
 		}
-		mux.ServeHTTP(w, r.WithContext(context.WithValue(ctx, identityKey{}, userID)))
+		ctx = permission.WithIdentity(ctx, userID, permission.TenantIDFromContext(ctx))
+		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 	return &Handler{handler: protected, cancel: cancel}
 }

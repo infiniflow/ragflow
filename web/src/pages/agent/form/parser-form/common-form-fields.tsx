@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useCrossLanguageOptions } from '@/components/cross-language-form-field';
 import {
   LayoutRecognizeFormField,
@@ -9,72 +25,35 @@ import {
 } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { Switch } from '@/components/ui/switch';
-import { FileType } from '@/constants/file';
-import { upperCase, upperFirst } from 'lodash';
 import { useEffect } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { useOwnerTenantId } from '../../context';
-import {
-  OutputFormatMap,
-  SpreadsheetOutputFormat,
-} from '../../constant/pipeline';
+import { useResourceTenantId } from '../../context';
 import { CommonProps } from './interface';
 import { buildFieldNameWithPrefix } from './utils';
 
-const UppercaseFields = [
-  SpreadsheetOutputFormat.Html,
-  SpreadsheetOutputFormat.Json,
-];
-
-function buildOutputOptionsFormatMap() {
-  return Object.entries(OutputFormatMap).reduce<
-    Record<string, SelectWithSearchFlagOptionType[]>
-  >((pre, [key, value]) => {
-    pre[key] = Object.values(value).map((v) => ({
-      label: UppercaseFields.some((x) => x === v)
-        ? upperCase(v)
-        : upperFirst(v),
-      value: v,
-    }));
-    return pre;
-  }, {});
-}
-
-export type OutputFormatFormFieldProps = CommonProps & {
-  fileType: FileType;
-};
-
-export function OutputFormatFormField({
-  prefix,
-  fileType,
-}: OutputFormatFormFieldProps) {
-  const { t } = useTranslation();
-  return (
-    <RAGFlowFormItem
-      name={buildFieldNameWithPrefix(`output_format`, prefix)}
-      label={t('flow.outputFormat')}
-    >
-      <SelectWithSearch
-        options={buildOutputOptionsFormatMap()[fileType]}
-      ></SelectWithSearch>
-    </RAGFlowFormItem>
-  );
-}
-
+/** Uses owner-tenant models, enabling MinerU options only for PDF callers. */
 export function ParserMethodFormField({
   prefix,
   optionsWithoutLLM,
-}: CommonProps & { optionsWithoutLLM?: { value: string; label: string }[] }) {
+  showMineruOptions = false,
+  layoutRecognizerField,
+}: CommonProps & {
+  optionsWithoutLLM?: { value: string; label: string }[];
+  showMineruOptions?: boolean;
+  layoutRecognizerField?: string;
+}) {
   const { t } = useTranslation();
-  const ownerTenantId = useOwnerTenantId();
+  const resourceTenantId = useResourceTenantId();
   return (
     <LayoutRecognizeFormField
       name={buildFieldNameWithPrefix(`parse_method`, prefix)}
       horizontal={false}
       optionsWithoutLLM={optionsWithoutLLM}
       label={t('flow.parserMethod')}
-      ownerTenantId={ownerTenantId}
+      resourceTenantId={resourceTenantId}
+      showMineruOptions={showMineruOptions}
+      layoutRecognizerField={layoutRecognizerField}
     ></LayoutRecognizeFormField>
   );
 }

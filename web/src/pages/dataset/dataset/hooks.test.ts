@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -63,6 +79,33 @@ beforeEach(() => {
 });
 
 describe('useShowLog early-log fallback', () => {
+  it('exposes dataset and run identifiers for the progress summary', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockList.mockResolvedValue({
+      data: {
+        data: { logs: [{ id: 'run-1', document_id: 'doc-1' }], total: 1 },
+      },
+    } as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    mockMessages.mockResolvedValue({
+      data: {
+        data: {
+          run_count: 1,
+          items: [],
+          has_more_before: false,
+          has_more_after: false,
+          terminal: true,
+        },
+      },
+    } as any);
+
+    const { result } = renderLogs([makeDoc()]);
+    act(() => result.current.showLog(makeDoc()));
+
+    await waitFor(() => expect(result.current.logId).toBe('run-1'));
+    expect(result.current.datasetId).toBe('kb-1');
+  });
+
   it('performs one finishing poll after terminal before stopping', async () => {
     jest.useFakeTimers();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

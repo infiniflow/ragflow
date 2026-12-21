@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -5,6 +21,8 @@ import (
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	taskpkg "ragflow/internal/ingestion/task"
 	"ragflow/internal/ingestion/testutil"
@@ -15,7 +33,7 @@ import (
 // the memory-extraction path (HandleSaveToMemoryTask) is recovered by
 // executeMemoryTask. Before the fix, executeMemoryTask had no recover guard
 // (unlike the ingestion path's settleMessage), so a panic crashed the worker
-// goroutine. With max_concurrent_workers defaults that can be as low as 1, a
+// goroutine. With concurrent_workers defaults that can be as low as 1, a
 // single panicking memory task permanently removed the only worker, after which
 // every normal document parse (PDF etc.) stalled in the queue — exactly the
 // "parsing works at first, then breaks after some memory tasks" symptom.
@@ -28,10 +46,10 @@ import (
 func TestExecuteMemoryTask_PanicDoesNotPropagate(t *testing.T) {
 	_ = testutil.SetupTestDB(t) // ensure DB helpers are initialized; not exercised here
 
-	ingestor := NewIngestor("test", 1, []string{"pdf"})
+	ingestor := NewIngestor("test", 1, common.TierDefault, nil)
 	// Real (non-nil) memory service so executeMemoryTask reaches the
 	// runMemoryTask dispatch path instead of early-Acking on nil service.
-	ingestor.SetMemoryMessageService(servicepkg.NewMemoryMessageService(servicepkg.NewMemoryService()))
+	ingestor.SetMemoryMessageService(servicepkg.NewMemoryMessageService(servicepkg.NewMemoryService(dao.DB, engine.Get())))
 	// Inject a panicking memory runner through the same seam used in production
 	// (defaultRunMemoryTask calls memorySvc.HandleSaveToMemoryTask).
 	ingestor.runMemoryTask = func(_ context.Context, _, _ string) (servicepkg.MemoryTaskDisposition, error) {
@@ -68,8 +86,8 @@ func TestHandleAndExecute_SurvivesMemoryPanicAndKeepsServing(t *testing.T) {
 
 	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 
-	ingestor := NewIngestor("test", 1, []string{"pdf"})
-	ingestor.SetMemoryMessageService(servicepkg.NewMemoryMessageService(servicepkg.NewMemoryService()))
+	ingestor := NewIngestor("test", 1, common.TierDefault, nil)
+	ingestor.SetMemoryMessageService(servicepkg.NewMemoryMessageService(servicepkg.NewMemoryService(dao.DB, engine.Get())))
 	ingestor.runMemoryTask = func(_ context.Context, _, _ string) (servicepkg.MemoryTaskDisposition, error) {
 		panic("simulated memory extraction panic")
 	}
@@ -82,10 +100,10 @@ func TestHandleAndExecute_SurvivesMemoryPanicAndKeepsServing(t *testing.T) {
 		TaskType: common.TaskTypeMemory,
 	}}
 
-	ingestor.handleAndExecute(memHandle)
+	ingestor.handleAndExecute(nil, memHandle)
 
 	docHandle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
-	ingestor.handleAndExecute(docHandle)
+	ingestor.handleAndExecute(nil, docHandle)
 
 	if memHandle.nacks.Load() != 0 || memHandle.acks.Load() != 0 {
 		t.Fatalf("poison memory task: expected unsettled handle, got acks=%d nacks=%d", memHandle.acks.Load(), memHandle.nacks.Load())

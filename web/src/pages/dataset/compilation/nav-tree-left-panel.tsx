@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/input';
 import { Spin } from '@/components/ui/spin';
@@ -104,8 +120,8 @@ export function NavTreeLeftPanel({
   );
 
   return (
-    <aside className="size-full flex flex-col">
-      <section className="flex items-center justify-between px-3 pt-3">
+    <aside className="size-full flex flex-col px-5">
+      <section className="flex items-center justify-between pt-3">
         <span className="text-sm font-medium text-text-primary">
           {t('knowledgeCompilation.navTitle')} ({navList?.total ?? 0})
         </span>
@@ -130,11 +146,11 @@ export function NavTreeLeftPanel({
         )}
       </section>
 
-      <div className="px-3 pt-2">
+      <div className="pt-2">
         <SearchInput value={keywords} onChange={onKeywordsChange} />
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-1 pt-2 pb-3">
+      <div className="flex-1 min-h-0 overflow-y-auto pt-2 pb-3">
         {navLoading && treeData.length === 0 ? (
           <div className="py-8 flex justify-center">
             <Spin size="small" />

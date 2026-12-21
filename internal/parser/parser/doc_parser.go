@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package parser
 
@@ -28,31 +29,44 @@ import (
 var docExtract = deepdocoffice.OpenAndExtract
 
 type DOCParser struct {
-	OutputFormat string
+	wordOptions        wordParserOptions
+	textOnly           bool
+	RemoveTOC          bool
+	RemoveHeaderFooter bool
 }
 
 func NewDOCParser() *DOCParser {
-	return &DOCParser{
-		OutputFormat: "json",
-	}
+	return &DOCParser{}
+}
+
+func NewDOCTextParser() *DOCParser {
+	return &DOCParser{textOnly: true}
 }
 
 func (p *DOCParser) String() string {
 	return "DOCParser"
 }
 
+// ConfigureFromSetup implements parserSetupConfigurer, receiving the
+// DSL "doc" family setup map.
 func (p *DOCParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["output_format"].(string); ok && v != "" {
-		p.OutputFormat = v
+	p.wordOptions.configure(setup)
+	if v, ok := setup["remove_toc"].(bool); ok {
+		p.RemoveTOC = v
+	}
+	if v, ok := setup["remove_header_footer"].(bool); ok {
+		p.RemoveHeaderFooter = v
 	}
 }
 
-// ParseWithResult extracts text for the DOC family and converts it to the
-// requested output format (defaulting to "json" to match Python's default).
+// ParseWithResult extracts text for the DOC family as structured JSON items.
 func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := checkWPSLicense(ctx, filename); err != nil {
+		return ParseResult{Err: err}
+	}
 	irJSON, mdText, plainText, _, err := docExtract(data, "doc")
 	if err != nil {
 		if errors.Is(err, deepdocoffice.ErrOfficeCGORequired) {
@@ -61,45 +75,89 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 		return ParseResult{Err: fmt.Errorf("doc extract: %w", err)}
 	}
 
-	text, mdPayload, err := extractDocText(irJSON, mdText, plainText)
-	if err != nil {
-		return ParseResult{Err: fmt.Errorf("doc extract: %w", err)}
+	irJSON, irChanged := p.wordOptions.prepareIR(irJSON, nil)
+
+	// Prefer the structured IR, which office_oxide recovers table
+	// (and list) structure for. Emitting structured sections lets the chunker
+	// render tables as HTML instead of losing them to plain text — the
+	// flattened path collapses the whole document (tables included) into a
+	// single text item. Fall back to the flattened text only when the IR yields
+	// no usable sections, so a document whose IR is empty/unusable still keeps
+	// its content (PlainText / ToMarkdown) rather than silently producing 0
+	// chunks.
+	if strings.TrimSpace(irJSON) != "" {
+		var sink *officeMediaSink
+		if !p.textOnly {
+			sink = newOfficeMediaSink(ctx, officeMediaFormatDOCX)
+		}
+		// Once the structured IR changes, use it as the only text source.
+		// If RemoveHeaderFooter dropped the only sections in the IR, keep the
+		// structured path rather than falling back to flattened plain text.
+		sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{includeHeaderFooter: !p.RemoveHeaderFooter})
+		if sink != nil && sink.err != nil {
+			return ParseResult{Err: sink.err}
+		}
+		if len(sections) > 0 || irChanged || (p.RemoveHeaderFooter && len(buildDOCXJSONSectionsCore(irJSON, nil, docxSectionOptions{includeHeaderFooter: true})) > 0) {
+			if p.RemoveTOC {
+				outlines := extractDOCXOutlines(irJSON)
+				sections = removeTOCWord(sections, outlines, isEnglishItems(sections))
+			}
+			if len(sections) == 0 {
+				sections = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
+			}
+			return ParseResult{
+				File:     map[string]any{"name": filename, "format": "doc"},
+				JSON:     MapsToItems(sections),
+				Warnings: sink.warnings(),
+			}
+		}
 	}
 
-	outFmt := p.OutputFormat
-	if outFmt == "" {
-		outFmt = "json"
+	var text string
+	if !irChanged {
+		text, _, err = extractDocText(irJSON, mdText, plainText)
+		if err != nil {
+			return ParseResult{Err: fmt.Errorf("doc extract: %w", err)}
+		}
 	}
-
-	markdownPayload := text
-	if strings.TrimSpace(mdPayload) != "" {
-		markdownPayload = mdPayload
+	if strings.TrimSpace(text) == "" {
+		return ParseResult{Err: fmt.Errorf("doc extract: no text content")}
 	}
-
-	res := ParseResult{
-		OutputFormat: outFmt,
-		File:         map[string]any{"name": filename, "format": "doc"},
-		Text:         text,
-		Markdown:     markdownPayload,
+	if p.RemoveTOC {
+		lines := strings.Split(text, "\n")
+		items := make([]map[string]any, 0, len(lines))
+		for _, line := range lines {
+			items = append(items, map[string]any{"text": line, "doc_type_kwd": "text"})
+		}
+		items = removeContentsTable(items, isEnglishItems(items))
+		if len(items) == 0 {
+			return ParseResult{
+				File: map[string]any{"name": filename, "format": "doc"},
+				JSON: []DocItem{NewTextJSONItem("")},
+			}
+		}
+		var sb strings.Builder
+		for i, it := range items {
+			if i > 0 {
+				sb.WriteString("\n")
+			}
+			if s, ok := it["text"].(string); ok {
+				sb.WriteString(s)
+			}
+		}
+		text = sb.String()
 	}
-
-	if strings.EqualFold(outFmt, "markdown") {
-		return res
+	return ParseResult{
+		File: map[string]any{"name": filename, "format": "doc"},
+		JSON: []DocItem{NewTextJSONItem(text)},
 	}
-	if strings.EqualFold(outFmt, "text") {
-		return res
-	}
-
-	res.OutputFormat = "json"
-	res.JSON = []map[string]any{NewTextJSONItem(text)}
-	return res
 }
 
 // extractDocText returns the best-effort plain text for a legacy .doc
 // document. office_oxide exposes three text views (documented on the cgo
 // OpenAndExtract contract):
 //   - ToIRJSON: a structured DocumentIR, flattened to plain text via
-//     flattenDocIR. Recovers table structure (office_oxide/go v0.1.9, #116)
+//     flattenDocIR. Recovers table structure (office_oxide/go v0.1.9)
 //     and, when the reader surfaces them, list structure.
 //   - ToMarkdown: paragraphs separated by blank lines.
 //   - PlainText: the raw concatenated text.

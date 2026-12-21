@@ -18,7 +18,7 @@
 import { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { isObject } from 'lodash';
 import omit from 'lodash/omit';
-import { RequestMethod } from 'umi-request';
+import { RequestMethod, ResponseType } from 'umi-request';
 import request from './next-request';
 
 type Service<T extends string> = Record<
@@ -29,7 +29,14 @@ type Service<T extends string> = Record<
 const Methods = ['post', 'delete', 'put', 'patch'];
 
 const registerServer = <T extends string>(
-  opt: Record<T, { url: string; method: string }>,
+  opt: Record<
+    T,
+    {
+      url: string;
+      method: string;
+      responseType?: ResponseType;
+    }
+  >,
   request: RequestMethod,
 ) => {
   const server: Service<T> = {} as Service<T>;
@@ -44,6 +51,7 @@ const registerServer = <T extends string>(
         return request(url, {
           method: opt[key].method,
           data: params,
+          responseType: opt[key].responseType,
         });
       }
 

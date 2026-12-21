@@ -31,6 +31,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { t } from 'i18next';
 import { RefObject, useCallback, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
+import {
+  prepareEeDataSourceValues,
+  resolveEeDataSourceSource,
+} from '@/ee/pages/user-setting/data-source/ee-extensions';
 import { DataSourceKey, useDataSourceInfo } from './constant';
 import {
   IDataSorceInfo,
@@ -40,9 +44,9 @@ import {
 } from './interface';
 
 const DataSourceKeys = {
-  list: (tenantId?: string) =>
-    tenantId
-      ? (['data-source', tenantId] as const)
+  list: (accessUserId?: string) =>
+    accessUserId
+      ? (['data-source', accessUserId] as const)
       : (['data-source'] as const),
   detail: (id?: string | null) => ['data-source-detail', id] as const,
   logs: (
@@ -53,14 +57,14 @@ const DataSourceKeys = {
   logsPrefix: (id?: string | null) => ['data-source-logs', id] as const,
 };
 
-export const useListDataSource = (tenantId?: string, enabled = true) => {
+export const useListDataSource = (accessUserId?: string, enabled = true) => {
   const { dataSourceInfo } = useDataSourceInfo();
   const { data: list, isFetching } = useQuery<IDataSource[]>({
-    queryKey: DataSourceKeys.list(tenantId),
+    queryKey: DataSourceKeys.list(accessUserId),
     enabled,
     queryFn: async () => {
       const { data } = await dataSourceService.dataSourceList(
-        tenantId ? { tenant_id: tenantId } : undefined,
+        accessUserId ? { access_user_id: accessUserId } : undefined,
       );
       return data.data;
     },
@@ -89,15 +93,14 @@ export const useListDataSource = (tenantId?: string, enabled = true) => {
       [];
     Object.keys(categorizedData).forEach((key: string) => {
       const k = key as DataSourceKey;
-      if (dataSourceInfo[k]) {
-        sourceList.push({
-          id: k,
-          name: dataSourceInfo[k].name,
-          description: dataSourceInfo[k].description,
-          icon: dataSourceInfo[k].icon,
-          list: categorizedData[k] || [],
-        });
-      }
+      const info = dataSourceInfo[k];
+      sourceList.push({
+        id: k,
+        name: info?.name ?? key,
+        description: info?.description ?? '',
+        icon: info?.icon ?? null,
+        list: categorizedData[k] || [],
+      });
     });
 
     return sourceList;
@@ -128,13 +131,15 @@ export const useAddDataSource = ({ isEdit = false }: { isEdit?: boolean }) => {
   const handleAddOk = useCallback(
     async (data: any) => {
       setAddLoading(true);
+      // The enterprise overlay may map the filled form to another backend source.
+      const payload = { ...data, source: resolveEeDataSourceSource(data) };
       try {
         const { data: res } = isEdit
-          ? await dataSourceUpdate(data.id, {
-              ...data,
+          ? await dataSourceUpdate(payload.id, {
+              ...payload,
               reschedule: true,
             })
-          : await dataSourceService.dataSourceSet(data);
+          : await dataSourceService.dataSourceSet(payload);
         if (res.code === 0) {
           if (isEdit && res.data?.id) {
             queryClient.setQueryData(
@@ -305,8 +310,12 @@ export const useTestDataSource = (
   const [loading, setLoading] = useState(false);
 
   const handleTest = useCallback(async () => {
-    const values = formRef.current?.getFilteredValues();
-    const source = values?.source;
+    const values = prepareEeDataSourceValues(
+      formRef.current?.getFilteredValues(),
+      formRef.current?.getValues?.(),
+    );
+    // The enterprise overlay may map the filled form to another backend source.
+    const source = resolveEeDataSourceSource(values);
     const connectorID = id || values?.id || connectorId || source;
     if (!connectorID || !source) return;
 

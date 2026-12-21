@@ -14,14 +14,19 @@
  *  limitations under the License.
  */
 
+import anysearchLogo from '@/assets/anysearch.webp';
 import braveLogo from '@/assets/svg/brave.svg';
 import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
+import keirolabsLogo from '@/assets/keirolabs.png';
 import linkupLogo from '@/assets/linkup.png';
 import parallelLogo from '@/assets/svg/parallel.svg';
+import perplexityLogo from '@/assets/svg/perplexity.svg';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
+import searchapiLogo from '@/assets/searchapi.png';
 import serplyLogo from '@/assets/serply.png';
+import specstreamLogo from '@/assets/svg/specstream.svg';
 import tavilyLogo from '@/assets/svg/tavily.svg';
 import youcomLogo from '@/assets/svg/youcom.svg';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
@@ -41,6 +46,11 @@ interface IProps {
 // the key field's label is interpolated into (chat.webSearchApiKeyLabel).
 const webSearchProviderCatalog = [
   {
+    name: 'AnySearch',
+    logo: anysearchLogo,
+    value: WebSearchProvider.AnySearch,
+  },
+  {
     name: 'Brave Search',
     logo: braveLogo,
     value: WebSearchProvider.Brave,
@@ -56,6 +66,11 @@ const webSearchProviderCatalog = [
     value: WebSearchProvider.Firecrawl,
   },
   {
+    name: 'Keirolabs',
+    logo: keirolabsLogo,
+    value: WebSearchProvider.Keirolabs,
+  },
+  {
     name: 'Linkup',
     logo: linkupLogo,
     value: WebSearchProvider.Linkup,
@@ -64,6 +79,11 @@ const webSearchProviderCatalog = [
     name: 'Parallel',
     logo: parallelLogo,
     value: WebSearchProvider.Parallel,
+  },
+  {
+    name: 'Perplexity',
+    logo: perplexityLogo,
+    value: WebSearchProvider.Perplexity,
   },
   {
     name: 'Querit',
@@ -76,9 +96,19 @@ const webSearchProviderCatalog = [
     value: WebSearchProvider.Search1API,
   },
   {
+    name: 'SearchApi',
+    logo: searchapiLogo,
+    value: WebSearchProvider.SearchApi,
+  },
+  {
     name: 'Serply',
     logo: serplyLogo,
     value: WebSearchProvider.Serply,
+  },
+  {
+    name: 'SpecStream',
+    logo: specstreamLogo,
+    value: WebSearchProvider.SpecStream,
   },
   {
     name: 'Tavily',
@@ -118,6 +148,12 @@ const providerDisplayName = (provider?: WebSearchProvider) =>
   '';
 
 const providerKeyConfig = {
+  [WebSearchProvider.AnySearch]: {
+    name: 'prompt_config.anysearch_api_key',
+    tip: 'anysearchApiKeyTip',
+    placeholder: 'anysearchApiKeyMessage',
+    helpUrl: 'https://anysearch.com/console/api-keys',
+  },
   [WebSearchProvider.Brave]: {
     name: 'prompt_config.brave_api_key',
     tip: 'braveApiKeyTip',
@@ -136,6 +172,12 @@ const providerKeyConfig = {
     placeholder: 'firecrawlApiKeyMessage',
     helpUrl: 'https://www.firecrawl.dev/app/api-keys',
   },
+  [WebSearchProvider.Keirolabs]: {
+    name: 'prompt_config.keirolabs_api_key',
+    tip: 'keirolabsApiKeyTip',
+    placeholder: 'keirolabsApiKeyMessage',
+    helpUrl: 'https://www.keirolabs.cloud',
+  },
   [WebSearchProvider.Linkup]: {
     name: 'prompt_config.linkup_api_key',
     tip: 'linkupApiKeyTip',
@@ -147,6 +189,12 @@ const providerKeyConfig = {
     tip: 'parallelApiKeyTip',
     placeholder: 'parallelApiKeyMessage',
     helpUrl: 'https://platform.parallel.ai',
+  },
+  [WebSearchProvider.Perplexity]: {
+    name: 'prompt_config.perplexity_api_key',
+    tip: 'perplexityApiKeyTip',
+    placeholder: 'perplexityApiKeyMessage',
+    helpUrl: 'https://www.perplexity.ai/account/api/keys',
   },
   [WebSearchProvider.Querit]: {
     name: 'prompt_config.querit_api_key',
@@ -160,11 +208,23 @@ const providerKeyConfig = {
     placeholder: 'search1apiApiKeyMessage',
     helpUrl: 'https://app.s1.dev',
   },
+  [WebSearchProvider.SearchApi]: {
+    name: 'prompt_config.searchapi_api_key',
+    tip: 'searchapiApiKeyTip',
+    placeholder: 'searchapiApiKeyMessage',
+    helpUrl: 'https://www.searchapi.io',
+  },
   [WebSearchProvider.Serply]: {
     name: 'prompt_config.serply_api_key',
     tip: 'serplyApiKeyTip',
     placeholder: 'serplyApiKeyMessage',
     helpUrl: 'https://serply.io',
+  },
+  [WebSearchProvider.SpecStream]: {
+    name: 'prompt_config.specstream_api_key',
+    tip: 'specstreamApiKeyTip',
+    placeholder: 'specstreamApiKeyMessage',
+    helpUrl: 'https://specstream.ai/search-api',
   },
   [WebSearchProvider.Tavily]: {
     name: 'prompt_config.tavily_api_key',
@@ -208,6 +268,7 @@ export function WebSearchFormField({ prefix = '' }: IProps) {
           <SelectWithSearch
             value={field.value}
             onChange={field.onChange}
+            disabled={field.disabled}
             options={providerOptions}
             placeholder={t('webSearchProviderPlaceholder')}
             allowClear

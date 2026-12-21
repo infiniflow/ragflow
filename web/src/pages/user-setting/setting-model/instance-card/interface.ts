@@ -17,7 +17,18 @@
 import { DynamicFormRef, FormFieldConfig } from '@/components/dynamic-form';
 import { IProviderInstance } from '@/interfaces/database/llm';
 import { IModelInfo } from '@/interfaces/request/llm';
+import { hasResourcePermission, Permission } from '@/ee/constants/team';
 import { RefObject } from 'react';
+
+export function canManageProviderInstance(instance: IProviderInstance) {
+  if (instance.is_owner !== false) return true;
+  const permission = instance.operator_permission ?? 0;
+  return (
+    hasResourcePermission(permission, Permission.Write) ||
+    hasResourcePermission(permission, Permission.Manage) ||
+    hasResourcePermission(permission, Permission.Owner)
+  );
+}
 
 /**
  * Provider-specific transform that maps form values onto the verify
@@ -33,12 +44,12 @@ export type VerifyTransform = (values: Record<string, any>) => {
 };
 
 /**
- * Imperative save API exposed by each instance card (generic, Bedrock,
- * SoMark) so the parent page can drive a single batch save from the
- * top-of-page Save button.
+ * Imperative API exposed by each instance card (generic, Bedrock,
+ * SoMark) for tests and embedders that need to validate a card or
+ * inspect its save payload without clicking the header Save button.
  *
- * The card owns its form state and dirty tracking; the parent only needs
- * to validate, collect payloads, and dispatch the API calls.
+ * The card owns its form state, dirty tracking, and save request; the
+ * header Save button persists only its own instance.
  */
 export interface ProviderInstanceCardRef {
   /**
@@ -75,7 +86,7 @@ export interface InstanceSavePayload {
   /** True for a new (unsaved) instance, false for an existing one. */
   isDraft: boolean;
   /**
-   * Which save endpoint the parent should dispatch to:
+   * Which save endpoint the card dispatches to:
    *  - `'add'`: call `addProviderInstance` for drafts.
    *  - `'update'`: call `updateProviderInstance` for saved cards.
    */
@@ -94,8 +105,7 @@ export interface ProviderInstanceCardProps {
   /**
    * True when this card represents a freshly-added (unsaved) instance.
    * Renders the instance-name input section and treats all fields as
-   * editable. Saving is driven by the parent through the imperative
-   * ref API (see {@link ProviderInstanceCardRef}).
+   * editable. The card's own Save button persists it.
    */
   isDraft?: boolean;
   /**
@@ -104,6 +114,8 @@ export interface ProviderInstanceCardProps {
    * the component calls useDeleteProviderInstance internally.
    */
   onDelete?: () => void;
+  /** Called after the card's Save button persists this instance. */
+  onSaved?: (payload: InstanceSavePayload) => void;
   /**
    * When true, this card starts expanded and its instance details
    * are fetched on mount. Default `false` so additional cards stay
@@ -151,6 +163,10 @@ export interface SavedModeCardProps {
   formRef: RefObject<DynamicFormRef>;
   handleVerify: (params: any) => Promise<{ isValid: boolean; logs: string }>;
   handleDelete: () => Promise<void>;
+  /** Persist this card's instance (header Save button). */
+  handleSave: () => Promise<void>;
+  /** True while the save request is in flight. */
+  saving: boolean;
   handleInstanceModelsEdited: () => void;
   providerName: string;
   /** Persisted instance name (from the backend). */
@@ -164,6 +180,7 @@ export interface SavedModeCardProps {
   /** Commit a rename: updates the card's edited-name state. */
   onRename: (name: string) => void;
   instance: IProviderInstance;
+  canManage: boolean;
   instanceDetailsLoaded: boolean;
   modelInfoRef: React.MutableRefObject<IModelInfo[]>;
   onInstanceModelsStatusChange: (ready: boolean) => void;
@@ -181,6 +198,10 @@ export interface DraftModeCardProps {
   formRef: RefObject<DynamicFormRef>;
   handleVerify: (params: any) => Promise<{ isValid: boolean; logs: string }>;
   handleDelete: () => Promise<void>;
+  /** Persist this card's instance (header Save button). */
+  handleSave: () => Promise<void>;
+  /** True while the save request is in flight. */
+  saving: boolean;
   handleInstanceModelsEdited: () => void;
   providerName: string;
   instanceName: string;
@@ -188,6 +209,7 @@ export interface DraftModeCardProps {
   modelInfoRef: React.MutableRefObject<IModelInfo[]>;
   draftName: string;
   setDraftName: (name: string) => void;
+  draftNameError: string;
   /** Provider-specific transform forwarded to ModelsSection for per-model verify. */
   verifyTransform?: VerifyTransform;
 }

@@ -12,15 +12,15 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
 import (
 	"context"
-	"os"
 	"runtime"
-	"strconv"
 
+	"ragflow/internal/common"
 	"ragflow/internal/utility"
 )
 
@@ -50,14 +50,23 @@ var compilerPool = utility.NewWorkerPool[CompilerJob, struct{}](
 	func(_ context.Context, j CompilerJob) (struct{}, error) { return struct{}{}, j() },
 )
 
+// kcCompileConcurrencyOverride returns the optional KC_COMPILE_CONCURRENCY
+// override (0 means off). common.GetEnvInt falls back to 0 on an unset or
+// unparseable value, so the caller only needs to check v > 0.
+func kcCompileConcurrencyOverride() int {
+	v := common.GetEnvInt("KC_COMPILE_CONCURRENCY", 0)
+	if v <= 0 {
+		return 0
+	}
+	return v
+}
+
 // compilerConcurrency resolves the global pool size. It defaults to the host
 // vCPU count, overridable via KC_COMPILE_CONCURRENCY (mirroring the extractor
-// pool's MAX_CONCURRENT_CHATS tuning knob).
+// pool's EXTRACTOR_CONCURRENCY tuning knob).
 func compilerConcurrency() int {
-	if v := os.Getenv("KC_COMPILE_CONCURRENCY"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
+	if v := kcCompileConcurrencyOverride(); v > 0 {
+		return v
 	}
 	n := runtime.NumCPU()
 	if n <= 0 {
@@ -67,7 +76,7 @@ func compilerConcurrency() int {
 }
 
 // SetCompilerConcurrency overrides the global pool size at runtime (e.g. from
-// service init or tests). Mirrors SetExtractorConcurrency.
+// service init or tests).
 func SetCompilerConcurrency(n int) {
 	if n > 0 {
 		compilerPool.Resize(n)
@@ -119,30 +128,8 @@ func runCompilerJobs(ctx context.Context, jobs []CompilerJob) error {
 	return firstErr
 }
 
-// SubmitCompilerJob runs a single job on the global pool and waits for it,
-// returning its error. Used to inject bounded parallelism into lower-level
-// packages (e.g. structure.LLMMergeDecider) without creating an import cycle.
-func SubmitCompilerJob(ctx context.Context, fn CompilerJob) error {
-	f, err := compilerPool.Submit(ctx, fn)
-	if err != nil {
-		return err
-	}
-	res, werr := f.Wait(ctx)
-	if werr != nil {
-		return werr
-	}
-	return res.Err
-}
-
-// CompilerBatchSubmitter is the fan-out contract injected into lower-level
-// knowledge_compiler variant packages (structure/mindmap) so every stage shares
-// the one process-wide compiler pool. Implementations must submit every job to
-// the shared pool, wait for all to finish, and return the first non-nil error
-// (without StopWait-ing the global pool).
-type CompilerBatchSubmitter func(ctx context.Context, jobs []CompilerJob) error
-
 // SubmitCompilerJobs fans out a batch of jobs on the global pool and returns the
-// first error. This is the CompilerBatchSubmitter handed to variant packages.
+// first error. It is the batch submitter handed to variant packages.
 func SubmitCompilerJobs(ctx context.Context, jobs []CompilerJob) error {
 	return runCompilerJobs(ctx, jobs)
 }

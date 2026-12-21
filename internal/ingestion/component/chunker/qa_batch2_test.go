@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,7 @@ func qaInvoke(t *testing.T, inputs map[string]any) []map[string]any {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok {
 		t.Fatalf("Invoke did not return []map chunks: %#v", out["chunks"])
 	}
@@ -45,9 +46,8 @@ func qaInvoke(t *testing.T, inputs map[string]any) []map[string]any {
 // supplied the chunker uses Chinese prefixes ("问题："/"回答："), not English.
 func TestQAChunker_DefaultLangIsChinese(t *testing.T) {
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "What is RAG?\tRAG retrieves then generates.",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "What is RAG?\tRAG retrieves then generates.", "doc_type_kwd": "text"}},
 	}
 	chunks := qaInvoke(t, inputs)
 	if len(chunks) == 0 {
@@ -81,9 +81,8 @@ func TestRmQAPrefixStripsMultipleSeparators(t *testing.T) {
 // row index in `top_int`, matching Python beAdoc(..., row_num=i).
 func TestQAChunker_SetsTopInt(t *testing.T) {
 	inputs := map[string]any{
-		"name":          "test.txt",
-		"output_format": "text",
-		"text":          "Q1\tA1\nQ2\tA2",
+		"name": "test.txt",
+		"json": []map[string]any{{"text": "Q1\tA1\nQ2\tA2", "doc_type_kwd": "text"}},
 	}
 	chunks := qaInvoke(t, inputs)
 	if len(chunks) != 2 {

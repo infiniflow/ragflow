@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import "fmt"
@@ -33,12 +49,16 @@ type EmbeddingCheckResult struct {
 
 // EmbeddingCheckResponse is the response wrapper for embedding checks.
 type EmbeddingCheckResponse struct {
-	Summary EmbeddingCheckSummary  `json:"summary"`
-	Results []EmbeddingCheckResult `json:"results"`
+	Summary            EmbeddingCheckSummary  `json:"summary"`
+	Results            []EmbeddingCheckResult `json:"results"`
+	CurrentDimension   int                    `json:"current_dimension,omitempty"`
+	CandidateDimension int                    `json:"candidate_dimension,omitempty"`
 }
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
 type SearchDatasetsRequest struct {
+	DiversifyDatasets        bool                   `json:"-"`
+	BoostEvidence            bool                   `json:"-"`
 	DatasetIDs               []string               `json:"dataset_ids" binding:"required"`
 	Question                 string                 `json:"question" binding:"required"`
 	Page                     *int                   `json:"page,omitempty"`
@@ -47,7 +67,6 @@ type SearchDatasetsRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
 	KNNNumCandidates         *int                   `json:"knn_num_candidates,omitempty"`
@@ -62,7 +81,6 @@ type SearchDatasetsRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 	VectorSimilarityWeight   *float64               `json:"vector_similarity_weight,omitempty"`
 	IncludeCompiledChunks    *bool                  `json:"include_knowledge_compilation,omitempty"`
-	ForceRefresh             bool                   `json:"force_refresh"`
 
 	KnowledgeCompilationScope string `json:"knowledge_compilation_scope,omitempty"`
 }
@@ -84,7 +102,6 @@ type SearchDatasetRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
 	KNNNumCandidates         *int                   `json:"knn_num_candidates,omitempty"`
@@ -116,7 +133,6 @@ func (req *SearchDatasetRequest) ToSearchDatasetsRequest(datasetID string) *Sear
 		RerankCandidatesCount:    req.RerankCandidatesCount,
 		DocumentIDs:              req.DocumentIDs,
 		DocIDs:                   req.DocIDs,
-		UseKG:                    req.UseKG,
 		KNNTopK:                  req.KNNTopK,
 		TopK:                     req.TopK,
 		KNNNumCandidates:         req.KNNNumCandidates,
@@ -167,6 +183,10 @@ type CreateDatasetRequest struct {
 	Permission     *string                `json:"permission,omitempty"`
 	ParserID       *string                `json:"parser_id,omitempty"`
 	PipelineID     *string                `json:"pipeline_id,omitempty"`
+	// PipelineVersionID optionally pins a specific canvas version when
+	// ParseType is Pipeline. When empty the latest version is bound (design
+	// section 5 sticky snapshot). Ownership is validated against PipelineID.
+	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`
@@ -191,7 +211,17 @@ type UpdateDatasetRequest struct {
 	ParserID       *string                    `json:"parser_id,omitempty"`
 	Pagerank       *int64                     `json:"pagerank,omitempty"`
 	ParserConfig   map[string]interface{}     `json:"parser_config,omitempty"`
-	PipelineID     *string                    `json:"pipeline_id,omitempty"`
+	// ParserConfigDefaults is what the settings panel started from for the
+	// parser_config it submits: the form's own values, model settings and the
+	// parser's file-type order among them. The version diff is computed on write,
+	// so this is only read while the version is being written - it is never
+	// stored. A caller with no form sends none, and the template stands in.
+	ParserConfigDefaults map[string]interface{} `json:"parser_config_defaults,omitempty"`
+	PipelineID           *string                `json:"pipeline_id,omitempty"`
+	// PipelineVersionID optionally pins a specific canvas version when
+	// ParseType is Pipeline. When empty the latest version is bound (design
+	// section 5 sticky snapshot). Ownership is validated against PipelineID.
+	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`

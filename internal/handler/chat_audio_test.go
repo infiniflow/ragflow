@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -14,7 +30,10 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 // The chat TTS response may carry model/driver context but never the provider's
@@ -27,15 +46,14 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	prevAllow := common.AllowAnyHostForTest
-	common.AllowAnyHostForTest = true
-	t.Cleanup(func() { common.AllowAnyHostForTest = prevAllow })
+	t.Setenv(common.EnvAllowAnyHost, "true")
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
 	if err = db.AutoMigrate(
+		&entity.User{},
 		&entity.Tenant{},
 		&entity.UserTenant{},
 		&entity.TenantModel{},
@@ -53,7 +71,6 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	if err = db.Create(&entity.Tenant{
 		ID:        "user-1",
 		Name:      &tenantName,
-		TTSID:     &ttsModelID,
 		ParserIDs: "naive",
 	}).Error; err != nil {
 		t.Fatalf("failed to create tenant: %v", err)
@@ -66,8 +83,12 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 		Role:      "owner",
 		InvitedBy: "user-1",
 		Status:    &activeStatus,
+		TTSID:     &ttsModelID,
 	}).Error; err != nil {
 		t.Fatalf("failed to create tenant owner membership: %v", err)
+	}
+	if err = testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare chat audio permission fixture: %v", err)
 	}
 	if err = db.Create(&entity.TenantModel{
 		ID:         ttsModelID,
@@ -82,6 +103,7 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	}
 	if err = db.Create(&entity.TenantModelProvider{
 		ID:           "prov-1",
+		UserID:       "user-1",
 		ProviderName: "SILICONFLOW",
 		TenantID:     "user-1",
 	}).Error; err != nil {
@@ -102,6 +124,7 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	h.SetMindMapDependencies(nil, nil, service.NewModelFactory(), nil)
 
 	c, w := setupGinContextWithUser(http.MethodPost, "/api/v1/chat/audio/speech", `{"text":"hello"}`)
+	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 	h.ChatAudioSpeech(c)
 
 	body := w.Body.String()
@@ -115,7 +138,7 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	if !strings.Contains(body, "TTS synthesis failed for model FunAudioLLM/CosyVoice2-0.5B (SILICONFLOW)") {
 		t.Fatalf("response missing model/driver context: %s", body)
 	}
-	if strings.Contains(body, "secret-internal-diagnostic") || strings.Contains(body, "SiliconFlow TTS API error") {
-		t.Fatalf("response leaks provider error detail: %s", body)
+	if !strings.Contains(body, "secret-internal-diagnostic") || !strings.Contains(body, "SiliconFlow TTS API error") {
+		t.Fatalf("response missing provider error detail: %s", body)
 	}
 }

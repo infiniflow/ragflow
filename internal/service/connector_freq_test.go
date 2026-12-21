@@ -1,7 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package service
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"ragflow/internal/common"
@@ -21,7 +40,7 @@ func setupFreqValidationConnector(t *testing.T) {
 		Name:        "conn-freq",
 		Source:      "rss",
 		InputType:   "poll",
-		Config:      entity.JSONMap{},
+		Config:      entity.ConnectorConfig{},
 		Status:      string(entity.TaskStatusCancel),
 		RefreshFreq: 5,
 		PruneFreq:   5,
@@ -41,11 +60,25 @@ func TestCreateConnectorRejectsNonPositiveFreq(t *testing.T) {
 		"prune zero":       {Name: "c", Source: "rss", Config: entity.JSONMap{}, PruneFreq: int64Ptr(0)},
 		"prune negative":   {Name: "c", Source: "rss", Config: entity.JSONMap{}, PruneFreq: int64Ptr(-1)},
 	} {
-		if _, err := svc.CreateConnector(t.Context(), "user-1", req); err == nil {
+		if _, err := svc.CreateConnector(serviceTestContext(t, "user-1", "user-1"), req); err == nil {
 			t.Fatalf("%s: CreateConnector succeeded, want frequency error", name)
 		} else if !errors.Is(err, ErrConnectorInvalidFreq) {
 			t.Fatalf("%s: error = %v, want ErrConnectorInvalidFreq", name, err)
 		}
+	}
+}
+
+func TestCreateConnectorRejectsOverlongName(t *testing.T) {
+	setupFreqValidationConnector(t)
+	svc := NewConnectorService()
+
+	_, err := svc.CreateConnector(serviceTestContext(t, "user-1", "user-1"), &CreateConnectorRequest{
+		Name:   strings.Repeat("a", common.NameLimit128+1),
+		Source: "rss",
+		Config: entity.JSONMap{},
+	})
+	if err == nil || !errors.Is(err, ErrConnectorInvalidName) {
+		t.Fatalf("CreateConnector overlong name error = %v, want ErrConnectorInvalidName", err)
 	}
 }
 
@@ -59,7 +92,7 @@ func TestUpdateConnectorRejectsNonPositiveFreq(t *testing.T) {
 		"prune zero":       {PruneFreq: int64Ptr(0)},
 		"prune negative":   {PruneFreq: int64Ptr(-1)},
 	} {
-		_, code, err := svc.UpdateConnector(t.Context(), "conn-freq", "user-1", req)
+		_, code, err := svc.UpdateConnector(serviceTestContext(t, "user-1", "user-1"), "conn-freq", req)
 		if err == nil {
 			t.Fatalf("%s: UpdateConnector succeeded, want frequency error", name)
 		}

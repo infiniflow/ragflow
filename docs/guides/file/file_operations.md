@@ -4,7 +4,7 @@ slug: /file_management/file_operations
 sidebar_label: File Operations
 title: File Operations
 sidebar_custom_props: {
-  categoryIcon: LucideFolderDot
+  categoryIcon: LucideFileCog
 }
 ---
 
@@ -14,7 +14,7 @@ After you hover over a file row, the **Operations** column displays the availabl
 
 ![File operations](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/file_operations.jpg)
 
-**Add to Knowledge Base**: Applies to files. Associates the file with one or more knowledge bases, allowing the knowledge base to use the file as a data source.
+**Add to Dataset**: Applies to files. Associates the file with one or more Datasets, allowing the Dataset to use the file as a data source.
 
 **Move**: Applies to files or folders. After selecting a target folder and saving, the system moves the selected item to the target directory.
 
@@ -24,7 +24,7 @@ After you hover over a file row, the **Operations** column displays the availabl
 
 **Preview or View**: Applies to previewable files. Some document types display a view entry, allowing you to open or preview the file content within the page.
 
-**Delete**: Applies to files or folders. A confirmation dialog appears before deletion. After confirmation, the file is removed from the current directory.
+**Delete**: Deletes the source file and its associated documents, chunks, and metadata from linked Datasets. Deleting a folder also deletes its contents. Check the linked Datasets before confirming.
 
-Deleting files or folders may affect knowledge base data sources that are already associated with them. Before deleting, confirm that the file is no longer used by business workflows, knowledge base parsing, or agent retrieval.
+To remove a document from one Dataset only, delete it from that Dataset's **Files** page instead.
 

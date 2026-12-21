@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import type { TFunction } from 'i18next';
 import type { ReactNode } from 'react';
+import { FileType } from '@/constants/file';
 import { ParserGapReason, ParserModelKind } from './constant';
 import {
   BuiltinSwitchTargetLabels,
@@ -30,7 +47,21 @@ type UploadGapHintKeys = {
   mixedSwitch: string;
 };
 
+// Video uploads are accepted but parsing is unsupported (no parser implements
+// video analysis). The generic "reselect the parser" guidance is wrong for
+// them: no selectable parser can process the file, so they get their own copy.
+const isVideoGap = (gap: FileParserGap) => gap.fileType === FileType.Video;
+
+const onlyVideoGaps = (gaps: FileParserGap[]) =>
+  gaps.length > 0 && gaps.every(isVideoGap);
+
 function renderGapLine(t: TFunction, gap: FileParserGap): ReactNode {
+  if (gap.fileType === FileType.Video) {
+    return t('knowledgeDetails.fileTypeVideoUnsupported', {
+      name: gap.name,
+      fileType: t(`flow.fileFormatOptions.${gap.fileType}`),
+    });
+  }
   if (gap.reason === ParserGapReason.MissingModel) {
     return t('knowledgeDetails.fileModelMissing', {
       name: gap.name,
@@ -52,6 +83,9 @@ function renderUploadGapLine(
   t: TFunction,
   gap: UploadFileParserGap,
 ): ReactNode {
+  if (gap.fileType === FileType.Video) {
+    return renderGapLine(t, gap);
+  }
   if (gap.reason === ParserGapReason.MissingModel) {
     return renderGapLine(t, gap);
   }
@@ -91,7 +125,14 @@ export function buildParserGapModalContent(
   gaps: FileParserGap[],
   hintKeys: GapHintKeys,
 ): ReactNode {
-  return buildContent(t, gaps, pickByGapKind(gaps, hintKeys), renderGapLine);
+  return buildContent(
+    t,
+    gaps,
+    onlyVideoGaps(gaps)
+      ? 'knowledgeDetails.videoUnsupportedParseHint'
+      : pickByGapKind(gaps, hintKeys),
+    renderGapLine,
+  );
 }
 
 export function buildUploadGapModalContent(
@@ -102,7 +143,9 @@ export function buildUploadGapModalContent(
   return buildContent(
     t,
     gaps,
-    pickBySwitchFate(gaps, hintKeys),
+    onlyVideoGaps(gaps)
+      ? 'knowledgeDetails.videoUnsupportedAfterUploadHint'
+      : pickBySwitchFate(gaps, hintKeys),
     renderUploadGapLine,
   );
 }

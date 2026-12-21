@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -44,6 +45,10 @@ func (f *recordingNavService) RemoveDoc(_ context.Context, _, _, docID string) e
 
 func (f *recordingNavService) Search(context.Context, string, string, string, []float32, []string, int) ([]nav.NavHit, error) {
 	return nil, nil
+}
+
+func (f *recordingNavService) EncodeQueryVector(context.Context, string, string) []float64 {
+	return nil
 }
 
 func (f *recordingNavService) ListClusters(context.Context, string, string, string, int, int) ([]nav.NavNode, int64, error) {
