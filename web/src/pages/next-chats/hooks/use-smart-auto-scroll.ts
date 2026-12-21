@@ -459,7 +459,8 @@ export function useSmartAutoScroll({
     // smooth animation and cause a visible jump.
     container.scrollTo({
       top: container.scrollHeight,
-      behavior: isStreamingRef.current ? 'auto' : 'smooth',
+      behavior:
+        isStreamingRef.current || prefersReducedMotion() ? 'auto' : 'smooth',
     });
     lastScrollTopRef.current = container.scrollTop;
   }, [
@@ -546,7 +547,10 @@ export function useSmartAutoScroll({
 
     const handleWheel = (event: WheelEvent) => {
       // Ignore pure horizontal panning (e.g. wide tables or code blocks).
-      if (event.deltaY === 0 && event.deltaX !== 0) {
+      if (
+        event.deltaX !== 0 &&
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ) {
         return;
       }
       cancelTurnScrollAnimation();

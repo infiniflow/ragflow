@@ -109,6 +109,31 @@ function HighlightedPreview({ text, query }: { text: string; query: string }) {
   );
 }
 
+function HighlightedTurnNumber({
+  turnNumber,
+  query,
+}: {
+  turnNumber: number;
+  query: string;
+}) {
+  const label = String(turnNumber).padStart(2, '0');
+  if (!query) return <>{label}</>;
+
+  const normalizedQuery = query.startsWith('#') ? query.slice(1) : query;
+  const matchIdx = label.indexOf(normalizedQuery);
+  if (matchIdx === -1) return <>{label}</>;
+
+  return (
+    <>
+      {label.slice(0, matchIdx)}
+      <mark className="rounded bg-accent-primary/15 px-0.5 text-text-primary">
+        {label.slice(matchIdx, matchIdx + normalizedQuery.length)}
+      </mark>
+      {label.slice(matchIdx + normalizedQuery.length)}
+    </>
+  );
+}
+
 function resolveActiveTurnIndex(
   turns: TimelineTurn[],
   virtualizer: MessageVirtualizer | undefined,
@@ -621,7 +646,10 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
                             : 'text-text-disabled',
                         )}
                       >
-                        {String(turn.turnNumber).padStart(2, '0')}
+                        <HighlightedTurnNumber
+                          turnNumber={turn.turnNumber}
+                          query={trimmedQuery}
+                        />
                       </span>
                       <span className="line-clamp-2 min-w-0 flex-1 break-words leading-snug">
                         <HighlightedPreview

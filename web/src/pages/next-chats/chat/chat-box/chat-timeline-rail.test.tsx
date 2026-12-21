@@ -187,6 +187,27 @@ describe('ChatTimelineRail', () => {
     expect(screen.getByTestId('chat-timeline-item-0')).toBeInTheDocument();
   });
 
+  it.each(['02', '#2'])('highlights numeric search matches for %s', (query) => {
+    render(
+      <ChatTimelineRail
+        messages={makeTranscript()}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+
+    const searchInput = screen.getByTestId('chat-timeline-search');
+    fireEvent.focus(searchInput);
+    fireEvent.change(searchInput, { target: { value: query } });
+
+    expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent('1/3');
+    expect(
+      screen.getByTestId('chat-timeline-item-1').querySelector('mark'),
+    ).toBeInTheDocument();
+  });
+
   it('does not re-bind the scroll listener on streaming text updates', () => {
     const container = document.createElement('div');
     const addSpy = jest.spyOn(container, 'addEventListener');

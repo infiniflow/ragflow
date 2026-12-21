@@ -161,6 +161,84 @@ describe('useSmartAutoScroll', () => {
     expect(container.scrollTo).toHaveBeenCalledWith({ top: 1080 });
   });
 
+  it('keeps following when horizontal panning has a small vertical delta', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+    });
+    const containerRef = { current: container.el };
+    const { result, rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      {
+        initialProps: {
+          messages: [
+            { id: '1', role: MessageType.Assistant, content: 'table chunk' },
+          ],
+          isStreaming: true,
+        },
+      },
+    );
+
+    act(() => {
+      result.current.startAutoScroll();
+      container.el.dispatchEvent(
+        new WheelEvent('wheel', { deltaX: 40, deltaY: 1 }),
+      );
+    });
+
+    container.setScrollHeight(1080);
+    rerender({
+      messages: [
+        { id: '1', role: MessageType.Assistant, content: 'table chunk 2' },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: 1080 });
+  });
+
+  it('uses instant bottom scrolling when reduced motion is enabled', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    });
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1000,
+        clientHeight: 500,
+        scrollTop: 0,
+      });
+      const { result } = renderHook(() =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages: [],
+          isStreaming: false,
+          containerRef: { current: container.el },
+        }),
+      );
+
+      act(() => result.current.jumpToBottom());
+
+      expect(container.scrollTo).toHaveBeenCalledWith({
+        top: 1000,
+        behavior: 'auto',
+      });
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
   it('re-attaches auto-follow after scrolling away and returning to bottom', () => {
     const container = createScrollContainer({
       scrollHeight: 1000,

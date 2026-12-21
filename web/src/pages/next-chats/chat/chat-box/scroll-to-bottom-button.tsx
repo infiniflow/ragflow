@@ -51,7 +51,7 @@ export const ScrollToBottomButton = memo(function ScrollToBottomButton({
         onClick={onClick}
         data-testid="chat-scroll-to-bottom"
         className={cn(
-          'pointer-events-auto h-8 gap-1.5 rounded-full border-border-default bg-bg-card/95 px-3 text-xs text-text-secondary shadow-md backdrop-blur-md transition-colors hover:border-border-accent hover:text-text-primary',
+          'pointer-events-auto h-8 gap-1.5 rounded-full border-border-default bg-[color-mix(in_srgb,var(--bg-card)_95%,transparent)] px-3 text-xs text-text-secondary shadow-md backdrop-blur-md transition-colors hover:border-border-accent hover:text-text-primary',
           !visible && 'pointer-events-none',
         )}
       >

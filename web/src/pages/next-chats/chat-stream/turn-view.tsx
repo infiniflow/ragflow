@@ -191,6 +191,21 @@ const ProcessBlock = memo(function ProcessStep({
       reasoningPreviewRef.current.scrollTop =
         reasoningPreviewRef.current.scrollHeight;
     }
+
+    if (!isReasoningBlock || !isLiveStep || !reasoningOpen) return;
+    const preview = reasoningPreviewRef.current;
+    if (!preview || typeof MutationObserver === 'undefined') return;
+
+    const followRenderedGrowth = () => {
+      preview.scrollTop = preview.scrollHeight;
+    };
+    const observer = new MutationObserver(followRenderedGrowth);
+    observer.observe(preview, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    return () => observer.disconnect();
   }, [isReasoningBlock, isLiveStep, reasoningOpen, block.text]);
 
   if (block.kind === 'truncated') {

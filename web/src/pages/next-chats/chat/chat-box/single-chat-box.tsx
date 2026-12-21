@@ -162,7 +162,12 @@ export function SingleChatBox({ conversation }: IProps) {
       }
     };
     const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY === 0 && event.deltaX !== 0) return;
+      if (
+        event.deltaX !== 0 &&
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ) {
+        return;
+      }
       cancelRefine();
     };
     container.addEventListener('wheel', handleWheel, { passive: true });
@@ -181,7 +186,7 @@ export function SingleChatBox({ conversation }: IProps) {
       if (virtualizer && typeof virtualizer.scrollToIndex === 'function') {
         virtualizer.scrollToIndex(messageIndex, {
           align: 'start',
-          behavior: 'smooth',
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         });
         // Re-align once after far unmeasured items render and settle their heights.
         if (jumpRefineTimerRef.current !== null) {
@@ -509,5 +514,13 @@ export function SingleChatBox({ conversation }: IProps) {
         )}
       </div>
     </section>
+  );
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }
