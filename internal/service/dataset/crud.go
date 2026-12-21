@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -24,10 +40,9 @@ import (
 )
 
 // resolvePipelineVersionID determines which canvas version to bind for a
-// dataset/document in Pipeline mode (design section 5 sticky snapshot). When a
-// specific version is requested it must belong to the bound pipeline (ownership
-// check, design T13); otherwise the latest version of the bound canvas is used.
-// BuiltIn mode (no pipelineID) yields nil.
+// dataset/document in Pipeline mode. When a specific version is requested it
+// must belong to the bound pipeline; otherwise the latest version of the bound
+// canvas is used. BuiltIn mode (no pipelineID) yields nil.
 func resolvePipelineVersionID(ctx context.Context, db *gorm.DB, pipelineID *string, requestedVersionID *string) (*string, error) {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
 		return nil, nil
@@ -375,8 +390,8 @@ func (d *DatasetService) GetDataset(ctx context.Context, datasetID string) (map[
 		return nil, common.CodeDataError, errors.New("lack of \"Dataset ID\"")
 	}
 
-	// Mirror Python's get_dataset: no UUID validation up front — any unknown
-	// or malformed id simply fails the permission check.
+	// No UUID validation up front: any unknown or malformed id fails the
+	// lookup/permission check with the normalized hidden error.
 	normalizedID, err := normalizeDatasetID(datasetID)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)

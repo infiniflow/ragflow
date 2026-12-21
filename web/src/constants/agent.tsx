@@ -165,6 +165,8 @@ export enum Operator {
   GeneralChunker = 'GeneralChunker',
   TokenChunker = 'TokenChunker',
   TitleChunker = 'TitleChunker',
+  GroupTitleChunker = 'GroupTitleChunker',
+  HierarchyTitleChunker = 'HierarchyTitleChunker',
   ManualChunker = 'ManualChunker',
   TableChunker = 'TableChunker',
   QAChunker = 'QAChunker',
@@ -172,6 +174,10 @@ export enum Operator {
   PageChunker = 'PageChunker',
   Extractor = 'Extractor',
   Compiler = 'Compiler',
+  // MemoryMessage starts a memory pipeline: it publishes the conversation a
+  // memory task is processing instead of resolving a document, which is what
+  // File does for a document pipeline.
+  MemoryMessage = 'MemoryMessage',
   Loop = 'Loop',
   LoopStart = 'LoopItem',
   ExitLoop = 'ExitLoop',
