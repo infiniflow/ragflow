@@ -41,8 +41,6 @@ type SyncState struct {
 	// Locator is the stored source path (source_locator). It is empty for
 	// documents whose bytes RAGFlow holds.
 	Locator string
-	// Name is the stored display name (name).
-	Name string
 }
 
 // ResolvedDocumentID contains legacy and new connector document IDs.
@@ -53,7 +51,6 @@ type ResolvedDocumentID struct {
 	StoredFingerprint string
 	StoredRevision    string
 	StoredLocator     string
-	StoredName        string
 }
 
 // DocumentStore reads existing connector documents.
@@ -79,7 +76,7 @@ func (r *DocumentIDResolver) ListFingerprintsBySourceType(ctx context.Context, k
 }
 
 // Resolve chooses the legacy ID when already present in the KB and returns
-// the stored state so callers can detect unchanged or stale documents.
+// the stored state so callers can detect unchanged documents.
 func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sourceType, sourceID string) (ResolvedDocumentID, error) {
 	legacyID := Hash128(connectorID + ":" + sourceID)
 	newID := Hash128(kbID + ":" + connectorID + ":" + sourceID)
@@ -101,7 +98,6 @@ func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sou
 		StoredFingerprint: state.Fingerprint,
 		StoredRevision:    state.Revision,
 		StoredLocator:     state.Locator,
-		StoredName:        state.Name,
 	}, nil
 }
 
@@ -151,7 +147,7 @@ func (s *GormDocumentStore) ListFingerprintsBySourceType(ctx context.Context, kb
 func (s *GormDocumentStore) GetSyncStatesByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]SyncState, error) {
 	var docs []entity.Document
 	if err := dao.GetDB().WithContext(ctx).
-		Select("id", "content_hash", "source_revision", "source_locator", "name").
+		Select("id", "content_hash", "source_revision", "source_locator").
 		Where("kb_id = ? AND source_type = ? AND id IN ?", kbID, sourceType, ids).
 		Find(&docs).Error; err != nil {
 		return nil, err
@@ -167,9 +163,6 @@ func (s *GormDocumentStore) GetSyncStatesByIDs(ctx context.Context, kbID, source
 		}
 		if doc.SourceLocator != nil {
 			state.Locator = *doc.SourceLocator
-		}
-		if doc.Name != nil {
-			state.Name = *doc.Name
 		}
 		result[doc.ID] = state
 	}

@@ -707,15 +707,6 @@ func syncDocumentMaxBytes(config entity.ConnectorConfig) int64 {
 	return parsed
 }
 
-// SyncDocumentFilename returns the normalized display filename the sink stores
-// for a synced document. Callers that need to compare a stored name with a
-// prospective source name should use this function so the comparison applies
-// the same sanitization (unsafe character replacement, extension handling,
-// length truncation) as the actual write path.
-func SyncDocumentFilename(name, extension, fallback string) string {
-	return syncDocumentFilename(name, extension, fallback)
-}
-
 // syncDocumentFilename returns a bounded filename for a synced source document.
 func syncDocumentFilename(name, extension, fallback string) string {
 	name = strings.TrimSpace(syncFilenameUnsafeRE.ReplaceAllString(name, "_"))

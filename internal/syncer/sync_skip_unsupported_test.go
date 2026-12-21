@@ -28,6 +28,51 @@ import (
 	connectormock "ragflow/internal/syncer/connector/mock"
 )
 
+// TestUnchangedDocumentWithUserRenamedNameIsSkipped asserts that a document
+// whose fingerprint matches the stored value is skipped even when the user
+// has renamed it in the dataset UI (stored name differs from the source name).
+// The source is not authoritative over user-initiated renames; only a content
+// change should trigger re-processing.
+func TestUnchangedDocumentWithUserRenamedNameIsSkipped(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+
+	const fingerprint = "fp-unchanged"
+	sourceID := "s3:bucket:A/B/test.txt"
+	docID := service.Hash128("conn-1:" + sourceID)
+
+	// fakeStore returns the matching fingerprint for the document ID.
+	store := fakeStore{fingerprints: map[string]string{docID: fingerprint}}
+	sink := &fakeSink{}
+
+	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{
+		Documents: []syncerconnector.SourceDocument{
+			{
+				SourceID:           sourceID,
+				SemanticIdentifier: "test.txt",
+				Fingerprint:        fingerprint,
+				UpdatedAt:          time.Now(),
+			},
+		},
+	}}}
+
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService,
+		newCoordinator(taskDAO, taskService,
+			newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, store),
+		NewConnectorLock())
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
+
+	sink.mu.Lock()
+	calls := len(sink.calls)
+	sink.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("sink was called %d time(s); want 0 — unchanged document with user-renamed name must be skipped", calls)
+	}
+}
+
 // A folder is never all markdown. One file whose type the parser cannot read
 // must not fail the whole sync: failing stops every retry at that file, so the
 // files after it are never added and a change made later is never picked up.

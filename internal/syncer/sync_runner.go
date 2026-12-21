@@ -28,7 +28,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/service"
-	syncdoc "ragflow/internal/service/document"
 	syncerconnector "ragflow/internal/syncer/connector"
 	"sort"
 	"sync"
@@ -723,10 +722,8 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 	if stored == "" {
 		stored = resolved.StoredFingerprint
 	}
-	normalizedName := syncdoc.SyncDocumentFilename(sourceDocument.SemanticIdentifier, sourceDocument.Extension, sourceDocument.SourceID)
-	nameUnchanged := resolved.StoredName == "" || resolved.StoredName == normalizedName
 	if identityPolicy == nil && sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator &&
-		(resolved.StoredRevision == "" || resolved.StoredFingerprint == resolved.StoredRevision) && nameUnchanged {
+		(resolved.StoredRevision == "" || resolved.StoredFingerprint == resolved.StoredRevision) {
 		// For a reference document the revision matches the source but the
 		// fingerprint column is the acknowledgement that file maintenance and
 		// parse preparation finished. A crash before that must not skip the sink.
