@@ -51,8 +51,7 @@ const (
 	ErrorCodeCancellation ErrorCode = "CANCELLATION"
 )
 
-// CreateErrorMessage creates an error message with troubleshooting information.
-// The URL points to the Harness-Go documentation (not the Python LangGraph docs).
+// CreateErrorMessage formats an error message with a troubleshooting documentation URL for the error code.
 func CreateErrorMessage(message string, errorCode ErrorCode) string {
 	return fmt.Sprintf(
 		"%s\nFor troubleshooting, visit: https://ragflow/internal/harness/docs/errors/%s",

@@ -40,7 +40,6 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
@@ -264,7 +263,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 		}
 		name = strings.TrimSpace(nameStr)
 	}
-	name = utility.TruncateRunes(name, 255)
+	name = common.TruncateRunes(name, 255)
 
 	prologue := ""
 	if dialog.PromptConfig != nil {
@@ -515,7 +514,7 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		if !ok || strings.TrimSpace(nameStr) == "" {
 			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
-		req["name"] = utility.TruncateRunes(strings.TrimSpace(nameStr), 255)
+		req["name"] = common.TruncateRunes(strings.TrimSpace(nameStr), 255)
 	}
 
 	updateFields := make(map[string]interface{})
@@ -1078,9 +1077,8 @@ func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *e
 // `if len(raw) > 0 && messages == nil` checks in
 // DeleteSessionMessage / UpdateMessageFeedback fire — without it,
 // a corrupted blob silently parses to an empty slice and the
-// message-repair logic no-ops. PR review round 7 (CI red): the
-// helpers previously returned `make([]T, 0)` on parse failure,
-// so the upstream-introduced guards in a55388698 never matched.
+// message-repair logic no-ops (returning `make([]T, 0)` on parse
+// failure would prevent those guards from matching).
 func parseMessages(raw json.RawMessage) []map[string]interface{} {
 	messages := make([]map[string]interface{}, 0)
 	if len(raw) == 0 {
@@ -1568,19 +1566,19 @@ func channelSessionName(firstQuery, channelName string) string {
 	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
 	channel := normalizeChannelSessionNameText(channelName)
 	if channel == "" {
-		return utility.TruncateRunes(query, channelSessionNameMaxRunes)
+		return common.TruncateRunes(query, channelSessionNameMaxRunes)
 	}
 
 	prefix := "(channel: " + channel + ") "
 	if query == "" {
-		return utility.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+		return common.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
 	}
 	prefixRunes := []rune(prefix)
 	if len(prefixRunes) >= channelSessionNameMaxRunes {
 		return string(prefixRunes[:channelSessionNameMaxRunes])
 	}
 	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
-		query = utility.TruncateRunes(query, room)
+		query = common.TruncateRunes(query, room)
 	}
 	return prefix + query
 }

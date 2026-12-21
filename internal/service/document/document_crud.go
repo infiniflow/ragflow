@@ -25,7 +25,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -44,12 +43,12 @@ import (
 
 // ResolveDocumentBlob maps a document to the place its bytes live: an object
 // in RAGFlow's storage, or a locator at a zero-copy source. Callers read the
-// bytes with blobs.Fetch, which handles both kinds.
-func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (blobs.Ref, error) {
+// bytes with storage.Fetch, which handles both kinds.
+func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (storage.Ref, error) {
 	if doc == nil {
-		return blobs.Ref{}, fmt.Errorf("document is nil")
+		return storage.Ref{}, fmt.Errorf("document is nil")
 	}
-	return blobs.Resolve(ctx, dao.DB, doc)
+	return storage.Resolve(ctx, dao.DB, doc)
 }
 
 func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID string) (*DownloadDocumentResp, error) {
@@ -71,7 +70,7 @@ func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID
 		return nil, err
 	}
 
-	data, err := blobs.Fetch(ctx, ref)
+	data, err := storage.Fetch(ctx, ref)
 	if err != nil {
 		return nil, err
 	}

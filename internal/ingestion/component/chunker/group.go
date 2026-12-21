@@ -154,7 +154,7 @@ func (p *titleChunkerParam) titleRecords(ctx context.Context, up schema.ChunkerF
 // GroupTitleChunker re-splits it (ManualChunker is exempt).
 //
 // tokenCap is the title-family token ceiling (chunk_token_cap). ManualChunker
-// must stay exempt from #18455's cap, so it passes 0; GroupTitleChunker passes
+// must stay exempt from this cap, so it passes 0; GroupTitleChunker passes
 // p.ChunkTokenCap. The cap is applied right after build_chunks and BEFORE the
 // on-demand crop, mirroring invoke() order (build -> cap -> set_chunks)
 func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream, p *titleChunkerParam, records []lineRecord, tokenCap int) (map[string]any, error) {

@@ -29,8 +29,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const wikipediaToolName = "wikipedia_search"
@@ -85,6 +85,10 @@ type wikipediaResult struct {
 
 // wikipediaResponse is the upstream MediaWiki generator=search envelope.
 type wikipediaResponse struct {
+	Error *struct {
+		Code string `json:"code"`
+		Info string `json:"info"`
+	} `json:"error"`
 	Query struct {
 		Pages map[string]struct {
 			Index   int    `json:"index"`
@@ -219,6 +223,10 @@ func (w *WikipediaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 		return wikipediaErrJSON(fmt.Errorf("wikipedia: decode response: %w", err)),
 			fmt.Errorf("wikipedia: decode response: %w", err)
 	}
+	if raw.Error != nil {
+		err := fmt.Errorf("wikipedia: upstream API error %s: %s", raw.Error.Code, raw.Error.Info)
+		return wikipediaErrJSON(err), err
+	}
 
 	pages := make([]struct {
 		Index   int
@@ -247,7 +255,7 @@ func (w *WikipediaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 		if content == "" {
 			continue
 		}
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		fullURL := p.FullURL
 		if fullURL == "" {
 			fullURL = fmt.Sprintf("https://%s.wikipedia.org/wiki/%s", lang, url.PathEscape(p.Title))
@@ -287,7 +295,7 @@ func buildWikipediaReferences(envelope map[string]any) ([]map[string]any, []map[
 			continue
 		}
 		content := wikipediaDataImagePattern.ReplaceAllString(wikipediaText(item["content"]), "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

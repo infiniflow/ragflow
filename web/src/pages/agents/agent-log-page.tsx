@@ -348,7 +348,9 @@ const AgentLogPage: React.FC = () => {
                         : undefined
                     }
                     className={
-                      column.sortable ? 'cursor-pointer hover:bg-muted/50' : ''
+                      column.sortable
+                        ? 'cursor-pointer hover:bg-bg-canvas/50'
+                        : ''
                     }
                   >
                     <div className="flex items-center">

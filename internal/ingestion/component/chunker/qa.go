@@ -311,8 +311,7 @@ func extractQATextTab(lines []string) []qaPair {
 }
 
 // extractQATextCSV uses a full-text csv.Reader so that quoted fields
-// that span multiple physical lines are parsed correctly (mirrors the
-// fix in infiniflow/ragflow#16881)
+// spanning multiple physical lines are parsed correctly.
 //
 // Because csv.Reader can merge several physical lines into one record,
 // we track the byte offset via InputOffset() and map it back to the

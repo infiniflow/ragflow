@@ -158,10 +158,10 @@ type AsyncChatResult struct {
 	// (search_bm25_chunks, grep_chunks) was LOCATED, not retrieved, and does
 	// NOT appear here: the two sets answer different questions, and the
 	// benchmark's Recall (%) scores against this one. Same population rule as
-	// ToolCallCounts. Measured 2026-10-05: q1093 of a ten-question run
-	// reported 6 ids here while its retrieval had served 270 documents -
-	// reading this field as "what the agent saw" understates the context by an
-	// order of magnitude. ServedDocIDs is the set for that question.
+	// ToolCallCounts. Because snippet-only locators can surface orders of
+	// magnitude more documents than full-content reads, reading this field as
+	// "what the agent saw" can understate context; ServedDocIDs is the set for
+	// that question.
 	RetrievedDocIDs []string `json:"retrieved_docids,omitempty"`
 	// ServedDocIDs is every document identifier the turn's retrieval tools
 	// SURFACED: the full-content tools above PLUS the snippet-only locators
@@ -500,8 +500,8 @@ func (s *ChatPipelineService) AsyncChat(
 		}
 		modelMaxTokens := 8192
 		if llmModelConfig != nil {
-			// Treat max_tokens=0 as unset (default 8192) — mirrors
-			// PR #16413 Python fix: model_extra.get("max_tokens") or 8192
+			// Treat max_tokens=0 as unset (default 8192), matching
+			// Python's `model_extra.get("max_tokens") or 8192`.
 			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
 				modelMaxTokens = mt
 			}
@@ -1098,7 +1098,11 @@ func (s *ChatPipelineService) AsyncChat(
 		systemTemplate, _ := promptConfig["system"].(string)
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
-		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
+		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
+		// Image evidence is optional. Leave the final user turn intact even
+		// when message fitting uses a smaller window than the model limit.
+		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+tokenizer.NumTokensFromString(question+attachments))
+		knowledges = s.kbPrompt(kbinfos, budget, evidenceBudget)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", strings.Join(questions, " ")),
@@ -1212,11 +1216,7 @@ func (s *ChatPipelineService) AsyncChat(
 			if i < len(messages)-1 {
 				llmMessage["files"] = m["files"]
 			}
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = cleanCitationMarkers(contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			llmMessages = append(llmMessages, llmMessage)
 		}
 		if attachments != "" && len(llmMessages) > 0 {
@@ -1811,11 +1811,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				}
 			}
 			llmMessage := normalizeLLMMessage(m)
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = cleanCitationMarkers(contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			msg = append(msg, llmMessage)
 		}
 		// Append text attachments to the last user message (no separator).
@@ -2513,9 +2509,7 @@ func factoryFromLLMID(llmID string) string {
 // templates mandate constraint-first retrieval and multi-pass auditing, the
 // main loop alone can consume half of it and the gate then dies mid-flight —
 // every in-flight tool call fails with "context deadline exceeded" at the
-// deadline (observed on q268, where two Elasticsearch queries died at exactly
-// T+10m while the cluster was green, and the gate shipped pure narration
-// because there was no budget left to repair or even to synthesize).
+// deadline, leaving no budget to repair or even to synthesize a final answer.
 // Raised to 30 minutes on 2026-09-17 for the slow-plan experiment: with 10-minute per-call
 // budgets a single stalled call plus the audit passes can consume most of 20 minutes and
 // leave nothing for the synthesis turn.
@@ -2877,6 +2871,107 @@ func truncateForLog(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// historyMessageContent strips citation markers from a history message before
+// it reaches the model. A previous answer's markers number that turn's
+// reference, so they are removed in every spelling the answer path reads as a
+// citation: left in, the model reuses them in the new answer, where the same
+// numbers open the new turn's passages. That covers the delimited [ID:n]
+// shapes and the bare "[n]" one, which ExtractCitationMarkers accepts through
+// CitationMarkerPattern. A bare "ref12" stays, since it may be ordinary text,
+// and so do the subscripts and code of an answer about code, and a number the
+// answer never cited. Other messages only lose the ##n$$ markers.
+func historyMessageContent(role, content string) string {
+	var cited map[string]struct{}
+	if role == "assistant" {
+		// The citation context comes from the answer as it was written: the
+		// shapes that prove an index was cited are the ones stripped next.
+		cited = citedIndices(content)
+	}
+	return historyMessageText(role, content, cited)
+}
+
+// historyMessageText cleans one run of a history message against the citation
+// context of the whole message, which a content-part array spreads over its
+// parts.
+func historyMessageText(role, text string, cited map[string]struct{}) string {
+	if role == "assistant" {
+		return stripBareCitations(stripDelimitedCitations(text), cited)
+	}
+	return cleanCitationMarkers(text)
+}
+
+// historyMessageContentValue cleans a history message whose content an
+// OpenAI-compatible client may send either as a string or as the array of
+// content parts the driver passes on as it arrives. Parts are kept, with
+// their other fields: only the text of a text part is cleaned. The parts are
+// runs of one answer, so the citation context is read across all of them
+// first: an index cited in one part is cited in the message that repeats it
+// bare in another.
+func historyMessageContentValue(role string, content interface{}) interface{} {
+	typed, ok := content.([]interface{})
+	if !ok {
+		if text, isText := content.(string); isText {
+			return historyMessageContent(role, text)
+		}
+		return content
+	}
+	var cited map[string]struct{}
+	if role == "assistant" {
+		cited = make(map[string]struct{})
+		for _, part := range typed {
+			text, isText := historyPartText(part)
+			if !isText {
+				continue
+			}
+			for index := range citedIndices(text) {
+				cited[index] = struct{}{}
+			}
+		}
+	}
+	parts := make([]interface{}, len(typed))
+	for i, part := range typed {
+		parts[i] = part
+		text, isText := historyPartText(part)
+		if !isText {
+			continue
+		}
+		partMap := part.(map[string]interface{})
+		cleaned := make(map[string]interface{}, len(partMap))
+		for key, value := range partMap {
+			cleaned[key] = value
+		}
+		cleaned["text"] = historyMessageText(role, text, cited)
+		parts[i] = cleaned
+	}
+	return parts
+}
+
+// historyPartText returns the text of a content part that carries one, in the
+// shape NormalizeOpenAIMessageContent reads.
+func historyPartText(part interface{}) (string, bool) {
+	partMap, ok := part.(map[string]interface{})
+	if !ok || partMap["type"] != "text" {
+		return "", false
+	}
+	text, ok := partMap["text"].(string)
+	return text, ok
+}
+
+// resolveReferenceMetadata mirrors Python's
+// `resolve_reference_metadata_preferences` in
+// api/utils/reference_metadata_utils.py:22-62. Returns (include,
+// fields). The Python algorithm:
+//
+//	resolved = {**config["reference_metadata"], **request["reference_metadata"]}
+//	if "include_metadata" in request: resolved["include"] = ...
+//	if "metadata_fields" in request: resolved["fields"] = ...
+//	include = bool(resolved.get("include", False))
+//	fields = resolved.get("fields") → list of strings
+//
+// Config is `promptConfig["reference_metadata"]`, request is `kwargs`.
+// `kwargs` takes precedence for both `include_metadata` (legacy) and
+// `metadata_fields` (legacy), and for the entire `reference_metadata`
+// sub-dict (preferred).
 // resolveReferenceMetadata resolves reference metadata preferences and
 // returns (include, fields). Config comes from promptConfig["reference_metadata"]
 // and request overrides come from kwargs: kwargs["reference_metadata"] takes
@@ -2954,13 +3049,14 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 // kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
 // blocks until their tokens, headers included, pass 97% of maxTokens. A
 // non-positive maxTokens leaves no room for any block.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens, evidenceBudget int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
 	}
 
 	var result []string
+	var evidence [][]string
 	usedTokenCount := 0
 	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
@@ -2988,8 +3084,9 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		cnt += "\n└── Content:\n"
 		cnt += c
 		result = append(result, cnt)
-
 		usedTokenCount += tokenizer.NumTokensFromString(cnt)
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
+		evidence = append(evidence, descriptions)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
@@ -2998,6 +3095,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
+	appendImageEvidence(result, evidence, min(evidenceBudget, int(float64(maxTokens)*0.97))-usedTokenCount)
 	return result
 }
 

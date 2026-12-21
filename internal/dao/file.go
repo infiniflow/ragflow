@@ -545,9 +545,8 @@ const DatasetFolderName = ".knowledgebase"
 // SkillsFolderName is the folder name for skills
 const SkillsFolderName = "skills"
 
-// InitDatasetDocs initializes dataset documents for tenant.
-// This matches Python's FileService.init_dataset_docs method.
-// Deduplicates duplicate entries that may have been created by
+// InitDatasetDocs initializes dataset documents for tenant and
+// deduplicates duplicate entries that may have been created by
 // concurrent race conditions (TOCTOU).
 func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, tenantID string, file2DocumentDAO *File2DocumentDAO) error {
 	var datasets []entity.Knowledgebase

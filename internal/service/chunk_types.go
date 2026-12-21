@@ -253,6 +253,7 @@ type SourcedChunk struct {
 	DatasetID        string // kb_id or dataset_id
 	ImageID          string // image_id or img_id
 	ImageRefs        []entity.ChunkImageRef
+	ImageEvidence    []string               `json:"-"`
 	Positions        string                 // positions or position_int
 	URL              string                 // url
 	Similarity       float64                // similarity score
@@ -270,7 +271,9 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 		if ck == nil {
 			continue
 		}
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
 		out = append(out, SourcedChunk{
+			ImageEvidence:    descriptions,
 			ID:               getStr(ck, "chunk_id", "id"),
 			Content:          getStr(ck, "content_with_weight", "content"),
 			DocID:            getStr(ck, "doc_id", "document_id"),

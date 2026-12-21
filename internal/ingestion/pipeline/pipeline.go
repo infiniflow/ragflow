@@ -177,7 +177,7 @@ func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 	result := cloneMapOrEmpty(overrides)
 	for id, node := range p.canvas.Components {
 		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
-			result[id] = normalizeExtractorOverrides(params)
+			result[id] = normalizeExtractorOverrides(params, node.Obj.Params)
 		}
 
 		// Give a shared parser the smallest image window its consumers request.
