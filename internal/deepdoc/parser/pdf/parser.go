@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -19,7 +35,6 @@ import (
 )
 
 // Parser is the core PDF text/layout extraction pipeline.
-// It corresponds to RAGFlowPdfParser in pdf_parser.py.
 // Stateless after construction — safe to reuse across documents.
 type Parser struct {
 	Config pdf.ParserConfig
@@ -55,6 +70,7 @@ type pageResult struct {
 	PageWidth  float64
 	Tables     []pdf.TableItem
 	DLARegions []pdf.DLAPageRegions
+	Issue      error
 	Err        error
 }
 
@@ -181,23 +197,23 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 			zap.Int("page", pg), zap.Error(extractErr))
 		chars = nil
 	}
-	medianH := util.MedianCharHeight(chars)
-	medianW := util.MedianCharWidth(chars)
-	isEnglish := util.DetectEnglishPage(chars, nil)
-	isScanNoise := util.IsScanNoise(util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars}))
-
+	res := pageResult{
+		PageNumber: pg, Chars: chars,
+		MedianH: util.MedianCharHeight(chars), MedianW: util.MedianCharWidth(chars),
+		IsEnglish:   util.DetectEnglishPage(chars, nil),
+		IsScanNoise: util.IsScanNoise(util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars})),
+	}
 	if err := ctx.Err(); err != nil {
-		return pageResult{
-			PageNumber:  pg,
-			Chars:       chars,
-			MedianH:     medianH,
-			MedianW:     medianW,
-			IsEnglish:   isEnglish,
-			IsScanNoise: isScanNoise,
-			Err:         err,
-		}
+		res.Err = err
+		return res
 	}
 
+	issue := &pageIssue{}
+	ctx = context.WithValue(ctx, issueKey{}, issue)
+	if w, h, large := oversized(engine, pg); large {
+		res.PageWidth, res.PageHeight = w, h
+		return p.oversizedPage(ctx, engine, docAnalyzer, tb, res, issue)
+	}
 	// First pass: render at the default DLA DPI (216 DPI).
 	common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "render start"))
 	pageImg, renderErr := p.renderPageToImage(ctx, engine, pg)
@@ -212,7 +228,7 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 
 	if pageImg != nil && renderErr == nil {
 		common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "ocr start"))
-		ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, pageImg, chars, pg, renderErr, isScanNoise, docAnalyzer, pageZoom)
+		ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, pageImg, chars, pg, renderErr, res.IsScanNoise, docAnalyzer, pageZoom)
 		common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "ocr done"))
 		annotated, pageTables, dlaRegions = p.enrichOnePageWithDeepDoc(
 			ctx, pageImg, ocrBoxes, pg, renderErr, docAnalyzer, tb, pageZoom)
@@ -220,27 +236,39 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 	}
 
 	if renderErr != nil {
+		issue.record(renderErr)
+		if len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars) {
+			annotated = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
+			updatedChars = chars
+		}
 		common.Warn("deepdoc pdf parse: processPage RenderPageToImage failed",
 			zap.Int("page", pg), zap.Error(renderErr))
 	}
 
 	// Per-page zoom retry: if no boxes were produced at the default zoom
 	// and conditions allow, re-render at a higher zoom and re-run OCR/DLA.
-	if len(annotated) == 0 && p.Config.Zoom >= 1.0 && renderErr == nil {
+	if len(annotated) == 0 && p.Config.Zoom > 1 && renderErr == nil && pageImg != nil && issue.err == nil && ctx.Err() == nil {
 		// Cap the retry zoom so a large Config.Zoom cannot drive the retry
 		// render to an unsafe DPI and spike memory on large pages.
 		const maxRetryZoom = 9.0
 		retryZoom := math.Min(p.Config.Zoom*pdf.DlaScale, maxRetryZoom)
 		common.Debug("deepdoc pdf parse: per-page zoom retry",
 			zap.Int("page", pg), zap.Float64("zoom", retryZoom))
-		retryImg, retryRenderErr := p.renderAtDPI(ctx, engine, pg, retryZoom*72)
+		var retryImg image.Image
+		var retryRenderErr error
+		b := pageImg.Bounds()
+		factor := retryZoom / pdf.DlaScale
+		if fitsInference(math.Ceil((float64(b.Dx())+.5)*factor), math.Ceil((float64(b.Dy())+.5)*factor)) {
+			retryImg, retryRenderErr = p.renderAtDPI(ctx, engine, pg, retryZoom*72)
+		}
 		if retryRenderErr == nil && retryImg != nil {
-			ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, retryImg, chars, pg, retryRenderErr, isScanNoise, docAnalyzer, retryZoom)
+			ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, retryImg, chars, pg, retryRenderErr, res.IsScanNoise, docAnalyzer, retryZoom)
 			annotated, pageTables, dlaRegions = p.enrichOnePageWithDeepDoc(
 				ctx, retryImg, ocrBoxes, pg, retryRenderErr, docAnalyzer, tb, retryZoom)
 			pageImg = retryImg
 			pageZoom = retryZoom
 		} else if retryRenderErr != nil {
+			issue.record(retryRenderErr)
 			common.Warn("deepdoc pdf parse: processPage retry-zoom render failed",
 				zap.Int("page", pg), zap.Error(retryRenderErr))
 		}
@@ -248,27 +276,14 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 
 	// Compute PDF-point page dimensions from the winning render so
 	// buildLayout can use them without needing a per-page zoom map.
-	var pageHeight, pageWidth float64
 	if pageImg != nil && pageZoom > 0 {
-		pageHeight = float64(pageImg.Bounds().Dy()) / pageZoom
-		pageWidth = float64(pageImg.Bounds().Dx()) / pageZoom
+		res.PageHeight = float64(pageImg.Bounds().Dy()) / pageZoom
+		res.PageWidth = float64(pageImg.Bounds().Dx()) / pageZoom
 	}
-
-	return pageResult{
-		PageNumber:  pg,
-		Boxes:       annotated,
-		Chars:       updatedChars,
-		MedianH:     medianH,
-		MedianW:     medianW,
-		IsEnglish:   isEnglish,
-		IsScanNoise: isScanNoise,
-		OCRUsed:     ocrUsed,
-		PageHeight:  pageHeight,
-		PageWidth:   pageWidth,
-		Tables:      pageTables,
-		DLARegions:  dlaRegions,
-		Err:         renderErr,
-	}
+	res.Boxes, res.Chars, res.OCRUsed = annotated, updatedChars, ocrUsed
+	res.Tables, res.DLARegions = pageTables, dlaRegions
+	res.Issue = issue.err
+	return res
 }
 
 // processPageBoxes picks the OCR strategy for a single page based on
@@ -555,11 +570,10 @@ func (p *Parser) buildLayout(ctx context.Context,
 	boxes = lyt.DedupSubstringOverlaps(boxes)
 
 	// Drop single-character ASCII boxes that repeat verbatim many times on
-	// the SAME page — these are the rotated watermark glyphs from
-	// templated PDFs (issue #18145). Post-process placement so the same
-	// signal covers both the char-path (passed through CharsToBoxes) and
-	// the OCR-merge path (passed through ocrMergeChars); a layout-stage
-	// filter would have only caught the former.
+	// the SAME page — these are rotated watermark glyphs from templated PDFs.
+	// Post-process placement ensures the same filter covers both the char-path
+	// (passed through CharsToBoxes) and the OCR-merge path (passed through
+	// ocrMergeChars); a layout-stage filter would only catch the former.
 	boxes = lyt.FilterWatermarkBoxes(boxes)
 
 	// Page-level content removal on intact box geometry. These MUST run before
@@ -685,6 +699,18 @@ func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine, docAnal
 	// step can crop section images on demand, then release it. This also
 	// fixes the previous engine leak (the engine was discarded here and
 	// re-created unnecessarily downstream).
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, r := range pageResults {
+		if r != nil && r.Issue != nil {
+			warning := fmt.Sprintf("page %d: %v", r.PageNumber+1, r.Issue)
+			result.Warnings = append(result.Warnings, warning)
+		}
+	}
+	if len(result.Warnings) > 0 && len(result.Sections) == 0 && len(result.Tables) == 0 {
+		return nil, fmt.Errorf("PDF inference failed without usable output: %s", result.Warnings[0])
+	}
 	result.Engine = engine
 	return result, nil
 }

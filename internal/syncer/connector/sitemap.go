@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -78,7 +78,7 @@ type SitemapConnector struct {
 	fetch sitemapFetchFunc
 }
 
-// NewSitemapConnector creates a sitemap connector from Python-compatible config.
+// NewSitemapConnector creates a sitemap connector from connector config.
 func NewSitemapConnector(config map[string]any) (*SitemapConnector, error) {
 	sitemapURL := strings.TrimSpace(stringConfig(config["sitemap_url"]))
 	userAgent := strings.TrimSpace(stringConfig(config["user_agent"]))
@@ -168,12 +168,12 @@ func (c *SitemapConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 	pending := make([]sitemapEntry, 0, len(entries))
 	for _, entry := range entries {
 		if incremental {
-			// Pages without <lastmod> cannot be attributed to a window; they are
-			// only picked up by a full sync, exactly like the Python connector.
+			// Pages without <lastmod> cannot be attributed to an incremental window;
+			// they are only picked up by a full sync.
 			if entry.lastmod.IsZero() {
 				continue
 			}
-			if beforeOrAtWindowStart(entry.lastmod, request.WindowStart) || afterWindowEnd(entry.lastmod, request.WindowEnd) {
+			if beforeOrAtWindowStart(entry.lastmodEnd(), request.WindowStart) || afterWindowEnd(entry.lastmod, request.WindowEnd) {
 				continue
 			}
 		}
@@ -619,6 +619,20 @@ func (s *sitemapPruneSession) Close() error {
 type sitemapEntry struct {
 	loc     string
 	lastmod time.Time
+	// dateOnly is set when <lastmod> has no time of day (YYYY-MM-DD).
+	dateOnly bool
+}
+
+// lastmodEnd returns the time OpenSync compares with the window start. A date
+// without a time covers the whole day in the site's unstated time zone, and that
+// day ends last at UTC-12, 36 hours after the UTC midnight stored in lastmod;
+// comparing that end keeps a page edited on that day after the previous sync
+// started. Other values are compared as parsed.
+func (e sitemapEntry) lastmodEnd() time.Time {
+	if e.dateOnly {
+		return e.lastmod.Add(36 * time.Hour)
+	}
+	return e.lastmod
 }
 
 // sitemapDocument is a parsed sitemap or sitemap index.
@@ -692,7 +706,8 @@ func parseSitemapXML(data []byte) (*sitemapDocument, error) {
 			if loc == "" {
 				continue
 			}
-			document.entries = append(document.entries, sitemapEntry{loc: loc, lastmod: parseSitemapLastmod(item.Lastmod)})
+			lastmod, dateOnly := parseSitemapLastmod(item.Lastmod)
+			document.entries = append(document.entries, sitemapEntry{loc: loc, lastmod: lastmod, dateOnly: dateOnly})
 		}
 	default:
 		return nil, fmt.Errorf("unexpected root element <%s>", root.XMLName.Local)
@@ -700,11 +715,12 @@ func parseSitemapXML(data []byte) (*sitemapDocument, error) {
 	return document, nil
 }
 
-// parseSitemapLastmod parses W3C Datetime values used by <lastmod>.
-func parseSitemapLastmod(value string) time.Time {
+// parseSitemapLastmod parses W3C Datetime values used by <lastmod> and reports
+// whether the value is a date without a time.
+func parseSitemapLastmod(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	layouts := []string{
 		time.RFC3339Nano,
@@ -713,15 +729,15 @@ func parseSitemapLastmod(value string) time.Time {
 		"2006-01-02T15:04:05",
 		"2006-01-02T15:04Z07:00",
 		"2006-01-02T15:04",
-		"2006-01-02",
+		time.DateOnly,
 	}
 	for _, layout := range layouts {
 		if parsed, err := time.Parse(layout, value); err == nil {
-			return parsed.UTC()
+			return parsed.UTC(), layout == time.DateOnly
 		}
 	}
 	common.Debug("sitemap: unrecognised lastmod format", zap.String("value", value))
-	return time.Time{}
+	return time.Time{}, false
 }
 
 // validateSitemapURL checks scheme/host shape and the SSRF guard.
@@ -744,7 +760,7 @@ func isPDFResponse(contentType string, body []byte) bool {
 	return strings.Contains(strings.ToLower(contentType), "application/pdf") || utility.BytesLooksLikePDF(body)
 }
 
-// sitemapSourceID returns the Python-compatible sitemap document ID.
+// sitemapSourceID returns the stable MD5-keyed sitemap document ID ("sitemap:<md5>").
 func sitemapSourceID(rawURL string) string {
 	sum := md5.Sum([]byte(rawURL))
 	return "sitemap:" + hex.EncodeToString(sum[:])

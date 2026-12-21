@@ -194,7 +194,7 @@ func EncodeHistory(history []map[string]any) []any {
 	return out
 }
 
-// EncodeMemory converts runtime tool-call memory back to Python's
+// EncodeMemory converts runtime tool-call memory back to the
 // [[user, assistant, summary], ...] DSL shape.
 func EncodeMemory(memory []map[string]any) []any {
 	out := make([]any, 0, len(memory))

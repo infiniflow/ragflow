@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { FileType } from '@/constants/file';
 import { normalizeParserConfig } from '@/hooks/parser-config-utils';
@@ -20,27 +36,27 @@ import {
 import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 describe('transformParserParams instance selector', () => {
-  it('preserves layout_recognizer for a MinerU instance through save', () => {
-    const config = {
-      'Parser:primary': {
-        pdf: {
-          parse_method: 'mineru',
-          layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+  it.each(['mineru', 'xiaomiocr'])(
+    'preserves the engine and instance selector for %s through save',
+    (engine) => {
+      const config = {
+        'Parser:primary': {
+          pdf: {
+            parse_method: engine,
+            layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+          },
         },
-      },
-    };
-    const form = transformSavedParserConfigToForm(config)!;
-    const saved = Object.fromEntries(
-      Object.entries(form).map(([id, values]) => [
-        id,
-        transformParserParams(FormSchema.parse(values)),
-      ]),
-    );
-    expect(saved['Parser:primary'].pdf).toMatchObject({
-      parse_method: 'mineru',
-      layout_recognizer: '286b073823dc4984b213e1382e6961ee',
-    });
-  });
+      };
+      const form = transformSavedParserConfigToForm(config)!;
+      const saved = Object.fromEntries(
+        Object.entries(form).map(([id, values]) => [
+          id,
+          transformParserParams(FormSchema.parse(values)),
+        ]),
+      );
+      expect(saved['Parser:primary']).toMatchObject(config['Parser:primary']);
+    },
+  );
 });
 
 describe('transformParserParams MinerU settings', () => {

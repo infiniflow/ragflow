@@ -299,10 +299,9 @@ func restoreMCPMaskedCredentials(server *entity.MCPServer, url string, headers, 
 	return nil
 }
 
-// jsonValueString renders the scalar JSON values that can occur in an MCP
-// variable map. Python's string.Template.safe_substitute stringifies these
-// values before replacing a placeholder; the original values remain in the
-// JSON map for persistence. Compound values are left unavailable because
+// jsonValueString renders scalar JSON values from an MCP variable map into
+// strings for template substitution while preserving the original values in
+// the JSON map for persistence. Compound values are left unavailable because
 // there is no stable header representation for them.
 func jsonValueString(value interface{}) (string, bool) {
 	switch value := value.(type) {
@@ -394,6 +393,15 @@ func (s *MCPService) GetMCPServer(ctx context.Context, mcpID string) (*entity.MC
 }
 
 func (s *MCPService) ExportMCPServer(ctx context.Context, mcpID string) (*ExportMCPServerResponse, common.ErrorCode, error) {
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{Kind: permission.ResourceKindMCPServer, ID: mcpID})
+	if err != nil {
+		code, normalized := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalized
+	}
+	if access.PermissionMask&permission.ResourcePermissionOwner == 0 {
+		code, normalized := permissionresponse.NormalizeHidden(permission.ErrPermissionDenied)
+		return nil, code, normalized
+	}
 	server, code, err := s.GetMCPServer(ctx, mcpID)
 	if err != nil {
 		return nil, code, err
@@ -551,10 +559,10 @@ func headerOrVariablesChanged(req UpdateMCPServerRequest) bool {
 	return false
 }
 
-// ListMCPServers lists MCP servers belonging to a tenant the caller can use.
+// ListMCPServers lists usable MCP servers, optionally scoped to a tenant.
 func (s *MCPService) ListMCPServers(ctx context.Context, requestedTenantID, accessUserID string, ids []string, keywords string, page, pageSize int, orderby string, desc bool) (*ListMCPServersResponse, common.ErrorCode, error) {
 	tenantID := strings.TrimSpace(requestedTenantID)
-	if tenantID == "" {
+	if tenantID == "" && strings.TrimSpace(accessUserID) != "" {
 		var err error
 		tenantID, err = requireCurrentTenantID(ctx)
 		if errors.Is(err, permission.ErrMembershipNotFound) {
@@ -564,9 +572,12 @@ func (s *MCPService) ListMCPServers(ctx context.Context, requestedTenantID, acce
 			code, normalized := permissionresponse.NormalizeHidden(err)
 			return nil, code, normalized
 		}
-	} else if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
-		code, normalized := permissionresponse.NormalizeHidden(err)
-		return nil, code, normalized
+	}
+	if tenantID != "" {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			code, normalized := permissionresponse.NormalizeHidden(err)
+			return nil, code, normalized
+		}
 	}
 
 	checker := permission.NewDatabaseChecker(dao.DB)
@@ -723,9 +734,9 @@ func safeJSONMap(raw json.RawMessage) entity.JSONMap {
 	return value
 }
 
-// ---------- import + test (this PR's additions) ----------
+// ---------- import + test ----------
 
-// Sentinel errors mapped by the handler to Python's response codes for the
+// Sentinel errors mapped by the handler to API response codes for the
 // import / test endpoints. Per-server CRUD errors stay inside CreateMCPServer.
 var (
 	ErrMCPInvalidType = errors.New("unsupported MCP server type")
@@ -734,8 +745,7 @@ var (
 	ErrMCPTestFailed  = errors.New("MCP test failed")
 )
 
-// ImportResult is a single per-server outcome in the bulk import response,
-// matching the shape returned by Python's import_multiple.
+// ImportResult is a single per-server outcome in the bulk import response.
 type ImportResult struct {
 	Server  string `json:"server"`
 	Success bool   `json:"success"`

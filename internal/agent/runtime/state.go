@@ -23,10 +23,10 @@
 // owns the registered component implementations; both read/write
 // CanvasState through this package.
 //
-// Concurrency: a single sync.RWMutex guards every map in CanvasState
-// (plan §2.5 — "start simple"). Helper methods (GetVar / SetVar /
-// ReadVars / Snapshot / etc.) lock internally; callers should not
-// access the exported map fields directly from concurrent run paths.
+// Concurrency: a single sync.RWMutex guards every map in CanvasState.
+// Helper methods (GetVar / SetVar / ReadVars / Snapshot / etc.) lock
+// internally; callers should not access the exported map fields directly from
+// concurrent run paths.
 package runtime
 
 import (
@@ -35,10 +35,13 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"ragflow/internal/entity"
 
 	"github.com/cloudwego/eino/compose"
 )
@@ -46,7 +49,7 @@ import (
 // CanvasState is the per-run shared state bag that all components read/write
 // through eino's StatePreHandler / StatePostHandler (compose/state.go).
 //
-// Fields mirror Python agent/canvas.py:43-95 with these mappings:
+// Field semantics:
 //   - Outputs     : cpn_id -> param_name -> resolved value (variable source)
 //   - Sys         : sys.* namespace (query, user_id, conversation_turns, files)
 //   - Env         : env.* namespace (deployment-time constants)
@@ -96,8 +99,7 @@ func NewCanvasState(runID, sessionID string) *CanvasState {
 }
 
 // EnsureSysDate fills sys.date with the current local timestamp when it
-// is missing or blank. Python canvas initializes the same variable with
-// "%Y-%m-%d %H:%M:%S"; keep that wire format for DSL compatibility.
+// is missing or blank, using the "YYYY-MM-DD HH:MM:SS" DSL wire format.
 func (s *CanvasState) EnsureSysDate() {
 	if s == nil {
 		return
@@ -208,8 +210,7 @@ func (s *CanvasState) MarshalJSON() ([]byte, error) {
 		SessionID:          s.SessionID,
 	}
 	// Use SafeJSONMarshal to handle non-serializable values (funcs,
-	// channels) that may have leaked into state maps. Mirrors the
-	// Python PR #14210 _serialize_default fallback in Graph.__str__.
+	// channels) that may have leaked into state maps.
 	return SafeJSONMarshal(snap)
 }
 
@@ -246,7 +247,7 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 
 // GetVar resolves a variable reference to its current value.
 //
-// Supported forms (matches plan §2.5 + agent/canvas.py:168-239):
+// Supported forms:
 //
 //	"cpn_id@param"        — Outputs[cpn_id][param]
 //	"cpn_id@param.path"   — dot-path traversal on Outputs[cpn_id][param]
@@ -255,8 +256,8 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 //	"item"                — iteration alias (nil if unset)
 //	"index"               — iteration alias (nil if unset)
 //
-// An unknown cpn_id returns (nil, nil) — mirrors Python's "treat as literal"
-// fallback (canvas.py:494-495).
+// An unknown cpn_id returns (nil, nil) so callers can treat it as a literal
+// fallback when appropriate.
 func (s *CanvasState) GetVar(ref string) (any, error) {
 	if ref == "" {
 		return nil, fmt.Errorf("canvas: empty variable reference")
@@ -267,8 +268,7 @@ func (s *CanvasState) GetVar(ref string) (any, error) {
 }
 
 // SetVar writes Outputs[cpnID][param] = v. Nested keys separated by "." are
-// auto-created (mirrors Python's set_variable_param_value at
-// canvas.py:261-271). The lock is held for the entire walk to keep
+// auto-created. The lock is held for the entire walk to keep
 // "walk + assign" atomic under concurrent writers.
 func (s *CanvasState) SetVar(cpnID, param string, v any) {
 	s.mu.Lock()
@@ -812,8 +812,8 @@ func (s *CanvasState) GetRetrievalChunks() []map[string]any {
 }
 
 // GetRetrievalReference returns the run-level reference payload consumed by
-// the agent chat stream. It mirrors Python canvas.py's message_end.reference
-// shape while keeping doc_aggs as a list for the current Go frontend path.
+// the agent chat stream (message_end.reference shape, with doc_aggs as a
+// list for the frontend).
 func (s *CanvasState) GetRetrievalReference() map[string]any {
 	if s == nil {
 		return nil
@@ -946,6 +946,13 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	for _, chunk := range chunks {
 		if id, ok := retrievalReferenceID(chunk); ok {
 			if _, exists := seenChunkIDs[id]; exists {
+				for _, value := range chunkValues {
+					existing, ok := value.(map[string]any)
+					if ok && retrievalReferenceIDEquals(existing, id) {
+						mergeRetrievalImageReferences(existing, chunk)
+						break
+					}
+				}
 				continue
 			}
 			seenChunkIDs[id] = struct{}{}
@@ -986,6 +993,34 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	}
 	s.Retrieval["chunks"] = chunkValues
 	s.Retrieval["doc_aggs"] = docAggValues
+}
+
+func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
+	got, ok := retrievalReferenceID(chunk)
+	return ok && got == id
+}
+
+func mergeRetrievalImageReferences(dst, src map[string]any) {
+	incoming := entity.DecodeChunkImageRefs(src)
+	if len(incoming) == 0 {
+		return
+	}
+	merged := entity.DecodeChunkImageRefs(dst)
+	positions := make(map[string]int, len(merged))
+	for i, ref := range merged {
+		positions[ref.ImageID] = i
+	}
+	for _, ref := range incoming {
+		if i, ok := positions[ref.ImageID]; ok {
+			if ref.MatchRank > 0 && (merged[i].MatchRank == 0 || ref.MatchRank < merged[i].MatchRank) {
+				merged[i].MatchRank = ref.MatchRank
+			}
+			continue
+		}
+		positions[ref.ImageID] = len(merged)
+		merged = append(merged, ref)
+	}
+	dst[entity.ChunkImageRefsKey] = merged
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {
@@ -1092,13 +1127,12 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 }
 
 // dotTraverse walks a dot-path inside a generic Go value. The path is split
-// on "." and dispatched by intermediate type, mirroring Python's
-// get_variable_param_value precedence (canvas.py:212-239):
+// on "." and dispatched by intermediate type in order:
 //
 //  1. nil  → return nil
 //  2. string → try json.Unmarshal, then continue on the parsed value
 //  3. map[string]any → index by key
-//  4. []any → index by int (cast failure → nil)
+//  4. generic or object list → index by int (cast failure → nil)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
@@ -1131,15 +1165,18 @@ func step(cur any, key string) any {
 		}
 		return nil
 	case []any:
-		var idx int
-		if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
-			return nil
-		}
-		if idx < 0 || idx >= len(v) {
-			return nil
-		}
-		return v[idx]
+		return listPathValue(v, key)
+	case []map[string]any:
+		return listPathValue(v, key)
 	default:
 		return nil
 	}
+}
+
+func listPathValue[T any](list []T, key string) any {
+	idx, err := strconv.Atoi(key)
+	if err != nil || idx < 0 || idx >= len(list) {
+		return nil
+	}
+	return list[idx]
 }

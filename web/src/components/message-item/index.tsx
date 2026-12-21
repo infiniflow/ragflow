@@ -15,6 +15,7 @@
  */
 
 import { MessageType } from '@/constants/chat';
+import ChatModeFallbackNotice from '@/ee/components/chat-mode-fallback-notice';
 import { IRegenerateMessage, IRemoveMessageById } from '@/hooks/logic-hooks';
 import {
   IMessage,
@@ -25,7 +26,7 @@ import {
 import { cn } from '@/lib/utils';
 import classNames from 'classnames';
 import { isEmpty } from 'lodash';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, type ReactNode } from 'react';
 import { DocumentDownloadButton } from '../document-download-button';
 import { LoadingDots } from '../loading-dots';
 import MarkdownContent from '../markdown-content';
@@ -39,6 +40,7 @@ import styles from './index.module.less';
 import { TurnUsage } from './turn-usage';
 
 interface IProps extends Partial<IRemoveMessageById>, IRegenerateMessage {
+  processView?: ReactNode;
   item: IMessage;
   reference: IReference;
   loading?: boolean;
@@ -56,6 +58,7 @@ interface IProps extends Partial<IRemoveMessageById>, IRegenerateMessage {
 }
 
 const MessageItem = ({
+  processView,
   item,
   reference,
   loading = false,
@@ -78,8 +81,8 @@ const MessageItem = ({
   const isUser = item.role === MessageType.User;
 
   const uploadedFiles = useMemo(() => {
-    return item?.files ?? [];
-  }, [item?.files]);
+    return item.files ?? [];
+  }, [item.files]);
 
   const documentDownloadInfos = useMemo(
     () => item.downloads ?? [],
@@ -153,8 +156,13 @@ const MessageItem = ({
                 deleteDisabled={deleteDisabled}
               ></UserGroupButton>
             )}
-            {/* Show message content if there's any text besides the download */}
-            {(messageContent || sendLoading) && (
+            {isAssistant && (
+              <ChatModeFallbackNotice fallback={item.mode_fallback} />
+            )}
+            {processView}
+            {(messageContent ||
+              (sendLoading && !processView) ||
+              item.usage) && (
               <div
                 className={cn(
                   isAssistant
@@ -165,10 +173,14 @@ const MessageItem = ({
                   { '!bg-bg-card': !isAssistant },
                 )}
               >
-                {sendLoading && isLast && isEmpty(messageContent) ? (
+                {sendLoading &&
+                isLast &&
+                isEmpty(messageContent) &&
+                !processView ? (
                   <LoadingDots className="text-text-secondary" />
                 ) : (
                   <MarkdownContent
+                    structured={item.turn_view_version === 1}
                     loading={loading}
                     content={messageContent}
                     reference={reference}

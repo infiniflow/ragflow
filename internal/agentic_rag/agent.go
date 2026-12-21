@@ -40,7 +40,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/retrievalaccount"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 )
@@ -108,6 +107,8 @@ type Input struct {
 	// OnDelta, when non-nil, receives each incremental (content, reasoning)
 	// delta as it streams. When nil, deltas fall back to runtime.EmitAgentMessage.
 	OnDelta func(contentDelta, thinkingDelta string)
+	// OnTool receives tool identity and outcome, never the retrieved content.
+	OnTool func(id, name, status string)
 	// ToolCallCounts, when non-nil, is filled with the number of times each tool
 	// was invoked during this agent turn, keyed by tool name. Tools never called
 	// are omitted. Useful for per-question usage accounting.
@@ -372,7 +373,7 @@ type chunkReadLedger struct {
 	// the browsecomp retry batch, 13 of the 20 evidence_in_hand failures had a
 	// gold-bearing document served to the run, only 6 of those cited it and 0
 	// shipped it — the difference between "read and silently dropped" and
-	// "never read", which a total (q1021: 458 chunks) cannot make. The
+	// "never read", which a raw chunk total alone cannot make. The
 	// identifiers are the raw fact; whether an uncited read chunk MATTERS is
 	// the auditor's judgement, not this ledger's.
 	deepIDs    map[string]struct{}
@@ -416,13 +417,11 @@ func (l *chunkReadLedger) AddShallow(n int) {
 // candidate.
 //
 // The unit is the QUERY, never the chunk. Counting serves per chunk made the
-// weight a function of how many chunks of one document a single result carried:
-// measured 2026-10-05 on q1093 of a ten-question run, the run's own latched
-// document reached 35 chunk-serves while every unread lead it was supposed to
-// consider stood at 2-4, so the census's top five was one document repeated and
-// the leads it exists to name never made the list. Counting distinct queries
-// drops that same document to 8 - still the loudest, because the run really did
-// ask about it eight times, but the inflation is gone.
+// weight a function of how many chunks of one document a single result carried,
+// letting a repeatedly latched document dominate the census while unread leads
+// stayed at low single digits. Counting distinct queries removes that
+// chunk-count inflation while still reflecting how many searches asked about
+// the document.
 type servedLedger struct {
 	mu   sync.Mutex
 	docs map[string]map[string]struct{} // document stem -> the distinct queries that served it
@@ -627,7 +626,7 @@ func (t *instrumentedTool) InvokableRun(ctx context.Context, args string, opts .
 		// so the mode-8 runner — which only has the MCP result text — classifies
 		// identically. It is a leaf because this package pulls in dao, which imports
 		// codexagent, so codexagent cannot import this one back.
-		acc := retrievalaccount.AccountToolOutput(name, out)
+		acc := AccountToolOutput(name, out)
 		t.docs.Add(acc.RetrievedDocs...)
 		if acc.DeepChunks > 0 {
 			t.chunks.AddDeep(acc.DeepChunks)
@@ -967,7 +966,7 @@ func Run(ctx context.Context, in Input) (string, error) {
 	for _, msg := range runMessages {
 		inputMessageIDs[adk.GetMessageID(msg)] = true
 	}
-	final, evidence, runErr := consumeAgentEvents(ctx, iter, in.OnDelta, in.ToolCallCounts, in.ToolCallErrors, in.ToolErrorSamples)
+	final, evidence, runErr := consumeAgentEvents(ctx, iter, in)
 	if runErr != nil {
 		runErr = fmt.Errorf("agentic research failed: %w", withCancellationCause(ctx, runErr))
 	}
@@ -1022,7 +1021,12 @@ func Run(ctx context.Context, in Input) (string, error) {
 		if !synthModel.StreamingDisabled() {
 			synthTimeout = max(finalizeTimeout, finalizeMaxTimeout)
 		}
-		synthCtx, synthCancel := context.WithTimeoutCause(context.WithoutCancel(ctx), synthTimeout, fmt.Errorf("final answer synthesis timed out after %s", synthTimeout))
+		recovery, stopRecovery := recoveryContext(ctx)
+		defer stopRecovery()
+		if recovery.Err() != nil {
+			return "", recovery.Err()
+		}
+		synthCtx, synthCancel := context.WithTimeoutCause(recovery, synthTimeout, fmt.Errorf("final answer synthesis timed out after %s", synthTimeout))
 		defer synthCancel()
 		synthCtx = tokenizer.WithUsagePhase(synthCtx, "synth")
 		synthMessages := in.Messages
@@ -1078,10 +1082,7 @@ func withCancellationCause(ctx context.Context, err error) error {
 func consumeAgentEvents(
 	ctx context.Context,
 	iter *adk.AsyncIterator[*adk.AgentEvent],
-	onDelta func(contentDelta, thinkingDelta string),
-	toolCallCounts map[string]int,
-	toolCallErrors map[string]int,
-	toolErrorSamples map[string]string,
+	in Input,
 ) (string, string, error) {
 	var final string
 	var evidence strings.Builder
@@ -1089,6 +1090,20 @@ func consumeAgentEvents(
 	// the call id, so the name is captured here when the model issues the call
 	// and joined back when the result arrives.
 	toolNames := make(map[string]string)
+	noteCall := func(id, name string) {
+		if id != "" {
+			if _, seen := toolNames[id]; seen {
+				return
+			}
+			toolNames[id] = name
+		}
+		if in.ToolCallCounts != nil && name != "" {
+			in.ToolCallCounts[name]++
+		}
+		if in.OnTool != nil {
+			in.OnTool(id, name, "running")
+		}
+	}
 	// Everything the agent says goes out LIVE, but on the THINKING channel.
 	// A ReAct turn emits many messages and any of them can already be a
 	// complete deliverable (Candidate Matrix + Reasoning Chain + Final Answer)
@@ -1100,7 +1115,7 @@ func consumeAgentEvents(
 	// place that knows which deliverable is actually being shipped — the gate
 	// may adopt a different one).
 	live := func(content, reasoning string) {
-		emit(ctx, onDelta, "", content+reasoning)
+		emit(ctx, in.OnDelta, "", content+reasoning)
 	}
 	// chargeSpent bills the run's budget for the tokens spent since the last
 	// call, counted from the same RunUsage the final SSE reports — so the
@@ -1155,16 +1170,25 @@ func consumeAgentEvents(
 				// run stats (severity="warn" partials stay visible to the
 				// model but don't count as outages). One sample per tool is
 				// kept — the first root cause seen, truncated.
-				if strings.Contains(content, toolErrorMarker) && strings.Contains(content, `severity="error"`) {
-					if name := toolNames[mo.Message.ToolCallID]; name != "" && toolCallErrors != nil {
-						toolCallErrors[name]++
-						if toolErrorSamples != nil {
-							if _, ok := toolErrorSamples[name]; !ok {
-								toolErrorSamples[name] = content
+				failed := strings.Contains(content, toolErrorMarker) && strings.Contains(content, `severity="error"`)
+				if in.OnTool != nil && mo.Role == schema.Tool {
+					status := "completed"
+					if failed {
+						status = "failed"
+					}
+					in.OnTool(mo.Message.ToolCallID, toolNames[mo.Message.ToolCallID], status)
+				}
+				if failed {
+					if name := toolNames[mo.Message.ToolCallID]; name != "" && in.ToolCallErrors != nil {
+						in.ToolCallErrors[name]++
+						if in.ToolErrorSamples != nil {
+							if _, ok := in.ToolErrorSamples[name]; !ok {
+								in.ToolErrorSamples[name] = content
 							}
 						}
 					}
 				}
+				delete(toolNames, mo.Message.ToolCallID)
 				if trimmed := strings.TrimSpace(content); trimmed != "" {
 					if evidence.Len() > 0 {
 						evidence.WriteString("\n\n")
@@ -1181,17 +1205,12 @@ func consumeAgentEvents(
 			for i := range mo.Message.ToolCalls {
 				tc := &mo.Message.ToolCalls[i]
 				name := tc.Function.Name
-				if tc.ID != "" {
-					toolNames[tc.ID] = name
-				}
+				noteCall(tc.ID, name)
 				common.DebugCtx(ctx, "agentic_rag: tool call",
 					zap.String("tool", name),
 					zap.String("tool_call_id", tc.ID),
 					zap.String("args", tc.Function.Arguments),
 				)
-				if toolCallCounts != nil && name != "" {
-					toolCallCounts[name]++
-				}
 			}
 		}
 		if mo.IsStreaming {
@@ -1216,22 +1235,22 @@ func consumeAgentEvents(
 					break // io.EOF marks normal end of the stream.
 				}
 				live(chunk.Content, chunk.ReasoningContent)
+				// Report named calls as their arguments start arriving. noteCall
+				// deduplicates the same ID when the full message is assembled.
+				for _, call := range chunk.ToolCalls {
+					if call.ID != "" && call.Function.Name != "" && call.Function.Arguments != "" {
+						noteCall(call.ID, call.Function.Name)
+					}
+				}
 				chunks = append(chunks, chunk)
 			}
 			mo.MessageStream.Close()
 			merged := mergeStreamedAssistant(chunks)
-			// Streaming providers put tool-call deltas on the chunks rather
-			// than on mo.Message. Count the assembled calls once, after the
-			// deltas have been merged by index.
+			// Calls with fragmented IDs or names first become identifiable here.
 			for i := range merged.ToolCalls {
 				tc := &merged.ToolCalls[i]
 				name := tc.Function.Name
-				if tc.ID != "" {
-					toolNames[tc.ID] = name
-				}
-				if toolCallCounts != nil && name != "" {
-					toolCallCounts[name]++
-				}
+				noteCall(tc.ID, name)
 			}
 			final = merged.Content
 			continue
@@ -1297,13 +1316,11 @@ func emit(
 // detached from the run's (see context.WithoutCancel at the call site): the
 // fallback exists precisely for the case where the run's wall-clock deadline
 // expired mid-investigation, so inheriting that deadline would guarantee its
-// failure — q268 shipped a 60-char narration sentence because the final
-// synthesis call was itself killed by the budget that had just run out.
+// failure by killing the final synthesis call itself.
 //
 // A local LLM over a large evidence block can legitimately need more than the
-// default to produce its first token (#21829), so operators can raise the
-// budget with AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default
-// stays 90s.
+// default to produce its first token, so operators can raise the budget with
+// AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default stays 90s.
 var finalizeTimeout = durationFromEnv("AGENTIC_FINALIZE_TIMEOUT", 90*time.Second)
 
 // finalizeMaxTimeout caps total wall-clock time for streaming synthesis while
@@ -1313,7 +1330,7 @@ var finalizeMaxTimeout = 5 * time.Minute
 // finalizeEvidenceMaxRunes caps the evidence block handed to the synthesis
 // call. Tool outputs accumulate 4KB each; without a cap a long investigation
 // turns the prompt into a mega-message that makes thinking models deliberate
-// for minutes and blow the client timeout (observed: exactly 300s on q55).
+// for minutes and exceed the client timeout.
 //
 // It is deliberately larger than the truncation the run itself used: when the
 // token ceiling fires, this block is the ONLY thing the synthesis call can
@@ -1326,8 +1343,8 @@ const finalizeEvidenceMaxRunes = 40000
 // evidence that was already retrieved and, only if it produced an answer, its
 // verification. Both are non-streaming and need a fraction of the loop's budget -
 // and a hung provider must not eat the turn. AGENTIC_CLAIM_ANSWER_TIMEOUT
-// raises it for a provider that legitimately needs longer than the 90s
-// default to start answering (#21829).
+// raises it for a provider that legitimately needs longer than the 90s default
+// to start answering.
 var claimAnswerTimeout = durationFromEnv("AGENTIC_CLAIM_ANSWER_TIMEOUT", 90*time.Second)
 
 // durationFromEnv parses one Go-duration environment variable, falling back to
@@ -1364,13 +1381,13 @@ func synthModelFor(in Input) *models.EinoChatModel {
 //
 // One call produces it, and the sufficiency judgement is made afterwards, by
 // claimVerifyPrompt, on the answer itself. Judging the page BEFORE answering was
-// measured and rejected: with no answer to commit to, the model answered "is the
-// page enough?" too harshly, refusing five questions whose facts were all on the
-// page (gap_overlap 0.86-1.00), and a refusal is what feeds the loop - q142 cost
-// 12.6k as an answer and 590,139 after a refusal, for the same 4 points. An
-// answer is also the only thing that exposes the failure this corpus produces
-// (the film's release year given as the year of the award), because a page can
-// hold the wrong-looking claim without the answer using it.
+// measured and rejected: with no answer to commit to, the model judged
+// sufficiency too harshly, refusing questions whose facts were all on the page
+// (gap_overlap 0.86-1.00), and a refusal is what feeds an expensive extra
+// investigation loop. An answer is also the only thing that exposes subtle
+// entity-attribute conflations (e.g. a film's release year given as the year of
+// an award), because a page can hold the wrong-looking claim without the answer
+// using it.
 //
 // It carries the rules the loop would otherwise hold in its system prompt: every
 // fact line must be traceable to the claim it came from via its [ID:n] handle

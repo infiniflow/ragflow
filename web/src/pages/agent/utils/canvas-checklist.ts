@@ -24,6 +24,10 @@ import { FormSchema as ExeSQLFormSchema } from '../form/exesql-form/use-submit-f
 import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
 import { isEmptyMessageContent } from '../utils';
+import { isExaOperator, isExaToolRecord } from './exa-tool-name';
+import { isOctenOperator } from './octen-tool-name';
+import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
+import { isTinyFishOperator } from './tinyfish-tool-name';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 
 /**
@@ -110,7 +114,19 @@ function isApiKeyRequiredOperator(value: unknown): boolean {
   if (typeof value !== 'string') {
     return false;
   }
-  return ApiKeyRequiredOperators.includes(value) || isPerplexityOperator(value);
+  return (
+    ApiKeyRequiredOperators.includes(value) ||
+    isPerplexityOperator(value) ||
+    isExaOperator(value) ||
+    isOctenOperator(value) ||
+    isTinyFishOperator(value) ||
+    isOneCLIOperator(value)
+  );
+}
+
+// The tool constructors trim the key, so whitespace alone is a missing key.
+function isBlankApiKey(value: unknown): boolean {
+  return typeof value !== 'string' || !value.trim();
 }
 
 function collectStrings(value: unknown): string[] {
@@ -451,8 +467,13 @@ export function collectCanvasIssues({
   // legacy one (`begin:0`), so look the node up by label. The pipeline
   // (dataflow) canvas names its entry node `File` instead of `Begin` — same
   // structural anchor, different label.
+  // A memory pipeline has no File: its entry node is MemoryMessage, which
+  // publishes the conversation instead of resolving a document.
   const beginNode = nodes.find(
-    (x) => x.data?.label === Operator.Begin || x.data?.label === Operator.File,
+    (x) =>
+      x.data?.label === Operator.Begin ||
+      x.data?.label === Operator.File ||
+      x.data?.label === Operator.MemoryMessage,
   );
   const beginInputKeys = new Set(
     Object.keys(beginNode?.data?.form?.inputs ?? {}),
@@ -729,7 +750,7 @@ export function collectCanvasIssues({
       });
     }
 
-    if (isApiKeyRequiredOperator(label) && !form?.api_key) {
+    if (isApiKeyRequiredOperator(label) && isBlankApiKey(form?.api_key)) {
       issues.push({
         ...target,
         type: CanvasIssueType.MissingRequired,
@@ -770,7 +791,11 @@ export function collectCanvasIssues({
         const toolNode = findToolCanvasNode(edges, nodeMap, node.id);
         for (const tool of form.tools) {
           const isRetrieval = tool?.component_name === Operator.Retrieval;
-          const needsApiKey = isApiKeyRequiredOperator(embeddedToolName(tool));
+          // Unregistered components may resolve by function name.
+          const needsApiKey =
+            isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+            isExaToolRecord(tool) ||
+            isOneCLIToolRecord(tool);
           // Point at the concrete tool under the concrete agent — the Tool
           // canvas node's own name is just the operator label (legacy canvases
           // even carry the raw i18n key), which says nothing about which tool
@@ -806,7 +831,7 @@ export function collectCanvasIssues({
               }),
             );
           }
-          if (needsApiKey && !tool?.params?.api_key) {
+          if (needsApiKey && isBlankApiKey(tool?.params?.api_key)) {
             issues.push({
               ...toolTarget,
               type: CanvasIssueType.MissingRequired,
@@ -865,9 +890,15 @@ export function collectCanvasIssues({
 
     if (label === Operator.Compiler) {
       // Same always-on policy as the Agent model check: an empty operator
-      // must flag on load, not only after edits.
+      // must flag on load, not only after edits. A node is configured by any
+      // one of its three selectors: a template group, a single template, or a
+      // builtin compiler (which needs no user-created template at all).
       const groupId = form?.compilation_template_group_id;
-      if (!form?.compilation_template_id?.trim() && !groupId?.trim()) {
+      const hasDirectSelector = Boolean(
+        form?.compilation_template_id?.trim() ||
+        form?.builtin_compiler_id?.trim(),
+      );
+      if (!hasDirectSelector && !groupId?.trim()) {
         issues.push({
           ...target,
           type: CanvasIssueType.MissingRequired,
@@ -875,7 +906,7 @@ export function collectCanvasIssues({
           blocksRun: true,
         });
       } else if (
-        !form?.compilation_template_id?.trim() &&
+        !hasDirectSelector &&
         groupId &&
         compilationTemplateGroupIds &&
         !compilationTemplateGroupIds.has(groupId)

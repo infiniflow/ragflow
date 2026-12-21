@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -22,16 +38,13 @@ import (
 )
 
 // UploadLocalDocuments stores each uploaded file in object storage and inserts a
-// matching Document row into the dataset. It mirrors Python
-// FileService.upload_document: it derives parser_id by filetype, merges the
-// optional parser_config override into the dataset config, dedup-renames the
-// filename, records size + xxhash content hash, and links each document into the
-// file manager (a File row under the dataset folder + a file2document mapping)
-// so it surfaces in the dataset's document list. Chunking/embedding happen later
-// in the parse step, so nothing here touches the doc store index.
-//
-// Gaps vs Python (documented, not yet ported): thumbnail generation and
-// read_potential_broken_pdf repair.
+// matching Document row into the dataset. It derives parser_id by filetype,
+// merges the optional parser_config override into the dataset config,
+// dedup-renames the filename, records size + xxhash content hash, and links
+// each document into the file manager (a File row under the dataset folder + a
+// file2document mapping) so it surfaces in the dataset's document list.
+// Chunking/embedding happen later in the parse step, so nothing here touches
+// the doc store index.
 func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	userID := permission.UserIDFromContext(ctx)
 	if userID == "" {
@@ -266,8 +279,8 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 		return nil, common.CodeServerError, err
 	}
 
-	// Virtual documents have no file type to route on, so they keep the
-	// dataset parser (mirrors Python's _upload_empty_document).
+	// Virtual documents have no file type to route on, so they inherit the
+	// dataset's configured parser.
 	doc := s.newDatasetDocument(kb, userID, name, "", "virtual", service.CurrentSelection(kb.ParserID, kb.PipelineID), kb.ParserConfig, "local", 0, nil)
 	// Row, file link, version and the settings the document starts under are one
 	// commit: an addition the history cannot name would be content no restore can
@@ -293,8 +306,7 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 }
 
 // ensureKBFolder resolves (creating as needed) the per-dataset file-manager
-// folder: root -> .knowledgebase -> <dataset name>. Mirrors Python
-// get_root_folder + get_kb_folder + new_a_file_from_kb.
+// folder: root -> .knowledgebase -> <dataset name>.
 func (s *DocumentService) ensureKBFolder(ctx context.Context, kb *entity.Knowledgebase, tenantID string) (*entity.File, error) {
 	var kbFolder *entity.File
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -323,7 +335,7 @@ func (s *DocumentService) ensureKBFolder(ctx context.Context, kb *entity.Knowled
 }
 
 // newAFileFromKB returns the existing folder named name under parentID, or
-// creates it. Mirrors Python FileService.new_a_file_from_kb.
+// creates it.
 func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID string) (*entity.File, error) {
 	var existingFolders []*entity.File
 	err := db.WithContext(ctx).Where("name = ? AND parent_id = ? AND tenant_id = ? AND type = ?", name, parentID, tenantID, "folder").
@@ -380,8 +392,7 @@ func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenan
 }
 
 // addFileFromKB links a document into the file manager: a File row under the
-// dataset folder plus a file2document mapping. Mirrors Python
-// FileService.add_file_from_kb (idempotent on the document mapping).
+// dataset folder plus an idempotent file2document mapping.
 func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return s.addFileFromKBTx(ctx, tx, doc, kbFolderID, tenantID, ownerUserID)
@@ -392,6 +403,11 @@ func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Documen
 // transaction, so an upload that records its version can commit the document, its
 // file row and that version together.
 func (s *DocumentService) addFileFromKBTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
+	// A mirrored document belongs in the folder tree that mirrors its source
+	// path; the flat dataset folder is for documents RAGFlow holds a copy of.
+	if doc.SourceLocator != nil && *doc.SourceLocator != "" {
+		return dao.NewFileDAO().AddMirroredFileTx(ctx, tx, doc, kbFolderID, tenantID, ownerUserID)
+	}
 	if existing, err := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID); err == nil && len(existing) > 0 {
 		for _, mapping := range existing {
 			if mapping.FileID == nil {

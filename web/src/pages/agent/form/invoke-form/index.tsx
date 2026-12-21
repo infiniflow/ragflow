@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Collapse } from '@/components/collapse';
 import { FormContainer } from '@/components/form-container';
 import NumberInput from '@/components/originui/number-input';
@@ -142,12 +158,15 @@ function InvokeForm({ node }: INextOperatorForm) {
             </Button>
           }
         >
-          <VariableTable
-            data={variables}
-            showModal={showModal}
-            deleteRecord={handleDeleteRecord}
-            nodeId={node?.id}
-          ></VariableTable>
+          {/* Bleed past the Collapse card padding so the table fills it. */}
+          <div className="-mx-2.5 -mb-2.5">
+            <VariableTable
+              data={variables}
+              showModal={showModal}
+              deleteRecord={handleDeleteRecord}
+              nodeId={node?.id}
+            ></VariableTable>
+          </div>
         </Collapse>
         {visible && (
           <VariableDialog

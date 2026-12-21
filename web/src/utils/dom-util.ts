@@ -20,9 +20,11 @@ export const scrollToBottom = (element: HTMLElement) => {
   element.scrollTo(0, element.scrollHeight);
 };
 
-/** A table chunk: the backend serializes its table as markup that opens
- * with a <table> tag, so everything in it is HTML rather than text. */
-const TableChunkPattern = /^\s*<table(?=[\s>])/i;
+/** A table chunk: the backend serializes its table as markup, so everything in
+ * it is HTML rather than text. The table can share the chunk with surrounding
+ * prose, so it is detected anywhere in the string, not only at the start, and
+ * both the opening and closing tags must be present. */
+export const TableChunkPattern = /<table(?=[\s>])[\s\S]*?<\/table\s*>/i;
 
 /** The only markup a plain-text chunk carries: the <em> retrieval highlight. */
 const PlainChunkRenderedTags = new Set(['em']);
