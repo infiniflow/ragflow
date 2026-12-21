@@ -51,7 +51,6 @@ import (
 	"ragflow/internal/ingestion/pipeline"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 
 	dslpkg "ragflow/internal/agent/dsl"
 )
@@ -1697,7 +1696,7 @@ func buildVersionTitle(agentTitle string, ts time.Time) string {
 	}
 	// user_canvas_version.title is VARCHAR(255); reserve room for the timestamp
 	// suffix so a maximum-length canvas title cannot overflow the version row.
-	title = utility.TruncateRunes(title, common.VersionBaseTitleLimit)
+	title = common.TruncateRunes(title, common.VersionBaseTitleLimit)
 	return fmt.Sprintf("%s_%s", title, ts.Format(common.VersionTitleTimeLayout))
 }
 
@@ -2945,7 +2944,7 @@ func deriveAgentSessionName(userInput any) string {
 	} else {
 		text = stringifyAgentUserInput(userInput)
 	}
-	return utility.TruncateRunes(text, 250)
+	return common.TruncateRunes(text, 250)
 }
 
 // alone for first-touch runs, canvasID + sessionID for resumed runs

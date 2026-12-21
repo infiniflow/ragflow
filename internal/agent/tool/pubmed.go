@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,7 +32,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const (
@@ -264,7 +264,7 @@ func buildPubMedReferences(envelope map[string]any) ([]map[string]any, []map[str
 			continue
 		}
 		content := pubmedDataImagePattern.ReplaceAllString(pubmedText(item["content"]), "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

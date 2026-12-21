@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"ragflow/internal/common"
 	"regexp"
 	"sort"
 	"strconv"
@@ -719,7 +720,7 @@ func (c *BigQueryConnector) rowToSourceDocument(row map[string]any, schema []big
 			} else {
 				// Cap by runes: a byte cut can split a multi-byte character
 				// and leave an invalid UTF-8 document name.
-				semanticID = truncateRunes(semanticID, 100)
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}
