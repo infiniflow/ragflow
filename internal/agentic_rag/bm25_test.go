@@ -328,3 +328,14 @@ func TestBm25TermTokens_SingleCharCJK(t *testing.T) {
 		t.Fatalf("snippet for a one-syllable Korean query must be anchored on the match, got %+v", hits)
 	}
 }
+
+// TestSnippetHitsFor_SingleKanaInLongUnspacedText pins that the snippet keeps a
+// one-character kana match when the text around it has no spaces: aligning
+// the window to a word start must not scan past the match to the next space.
+func TestSnippetHitsFor_SingleKanaInLongUnspacedText(t *testing.T) {
+	content := strings.Repeat("あ", 700) + "ね。 " + strings.Repeat("い", 1300)
+	hits := snippetHitsFor([]runtime.RetrievalChunk{{Content: content}}, []string{"ね"})
+	if len(hits) != 1 || hits[0].preview || !strings.Contains(hits[0].snippet, "ね") {
+		t.Fatalf("snippet for a one-kana query must contain the match, got %+v", hits)
+	}
+}
