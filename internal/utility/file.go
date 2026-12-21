@@ -451,7 +451,7 @@ var FORCE_ATTACHMENT_CONTENT_TYPES = map[string]bool{
 }
 
 // stripContentTypeParams strips "; charset=..." and similar parameters
-// from a content type string.  Mirrors Python's .split(";")[0].strip().
+// from a content type string.
 func stripContentTypeParams(ct string) string {
 	if before, _, found := strings.Cut(ct, ";"); found {
 		return strings.TrimSpace(before)
@@ -487,7 +487,7 @@ func GetContentType(ext string, fileType string) string {
 }
 
 // contentDispositionBasename extracts the final path segment, treating both
-// "/" and "\" as separators. Mirrors Python file_response.py basename logic.
+// "/" and "\" as separators.
 func contentDispositionBasename(filename string) string {
 	base := filename
 	if idx := strings.LastIndex(base, "/"); idx >= 0 {
@@ -500,7 +500,6 @@ func contentDispositionBasename(filename string) string {
 }
 
 // rfc8187Encode percent-encodes a UTF-8 string for RFC 8187 filename*.
-// Mirrors Python urllib.parse.quote(s, safe="").
 func rfc8187Encode(s string) string {
 	var buf strings.Builder
 	for _, b := range []byte(s) {
@@ -515,8 +514,7 @@ func rfc8187Encode(s string) string {
 }
 
 // SanitizeContentDispositionFilename builds the ASCII filename fallback for
-// Content-Disposition headers. Mirrors Python file_response.py:
-// ascii_content_disposition_filename().
+// Content-Disposition headers.
 func SanitizeContentDispositionFilename(filename string) string {
 	if filename == "" {
 		return "file"
@@ -547,8 +545,7 @@ func SanitizeContentDispositionFilename(filename string) string {
 // query-parameter values. When mimeType is non-empty it is preferred and
 // reverse-looked up in CONTENT_TYPE_MAP to also resolve the extension;
 // otherwise the extension is looked up in CONTENT_TYPE_MAP, falling back
-// to "application/<ext>". Returns (contentType, ext). Mirrors Python
-// file_response.py: resolve_attachment_content_type().
+// to "application/<ext>". Returns (contentType, ext).
 func ResolveAttachmentContentType(ext string, mimeType string) (string, string) {
 	ext = strings.ToLower(strings.TrimSpace(ext))
 	ext = strings.TrimPrefix(ext, ".")
@@ -593,8 +590,7 @@ func FormatContentDisposition(disposition, filename string) string {
 
 // SetPreviewFileResponseHeaders sets response headers for inline file
 // preview. For force-attachment types (HTML, SVG, XML) it falls back to
-// attachment disposition with nosniff. Mirrors Python file_response.py:
-// apply_preview_file_response_headers().
+// attachment disposition with nosniff.
 func SetPreviewFileResponseHeaders(h http.Header, contentType, ext, filename string) {
 	if contentType != "" {
 		h.Set("Content-Type", contentType)
@@ -617,8 +613,7 @@ func SetPreviewFileResponseHeaders(h http.Header, contentType, ext, filename str
 }
 
 // SetDownloadFileResponseHeaders sets response headers for file download
-// (always attachment disposition). Mirrors Python file_response.py:
-// apply_download_file_response_headers().
+// (always attachment disposition).
 func SetDownloadFileResponseHeaders(h http.Header, contentType, ext, filename string) {
 	if contentType != "" {
 		h.Set("Content-Type", contentType)
@@ -641,8 +636,7 @@ func SetDownloadFileResponseHeaders(h http.Header, contentType, ext, filename st
 
 // AgentAttachmentPreviewPath builds the preview URL path for an agent
 // attachment. Query parameters ext and mime_type are URL-encoded when
-// provided. Mirrors Python file_response.py:
-// agent_attachment_preview_path().
+// provided.
 func AgentAttachmentPreviewPath(attachmentID, ext, mimeType string) string {
 	path := "/api/v1/agents/attachments/" + attachmentID + "/preview"
 	params := url.Values{}

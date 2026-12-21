@@ -101,8 +101,7 @@ type AzureBlobStorageConnector struct {
 	validateContainer func(ctx context.Context) error
 }
 
-// NewAzureBlobStorageConnector creates an Azure Blob connector from
-// Python-compatible config.
+// NewAzureBlobStorageConnector creates an Azure Blob connector from connector config.
 func NewAzureBlobStorageConnector(config map[string]any) (*AzureBlobStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), azureBlobDefaultBatchSize)

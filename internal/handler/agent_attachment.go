@@ -129,9 +129,9 @@ func (h *AgentHandler) DownloadAttachment(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "`attachment_id` is required.")
 		return
 	}
-	// Note (review F9): attachment-id shape validation belongs to the
-	// storage layer. This handler and DownloadAgentFile rely on storage
-	// lookup + header sanitization; we DO NOT gate on UUID here because
+	// Attachment-id shape validation belongs to the storage layer.
+	// This handler and DownloadAgentFile rely on storage lookup +
+	// header sanitization; we DO NOT gate on UUID here because
 	// attachment IDs in storage are not guaranteed UUIDs. The
 	// filepath.Base + CR/LF/quote check below is the only defensive
 	// layer and runs BEFORE the file-service call so an unsafe id

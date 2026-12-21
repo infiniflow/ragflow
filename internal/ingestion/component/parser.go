@@ -604,11 +604,6 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		if enhanceErr != nil {
 			return nil, enhanceErr
 		}
-	} else {
-		// Enhancement skipped entirely (disabled or non-PDF media handled):
-		// still strip the transient backend-description marker so it never
-		// reaches the chunker.
-		dispatched = stripBackendDescribedResult(dispatched)
 	}
 	reportParserWarnings(ctx, dispatched.Warnings)
 

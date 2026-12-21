@@ -1267,8 +1267,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 const adminBootstrapPasswordFile = "logs/admin_bootstrap_password.txt"
 
 // configuredSuperuserNickname returns DEFAULT_SUPERUSER_NICKNAME when it is
-// non-empty after trim, and "admin" otherwise. The unset default matches
-// Python's init_default_admin.
+// non-empty after trim, and "admin" otherwise.
 func configuredSuperuserNickname() string {
 	if nickname := strings.TrimSpace(common.GetEnv(common.EnvDefaultSuperuserNickname)); nickname != "" {
 		return nickname
@@ -1277,8 +1276,7 @@ func configuredSuperuserNickname() string {
 }
 
 // configuredSuperuserEmail returns DEFAULT_SUPERUSER_EMAIL when it is
-// non-empty after trim, and "admin@ragflow.io" otherwise. The unset default
-// matches Python's init_default_admin.
+// non-empty after trim, and "admin@ragflow.io" otherwise.
 func configuredSuperuserEmail() string {
 	if email := strings.TrimSpace(common.GetEnv(common.EnvDefaultSuperuserEmail)); email != "" {
 		return email
@@ -1381,10 +1379,9 @@ func writeBootstrapPassword(path, password string) error {
 
 // InitDefaultAdmin creates the first superuser when none is active.
 // When DEFAULT_SUPERUSER_NICKNAME and DEFAULT_SUPERUSER_EMAIL are unset,
-// the nickname and email still match Python's init_default_admin
-// ("admin" and "admin@ragflow.io"). The password path does not: it uses
+// it defaults to "admin" and "admin@ragflow.io". For the password, it uses
 // DEFAULT_SUPERUSER_PASSWORD or ADMIN_DEFAULT_PASSWORD, or a generated
-// secret, and it does not use Python's literal "admin".
+// secret written to adminBootstrapPasswordFile rather than a hardcoded default.
 func (s *Service) InitDefaultAdmin() error {
 	defaultNickname := configuredSuperuserNickname()
 	defaultEmail := configuredSuperuserEmail()
@@ -1408,8 +1405,8 @@ func (s *Service) InitDefaultAdmin() error {
 		loginChannel := "password"
 		isSuperuser := true
 
-		// Python: password = encode_to_base64(password) = base64.b64encode(password)
-		// Then: generate_password_hash(base64_password) creates werkzeug hash
+		// Base64-encode the password before creating the werkzeug hash to match the
+		// server's login password verification format.
 		password := base64.StdEncoding.EncodeToString([]byte(defaultPassword))
 		hashedPassword, err := common.GenerateWerkzeugPasswordHash(password)
 		if err != nil {

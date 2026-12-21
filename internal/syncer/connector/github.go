@@ -49,7 +49,7 @@ type GitHubConnector struct {
 	doJSON        func(ctx context.Context, apiURL string, out any) (http.Header, error)
 }
 
-// NewGitHubConnector creates a GitHub connector from Python-compatible config.
+// NewGitHubConnector creates a GitHub connector from connector config.
 func NewGitHubConnector(config map[string]any) (*GitHubConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	token, _ := credentials["github_access_token"].(string)
@@ -887,7 +887,7 @@ type githubUser struct {
 	Email string `json:"email"`
 }
 
-// metadata returns Python-like user metadata.
+// metadata returns non-empty login, name, and email fields for the GitHub user.
 func (u *githubUser) metadata() map[string]string {
 	if u == nil {
 		return nil
@@ -959,7 +959,7 @@ func afterWindowEnd(updatedAt time.Time, windowEnd time.Time) bool {
 	return !windowEnd.IsZero() && updatedAt.After(windowEnd)
 }
 
-// splitGitHubRepos parses Python's comma-separated repository_name config.
+// splitGitHubRepos parses a comma-separated repository_name config value.
 func splitGitHubRepos(value string) []string {
 	parts := strings.Split(value, ",")
 	repos := make([]string, 0, len(parts))
@@ -980,7 +980,7 @@ func stringConfig(value any) string {
 	return fmt.Sprint(value)
 }
 
-// configBoolDefault reads a Python JSON bool/string flag with a default.
+// configBoolDefault reads a JSON bool or string flag with a default.
 func configBoolDefault(value any, fallback bool) bool {
 	if value == nil {
 		return fallback
@@ -999,7 +999,8 @@ func configBoolDefault(value any, fallback bool) bool {
 	return fallback
 }
 
-// sanitizeGitHubName mirrors Python's sanitized Markdown filename intent.
+// sanitizeGitHubName replaces filename-unsafe characters with underscores and
+// ensures the extension suffix.
 func sanitizeGitHubName(name, extension string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {

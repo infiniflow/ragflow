@@ -16,19 +16,18 @@
 
 //go:build desktop
 
-// Package capability reports which features the running build exposes.
+package handler
+
+// localFileSourceEnabled reports whether a dataset may be created against a
+// local folder on this host.
 //
 // The desktop build owns the disk it indexes, so it can offer the local-folder
 // source. The deployed build cannot: its parse workers may run anywhere, and a
 // path that exists on one host does not exist on another. The flag is a build
 // constant rather than a runtime setting so the server binary never even links
 // the filesystem connector.
-package capability
+const localFileSourceEnabled = true
 
-// LocalFileSource reports whether a dataset may be created against a local
-// folder on this host.
-const LocalFileSource = true
-
-// Desktop reports that this binary is the desktop build: the settings page
+// desktopBuild reports that this binary is the desktop build: the settings page
 // offers the working directory only when it is set.
-const Desktop = true
+const desktopBuild = true

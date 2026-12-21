@@ -16,7 +16,7 @@
 
 //go:build desktop && windows
 
-package localfs
+package connector
 
 import (
 	"strings"

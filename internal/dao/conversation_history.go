@@ -64,13 +64,6 @@ func historyModel(table string) interface{} {
 	}
 }
 
-type conversationHistoryRow struct {
-	ConversationID string `gorm:"column:conversation_id"`
-	Position       int    `gorm:"column:position"`
-	Payload        string `gorm:"column:payload"`
-	MessagePos     *int   `gorm:"column:message_position"`
-}
-
 // ConversationHistoryUpdate changes only the addressed turn, never synchronizing
 // historical payloads. QuestionID places an answer in its question's reserved slot.
 type ConversationHistoryUpdate struct {

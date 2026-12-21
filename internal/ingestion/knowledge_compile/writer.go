@@ -1054,7 +1054,7 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	}
 	// Page through structure dataset rows (mirroring StripMergedSources) so a
 	// dataset with more than one page of rows does not leave ghosts past the cap
-	// surviving silently (review Minor).
+	// surviving silently.
 	const pageSize = 500
 	var ghostIDs []string
 	// Raw compile kinds whose entity/relation rows were declared ghosts; used to

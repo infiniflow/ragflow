@@ -1788,7 +1788,7 @@ func TestKBPromptKeepsNoPassageWithoutBudget(t *testing.T) {
 		{"content_with_weight": "The amendment takes effect next year.", "docnm_kwd": "b.pdf"},
 	}}
 	for _, budget := range []int{0, -1} {
-		if got := s.kbPrompt(kbinfos, budget); len(got) != 0 {
+		if got := s.kbPrompt(kbinfos, budget, budget); len(got) != 0 {
 			t.Errorf("kbPrompt(budget %d) kept %d passages, want none", budget, len(got))
 		}
 	}
@@ -1807,7 +1807,7 @@ func TestEmptyResponseReferenceOmitsChunksOutsideThePrompt(t *testing.T) {
 		"doc_aggs": []interface{}{map[string]interface{}{"doc_id": "d1", "doc_name": "a.pdf", "count": 1}},
 	}
 	budget := s.knowledgeTokenBudget(100, strings.Repeat("word ", 200), nil, true, 25)
-	knowledges := s.kbPrompt(retrieved, budget)
+	knowledges := s.kbPrompt(retrieved, budget, budget)
 	if !emptyResponseApplies(len(knowledges), "", false) {
 		t.Fatalf("budget %d kept %d passages, want the fallback to apply", budget, len(knowledges))
 	}
@@ -1849,7 +1849,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 	if kwargs == nil {
 		kwargs = map[string]interface{}{}
 	}
-	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve))
+	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve), window)
 	if len(knowledges) == 0 || len(knowledges) == len(chunks) {
 		t.Fatalf("kept %d of %d passages; the retrieval must be cut by the budget", len(knowledges), len(chunks))
 	}

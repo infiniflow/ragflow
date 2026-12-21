@@ -53,6 +53,7 @@ var registry = map[string]Factory{
 	"deepl":                      buildDeepLTool,
 	"duckduckgo":                 buildDuckDuckGoTool,
 	"email":                      buildEmailTool,
+	"exa":                        buildExaTool,
 	"execute_sql":                buildExeSQLTool,
 	"exesql":                     buildExeSQLTool,
 	"github":                     buildGitHubTool,
@@ -100,6 +101,8 @@ var canvasToolNames = map[string]string{
 	"anysearchextract":  "anysearch_extract",
 	"anysearchsearch":   "anysearch_search",
 	"codeexec":          "code_exec",
+	"exasearch":         "exa",
+	"exa_search":        "exa",
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
 	"octensearch":       "octen",
@@ -971,6 +974,59 @@ func buildPerplexityTool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.TopN = topN
 	}
 	return newPerplexityTool(nil, apiKey, defaults), nil
+}
+
+func buildExaTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := exaDefaults{}
+	if value := params["query"]; value != nil {
+		query, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "exa")
+		}
+		defaults.Query = query
+	}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "exa")
+		}
+	}
+	if value, ok := params["search_type"]; ok {
+		searchType, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(searchType))
+		if !valid || (normalized != "" && !slices.Contains(exaSearchTypes, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires search_type to be auto, lite, or blank for the default", "exa")
+		}
+		defaults.SearchType = normalized
+	}
+	for _, key := range []string{"include_domains", "exclude_domains"} {
+		entries, present, err := stringSliceParam(params, key)
+		if err != nil {
+			return nil, fmt.Errorf("agent tool: tool %q requires string-list node-level param %s: %w", "exa", key, err)
+		}
+		if !present {
+			continue
+		}
+		domains, err := exaDomainsArg(key, entries)
+		if err != nil {
+			return nil, fmt.Errorf("agent tool: tool %q %w", "exa", err)
+		}
+		if key == "include_domains" {
+			defaults.IncludeDomains = domains
+		} else {
+			defaults.ExcludeDomains = domains
+		}
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > exaMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "exa", exaMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newExaTool(nil, apiKey, defaults), nil
 }
 
 func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {

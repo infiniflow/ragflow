@@ -14,7 +14,10 @@
 //  limitations under the License.
 //
 
-// Package localfs identifies the volume a local folder source lives on.
+package connector
+
+// RootIdentity returns a stable identity for the volume that holds path, or an
+// empty string when the platform cannot report one.
 //
 // The identity answers "is the same path still the same disk?". Without it, a
 // different volume mounted at the old path would silently re-point an existing
@@ -22,8 +25,4 @@
 // was deleted and replaced", and a prune would remove the old documents.
 // Only the desktop build can have local sources, so the deployed build returns
 // an empty identity and never compares one.
-package localfs
-
-// RootIdentity returns a stable identity for the volume that holds path, or an
-// empty string when the platform cannot report one.
 func RootIdentity(path string) string { return rootIdentity(path) }

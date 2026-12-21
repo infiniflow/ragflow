@@ -105,7 +105,7 @@ func OCRPDFResult(ctx context.Context, provider, filename string, data []byte, r
 			if models.IsOCRMediaLabel(label) || models.IsOCRImageOnlyText(ocrBlock.Text) {
 				// A figure-like block stays a media item. Its region is kept for
 				// the vision pass and the on-demand crop; a synthetic placeholder
-				// would index as retrievable body text (#21218).
+				// would index as retrievable body text.
 				block.Type, block.Text = ExternalBlockFigure, content
 				blocks = append(blocks, block)
 				continue

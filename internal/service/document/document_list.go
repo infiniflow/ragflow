@@ -108,7 +108,7 @@ func latestVersionIDsByCanvasDocs(ctx context.Context, docs []*entity.Document) 
 // filename can be safely interpolated into a `LIKE ? ESCAPE '!'`
 // pattern. Without this, "%.png" would match any string ending in
 // ".png" and "_" would match a single character — bypassing the
-// filename-specific authorization check. PR review round 5, Major #8.
+// filename-specific authorization check.
 func escapeSQLLikePattern(s string) string {
 	r := strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`)
 	return r.Replace(s)
