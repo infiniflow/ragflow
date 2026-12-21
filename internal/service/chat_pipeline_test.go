@@ -37,8 +37,8 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/testutil"
+	"ragflow/internal/tokenizer"
 )
 
 // dialForTest builds a minimal *entity.Chat suitable for the
@@ -54,7 +54,6 @@ func dialForTest(llmid string) *entity.Chat {
 			"quote":            true,
 			"refine_multiturn": false,
 			"keyword":          false,
-			"use_kg":           false,
 			"toc_enhance":      false,
 		},
 		KBIDs:                  []interface{}{},
@@ -464,8 +463,7 @@ func TestDecorateAnswer_PreCheckSkipsInsertCitations(t *testing.T) {
 // --- P2 helpers ---
 
 // TestKBIDStrings_ExtractsAndFilters pins the contract of the
-// KB-id-string helper used by SQL retrieval, KG retrieval, and
-// DeepResearcher.
+// KB-id-string helper used by dataset retrieval and compiled evidence.
 func TestKBIDStrings_ExtractsAndFilters(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1748,8 +1746,8 @@ func TestKnowledgeTokenBudgetSubtractsTemplateCitationAndReserve(t *testing.T) {
 	s := NewChatPipelineService()
 	template := "You are a helpful assistant. Answer from the knowledge base.\n{knowledge}"
 	kwargs := map[string]interface{}{"knowledge": strings.Repeat("caller knowledge ", 500)}
-	templateTokens := graph.NumTokensFromString("You are a helpful assistant. Answer from the knowledge base.\n ")
-	citationTokens := graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	templateTokens := tokenizer.NumTokensFromString("You are a helpful assistant. Answer from the knowledge base.\n ")
+	citationTokens := tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	if got, want := s.knowledgeTokenBudget(32768, template, kwargs, true, 4096), 32768-templateTokens-citationTokens-4096; got != want {
 		t.Errorf("quoted budget = %d, want %d", got, want)
 	}
@@ -1775,7 +1773,7 @@ func TestKnowledgeTokenBudgetSplitsAcrossKnowledgeInsertions(t *testing.T) {
 		{"two placeholders", "Answer from the knowledge base.\n{knowledge}\nAgain:\n{knowledge}", "Answer from the knowledge base.\n \nAgain:\n ", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want := (32768 - graph.NumTokensFromString(tc.rendered) - 4096) / tc.insertions
+			want := (32768 - tokenizer.NumTokensFromString(tc.rendered) - 4096) / tc.insertions
 			if got := s.knowledgeTokenBudget(32768, tc.template, nil, false, 4096); got != want {
 				t.Errorf("budget = %d, want %d", got, want)
 			}
@@ -1790,7 +1788,7 @@ func TestKBPromptKeepsNoPassageWithoutBudget(t *testing.T) {
 		{"content_with_weight": "The amendment takes effect next year.", "docnm_kwd": "b.pdf"},
 	}}
 	for _, budget := range []int{0, -1} {
-		if got := s.kbPrompt(kbinfos, budget); len(got) != 0 {
+		if got := s.kbPrompt(kbinfos, budget, budget); len(got) != 0 {
 			t.Errorf("kbPrompt(budget %d) kept %d passages, want none", budget, len(got))
 		}
 	}
@@ -1809,7 +1807,7 @@ func TestEmptyResponseReferenceOmitsChunksOutsideThePrompt(t *testing.T) {
 		"doc_aggs": []interface{}{map[string]interface{}{"doc_id": "d1", "doc_name": "a.pdf", "count": 1}},
 	}
 	budget := s.knowledgeTokenBudget(100, strings.Repeat("word ", 200), nil, true, 25)
-	knowledges := s.kbPrompt(retrieved, budget)
+	knowledges := s.kbPrompt(retrieved, budget, budget)
 	if !emptyResponseApplies(len(knowledges), "", false) {
 		t.Fatalf("budget %d kept %d passages, want the fallback to apply", budget, len(knowledges))
 	}
@@ -1851,7 +1849,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 	if kwargs == nil {
 		kwargs = map[string]interface{}{}
 	}
-	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve))
+	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve), window)
 	if len(knowledges) == 0 || len(knowledges) == len(chunks) {
 		t.Fatalf("kept %d of %d passages; the retrieval must be cut by the budget", len(knowledges), len(chunks))
 	}
@@ -1861,7 +1859,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 		{"role": "user", "content": "Which budget amendments did the regional council approve this year?"},
 	}
 	used, _ := s.messageFitIn(messages, int(float64(window)*0.95))
-	citation := graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	citation := tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	if _, _, err := clampChatConfigMaxTokens(cfg, window, used+citation); err != nil {
 		t.Fatalf("full-window retrieval left no completion room: %v", err)
 	}
@@ -1883,7 +1881,7 @@ func TestFullWindowRetrievalKeepsModelMaxOutputReserve(t *testing.T) {
 func TestFullWindowRetrievalKeepsReserveWithLargePromptParameter(t *testing.T) {
 	const template = "You are a helpful assistant. Answer from the knowledge base.\nCase file:\n{case_file}\n{knowledge}"
 	params := map[string]interface{}{"case_file": strings.Repeat("The applicant filed an appeal against the permit decision. ", 600)}
-	if tokens := graph.NumTokensFromString(params["case_file"].(string)); tokens < 4000 {
+	if tokens := tokenizer.NumTokensFromString(params["case_file"].(string)); tokens < 4000 {
 		t.Fatalf("case_file is %d tokens, want a parameter of several thousand", tokens)
 	}
 	if room := fillWindowAndClamp(t, 32768, &modelModule.ChatConfig{}, 0, template, params); room < defaultCompletionReserve {

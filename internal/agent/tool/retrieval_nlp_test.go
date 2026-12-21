@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -709,5 +710,15 @@ func TestResolveRankFeature_ReturnsDetachedCopy(t *testing.T) {
 	}
 	if _, ok := requested["injected"]; ok {
 		t.Fatalf("caller map gained a key through the result: %v", requested)
+	}
+}
+
+func TestImageDescriptionAgent(t *testing.T) {
+	c := translateChunk(map[string]any{"chunk_id": "p", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}, "image_refs": []entity.ChunkImageRef{{ImageID: "kb-A", MatchRank: 1}}})
+	out := renderChunks([]RetrievalChunk{c}, "ERR_10086")
+	refs := referenceChunksFromRetrieval([]RetrievalChunk{c})
+	narrowed := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
+	if !strings.Contains(marshalSearchResult(narrowed), "ERR_10086") || !strings.Contains(out, "ERR_10086") || refs[0]["content"] != "original" || len(entity.DecodeChunkImageRefs(refs[0])) == 0 {
+		t.Fatalf("content=%q refs=%v", out, refs[0]["image_refs"])
 	}
 }

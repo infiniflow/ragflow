@@ -19,6 +19,8 @@ package runtime
 import (
 	"encoding/json"
 	"testing"
+
+	"ragflow/internal/entity"
 )
 
 // TestCanvasState_MarshalUnmarshalJSON pins the JSON wire shape
@@ -513,6 +515,20 @@ func TestCanvasState_SetRetrievalReferencesMergesCalls(t *testing.T) {
 	}
 	if _, ok := docAggs[""]; ok {
 		t.Error("doc_aggs retained an empty document name")
+	}
+}
+
+func TestCanvasState_SetRetrievalReferencesMergesImageRanks(t *testing.T) {
+	state := NewCanvasState("run-1", "task-1")
+	state.SetRetrievalReferences([]map[string]any{{
+		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-a", "match_rank": 2}},
+	}}, nil)
+	state.SetRetrievalReferences([]map[string]any{{
+		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-b", "match_rank": 1}, {"image_id": "image-a", "match_rank": 1}},
+	}}, nil)
+	refs := entity.DecodeChunkImageRefs(state.GetRetrievalChunks()[0])
+	if len(refs) != 2 || refs[0].MatchRank != 1 || refs[1].ImageID != "image-b" {
+		t.Fatalf("merged image refs = %#v", refs)
 	}
 }
 

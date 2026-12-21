@@ -61,7 +61,7 @@ type ChatbotSSEFrame struct {
 	// "user_inputs", "workflow_finished", etc.). It is
 	// forwarded in the SSE envelope as the `event` field so the
 	// front-end can distinguish interactive form pauses from
-	// plain assistant text (PR #14589). The field is omitted
+	// plain assistant text. The field is omitted
 	// from the JSON when empty to preserve the original wire
 	// shape for callers that do not set it.
 	Event     string         `json:"event,omitempty"`
@@ -130,8 +130,8 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 		}
 		// Forward the canvas event type so the front-end can
 		// distinguish interactive form pauses ("user_inputs",
-		// "workflow_finished") from plain assistant messages
-		// (PR #14589). When Event is empty the field is omitted
+		// "workflow_finished") from plain assistant messages.
+		// When Event is empty the field is omitted
 		// from the JSON so existing message frames stay
 		// byte-compatible.
 		if f.Event != "" {

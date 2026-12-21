@@ -457,15 +457,14 @@ func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) cont
 }
 
 func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
-	if pipelineOutput == nil {
-		s.purgeRunState(ctx)
-		return nil, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	chunks := indexdoc.NormalizeChunks(pipelineOutput)
+	if err := s.prepareRecordChunks(ctx, chunks); err != nil {
+		return nil, err
+	}
 	if len(chunks) == 0 {
 		s.purgeRunState(ctx)
 		return nil, nil
@@ -1283,8 +1282,8 @@ var ErrMissingRunIdentity = errors.New("pipeline log id is required")
 
 // ErrPipelineVersionMissing is the single multi-version Missing sentinel. It is
 // defined once in the dao package (dao.ErrPipelineVersionMissing) and re-exported
-// here so the service and task layers share one identity (review: merge the
-// duplicate service/task sentinels into one implementation).
+// here so the service and task layers share one identity instead of duplicating
+// sentinels across packages.
 var ErrPipelineVersionMissing = dao.ErrPipelineVersionMissing
 
 // RecordPipelineLog persists a pipeline operation log without requiring

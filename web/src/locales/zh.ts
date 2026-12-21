@@ -803,7 +803,7 @@ export default {
         '沿用当前分块器默认的图片处理方式。更改后需重新解析已有文档。',
       imageReferences: '图片引用',
       imageReferencesDescription:
-        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。更改后需重新解析已有文档。',
+        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。视觉模型生成的图片描述会作为独立子块参与检索。更改后需重新解析已有文档。',
       builtInSuffix: '内置',
       builtInBadge: '内置',
       builtInPipelines: '内置解析流程',
@@ -1119,6 +1119,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      imageDescription: '图片描述',
       documentFigure: '文档图片',
       figureUnavailable: '图片暂不可用',
       fullFigureContent: '展开完整正文',
@@ -1387,9 +1388,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       howUseId: '如何使用聊天 ID？',
       description: '助理描述',
       descriptionPlaceholder: '我是一个聊天助手。',
-      useKnowledgeGraph: '使用 Graph',
-      useKnowledgeGraphTip:
-        '是否检索与所选知识库对应的 Graph 相关文本块，以处理复杂的多跳问题。这一过程将涉及对 Entities、Relations 和 Community 报告文本块的多次检索，会显著延长检索时间。',
       keyword: '关键词分析',
       keywordTip: `应用 LLM 分析用户的问题，提取在相关性计算中要强调的关键词。对长查询效果较好，但会延长响应时间。`,
       reasoning: '推理',
@@ -3166,6 +3164,21 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      exaSearch: 'Exa',
+      exaSearchDescription:
+        '基于 Exa Search API 的网页搜索组件。每条结果包含标题、URL、高亮片段（与查询最相关的段落），以及（如已知）发布日期。需要配置 API Key。',
+      exaSearchType: '搜索类型',
+      exaSearchTypeTip:
+        'Auto 在质量与速度之间取得平衡；Lite 速度更快、成本更低，适合交互式智能体。',
+      exaSearchTypeAuto: 'Auto',
+      exaSearchTypeLite: 'Lite',
+      exaIncludeDomains: '包含域名',
+      exaIncludeDomainsTip:
+        '仅返回来自这些域名的结果。可填写域名、带路径的域名，或通配子域名（如 *.example.com）。多个域名用分号分隔。',
+      exaExcludeDomains: '排除域名',
+      exaExcludeDomainsTip: '不返回来自这些域名的结果。多个域名用分号分隔。',
+      exaDomainPlaceholder: 'example.com',
+      exaApiKeyTip: '必填。请在 dashboard.exa.ai 申请 API Key。',
       octenSearch: 'Octen',
       octenSearchDescription:
         '使用 Octen Web Search API 搜索实时网页。每条结果包含标题、URL、与查询相关的摘录，以及（如已知）发布日期。需要配置 API Key。',

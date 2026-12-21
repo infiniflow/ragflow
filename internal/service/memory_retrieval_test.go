@@ -348,10 +348,10 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
 			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 {
 				switch types[0] {
-				case "raw":
-					return []map[string]interface{}{raw}, nil
 				case memoryTopicsMessageType:
-					return nil, nil
+					return []map[string]interface{}{{"session_id": "s1"}}, nil
+				case memoryTranscriptMessageType:
+					return []map[string]interface{}{raw}, nil
 				}
 			}
 			return []map[string]interface{}{coveredFact, otherFact}, nil
@@ -634,58 +634,6 @@ func TestInterleaveRowsBySession(t *testing.T) {
 	}
 }
 
-func TestMemorySummaryIntent(t *testing.T) {
-	for _, question := range []string{
-		"Can you provide a comprehensive summary of how my budget tracker project has progressed across our conversations?",
-		"Give me an overview of everything we discussed.",
-		"Recap the work I did on the budget tracker.",
-	} {
-		if !memorySummaryIntent(question) {
-			t.Fatalf("%q must be a summary question", question)
-		}
-	}
-	for _, question := range []string{
-		"",
-		"Can you list the order in which I brought up different aspects across our conversations?",
-		"What is the average response time of the dashboard API?",
-	} {
-		if memorySummaryIntent(question) {
-			t.Fatalf("%q must not be a summary question", question)
-		}
-	}
-}
-
-func TestMemoryOrderingIntentAndRawQuota(t *testing.T) {
-	for _, question := range []string{
-		"Can you walk me through the order in which I introduced these ideas?",
-		"List the order in which we discussed these issues.",
-		"Put my decisions in chronological order.",
-		"Arrange the milestones chronologically.",
-		"In what order did I raise these concerns?",
-		"What was the order of events?",
-		"Describe the sequence of actions.",
-		"Show me the timeline.",
-	} {
-		if !memoryOrderingIntent(question) || memoryYesNoIntent(question) || memoryRawQuotaFor(question, nil, 0) != memorySummaryRawQuota {
-			t.Errorf("%q should read whole sessions", question)
-		}
-	}
-	for _, tc := range []struct {
-		question string
-		yesNo    bool
-		quota    int
-	}{
-		{"How many cupcakes did I order for the event?", false, memoryPassageRawQuota},
-		{"Have I ever placed an online order for sneakers before?", true, 0},
-		{"What did I buy across our conversations?", false, memoryPassageRawQuota},
-		{"How many days passed between my order and delivery?", false, memoryPassageRawQuota},
-	} {
-		if memoryOrderingIntent(tc.question) || memoryYesNoIntent(tc.question) != tc.yesNo || memoryRawQuotaFor(tc.question, nil, 0) != tc.quota {
-			t.Errorf("%q should have yes/no=%v and quota=%d", tc.question, tc.yesNo, tc.quota)
-		}
-	}
-}
-
 func TestSearchFactsRawAgentCharsOnlyChangesReturnedRaw(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 	seedMemoryMessages(t)
@@ -717,102 +665,13 @@ func TestSearchFactsRawAgentCharsOnlyChangesReturnedRaw(t *testing.T) {
 	}
 }
 
-func TestMemoryPrefixTranscriptChannel(t *testing.T) {
-	const ordering = "Walk me through the order in which we discussed the changes."
-	for _, tc := range []struct {
-		question string
-		params   map[string]interface{}
-		offset   int
-		kind     string
-		quota    int
-	}{
-		{ordering, nil, 0, "raw", memorySummaryRawQuota},
-		{"List the changes in chronological order.", nil, 0, "raw", memorySummaryRawQuota},
-		{ordering, map[string]interface{}{"raw_quota": 0}, 0, "", 0},
-		{ordering, map[string]interface{}{"raw_quota": 8}, 0, memoryTranscriptMessageType, 8},
-		{ordering, nil, 40, "", 0},
-		{"What changed across our conversations?", nil, 0, memoryTranscriptMessageType, memoryPassageRawQuota},
-		{"Have I ever placed an online order for sneakers before?", nil, 0, "", 0},
-	} {
-		var kind string
-		engine := &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
-			types := req.Filter["message_type"].([]string)
-			if types[0] == memoryTopicsMessageType {
-				return []map[string]interface{}{{"session_id": "s1"}}, nil
-			}
-			kind = types[0]
-			if kind == "raw" && (req.OrderBy == nil || len(req.OrderBy.Fields) != 1 || req.OrderBy.Fields[0].Field != "valid_at" || req.OrderBy.Fields[0].Type != enginetypes.SortAsc) {
-				t.Errorf("%q: unexpected raw ordering %v", tc.question, req.OrderBy)
-			}
-			if req.Limit != tc.quota {
-				t.Errorf("%q: requested %d rows, want %d", tc.question, req.Limit, tc.quota)
-			}
-			return nil, nil
-		}}
-		memoryFactsTestService(engine).fetchMemoryPrefixChannels(t.Context(), memoryFactsTestMemories(), nil, memoryValidityFilter{}, tc.question, nil, 0.2, tc.offset, tc.params)
-		if kind != tc.kind || memoryRawQuotaFor(tc.question, tc.params, tc.offset) != tc.quota {
-			t.Errorf("%q params=%v offset=%d: got channel %q, want %q with quota %d", tc.question, tc.params, tc.offset, kind, tc.kind, tc.quota)
-		}
-	}
-}
-
-// TestMemoryRawQuotaForResolvesTheDefault pins the precedence: an explicit quota
-// wins — including an explicit zero — and the summary default only applies to the
-// first page of a summary question.
-func TestMemoryRawQuotaForResolvesTheDefault(t *testing.T) {
-	summary := "Can you provide a comprehensive summary of the project?"
-	fact := "What is the average response time of the dashboard API?"
-
-	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
-		t.Fatalf("summary page quota = %d, want the default %d", got, memorySummaryRawQuota)
-	}
-	// A summary that opens with an auxiliary verb is still a summary: the
-	// summary branch is resolved before the yes/no shape.
-	if got := memoryRawQuotaFor("Can you summarizing my work?", map[string]interface{}{}, 0); got != memorySummaryRawQuota {
-		t.Fatalf("summary-shaped quota = %d, want %d", got, memorySummaryRawQuota)
-	}
-	if got := memoryRawQuotaFor(fact, map[string]interface{}{}, 0); got != memoryPassageRawQuota {
-		t.Fatalf("fact page quota = %d, want the passage default %d", got, memoryPassageRawQuota)
-	}
-	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 40); got != 0 {
-		t.Fatalf("second page quota = %d, want none (the transcript is page one only)", got)
-	}
-	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 8}, 0); got != 8 {
-		t.Fatalf("explicit quota = %d, want 8", got)
-	}
-	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 0}, 0); got != 0 {
-		t.Fatalf("explicit zero = %d, want 0 (the caller must be able to turn it off)", got)
-	}
-}
-
-// TestMemoryRawQuotaForKeepsYesNoQuestionsFactsOnly pins the one shape that lost
-// from passages: a yes/no question needs the two disagreeing statements, and
-// surrounding turns cost it more than they add (contradiction 0.713 -> 0.625).
-func TestMemoryRawQuotaForKeepsYesNoQuestionsFactsOnly(t *testing.T) {
-	for _, question := range []string{
-		"Have I integrated Flask-Login for session management in my project?",
-		"Did I ever work with Kubernetes?",
-		"Was the deployment moved to a new host?",
-	} {
-		if got := memoryRawQuotaFor(question, map[string]interface{}{}, 0); got != 0 {
-			t.Fatalf("%q got %d passage rows, want facts only", question, got)
-		}
-	}
-	if got := memoryRawQuotaFor("How many commits were merged into main?", map[string]interface{}{}, 0); got != memoryPassageRawQuota {
-		t.Fatalf("a counting question got %d passage rows, want %d", got, memoryPassageRawQuota)
-	}
-}
-
-// TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks pins the guard that keeps a
-// pre-chunk memory from paging whole sessions: six of those rows would be a
-// million characters, which is the entire context for one question.
 func TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks(t *testing.T) {
 	service := memoryFactsTestService(&armsRecordingEngine{
 		answer: func(*enginetypes.SearchRequest) ([]map[string]interface{}, error) { return nil, nil },
 	})
 	rows, err := service.searchMemoryRaw(t.Context(), memoryFactsTestMemories(),
 		map[string]interface{}{"memory_id": []string{"mem-1"}, "message_type": []string{"memory_facts"}},
-		"summarize the project", 0.2, 6, true)
+		"summarize the project", 0.2, 6)
 	if err != nil {
 		t.Fatalf("searchMemoryRaw() error = %v", err)
 	}
@@ -824,56 +683,6 @@ func TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks(t *testing.T) {
 // TestMemoryTopicQuotaForGivesOrderingQuestionsTheSequence pins the default an
 // ordering question gets: explicit quota first, then one line per session, and
 // nothing for anything else.
-func TestMemoryTopicQuotaForGivesOrderingQuestionsTheSequence(t *testing.T) {
-	ordering := "Can you list the order in which I brought up different aspects of the work?"
-	summary := "Can you summarize how our project evolved over time?"
-	fact := "What is the average response time of the dashboard API?"
-
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota {
-		t.Fatalf("ordering quota = %d, want %d", got, memoryOrderingTopicQuota)
-	}
-	if got := memoryTopicQuotaFor(summary, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota {
-		t.Fatalf("summary quota = %d, want %d", got, memoryOrderingTopicQuota)
-	}
-	if got := memoryTopicQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
-		t.Fatalf("fact question quota = %d, want none", got)
-	}
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 7}, 0); got != 7 {
-		t.Fatalf("explicit quota = %d, want 7", got)
-	}
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{"topic_quota": 0}, 0); got != 0 {
-		t.Fatalf("explicit zero = %d, want 0", got)
-	}
-	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 40); got != 0 {
-		t.Fatalf("second page quota = %d, want none", got)
-	}
-}
-
-// TestMemoryYesNoIntentExcludesEnumerations pins the shape boundary: "Can you
-// list the order ..." opens like a yes/no question and is not one.
-func TestMemoryYesNoIntentExcludesEnumerations(t *testing.T) {
-	for _, question := range []string{
-		"Have I integrated Flask-Login for session management?",
-		"Did I ever work with Kubernetes?",
-	} {
-		if !memoryYesNoIntent(question) {
-			t.Fatalf("%q must be a yes/no question", question)
-		}
-	}
-	for _, question := range []string{
-		"Can you list the order in which I brought up different aspects?",
-		"Can you walk me through the order in which I brought up different aspects?",
-		"How many commits were merged into main?",
-		"What is the average response time?",
-	} {
-		if memoryYesNoIntent(question) {
-			t.Fatalf("%q must not be a yes/no question", question)
-		}
-	}
-}
-
-// TestMemoryEntityQuotaParam pins the knob: absent or non-positive keeps the page
-// exactly as it was, which is what every existing caller relies on.
 func TestMemoryEntityQuotaParam(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -898,37 +707,6 @@ func TestMemoryEntityQuotaParam(t *testing.T) {
 // TestMemoryYesNoIntentKeepsOpenEndedQuestionsOut pins the abstention shape: a
 // question about something the memory may not hold opens like a yes/no question
 // and must keep the facts-only page (a page of entity names reads as evidence).
-func TestMemoryYesNoIntentKeepsOpenEndedQuestionsOut(t *testing.T) {
-	for _, question := range []string{
-		"Can you tell me about my background and previous development experience?",
-		"Can you tell me about any experience I have with Kubernetes?",
-		"Could you describe my deployment setup?",
-	} {
-		if memoryYesNoIntent(question) {
-			t.Fatalf("%q must not be treated as a yes/no question", question)
-		}
-	}
-}
-
-// TestMemoryRawQuotaForHonoursAnExplicitQuotaOnASummary pins the channel choice:
-// a summary reads whole sessions by default, and the caller's explicit row count
-// switches it to the retrieval-sized chunks (a session row is 160k characters).
-func TestMemoryRawQuotaForHonoursAnExplicitQuotaOnASummary(t *testing.T) {
-	summary := "Can you provide a comprehensive summary of how my project progressed?"
-	if got := memoryRawQuotaFor(summary, map[string]interface{}{}, 0); got != memorySummaryRawQuota {
-		t.Fatalf("default summary quota = %d, want %d", got, memorySummaryRawQuota)
-	}
-	if got := memoryRawQuotaFor(summary, map[string]interface{}{"raw_quota": 20}, 0); got != 20 {
-		t.Fatalf("explicit summary quota = %d, want 20", got)
-	}
-}
-
-// TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping pins two
-// failure modes caused when prefix channels were prepended after page shaping:
-//  1. A transcript prefix must not slice off a trailing date bucket after
-//     date balance and chronology grouping ran for the unadjusted topN.
-//  2. A transcript prefix must not slice off consolidated observations placed at
-//     the tail of the fact page by memoryGuardFactPoolBudget.
 func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing.T) {
 	t.Run("preserves_date_balance_across_sessions", func(t *testing.T) {
 		dates := []string{"2024-03-01 00:00:00", "2024-04-01 00:00:00", "2024-05-01 00:00:00"}
@@ -1071,6 +849,7 @@ func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing
 		observations := 0
 		factsCount := 0
 		transcriptCount := 0
+		topicCount := 0
 		for _, row := range rows {
 			switch row["message_type"] {
 			case memoryObservationType:
@@ -1079,10 +858,12 @@ func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing
 				factsCount++
 			case memoryTranscriptMessageType:
 				transcriptCount++
+			case memoryTopicsMessageType:
+				topicCount++
 			}
 		}
-		if transcriptCount != 4 || observations != 2 || factsCount != 4 {
-			t.Fatalf("returned transcript=%d facts=%d observations=%d, want 4/4/2", transcriptCount, factsCount, observations)
+		if transcriptCount != 4 || observations != 2 || factsCount != 3 || topicCount != 1 {
+			t.Fatalf("returned transcript=%d facts=%d observations=%d topics=%d, want 4/3/2/1", transcriptCount, factsCount, observations, topicCount)
 		}
 	})
 }
@@ -1127,7 +908,7 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 		},
 	})
 
-	// The auto cap leaves room for three topics, one whole session and four facts.
+	// TopN=8 gives four auto transcript rows and four fact rows.
 	rows, code, err := service.searchFactsWithArms(
 		t.Context(),
 		memoryFactsTestMemories(),
@@ -1150,7 +931,7 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 			factsKept++
 		case memoryTopicsMessageType:
 			topicsKept++
-		case "raw":
+		case "raw", memoryTranscriptMessageType:
 			transcriptsKept++
 		}
 	}
@@ -1181,203 +962,6 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 	if explicitTx != 6 {
 		t.Fatalf("explicit raw_quota=6 kept %d transcript rows, want 6", explicitTx)
 	}
-}
-
-func TestSearchFactsWithArmsSummaryAndOrderingCoverUpToEightSessions(t *testing.T) {
-	buildTopicsAndRaw := func(sessionCount int) ([]map[string]interface{}, []map[string]interface{}, []map[string]interface{}) {
-		topics := make([]map[string]interface{}, 0, sessionCount*2)
-		rawRows := make([]map[string]interface{}, 0, sessionCount)
-		facts := make([]map[string]interface{}, 0, sessionCount)
-		for i := 1; i <= sessionCount; i++ {
-			sid := fmt.Sprintf("s%d", i)
-			validAt := fmt.Sprintf("2024-%02d-01 00:00:00", i)
-			topics = append(topics,
-				map[string]interface{}{
-					"id":           fmt.Sprintf("topic-%d-0", i),
-					"message_id":   int64(i*10 + 1),
-					"message_type": memoryTopicsMessageType,
-					"session_id":   sid,
-					"valid_at":     validAt,
-					"content":      "headline " + sid,
-				},
-				map[string]interface{}{
-					"id":           fmt.Sprintf("topic-%d-1", i),
-					"message_id":   int64(i*10 + 2),
-					"message_type": memoryTopicsMessageType,
-					"session_id":   sid,
-					"valid_at":     validAt,
-					"content":      "detail " + sid,
-				},
-			)
-			rawRows = append(rawRows, memoryTestRow("raw-"+sid, "full session "+sid, validAt, nil, map[string]interface{}{
-				"message_type": "raw",
-				"session_id":   sid,
-			}))
-			facts = append(facts, memoryTestRow("fact-"+sid, "fact "+sid, validAt, nil, map[string]interface{}{
-				"session_id": sid,
-			}))
-		}
-		return topics, rawRows, facts
-	}
-
-	newService := func(topics, rawRows, facts []map[string]interface{}) *MemoryService {
-		return memoryFactsTestService(&armsRecordingEngine{
-			answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
-				types, _ := req.Filter["message_type"].([]string)
-				switch {
-				case len(types) == 1 && types[0] == memoryTopicsMessageType:
-					return topics, nil
-				case len(types) == 1 && types[0] == "raw":
-					if sid, ok := req.Filter["session_id"].(string); ok && sid != "" {
-						for _, row := range rawRows {
-							if row["session_id"] == sid {
-								return []map[string]interface{}{row}, nil
-							}
-						}
-						return nil, nil
-					}
-					if req.Limit > 0 && req.Limit < len(rawRows) {
-						return rawRows[:req.Limit], nil
-					}
-					return rawRows, nil
-				case len(types) == 1 && types[0] == memoryTranscriptMessageType:
-					return nil, nil
-				default:
-					return facts, nil
-				}
-			},
-		})
-	}
-
-	t.Run("ordering_3_sessions_keeps_3_headlines_only", func(t *testing.T) {
-		topics, rawRows, facts := buildTopicsAndRaw(3)
-		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
-			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
-			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25"},
-		)
-		if err != nil || code != 0 {
-			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
-		}
-		var got []string
-		for _, row := range rows {
-			if row["message_type"] == memoryTopicsMessageType {
-				got = append(got, memoryStringParam(row["content"]))
-			}
-		}
-		if strings.Join(got, ",") != "headline s1,headline s2,headline s3" {
-			t.Fatalf("3-session ordering topics = %v, want 1 headline per session", got)
-		}
-	})
-
-	t.Run("ordering_5_sessions_covers_all_5_sessions", func(t *testing.T) {
-		topics, rawRows, facts := buildTopicsAndRaw(5)
-		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
-			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
-			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25"},
-		)
-		if err != nil || code != 0 {
-			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
-		}
-		var got []string
-		for _, row := range rows {
-			if row["message_type"] == memoryTopicsMessageType {
-				got = append(got, memoryStringParam(row["content"]))
-			}
-		}
-		if strings.Join(got, ",") != "headline s1,headline s2,headline s3,headline s4,headline s5" {
-			t.Fatalf("5-session ordering topics = %v, want all 5 headlines", got)
-		}
-	})
-
-	t.Run("ordering_10_sessions_strides_to_8_headlines_and_sessions", func(t *testing.T) {
-		topics, rawRows, facts := buildTopicsAndRaw(10)
-		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
-			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
-			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25"},
-		)
-		if err != nil || code != 0 {
-			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
-		}
-		var got, sessions []string
-		for _, row := range rows {
-			switch row["message_type"] {
-			case memoryTopicsMessageType:
-				got = append(got, memoryStringParam(row["session_id"]))
-			case "raw":
-				sessions = append(sessions, memoryStringParam(row["session_id"]))
-			}
-		}
-		if strings.Join(sessions, ",") != "s1,s2,s3,s4,s6,s7,s8,s10" {
-			t.Fatalf("strided ordering sessions = %v", sessions)
-		}
-		if len(got) != memoryOrderingTopicQuota || got[0] != "s1" || got[len(got)-1] != "s10" {
-			t.Fatalf("10-session strided ordering topics = %v, want len=%d spanning s1..s10", got, memoryOrderingTopicQuota)
-		}
-	})
-
-	t.Run("explicit_topic_quota_still_round_robins", func(t *testing.T) {
-		topics, rawRows, facts := buildTopicsAndRaw(3)
-		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
-			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
-			memoryValidityFilter{}, "Can you list the order in which I raised each topic?", 60, 0, map[string]interface{}{"arms": "bm25", "topic_quota": 4},
-		)
-		if err != nil || code != 0 {
-			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
-		}
-		var got []string
-		for _, row := range rows {
-			if row["message_type"] == memoryTopicsMessageType {
-				got = append(got, memoryStringParam(row["content"]))
-			}
-		}
-		if strings.Join(got, ",") != "headline s1,headline s2,headline s3,detail s1" {
-			t.Fatalf("explicit topic_quota=4 = %v, want round-robin 4 rows", got)
-		}
-	})
-
-	t.Run("summary_5_and_10_sessions_cover_full_timeline", func(t *testing.T) {
-		topics5, raw5, facts5 := buildTopicsAndRaw(5)
-		rows5, code, err := newService(topics5, raw5, facts5).searchFactsWithArms(
-			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
-			memoryValidityFilter{}, "Can you summarize our project?", 60, 0, map[string]interface{}{"arms": "bm25"},
-		)
-		if err != nil || code != 0 {
-			t.Fatalf("5-session summary code=%v err=%v", code, err)
-		}
-		var got5, topicsGot5 []string
-		for _, row := range rows5 {
-			switch row["message_type"] {
-			case "raw":
-				got5 = append(got5, memoryStringParam(row["session_id"]))
-			case memoryTopicsMessageType:
-				topicsGot5 = append(topicsGot5, memoryStringParam(row["content"]))
-			}
-		}
-		if strings.Join(got5, ",") != "s1,s2,s3,s4,s5" {
-			t.Fatalf("5-session summary raw = %v, want s1..s5", got5)
-		}
-		if len(topicsGot5) != 5 || topicsGot5[0] != "headline s1\n1. detail s1" || topicsGot5[4] != "headline s5\n1. detail s5" {
-			t.Fatalf("5-session summary topics = %v, want aggregated outlines for s1..s5", topicsGot5)
-		}
-
-		topics10, raw10, facts10 := buildTopicsAndRaw(10)
-		rows10, code, err := newService(topics10, raw10, facts10).searchFactsWithArms(
-			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
-			memoryValidityFilter{}, "Can you summarize our project?", 60, 0, map[string]interface{}{"arms": "bm25"},
-		)
-		if err != nil || code != 0 {
-			t.Fatalf("10-session summary code=%v err=%v", code, err)
-		}
-		var got10 []string
-		for _, row := range rows10 {
-			if row["message_type"] == "raw" {
-				got10 = append(got10, memoryStringParam(row["session_id"]))
-			}
-		}
-		if len(got10) != memorySummaryRawQuota || got10[0] != "s1" || got10[len(got10)-1] != "s10" {
-			t.Fatalf("10-session summary raw = %v, want len=%d spanning s1..s10", got10, memorySummaryRawQuota)
-		}
-	})
 }
 
 func TestMemoryRetrievalPagesRetainDeferredObservations(t *testing.T) {
@@ -1479,188 +1063,38 @@ func TestMemoryFetchLimitForValidityReachesPastTheOldCap(t *testing.T) {
 	}
 }
 
-func TestMemoryRuleIntentAndQuota(t *testing.T) {
-	cases := []struct {
-		question string
-		want     bool
-	}{
-		{"How should I organize my resume bullet points?", true},
-		{"Can you suggest a budget-friendly deployment workflow?", true},
-		{"What do you recommend for our family movie night?", true},
-		{"When is my next meeting with Alex?", true},
-		{"我应该怎么规划下周的部署流程？", true},
-		{"Summarize the project", false},
-		{"In which order did I discuss these topics?", false},
-		{"Give me a project update", false},
-		{"Did I ever mention a red bicycle?", false},
-		{"Where does Alice work?", false},
+func TestMemoryLeadExcerptSamplesTimelineWithinLimit(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("START")
+	for i := 0; i < 8000; i++ {
+		b.WriteByte(byte('a' + i%26))
 	}
-	for _, tc := range cases {
-		if got := memoryRuleIntent(tc.question); got != tc.want {
-			t.Fatalf("memoryRuleIntent(%q) = %v, want %v", tc.question, got, tc.want)
-		}
+	b.WriteString("END")
+	out := memoryLeadExcerpt(b.String(), 1200)
+	if !strings.HasPrefix(out, "START") || !strings.HasSuffix(out, "END") {
+		t.Fatalf("excerpt must keep the opening and latest state: %q", out)
 	}
-
-	if quota, explicit := memoryRuleQuotaFor("How should I format dates?", nil, 0); quota != memoryRuleDefaultQuota || explicit {
-		t.Fatalf("auto quota = (%d, %v), want (%d, false)", quota, explicit, memoryRuleDefaultQuota)
+	if len([]rune(out)) > 1200+100 {
+		t.Fatalf("excerpt length = %d, want near 1200", len([]rune(out)))
 	}
-	if quota, explicit := memoryRuleQuotaFor("How should I format dates?", nil, 10); quota != 0 || explicit {
-		t.Fatalf("offset>0 quota = (%d, %v), want (0, false)", quota, explicit)
-	}
-	if quota, explicit := memoryRuleQuotaFor("How should I format dates?", map[string]interface{}{"rule_quota": 0}, 0); quota != 0 || !explicit {
-		t.Fatalf("explicit 0 quota = (%d, %v), want (0, true)", quota, explicit)
-	}
-	if quota, explicit := memoryRuleQuotaFor("Where does Alice work?", map[string]interface{}{"rule_quota": 3}, 0); quota != 3 || !explicit {
-		t.Fatalf("explicit 3 quota = (%d, %v), want (3, true)", quota, explicit)
+	if strings.Count(out, " ... ") < 2 {
+		t.Fatalf("excerpt should sample across the timeline: %q", out)
 	}
 }
 
-func TestIsStandingUserRule(t *testing.T) {
-	cases := []struct {
-		name string
-		row  map[string]interface{}
-		want bool
-	}{
-		{
-			name: "active preference fact",
-			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user prefers automated deployments over manual ones. | Involving: deployments"},
-			want: true,
-		},
-		{
-			name: "active conditional request observation",
-			row:  map[string]interface{}{"message_type": memoryObservationType, "content": "Crystal Wilson requested that dates be formatted as MM/DD/YYYY when she asks about scheduling details."},
-			want: true,
-		},
-		{
-			name: "closed superseded rule",
-			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user prefers manual deployments.", "invalid_at": "2026-01-01 00:00:00"},
-			want: false,
-		},
-		{
-			name: "assistant subject row",
-			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The assistant always replies with bullet points."},
-			want: false,
-		},
-		{
-			name: "plain event without rule cue",
-			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user attended a conference in Austin."},
-			want: false,
-		},
-		{
-			name: "domain noun rule or passive requirement is not a standing user rule",
-			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user wants to understand the complement rule in probability."},
-			want: false,
-		},
-		{
-			name: "passive system requirement is not a standing user rule",
-			row:  map[string]interface{}{"message_type": "memory_facts", "content": "Two-factor authentication is required for accessing the platform."},
-			want: false,
-		},
+func TestAttachSessionLeadExcerptsMatchesBySession(t *testing.T) {
+	outlines := []*memoryFusionScore{
+		{Row: map[string]interface{}{"session_id": "s1", "content": "outline-1"}},
+		{Row: map[string]interface{}{"session_id": "s2", "content": "outline-2"}},
 	}
-	for _, tc := range cases {
-		if got := isStandingUserRule(tc.row); got != tc.want {
-			t.Fatalf("%s: isStandingUserRule = %v, want %v", tc.name, got, tc.want)
-		}
+	leads := []map[string]interface{}{
+		{"session_id": "s1", "content": strings.Repeat("x", 100) + "lead-1"},
 	}
-}
-
-func TestSearchFactsWithArmsRuleChannelRecallsAndDedups(t *testing.T) {
-	ruleFact := memoryTestRow("901", "The user requires dates to be formatted as MM/DD/YYYY when they ask about scheduling details. | Involving: scheduling", "2024-01-01 00:00:00", nil, map[string]interface{}{
-		"message_type": "memory_facts",
-		"session_id":   "s1",
-	})
-	ruleObsDup := memoryTestRow("902", "The user requires dates to be formatted as MM/DD/YYYY when they ask about scheduling details.", "2024-01-01 00:00:00", nil, map[string]interface{}{
-		"message_type": memoryObservationType,
-		"session_id":   "s1",
-	})
-	ruleClosed := memoryTestRow("903", "The user prefers DD/MM/YYYY dates.", "2024-01-01 00:00:00", nil, map[string]interface{}{
-		"message_type": "memory_facts",
-		"invalid_at":   "2024-02-01 00:00:00",
-		"session_id":   "s1",
-	})
-	ruleAlsoInBm25 := memoryTestRow("904", "The user prefers morning meetings before 11am.", "2024-01-02 00:00:00", nil, map[string]interface{}{
-		"message_type": "memory_facts",
-		"session_id":   "s1",
-	})
-	meetingFact := memoryTestRow("101", "Next meeting with Alex is on March 5, 2024.", "2024-03-01 00:00:00", nil, map[string]interface{}{
-		"message_type": "memory_facts",
-		"session_id":   "s2",
-	})
-
-	svc := memoryFactsTestService(&armsRecordingEngine{
-		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
-			if _, hasIDs := req.Filter["message_id"]; hasIDs {
-				// Step 2 ranking puts observation dup before fact so dedup upgrades to fact.
-				return []map[string]interface{}{ruleObsDup, ruleFact, ruleAlsoInBm25}, nil
-			}
-			if len(req.MatchExprs) == 1 {
-				if textExpr, ok := req.MatchExprs[0].(*enginetypes.MatchTextExpr); ok {
-					if orig, _ := textExpr.ExtraOptions["original_query"].(string); orig == memoryRuleCueQuery {
-						return []map[string]interface{}{ruleObsDup, ruleFact, ruleClosed, ruleAlsoInBm25, meetingFact}, nil
-					}
-				}
-			}
-			return []map[string]interface{}{meetingFact, ruleAlsoInBm25}, nil
-		},
-	})
-
-	rows, code, err := svc.searchFactsWithArms(
-		t.Context(),
-		memoryFactsTestMemories(),
-		map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}},
-		memoryValidityFilter{},
-		"When is my next meeting with Alex?",
-		10,
-		0,
-		map[string]interface{}{"arms": "bm25", "raw_quota": 0},
-	)
-	if err != nil || code != 0 {
-		t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
+	attachSessionLeadExcerpts(outlines, leads, 300)
+	if got := memoryStringParam(outlines[0].Row["content"]); !strings.Contains(got, "outline-1") || !strings.Contains(got, "lead-1") {
+		t.Fatalf("s1 content = %q, want outline and lead", got)
 	}
-	var ids []string
-	for _, row := range rows {
-		ids = append(ids, memoryStringParam(row["message_id"]))
-	}
-	if len(ids) != 3 {
-		t.Fatalf("got rows %v, want 3 deduplicated rows (901, 904, 101)", ids)
-	}
-	if ids[0] != "901" || ids[1] != "904" || ids[2] != "101" {
-		t.Fatalf("got row order %v, want [901 904 101]", ids)
-	}
-	if got := memoryStringParam(rows[0]["retrieval"]); got != "rule" {
-		t.Fatalf("rule row retrieval = %q, want \"rule\"", got)
-	}
-
-	nearDup := dedupMemoryRuleRows([]map[string]interface{}{
-		memoryTestRow("1", "The user prefers editing in short bursts of 30 minutes rather than marathon sessions.", "2024-01-01 00:00:00", nil, map[string]interface{}{"message_type": memoryObservationType}),
-		memoryTestRow("2", "Crystal prefers editing in short bursts of 30 minutes rather than marathon sessions.", "2024-01-01 00:00:00", nil, map[string]interface{}{"message_type": "memory_facts"}),
-		memoryTestRow("3", "The user prefers using AI-assisted editing tools for tone calibration.", "2024-01-02 00:00:00", nil, map[string]interface{}{"message_type": "memory_facts"}),
-	}, 2)
-	if len(nearDup) != 2 || memoryStringParam(nearDup[0]["message_id"]) != "1" || memoryStringParam(nearDup[1]["message_id"]) != "3" {
-		t.Fatalf("dedupMemoryRuleRows near-dup = %v, want [1 3]", nearDup)
-	}
-}
-
-func TestMemoryTopicOutlinesOrdersByTopicSeqWithoutMutatingSource(t *testing.T) {
-	head := memoryTestRow("10", "Session 1 overview", "2024-03-01 00:00:00", nil, map[string]interface{}{
-		"message_type": memoryTopicsMessageType, "session_id": "s1", "meta": `{"fact_type":"world"}`,
-	})
-	sub2 := memoryTestRow("12", "Second aspect", "2024-03-01 00:00:00", nil, map[string]interface{}{
-		"message_type": memoryTopicsMessageType, "session_id": "s1", "meta": `{"fact_type":"world","topic_seq":2}`,
-	})
-	sub1 := memoryTestRow("11", "First aspect", "2024-03-01 00:00:00", nil, map[string]interface{}{
-		"message_type": memoryTopicsMessageType, "session_id": "s1", "meta": `{"fact_type":"world","topic_seq":1}`,
-	})
-	// Deliberately feed sub2 before head and sub1 to verify TopicSeq sort.
-	out := memoryTopicOutlines([]map[string]interface{}{sub2, head, sub1}, 8)
-	if len(out) != 1 {
-		t.Fatalf("got %d outline rows, want 1", len(out))
-	}
-	want := "Session 1 overview\n1. First aspect\n2. Second aspect"
-	if got := memoryStringParam(out[0].Row["content"]); got != want {
-		t.Fatalf("outline content = %q, want %q", got, want)
-	}
-	if got := memoryStringParam(head["content"]); got != "Session 1 overview" {
-		t.Fatalf("source row mutated: %q", got)
+	if got := memoryStringParam(outlines[1].Row["content"]); got != "outline-2" {
+		t.Fatalf("s2 content = %q, want outline unchanged", got)
 	}
 }

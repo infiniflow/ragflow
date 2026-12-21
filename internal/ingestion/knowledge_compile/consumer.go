@@ -568,8 +568,8 @@ func (c *Consumer) recoverDocVariantsBatch(ctx context.Context, tenant, kb strin
 // those never enter the wiki Dedup/KNN/WriteMerged path, and within the wiki
 // variant keeps strictly page-kind products (Meta.kind == "page"). Sections are
 // a doc-level concern and must never enter the dataset-level page bucket, and
-// the deduper must not carry an implicit section-filter contract. This is the
-// per-variant product selection (review issue 2): a completed wiki-only doc whose
+// the deduper must not carry an implicit section-filter contract. This enforces
+// per-variant product selection: a completed wiki-only doc whose
 // event carried tree/structure products on a prior run must not feed stale
 // tree/structure rows into the wiki merge.
 func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product {

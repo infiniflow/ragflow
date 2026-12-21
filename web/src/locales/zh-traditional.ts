@@ -242,7 +242,7 @@ export default {
         '沿用目前分塊器預設的圖片處理方式。變更後需重新解析現有文件。',
       imageReferences: '圖片引用',
       imageReferencesDescription:
-        '將圖片與所在內文建立關聯，在檢索結果和聊天引用中一併顯示。變更後需重新解析現有文件。',
+        '將圖片與所在內文建立關聯，在檢索結果和聊天引用中一併顯示。視覺模型產生的圖片描述會以獨立子區塊參與檢索。變更後需重新解析現有文件。',
       parsingMode: '解析方式',
       builtInSuffix: ' (built in)',
       settings: '設定',
@@ -445,6 +445,7 @@ export default {
         '區塊被聚集成層次化的社區，其中實體和關係透過更高層次的抽象將每個部分連接起來。然後，我們使用 LLM 產生每個社群的摘要，即社群報告。更多資訊：https://www.microsoft.com/en-us/research/blog/graphrag-improving-global-search-via-dynamic-community-selection/',
     },
     chunk: {
+      imageDescription: '圖片描述',
       documentFigure: '文件圖片',
       figureUnavailable: '圖片暫不可用',
       fullFigureContent: '展開完整正文',
@@ -605,9 +606,6 @@ export default {
       description: '助理描述',
       descriptionPlaceholder:
         '例如 你是一個專業的簡曆助手，隻能回答簡曆的問題。',
-      useKnowledgeGraph: '使用知識圖譜',
-      useKnowledgeGraph提示:
-        '它將檢索相關實體、關係和社區報告的描述，這將增強多跳和複雜問題的推理。',
       keyword: '關鍵字分析',
       keywordTip: `應用LLM分析使用者的問題，提取在相關性計算中需要強調的關鍵字。對於長查詢效果良好，但會增加回應時間。`,
       reasoning: '推理',

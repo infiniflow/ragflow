@@ -31,8 +31,7 @@ func ContainsFold(s, substr string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
 }
 
-// Redundant-space cleanup regexes. Mirrors
-// common.string_utils.remove_redundant_spaces (string_utils.py:20-46).
+// Redundant-space cleanup regexes.
 // Pass 1: drop spaces after a "left boundary" character (parens, <, >).
 // Pass 2: drop spaces before a "right boundary" character (parens, !).
 //
@@ -40,13 +39,13 @@ func ContainsFold(s, substr string) bool {
 // numbers and `_` (`\p{L}`, `\p{M}`, `\p{N}`, `_`). An ASCII-only `a-z0-9`
 // puts every non-Latin letter into the negated "punctuation" set, which
 // deletes the space between two words: "привет мир" -> "приветмир". Marks
-// belong in the class too (Python's `\w` leaves them out): many Indic words
+// belong in the class too (RE2's `\w` leaves them out): many Indic words
 // end in a vowel sign such as U+0947 (Mn) or U+0940 (Mc), and without `\p{M}`
 // "के बाद" becomes "केबाद". Letter case needs no flag because `\p{L}` covers
-// both cases — that is what Python's `re.IGNORECASE` does for `a-z`.
+// both cases.
 //
-// The non-space class is a literal space, like Python's `[^ ]`: a tab or
-// newline is a boundary character there, not whitespace to skip.
+// The non-space class is a literal space (`[^ ]`): a tab or newline is a
+// boundary character there, not whitespace to skip.
 var (
 	redundantSpacePass1Re = regexp.MustCompile(`([^\p{L}\p{M}\p{N}_.,)>]) +([^ ])`)
 	redundantSpacePass2Re = regexp.MustCompile(`([^ ]) +([^\p{L}\p{M}\p{N}_.,(<])`)
@@ -60,9 +59,8 @@ func RemoveRedundantSpaces(s string) string {
 	return s
 }
 
-// Markdown-fence recognizers. Mirrors
-// common.string_utils.clean_markdown_block (string_utils.py:49-...).
-// Matches Python without re.MULTILINE so ^/$ anchor only the whole text.
+// Markdown-fence recognizers. Anchors ^ and $ match the start and end of the
+// full input rather than individual lines.
 var (
 	markdownFenceOpenRe  = regexp.MustCompile(`^\s*` + "```" + `markdown\s*\n?`)
 	markdownFenceCloseRe = regexp.MustCompile(`\n?\s*` + "```" + `\s*$`)

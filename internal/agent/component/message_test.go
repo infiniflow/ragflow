@@ -18,10 +18,13 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
@@ -70,6 +73,62 @@ func TestMessage_ResolveListReferenceAsJSON(t *testing.T) {
 	}
 	if got, _ := out["content"].(string); got != `["user: 1"]` {
 		t.Fatalf("content = %q, want JSON list", got)
+	}
+}
+
+func TestMessage_IndexesAgentToolCallsBeforeAndAfterCheckpoint(t *testing.T) {
+	state := canvas.NewCanvasState("run-list", "task-list")
+	state.SetVar("Agent:review", "tool_calls", extractToolCalls(&schema.Message{
+		ToolCalls: []schema.ToolCall{{
+			ID: "lookup-1", Type: "function",
+			Function: schema.FunctionCall{Name: "lookup"},
+		}},
+	}))
+	state.SetVar("List:review", "result", []any{"fallback"})
+	wire, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("marshal checkpoint: %v", err)
+	}
+	var restored canvas.CanvasState
+	if err := json.Unmarshal(wire, &restored); err != nil {
+		t.Fatalf("restore checkpoint: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		state *canvas.CanvasState
+	}{
+		{name: "same run", state: state},
+		{name: "restored", state: &restored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message, err := NewMessageComponent(nil)
+			if err != nil {
+				t.Fatalf("new Message: %v", err)
+			}
+			ctx := withStateForTest(t.Context(), tc.state)
+			out, err := message.Invoke(ctx, nil, map[string]any{
+				"text":   "First: {{Agent:review@tool_calls.0.name}}; generic: {{List:review@result.0}}",
+				"stream": false,
+			})
+			if err != nil {
+				t.Fatalf("Message.Invoke: %v", err)
+			}
+			if got, want := out["content"], "First: lookup; generic: fallback"; got != want {
+				t.Fatalf("content = %q, want %q", got, want)
+			}
+
+			for _, index := range []string{"5", "-1", "0abc"} {
+				ref := "Agent:review@tool_calls." + index + ".name"
+				_, err := message.Invoke(ctx, nil, map[string]any{
+					"text":   "Missing: {{" + ref + "}}",
+					"stream": false,
+				})
+				if err == nil || !strings.Contains(err.Error(), ref) {
+					t.Errorf("index %q: want unresolved reference error, got %v", index, err)
+				}
+			}
+		})
 	}
 }
 

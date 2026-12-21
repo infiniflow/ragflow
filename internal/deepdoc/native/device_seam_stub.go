@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-//go:build cgo && !ee
+//go:build cgo && (!ee || !cuda)
 
 package native
 
