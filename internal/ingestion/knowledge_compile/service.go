@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -30,44 +31,6 @@ import (
 
 // Option configures a Consumer.
 type Option func(*Consumer)
-
-// WithTTL sets the per-KB claim lease TTL.
-func WithTTL(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.ttl = d
-		}
-	}
-}
-
-// WithHeartbeat sets the claim heartbeat period (must be < TTL).
-func WithHeartbeat(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.heartbeat = d
-		}
-	}
-}
-
-// WithPollInterval sets how often the worker poll loop looks for a claimable KB
-// when no NATS notify arrives.
-func WithPollInterval(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.pollInterval = d
-		}
-	}
-}
-
-// WithSweepInterval sets how often the worker tick calls TryClaim, which
-// reclaims inflight left by crashed workers before claiming any ready batch.
-func WithSweepInterval(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.sweepInterval = d
-		}
-	}
-}
 
 // WithReader overrides the chunk Reader (used in tests).
 func WithReader(r Reader) Option { return func(c *Consumer) { c.reader = r } }

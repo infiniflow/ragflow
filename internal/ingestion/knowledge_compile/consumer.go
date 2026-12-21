@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -46,7 +47,7 @@ import (
 // that never happened.
 var errEngineNotConfigured = errors.New("knowledge_compile: doc engine is not configured; wire ingestion.Deps.Engine at the server assembly point")
 
-// Consumer is the dataset-level post-processing worker (§11.5). Multiple
+// Consumer is the dataset-level post-processing worker. Multiple
 // instances compete on the MySQL scheduling rows; each KB is processed by at
 // most one instance at a time via the per-KB claim (so the same KB is handled
 // by a single worker that serializes the batch). The MySQL row — not the
@@ -158,7 +159,7 @@ func (c *Consumer) StorageDB() *gorm.DB {
 	return c.db
 }
 
-// Run is one owned worker loop (Option E §11.5/§11.7): it wakes on NATS notify
+// Run is one owned worker loop: it wakes on NATS notify
 // and otherwise polls the scheduling table for a claimable KB, then claims the
 // closed batch, processes it, and acks. It returns when ctx is cancelled.
 func (c *Consumer) Run(ctx context.Context) {
@@ -187,7 +188,7 @@ func (c *Consumer) Run(ctx context.Context) {
 			c.tryClaimAndProcess(ctx)
 		case <-sweep.C:
 			// Crash recovery: TryClaim reclaims expired inflight leases
-			// (§11.5) before claiming any ready batch.
+			// before claiming any ready batch.
 			c.tryClaimAndProcess(ctx)
 		}
 	}
@@ -567,8 +568,8 @@ func (c *Consumer) recoverDocVariantsBatch(ctx context.Context, tenant, kb strin
 // those never enter the wiki Dedup/KNN/WriteMerged path, and within the wiki
 // variant keeps strictly page-kind products (Meta.kind == "page"). Sections are
 // a doc-level concern and must never enter the dataset-level page bucket, and
-// the deduper must not carry an implicit section-filter contract. This is the
-// per-variant product selection (review issue 2): a completed wiki-only doc whose
+// the deduper must not carry an implicit section-filter contract. This enforces
+// per-variant product selection: a completed wiki-only doc whose
 // event carried tree/structure products on a prior run must not feed stale
 // tree/structure rows into the wiki merge.
 func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product {
@@ -1685,7 +1686,7 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 		zap.Int("products", len(products)))
 	// Bucket by (template, lower(name), compile kind) for entities and
 	// (template, lower(from), lower(type), lower(to), compile kind) for relations —
-	// relations have no "name" and must not be silently dropped (review issue 3),
+	// relations have no "name" and must not be silently dropped,
 	// and the relation type + compile kind keep distinct structure kinds and
 	// distinct relation types from collapsing into one dataset row.
 	type ekey struct{ template, name, ckwd string }
@@ -1818,7 +1819,7 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 
 // appendBucket folds a structure product into a bucket: concatenates its
 // description, unions its source doc/chunk ids, and folds its vector into a true
-// element-wise running mean (review issue 13). VecCount tracks how many vectors
+// element-wise running mean. VecCount tracks how many vectors
 // have been folded so the mean is order-independent.
 func appendBucket(b *StructureBucket, p kccommon.Product) {
 	// The product's Content is the doc row's full content_with_weight JSON

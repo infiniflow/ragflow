@@ -396,20 +396,26 @@ func IsPushdownSupported(filters []map[string]interface{}) bool {
 	return true
 }
 
-// ExtractDocIDs extracts doc IDs from ES search response
+// ExtractDocIDs extracts doc IDs from ES search response.
+//
+// A well-formed response with no hits returns a non-nil empty slice so
+// callers can distinguish a definitive zero-match result from nil, which
+// means the response shape was unusable.
 func ExtractDocIDs(esResponse map[string]interface{}) []string {
-	var docIDs []string
-
 	hitsRoot, ok := esResponse["hits"].(map[string]interface{})
 	if !ok {
-		return docIDs
+		return nil
 	}
 
 	rawHits, ok := hitsRoot["hits"].([]interface{})
 	if !ok {
-		return docIDs
+		return nil
 	}
 
+	if len(rawHits) == 0 {
+		return []string{}
+	}
+	var docIDs []string
 	for _, hit := range rawHits {
 		hitMap, ok := hit.(map[string]interface{})
 		if !ok {
@@ -459,7 +465,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return s
 	}
 
-	// Try to parse as int first (like Python's ast.literal_eval preserves int vs float)
+	// Try to parse as int first to preserve int vs float distinction
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}

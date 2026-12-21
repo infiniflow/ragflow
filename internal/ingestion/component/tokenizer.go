@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Tokenizer ingestion component (Phase 2.4 of
-// port-rag-flow-pipeline-to-go.md §4). It computes (a) full-text token
+// Tokenizer ingestion component. It computes (a) full-text token
 // counts via the Go tokenizer package and (b) embedding vectors via
 // the tenant's embedding model.
 //
@@ -44,10 +43,9 @@
 //	the resolution path depends on tenant/DAO context that lives
 //	in `internal/service`, and importing `internal/service` from
 //	`internal/ingestion/component` would invert the dependency
-//	direction (plan §3 import graph: ingestion → agent/runtime
-//	only). The injection point is `DefaultEmbedderResolver`
-//	(package-level var); the ingestion task package wires it in
-//	its init() and tests inject a stub via the test-only
+//	direction (ingestion depends on agent/runtime only). The injection point is
+//	`DefaultEmbedderResolver` (package-level var); the ingestion task package
+//	wires it in its init() and tests inject a stub via the test-only
 //	NewTokenizerComponentWithResolver. When no resolver is
 //	available the component short-circuits the embedding branch
 //
@@ -55,17 +53,12 @@
 //
 //		side enforces via `LLMBundle` constructor.
 //
-//	  - BATCHED EMBEDDING (plan §AD-5a): matched. The path
-//	    chunks calls by `settings.EMBEDDING_BATCH_SIZE` (default 16)
-//	    and uses an async semaphore (`embed_limiter`). The Go port
-//	    issues ONE `Encode([]string)` call with the entire chunk
-//	    list (AD-5a calls out "embedding calls batched, not fanned").
-//	    Drivers that need to chunk internally can do so — the wire
-//	    call is one round-trip.
+//	  - BATCHED EMBEDDING: issues ONE `Encode([]string)` call with the entire
+//	    chunk list rather than fanning out per chunk. Drivers that need to chunk
+//	    internally can do so — the wire call is one round-trip.
 //
-//	  - TRACKING: TrackProgress, TrackElapsed. See
-//	    `internal/agent/runtime/helpers.go` (plan Â§1 Phase 1).
-//	    `internal/agent/runtime/helpers.go` (plan §1 Phase 1).
+//	  - TRACKING: TrackProgress, TrackElapsed (see
+//	    `internal/agent/runtime/helpers.go`).
 //
 //	  - WHAT IS NOT PORTED:
 //
@@ -217,6 +210,12 @@ func cleanEmbedText(raw string) string {
 // embedding cache on, so a KB whose embedding model changes yields a different
 // key and never serves a stale vector.
 type EmbedderResolver func(ctx context.Context, tenantID, kbID string) (Embedder, string, error)
+
+// DefaultMemoryEmbedderResolver is the production embedder resolver for memory
+// pipelines. A memory has its own embedding model, exactly like a knowledgebase,
+// but no kb_id: the Tokenizer hands it the memory id instead. Same contract and
+// wiring point as DefaultEmbedderResolver.
+var DefaultMemoryEmbedderResolver EmbedderResolver
 
 // DefaultEmbedderResolver is the production embedder resolver. It is nil in
 // this leaf package — which must not import internal/service (see the
@@ -433,15 +432,29 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	out := map[string]any{}
 	copyPipelineControlValues(out, inputs)
 
-	if shouldHaveEmbedding(c.param.SearchMethod, kbID) {
-		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
+	// Embedding requires an embedding-model owner: it is the knowledgebase for a
+	// document pipeline and the memory for a memory pipeline, which has no kb_id
+	// at all. A canvas-debug (dry-run) run has neither, so embedding is skipped
+	// there — debug only exercises parse+chunk and must stay side-effect free.
+	memoryID := globals.GlobalOrInput(ctx, inputs, "memory_id", "")
+	embedTargetID, embedTargetIsMemory := kbID, false
+	if embedTargetID == "" && strings.TrimSpace(memoryID) != "" {
+		embedTargetID, embedTargetIsMemory = strings.TrimSpace(memoryID), true
+	}
+
+	if shouldHaveEmbedding(c.param.SearchMethod, embedTargetID) {
+		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, embedTargetID, embedTargetIsMemory, name, chunks, chunkcache.Client())
 		if err != nil {
 			return nil, err
 		}
 		chunks = embedded
 		out["embedding_token_consumption"] = tokenCount
 	}
-	rows, err := exportAndClearTokenizerChunks(chunks, c.param.SearchMethod, c.param.Fields, kbID)
+	// Upstream's exportAndClearTokenizerChunks validates and exports in one pass;
+	// it decides embeddability on the owner it is given, so it takes the resolved
+	// target — the knowledgebase for a document pipeline, the memory for a memory
+	// pipeline, which has no kb_id at all.
+	rows, err := exportAndClearTokenizerChunks(chunks, c.param.SearchMethod, c.param.Fields, embedTargetID)
 	if err != nil {
 		return nil, err
 	}
@@ -462,20 +475,24 @@ func copyPipelineControlValues(output, input map[string]any) {
 	}
 }
 
-func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
+func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID string, targetIsMemory bool, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
 	if len(chunks) == 0 {
 		return chunks, 0, nil
 	}
 	// An explicit (test-only) resolver wins; production wiring leaves it nil
-	// and falls back to the injected DefaultEmbedderResolver.
+	// and falls back to the injected resolver for the target family.
 	resolver := c.resolver
 	if resolver == nil {
-		resolver = DefaultEmbedderResolver
+		if targetIsMemory {
+			resolver = DefaultMemoryEmbedderResolver
+		} else {
+			resolver = DefaultEmbedderResolver
+		}
 	}
 	if resolver == nil {
 		return nil, 0, fmt.Errorf("tokenizer: embedding requested but no embedder resolver configured")
 	}
-	embedder, embdID, err := resolver(ctx, tenantID, kbID)
+	embedder, embdID, err := resolver(ctx, tenantID, targetID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("tokenizer: resolve embedder: %w", err)
 	}
@@ -700,11 +717,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 	}
 	return chunks, tokenCount, nil
 }
-
-// defaultEmbeddingTokenLimit is the safe fallback used when an embedder reports
-// no token limit at all. It is deliberately conservative: overshooting a model's
-// window is a rejected request, while undershooting only truncates.
-const defaultEmbeddingTokenLimit = tokenizer.EmbeddingTokenLimitDefault
 
 // truncateForEmbedding keeps the first `limit` cl100k tokens of text so it fits
 // the embedding model's limit.
@@ -1149,9 +1161,8 @@ func cloneInputs(m map[string]any) map[string]any {
 
 func intPtr(v int) *int { return &v }
 
-// init registers Tokenizer under CategoryIngestion (plan §4
-// Phase 2.4). The metadata drives Phase 4's GET /api/v1/components
-// listing.
+// init registers Tokenizer under CategoryIngestion. The metadata drives the
+// GET /api/v1/components listing.
 func init() {
 	c := &TokenizerComponent{}
 	runtime.MustRegister(ComponentNameTokenizer, runtime.CategoryIngestion,

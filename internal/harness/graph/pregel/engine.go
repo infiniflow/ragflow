@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package pregel provides the Pregel execution algorithm for graph processing.
 package pregel
 
@@ -1440,11 +1456,10 @@ type TaskResult struct {
 	Name   string
 	Output any
 	Err    error
-	Path   []string // Task path for deterministic ordering (like Python's task_path)
+	Path   []string // Hierarchical task path for deterministic ordering
 }
 
-// TaskPathStr generates a deterministic string representation of the task path.
-// This corresponds to Python's task_path_str function in _algo.py
+// TaskPathStr joins task path components with "/" into a deterministic ordering key.
 func TaskPathStr(path []string) string {
 	if len(path) == 0 {
 		return ""
@@ -1461,8 +1476,7 @@ func ParseTaskPath(pathStr string) []string {
 	return strings.Split(pathStr, "/")
 }
 
-// BuildTaskPath builds a task path from components.
-// Supports nested paths like Python's tuple-based paths.
+// BuildTaskPath flattens string, integer, slice, and Stringer components into a hierarchical task path.
 func BuildTaskPath(components ...any) []string {
 	path := make([]string, 0, len(components))
 	for _, comp := range components {
@@ -1629,8 +1643,7 @@ func (e *Engine) createTask(node *types.Node, state any, channels []string, trig
 	return task
 }
 
-// createTaskInfo creates a task info object for inspection/planning (for_execution=false mode).
-// This is similar to Python's prepare_next_tasks with for_execution=False.
+// createTaskInfo creates a non-executable Task descriptor (Func == nil) for state inspection and planning.
 func (e *Engine) createTaskInfo(node *types.Node, state any, channels []string, triggers []string) *Task {
 	task := &Task{
 		ID:          uuid.New().String(),
@@ -1646,8 +1659,7 @@ func (e *Engine) createTaskInfo(node *types.Node, state any, channels []string, 
 	return task
 }
 
-// PrepareNextTasksForInspection prepares tasks for inspection/planning only (for_execution=false).
-// This corresponds to Python's prepare_next_tasks with for_execution=False.
+// PrepareNextTasksForInspection builds non-executable task descriptors for the next superstep without binding node functions.
 func (e *Engine) PrepareNextTasksForInspection(
 	ctx context.Context,
 	registry *channels.Registry,

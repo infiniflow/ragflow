@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -34,7 +34,6 @@ import (
 
 	"ragflow/internal/utility"
 
-	"github.com/zeebo/xxh3"
 	"golang.org/x/text/encoding/ianaindex"
 )
 
@@ -60,7 +59,7 @@ type RSSConnector struct {
 	entries   []rssEntry
 }
 
-// NewRSSConnector creates an RSS connector from Python-compatible config.
+// NewRSSConnector creates an RSS connector from connector config.
 func NewRSSConnector(config map[string]any) (*RSSConnector, error) {
 	feedURL, _ := config["feed_url"].(string)
 	batchSize := configInt(config["batch_size"], defaultRSSBatchSize)
@@ -112,7 +111,7 @@ func (c *RSSConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncS
 			continue
 		}
 		// RSS items may omit their publication date. Let the sync runner
-		// use the content fingerprint to detect changes for those items.
+		// use the fingerprint to detect changes for those items.
 		if !request.FromBeginning && request.WindowStart != nil &&
 			!entry.updatedAt.IsZero() && !entry.updatedAt.After(*request.WindowStart) {
 			continue
@@ -295,7 +294,6 @@ func (e rssEntry) semanticIdentifier() string {
 // toSourceDocument converts one feed entry into the syncer model.
 func (e rssEntry) toSourceDocument(feedURL string) SourceDocument {
 	body := e.renderText()
-	fingerprint := rssFingerprint(body)
 	metadata := map[string]any{"feed_url": feedURL}
 	if e.link != "" {
 		metadata["link"] = e.link
@@ -314,7 +312,8 @@ func (e rssEntry) toSourceDocument(feedURL string) SourceDocument {
 		UpdatedAt:          e.updatedAt,
 		SizeBytes:          int64(len(body)),
 		Metadata:           metadata,
-		Fingerprint:        fingerprint,
+		// The runner skips metadata writes too when the fingerprint matches.
+		Fingerprint: stableFingerprint(map[string]any{"text": body, "metadata": metadata}),
 	}
 }
 
@@ -470,12 +469,6 @@ func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, er
 // withDefaults fills missing stable fields with deterministic fallbacks.
 func (e rssEntry) withDefaults() rssEntry {
 	return e
-}
-
-// rssFingerprint returns a deterministic body fingerprint.
-func rssFingerprint(body string) string {
-	sum := xxh3.Hash128([]byte(body)).Bytes()
-	return hex.EncodeToString(sum[:])
 }
 
 // rssCategories returns RSS category labels.

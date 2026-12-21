@@ -56,8 +56,7 @@ const (
 
 // aimlapiEnvOr returns the trimmed value of an environment variable when it is
 // set — even to an empty string, which is how an override turns a header off —
-// and the default otherwise. This matches common/aimlapi_utils.py from #17491,
-// where os.environ.get(name, default) behaves the same way.
+// and the default otherwise.
 func aimlapiEnvOr(name, fallback string) string {
 	if value, ok := os.LookupEnv(name); ok {
 		return strings.TrimSpace(value)
@@ -77,12 +76,12 @@ func NewAimlapiModel(baseURL map[string]string, urlSuffix URLSuffix) *AimlapiMod
 	}
 }
 
-// applyAimlapiAttribution adds the attribution established in #17491 —
-// X-AIMLAPI-Source and X-AIMLAPI-Partner-ID — but only when the request is
-// bound for the aimlapi.com gateway itself. It reads the request's own URL, so
-// a base URL override (a proxy, a staging host) moves the request and the
-// attribution stops with it rather than leaking. Either header is omitted when
-// its override is set to an empty value.
+// applyAimlapiAttribution adds the X-AIMLAPI-Source and X-AIMLAPI-Partner-ID
+// headers, but only when the request is bound for the aimlapi.com gateway
+// itself. It reads the request's own URL, so a base URL override (a proxy, a
+// staging host) moves the request and the attribution stops with it rather
+// than leaking. Either header is omitted when its override is set to an empty
+// value.
 func applyAimlapiAttribution(req *http.Request) {
 	if req == nil || req.URL == nil || !strings.EqualFold(req.URL.Hostname(), aimlapiAttributionHost) {
 		return

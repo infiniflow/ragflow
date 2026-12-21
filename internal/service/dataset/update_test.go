@@ -785,16 +785,20 @@ func TestDatasetServiceUpdateDatasetAcceptsProviderInstanceEmbedding(t *testing.
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	if result["embedding_model"] != embeddingModel {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModel, result["embedding_model"])
+	if result["embedding_model"] != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %#v", "model-1", result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get updated kb: %v", err)
 	}
-	if persisted.EmbdID != embeddingModel {
-		t.Fatalf("expected persisted embedding model %q, got %q", embeddingModel, persisted.EmbdID)
+	// embd_id and the response both carry the authoritative tenant_model row id.
+	if persisted.EmbdID != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %q", "model-1", persisted.EmbdID)
+	}
+	if persisted.TenantEmbdID == nil || *persisted.TenantEmbdID != persisted.EmbdID {
+		t.Fatalf("tenant_embd_id = %v, want dual-written %q", persisted.TenantEmbdID, persisted.EmbdID)
 	}
 }
 
@@ -817,8 +821,10 @@ func TestDatasetServiceUpdateDatasetAcceptsEmbeddingModelID(t *testing.T) {
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
+	// The caller passes an id; the response returns that authoritative id as
+	// stored without resolving it to a display name.
 	if result["embedding_model"] != embeddingModelID {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModelID, result["embedding_model"])
+		t.Fatalf("expected authoritative embedding id %q, got %#v", embeddingModelID, result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
@@ -1333,15 +1339,14 @@ func TestUpdateDataset_AcceptsValidComponentParams_Builtin(t *testing.T) {
 	}
 }
 
-func TestUpdateDatasetUsesTenantModelIDForExtractorDefault(t *testing.T) {
+func TestUpdateDatasetUsesAuthoritativeLLMIDForExtractorDefault(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
 	if err := db.Model(&entity.UserTenant{}).
 		Where("user_id = ? AND tenant_id = ?", "tenant-1", "tenant-1").
 		Updates(map[string]interface{}{
-			"llm_id":        "glm-4-flash@CI@ZHIPU-AI",
-			"tenant_llm_id": "chat-model-id",
+			"llm_id": "chat-model-id",
 		}).Error; err != nil {
 		t.Fatalf("set default chat model: %v", err)
 	}
@@ -1607,10 +1612,8 @@ func TestUpdateDataset_SwitchCanvasToBuiltinValidatesAgainstBuiltin(t *testing.T
 
 // TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity pins Python's guard: the
 // engine capability is consulted ONLY when the requested pagerank differs from
-// the stored one (`if "pagerank" in req and req["pagerank"] != kb.pagerank`,
-// dataset_api_service.py:392). A settings form re-sending the value the dataset
-// already has must not fail on a non-ES engine; a real change still must
-// (Python's own tests assert that message:
+// the stored one. A settings form re-sending the value the dataset already has
+// must not fail on a non-ES engine; a real change still must (returning:
 // test/testcases/restful_api/test_datasets.py:620).
 func TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)

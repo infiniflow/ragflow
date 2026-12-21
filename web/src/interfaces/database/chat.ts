@@ -1,9 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   ChatSessionSource,
   MessageType,
   WebSearchProvider,
 } from '@/constants/chat';
 import { IAttachment } from '@/hooks/use-send-message';
+import type { IChunkImageRef } from './dataset';
 
 export interface IDocumentDownloadInfo {
   doc_id: string;
@@ -45,7 +62,6 @@ export interface PromptConfig {
   quote: boolean;
   keyword: boolean;
   refine_multiturn: boolean;
-  use_kg: boolean;
   reasoning?: boolean;
   cross_languages?: Array<string>;
   agentic_rag?: AgenticRagOverride | null;
@@ -124,6 +140,8 @@ export interface IDialog {
   rerank_candidates_count: number;
   rerank_id?: string;
   tenant_rerank_id?: string;
+  decision_id?: string | null;
+  tenant_decision_id?: string | null;
 }
 
 export interface MetaDataFilter {
@@ -217,6 +235,8 @@ export interface TurnView {
 }
 
 export interface ChatTurn {
+  id?: string;
+  mode_fallback?: { reason: string; actual_mode: string };
   queue_enabled?: boolean;
   turn_id?: string;
   attempt_id?: string;
@@ -266,6 +286,7 @@ export interface IReferenceChunk {
   kb_id?: string;
   image_id: string;
   img_id?: string;
+  image_refs?: IChunkImageRef[];
   similarity: number;
   vector_similarity: number;
   term_similarity: number;
@@ -359,6 +380,8 @@ export interface IExternalChatInfo {
 
 export interface IMessage extends Message {
   id: string;
+  /** Stable client-side key so virtualizer identity survives server ID assignment. */
+  clientKey?: string;
   awaitingServerId?: boolean;
   conversationId?: string; // To distinguish which conversation the message belongs to
 }

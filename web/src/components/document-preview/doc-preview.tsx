@@ -35,6 +35,7 @@ import {
 } from './hooks';
 import {
   normalizeDocxDrawingShapes,
+  normalizeDocxInlineImages,
   normalizeDocxPictureFills,
   normalizeDocxVml,
 } from './docx-vml';
@@ -150,7 +151,9 @@ const normalizeDocxPreview = async (blob: Blob): Promise<Blob> => {
     const vmlChanged = normalizeDocxVml(pkg);
     const pictureChanged = normalizeDocxPictureFills(pkg);
     const shapesChanged = normalizeDocxDrawingShapes(pkg);
-    let changed = vmlChanged || pictureChanged || shapesChanged;
+    const inlineImagesChanged = normalizeDocxInlineImages(pkg);
+    let changed =
+      vmlChanged || pictureChanged || shapesChanged || inlineImagesChanged;
     const stylesPart = pkg.parts.get('word/styles.xml');
     if (stylesPart) {
       const patched = ensureDefaultLineSpacing(stylesPart.content);
@@ -285,7 +288,7 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
     >
       {/* Toolbar */}
       <div className="flex items-center justify-between shrink-0 px-4 py-2 border-b border-border-normal bg-background-paper">
-        <span className="text-sm text-muted-foreground">
+        <span className="text-sm text-text-secondary">
           {loading ? 'Loading...' : error ? '' : `Page ${pageCount || '-'}`}
         </span>
         <div className="flex items-center gap-1">
@@ -330,7 +333,7 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
               <p className="text-2xl font-bold mb-4">
                 Preview is not available for this Word document
               </p>
-              <p className="italic text-sm text-muted-foreground leading-relaxed">
+              <p className="italic text-sm text-text-secondary leading-relaxed">
                 @extend-ai/react-docx supports modern <code>.docx</code> files
                 only.
                 <br />

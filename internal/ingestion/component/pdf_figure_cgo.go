@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package component
@@ -44,6 +60,11 @@ func (c *pdfFigureCropper) crop(ctx context.Context, source []byte, positions []
 		return nil, err
 	}
 	defer release()
+	if raster, err := deepdocpdf.CropLargePage(c.engine, positions, false); err != nil {
+		return nil, err
+	} else if raster != nil {
+		return util.EncodePNG(raster)
+	}
 	pages := pdfCropPages(c.engine, positions)
 	if len(pages) == 0 {
 		return nil, fmt.Errorf("invalid page or raster limit exceeded")
@@ -70,12 +91,6 @@ func (c *pdfFigureCropper) crop(ctx context.Context, source []byte, positions []
 	}
 	return util.EncodePNG(crop)
 }
-
-// Bound the combined page raster before rendering for either caching or vision.
-const (
-	maxPDFCropPixels = 40_000_000
-	maxPDFCropEdge   = 12_000
-)
 
 type pdfPageSizer interface {
 	PageSize(pageNum int) (float64, float64, error)
@@ -106,12 +121,12 @@ func pdfCropPages(engine deepdoctype.PDFEngine, positions []deepdoctype.Position
 		if math.IsNaN(widthPixels) || math.IsInf(widthPixels, 0) ||
 			math.IsNaN(heightPixels) || math.IsInf(heightPixels, 0) ||
 			widthPixels <= 0 || heightPixels <= 0 ||
-			widthPixels > maxPDFCropEdge || heightPixels > maxPDFCropEdge ||
-			widthPixels*heightPixels > float64(maxPDFCropPixels) {
+			widthPixels > deepdocpdf.MaxCropEdge || heightPixels > deepdocpdf.MaxCropEdge ||
+			widthPixels*heightPixels > float64(deepdocpdf.MaxCropPixels) {
 			return nil
 		}
 		pagePixels := int64(widthPixels * heightPixels)
-		if pagePixels > maxPDFCropPixels-totalPixels {
+		if pagePixels > deepdocpdf.MaxCropPixels-totalPixels {
 			return nil
 		}
 		totalPixels += pagePixels

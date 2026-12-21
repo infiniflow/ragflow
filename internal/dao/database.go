@@ -391,7 +391,7 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	// the historical DDL emits no DEFAULT, so columns it created carry no
 	// DB-level default while the Go model declares defaults — gorm would
 	// MODIFY each on the first Go start. Where a stored default does exist
-	// (columns created by Python's migration scripts), adopting it avoids
+	// (columns created by legacy migration scripts), adopting it avoids
 	// the same ALTER in reverse. The policies are direction-agnostic: adopt
 	// the stored default state whatever it is.
 	case "knowledgebase.parser_id":
@@ -686,8 +686,8 @@ func quoteMetaDSNValue(v string) string {
 const customMySQLTLSConfig = "ragflow-mysql-custom"
 
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
-// database. `tls` is optional: managed MySQL offerings often require TLS
-// (issue #22714). The built-in modes are passed through verbatim; `custom`
+// database. `tls` is optional, as managed MySQL offerings often require TLS.
+// The built-in modes are passed through verbatim; `custom`
 // verifies the server certificate against a PEM CA bundle in `tls_ca_file`
 // in addition to the system roots. go-sql-driver has no
 // allowPublicKeyRetrieval option: it requests the RSA public key itself
@@ -822,6 +822,7 @@ func autoMigrateModels() []interface{} {
 		&entity.MCPServer{},
 		&entity.Memory{},
 		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 		&entity.Search{},
 		&entity.PipelineOperationLog{},
 		&entity.TimeRecord{},
@@ -973,6 +974,13 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
+		// The memory table's decision model columns were named after a chat model
+		// they never were. Rename them before AutoMigrate, which would otherwise
+		// add the correctly named columns empty and leave the configuration in the
+		// old ones. It runs on the handle being migrated, not the package global.
+		if err = migrateMemoryDecisionColumns(ctx, db); err != nil {
+			return fmt.Errorf("failed to rename the memory decision model columns: %w", err)
+		}
 		// A database created before version tracking runs this baseline before
 		// versioned step 000011, so AutoMigrate would add fetch_retry_set as
 		// NOT NULL without a default on a populated sync_logs table. Prepare
@@ -1046,8 +1054,14 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		common.Info("Database schema migrated successfully")
 	}
+	if err = MigrateConnectorIdentitySchema(ctx, db); err != nil {
+		return fmt.Errorf("failed to migrate connector identity schema: %w", err)
+	}
 	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
+	}
+	if err = MigrateChatChannelConversations(ctx, db); err != nil {
+		return err
 	}
 	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)

@@ -165,27 +165,20 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiNoAuth.GET("/system/config", r.systemHandler.GetConfig)
 		apiNoAuth.GET("/system/version", r.systemHandler.GetVersion)
 		apiNoAuth.GET("/system/healthz", r.systemHandler.Healthz)
-		// Backend runtime language detection. The front end calls this once
-		// to choose between Go and Python code paths.
+		// Backend runtime language detection endpoint.
 		apiNoAuth.GET("/language", r.systemHandler.Language)
+		// Build capabilities: the desktop build offers the local folder source,
+		// the deployed build does not. One bundle reads this and shows or hides
+		// the option, so the front end has no build of its own.
+		apiNoAuth.GET("/capabilities", handler.Capabilities)
 
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
 
-		// User login by email endpoint
-		apiNoAuth.POST("/auth/login", r.userHandler.LoginByEmail)
-
-		// Register
-		apiNoAuth.POST("/users", r.userHandler.Register)
-
-		// Google redirects here after Gmail / Google Drive web OAuth completes.
-		apiNoAuth.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
-		apiNoAuth.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
-		apiNoAuth.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
-
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
-		RegisterPublicAgentWebhookRoutes(apiNoAuth.Group("/agents"), r.agentHandler)
+		registerUnauthenticatedFeatureRoutes(apiNoAuth, r)
+		registerPublicAgentRoutes(apiNoAuth.Group("/agents"), r)
 
 		RegisterEENoAuthRouter(engine, apiNoAuth, r)
 	}
@@ -200,28 +193,18 @@ func (r *Router) Setup(engine *gin.Engine) {
 		searchBotGroup.POST("/ask", r.searchBotHandler.Ask)
 		searchBotGroup.POST("/mindmap", r.searchBotHandler.MindMap)
 
-		chatBotGroup := apiBetaAuth.Group("/chatbots")
-		chatBotGroup.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
-		chatBotGroup.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
-
-		agentBotGroup := apiBetaAuth.Group("/agentbots")
-		agentBotGroup.POST("/:agent_id/completions", r.botHandler.AgentbotCompletion)
-		agentBotGroup.GET("/:agent_id/inputs", r.botHandler.AgentbotInputs)
-		agentBotGroup.GET("/:agent_id/logs/:message_id", r.botHandler.GetAgentbotLogs)
+		registerBetaWorkflowRoutes(apiBetaAuth, r)
 
 		// Public bot endpoints (authenticated with an SDK beta token, not a session).
-		// The image/thumbnail routes accept the beta token like Python's
-		// login_required(auth_types=[AUTH_JWT, AUTH_API, AUTH_BETA]); shared
-		// chats render their images through them. Ownership is enforced in the
-		// service layer, not by the middleware group.
+		// The image/thumbnail routes accept the beta token alongside JWT and API
+		// key auth; shared chats render their images through them. Ownership is
+		// enforced in the service layer, not by the middleware group.
 		apiBetaAuth.GET("/documents/:id/preview", r.documentHandler.GetDocumentPreview)
 		apiBetaAuth.GET("/documents/:id/thumbnail", r.documentHandler.GetDocumentThumbnail)
 		apiBetaAuth.GET("/documents/:id/images/:image_id", r.documentHandler.GetDocumentImageForDocument)
 		apiBetaAuth.GET("/documents/images/:image_id", r.documentHandler.GetDocumentImage)
 		apiBetaAuth.GET("/thumbnails", r.documentHandler.GetThumbnail)
 
-		apiBetaAuth.POST("/agents/:canvas_id/upload", r.agentHandler.UploadAgentFile)
-		apiBetaAuth.GET("/agents/attachments/:attachment_id/download", r.agentHandler.DownloadAttachment)
 	}
 
 	// Protected routes
@@ -372,6 +355,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.DELETE("/:dataset_id/skills/:skill_kwd", r.datasetArtifactHandler.DeleteSkill)
 
 				datasets.POST("", r.datasetsHandler.CreateDataset)
+				registerLocalSourceRoutes(v1, datasets)
 				datasets.DELETE("", r.datasetsHandler.DeleteDatasets)
 				datasets.POST("/search", r.datasetsHandler.SearchDatasets)
 				datasets.POST("/:dataset_id/search", r.datasetsHandler.SearchDataset)
@@ -392,6 +376,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 				// Dataset documents
 				datasets.GET("/:dataset_id/documents", r.documentHandler.ListDocuments)
+				datasets.GET("/:dataset_id/documents/directories", r.documentHandler.ListDatasetDirectories)
 				datasets.POST("/:dataset_id/documents", r.documentHandler.UploadDocuments)
 				datasets.GET("/:dataset_id/documents/:document_id", r.documentHandler.DownloadDocument)
 				datasets.PATCH("/:dataset_id/documents/:document_id", r.documentHandler.UpdateDatasetDocument)
@@ -454,7 +439,22 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
+				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
+				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
+				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
+				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
+				memory.GET("/:memory_id/consolidation", r.memoryHandler.GetMemoryConsolidation)
+				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
+				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
+			}
+
+			// Internal memory routes: the ablation knobs, kept off the public
+			// contract. They exist so an offline experiment can hold one variable
+			// still; their values are not stable API.
+			internalMemory := v1.Group("/internal/memories", ToggleMemory())
+			{
+				internalMemory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 			}
 
 			// Message routes
@@ -551,12 +551,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				allModels.GET("/:model_name", r.modelHandler.ShowModel)
 			}
 
-			// Agent routes
-			agents := v1.Group("/agents")
-			RegisterAgentRoutes(agents, r.agentHandler)
-			// Keep the established /tasks URI while using session_id as the
-			// ordinary Agent run and cancellation identity.
-			RegisterAgentCancelRoutes(v1.Group("/tasks"), r.agentHandler)
+			registerWorkflowRoutes(v1, r)
 
 			// Plugin routes
 			plugin := v1.Group("/plugin")
@@ -573,12 +568,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.GET("/pipelines", r.pipelineHandler.ListPipelines)
 			v1.GET("/pipelines/:id", r.pipelineHandler.GetPipeline)
 
-			// Component catalog — Phase 4 of
-			// port-rag-flow-pipeline-to-go.md. Optional
-			// ?category=ingestion,agent,shared filter; defaults to
-			// all categories. The data source is
-			// runtime.DefaultRegistry.
-			v1.GET("/components", r.componentsHandler.Get)
+			registerComponentRoute(v1, r)
 
 			// Compilation template routes
 			v1.GET("/compilation-templates/builtins", r.compilationTemplateHandler.ListBuiltins)
@@ -591,23 +581,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.PUT("/compilation-template-groups/:group_id", r.compilationTemplateGroupHandler.Update)
 			v1.DELETE("/compilation-template-groups/:group_id", r.compilationTemplateGroupHandler.Delete)
 
-			connectors := v1.Group("/connectors")
-			{
-				connectors.GET("", r.connectorHandler.ListConnectors)
-				connectors.POST("", r.connectorHandler.CreateConnector)
-				connectors.GET("/sync-logs", r.connectorHandler.ListSyncLogs)
-				connectors.POST("/google/oauth/web/start", r.connectorHandler.StartGoogleWebOAuth)
-				connectors.POST("/google/oauth/web/result", r.connectorHandler.PollGoogleWebOAuthResult)
-				connectors.POST("/box/oauth/web/start", r.connectorHandler.StartBoxWebOAuth)
-				connectors.POST("/box/oauth/web/result", r.connectorHandler.PollBoxWebOAuthResult)
-				connectors.GET("/:connector_id", r.connectorHandler.GetConnector)
-				connectors.PATCH("/:connector_id", r.connectorHandler.UpdateConnector)
-				connectors.GET("/:connector_id/logs", r.connectorHandler.ListLogs)
-				connectors.DELETE("/:connector_id", r.connectorHandler.DeleteConnector)
-				connectors.POST("/:connector_id/rebuild", r.connectorHandler.RebuildConnector)
-				connectors.POST("/:connector_id/resume-failed-sync", r.connectorHandler.ResumeFailedSync)
-				connectors.POST("/:connector_id/test", r.connectorHandler.TestConnector)
-			}
+			registerConnectorRoutes(v1, r)
 
 			// MCP endpoint exposing RAGFlow capabilities as MCP tools. Its
 			// tools act with the caller's full identity, so it sits behind the
@@ -674,16 +648,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				system.GET("/quota", r.systemHandler.GetQuota)
 			}
 
-			// Chat Channel
-			chatChannel := v1.Group("/chat-channels")
-			{
-				chatChannel.POST("", r.chatChannelHandler.CreateChatChannel)
-				chatChannel.GET("", r.chatChannelHandler.ListChatChannel)
-				chatChannel.GET("/:channel_id", r.chatChannelHandler.GetChatChannel)
-				chatChannel.PATCH("/:channel_id", r.chatChannelHandler.UpdateChatChannel)
-				chatChannel.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
-				chatChannel.GET("/:channel_id/runtime", r.chatChannelHandler.GetChatChannelRuntime)
-			}
+			registerChatChannelRoutes(v1, r)
 
 			// Langfuse tracing keys
 			langfuse := v1.Group("/langfuse")

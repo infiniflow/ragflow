@@ -1679,6 +1679,8 @@ Returns an iterator of `Message` objects. The request starts when you consume th
 - With `stream=False`, use `next()` to read the single response.
 - With `stream=True`, iterate over the responses as they arrive.
 
+When an agent pauses for input, the stream yields a `Message` whose `waiting_for_user` attribute is a dictionary containing the server-provided `cpn_id` and, when provided, `tips` and `inputs`. Normally `cpn_id` identifies the component that requested input. For a raw interrupt, it can contain error text instead, so do not assume it is a valid component ID. The message content is the prompt text or an empty string. Check `message.waiting_for_user is not None` before skipping empty messages. Other messages have `waiting_for_user=None`.
+
 The following shows the attributes of a `Message` object:
 
 ##### id: `string`
@@ -1735,6 +1737,14 @@ while True:
 
     cont = ""
     for ans in session.ask(question, stream=True):
+        if ans.waiting_for_user is not None:
+            # A pause prompt is independent of the cumulative answer.
+            print()
+            if ans.content:
+                print(ans.content)
+            if ans.waiting_for_user.get("inputs"):
+                print("Requested inputs:", ans.waiting_for_user["inputs"])
+            continue
         print(ans.content[len(cont):], end='', flush=True)
         cont = ans.content
 ```
@@ -2120,10 +2130,8 @@ The unique name of the memory to create. It must adhere to the following require
 
 Specifies the types of memory to extract. Available options:
 
-- `raw`: The raw dialogue content between the user and the agent . *Required by default*.
-- `semantic`: General knowledge and facts about the user and world.
-- `episodic`: Time-stamped records of specific events and experiences.
-- `procedural`: Learned skills, habits, and automated procedures.
+- `raw`: The raw dialogue content between the user and the agent. *Required by default*.
+- `memory_facts`: The extraction pipeline — one durable statement per row with its fact type, kind, occurrence window and entities.
 
 ##### embd_id: `string`, *Required*
 
@@ -2284,9 +2292,7 @@ The owner's ID, supports search multiple IDs.
 The type of memory (as set during creation). A memory matches if its type is **included in** the provided value(s). Available options:
 
 - `raw`
-- `semantic`
-- `episodic`
-- `procedural`
+- `memory_facts`
 
 ##### storage_type: `string`, *Optional*
 
