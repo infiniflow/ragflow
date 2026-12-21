@@ -17,7 +17,11 @@
 package canvas
 
 import (
+	"context"
 	"testing"
+	"time"
+
+	"github.com/cloudwego/eino/compose"
 
 	_ "ragflow/internal/agent/component"
 )
@@ -133,4 +137,71 @@ func TestLoop_ExitLoopNotReachedRunsToMaximumCount(t *testing.T) {
 	}
 	assertLoopVar(t, state, "Loop:Main@counter", 4)
 	assertLoopVar(t, state, "Loop:Main@ticks", 4)
+}
+
+// TestLoop_ExitLoopSurvivesInterruptAndResume: when the iteration that
+// reached ExitLoop also pauses for user input, the break request is kept
+// in the loop checkpoint, so the resumed run ends the loop instead of
+// starting another iteration.
+func TestLoop_ExitLoopSurvivesInterruptAndResume(t *testing.T) {
+	c := &Canvas{
+		Components: map[string]CanvasComponent{
+			"loop": {Obj: CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{
+				"maximum_loop_count":         3,
+				"loop_termination_condition": []any{},
+				"loop_variables": []any{
+					map[string]any{"variable": "counter", "input_mode": "constant", "value": 0, "type": "number"},
+				},
+			}}, Downstream: []string{"bump"}},
+			"bump": {Obj: CanvasComponentObj{ComponentName: "VariableAssigner", Params: map[string]any{
+				"variables": []any{map[string]any{"variable": "loop@counter", "operator": "+=", "parameter": 1}},
+			}}, Upstream: []string{"loop"}, Downstream: []string{"exit", "input"}},
+			"exit": {Obj: CanvasComponentObj{ComponentName: "ExitLoop"}, Upstream: []string{"bump"}},
+			"input": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
+				"inputs": map[string]any{"value": map[string]any{"type": "line"}},
+			}}, Upstream: []string{"bump"}},
+		},
+		NodeParents: map[string]string{"bump": "loop", "exit": "loop", "input": "loop"},
+	}
+	store, _ := newTestStore(t, time.Minute)
+	compiled, err := Compile(t.Context(), c, WithCheckPointStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newContext := func() context.Context {
+		return WithState(t.Context(), NewCanvasState("run-exit-loop", "session-exit-loop"))
+	}
+	const checkpoint = "loop-exit-resume"
+	_, err = compiled.Workflow.Invoke(newContext(), map[string]any{}, compose.WithCheckPointID(checkpoint))
+	if !IsInterruptError(err) {
+		t.Fatalf("first run: want interrupt, got %v", err)
+	}
+	interruptID := FirstInterruptID(ExtractInterruptContexts(err))
+	if interruptID == "" {
+		t.Fatal("missing interrupt ID")
+	}
+	resumedCtx := newContext()
+	_, err = compiled.Workflow.Invoke(compose.ResumeWithData(resumedCtx, interruptID, "answer"), map[string]any{}, compose.WithCheckPointID(checkpoint))
+	if err != nil {
+		t.Fatalf("resumed run should finish after the iteration that reached ExitLoop, got %v", err)
+	}
+	state, _ := GetStateFromContext(resumedCtx)
+	assertLoopVar(t, state, "loop@counter", 1)
+}
+
+// TestLoop_CanvasGlobalCannotRequestExitLoop: only a running ExitLoop
+// node ends the loop. AgentService seeds DSL globals into
+// CanvasState.Globals; a global named like the internal request must not
+// stand in for ExitLoop.
+func TestLoop_CanvasGlobalCannotRequestExitLoop(t *testing.T) {
+	cc, err := Compile(t.Context(), exitLoopCanvas("100", 4))
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	state := NewCanvasState("run-loop", "task-loop")
+	state.SetGlobal("__exit_loop__:Loop:Main", true)
+	if _, err := cc.Workflow.Invoke(WithState(t.Context(), state), map[string]any{"query": "go"}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	assertLoopVar(t, state, "Loop:Main@counter", 4)
 }

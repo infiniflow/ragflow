@@ -361,12 +361,22 @@ func buildSubWorkflow(
 	return sub, nil
 }
 
+// snapshotLoopVariables saves the loop variables when the loop body is
+// interrupted. A pending ExitLoop request is saved with them, because the
+// ExitLoop node has already run and does not run again on resume.
 func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return nil, err
 	}
-	return json.Marshal(state.Snapshot()[loopID])
+	values := state.Snapshot()[loopID]
+	if exitLoopRequested(state, loopID) {
+		if values == nil {
+			values = map[string]any{}
+		}
+		values[exitLoopSnapshotKey] = true
+	}
+	return json.Marshal(values)
 }
 
 func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error {
@@ -378,6 +388,10 @@ func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error
 	if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
 		return err
 	}
+	if values[exitLoopSnapshotKey] == true {
+		state.SetVar(exitLoopBucket(loopID), exitLoopRequestedKey, true)
+	}
+	delete(values, exitLoopSnapshotKey)
 	for name, value := range values {
 		state.SetVar(loopID, name, value)
 	}
@@ -411,26 +425,41 @@ func exitLoopBody(loopID string, body nodeBodyFn) nodeBodyFn {
 		if err != nil || state == nil {
 			return nil, fmt.Errorf("agent: loop %q: exit loop: no canvas state in context", loopID)
 		}
-		state.SetGlobal(exitLoopKey(loopID), true)
+		state.SetVar(exitLoopBucket(loopID), exitLoopRequestedKey, true)
 		return body(ctx, in)
 	}
+}
+
+// exitLoopRequested reports whether an ExitLoop member of loopID ran in
+// the current iteration.
+func exitLoopRequested(state *CanvasState, loopID string) bool {
+	requested, _ := state.GetVar(exitLoopBucket(loopID) + "@" + exitLoopRequestedKey)
+	return requested == true
 }
 
 // takeExitLoopRequest reports whether an ExitLoop member of loopID ran
 // in the current iteration, and clears the request.
 func takeExitLoopRequest(state *CanvasState, loopID string) bool {
-	requested, _ := state.GetGlobal(exitLoopKey(loopID))
-	if requested != true {
+	if !exitLoopRequested(state, loopID) {
 		return false
 	}
-	state.SetGlobal(exitLoopKey(loopID), false)
+	state.SetVar(exitLoopBucket(loopID), exitLoopRequestedKey, false)
 	return true
 }
 
-// exitLoopKey is the Globals key holding loopID's pending break request.
-func exitLoopKey(loopID string) string {
+// exitLoopBucket is the state bucket holding loopID's pending break
+// request. No component has this ID, so the bucket is not part of any
+// node's outputs, and canvas globals cannot seed it.
+func exitLoopBucket(loopID string) string {
 	return "__exit_loop__:" + loopID
 }
+
+const (
+	exitLoopRequestedKey = "requested"
+	// exitLoopSnapshotKey carries a pending break request in the loop
+	// checkpoint written by snapshotLoopVariables.
+	exitLoopSnapshotKey = "__exit_loop_requested__"
+)
 
 // loopInitKey is the synthetic cpn_id used for the LoopInit entry node
 // inside the sub-workflow. Using a reserved key avoids collisions with
