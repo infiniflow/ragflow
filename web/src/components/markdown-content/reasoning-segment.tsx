@@ -264,6 +264,7 @@ export const ReasoningSegment = memo(function ReasoningSegment({
     <ChatCollapsible
       open={open}
       onToggle={handleToggle}
+      animateOnMount={isLiveSegment}
       className="mb-2"
       testId={`reasoning-segment-${kind}`}
       trigger={

@@ -192,7 +192,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
   return (
     <div
       data-testid="chat-working-bar"
-      className="mt-1.5 flex min-w-0 items-center gap-2 py-1 text-xs select-none"
+      className="mt-1.5 flex min-w-0 items-center gap-2 py-1 text-xs select-none motion-safe:animate-chat-status-in"
     >
       <RagflowBreathingLogo isWaitingInput={status.isWaitingInput} />
 

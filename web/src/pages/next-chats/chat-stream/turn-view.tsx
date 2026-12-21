@@ -267,6 +267,7 @@ const ProcessBlock = memo(function ProcessStep({
         <ChatCollapsible
           open={userExpanded ?? isLiveStep}
           onToggle={handleToggle}
+          animateOnMount={isLiveStep}
           triggerClassName="w-full py-1"
           testId={`process-step-${block.block_id}`}
           trigger={
@@ -340,6 +341,7 @@ const ProcessBlock = memo(function ProcessStep({
       <ChatCollapsible
         open={userExpanded ?? isLiveStep}
         onToggle={handleToggle}
+        animateOnMount={isLiveStep}
         triggerClassName="w-full py-1"
         testId={`process-step-${block.block_id}`}
         trigger={
@@ -389,6 +391,7 @@ const ProcessBlock = memo(function ProcessStep({
     <ChatCollapsible
       open={reasoningOpen}
       onToggle={handleToggle}
+      animateOnMount={isLiveStep}
       triggerClassName="w-full py-1"
       testId={`process-step-${block.block_id}`}
       trigger={
@@ -418,7 +421,7 @@ const ProcessBlock = memo(function ProcessStep({
       >
         <MarkdownContent
           structured
-          loading={false}
+          loading={isLiveStep}
           content={block.text ?? ''}
           reference={reference}
           clickDocumentButton={clickDocumentButton}
@@ -576,6 +579,7 @@ export function ChatTurnView({
         <ChatCollapsible
           open={open}
           onToggle={handleToggleTurn}
+          animateOnMount={isProcessActive}
           className="mb-1"
           testId="chat-turn-activity"
           trigger={
