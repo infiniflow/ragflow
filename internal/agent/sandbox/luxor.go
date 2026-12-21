@@ -45,7 +45,7 @@ const (
 	luxorDefaultArtifactBytes = 10 << 20
 )
 
-// luxorDefaultBaseURL is the hosted endpoint selected by an explicitly empty LUXOR_API_URL.
+// luxorDefaultBaseURL is used when RAGFlow selects no custom endpoint.
 var luxorDefaultBaseURL = "https://api.luxor.ai"
 
 type luxorInstance struct {
@@ -142,16 +142,16 @@ func (p *LuxorProvider) Initialize(ctx context.Context) error {
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(configString(luxorConfigFromEnv(), "base_url"))
 	}
-	// The SDK skips a blank LUXOR_API_URL and would fall back to TENKI_API_URL.
-	if value, set := os.LookupEnv(common.EnvLuxorAPIURL); baseURL == "" && set && strings.TrimSpace(value) == "" {
+	if _, set := os.LookupEnv(common.EnvLuxorAPIURL); baseURL == "" && !set {
+		baseURL = strings.TrimSpace(common.GetEnv(luxorsdk.EnvAPIEndpoint))
+	}
+	// Pin the destination so SDK environment defaults cannot redirect the configured key.
+	if baseURL == "" {
 		baseURL = luxorDefaultBaseURL
 	}
-	opts := []luxorsdk.Option{luxorsdk.WithAuthToken(apiKey)}
+	opts := []luxorsdk.Option{luxorsdk.WithAuthToken(apiKey), luxorsdk.WithBaseURL(baseURL)}
 	if p.timeout > 0 {
 		opts = append(opts, luxorsdk.WithHTTPTimeout(p.timeout))
-	}
-	if baseURL != "" {
-		opts = append(opts, luxorsdk.WithBaseURL(baseURL))
 	}
 	c, err := luxorsdk.New(opts...)
 	if err != nil {
@@ -179,6 +179,8 @@ func (p *LuxorProvider) CreateInstance(ctx context.Context, template string) (*S
 		return nil, fmt.Errorf("luxor: unsupported language %q", template)
 	}
 	opts := []luxorsdk.CreateOption{
+		luxorsdk.WithoutStorageDefaults(),
+		luxorsdk.WithoutTailnet(),
 		luxorsdk.WithAllowOutbound(p.allowOutbound),
 		luxorsdk.WithMaxDuration(p.maxLifetime),
 		luxorsdk.WithWaitTimeout(p.timeout),

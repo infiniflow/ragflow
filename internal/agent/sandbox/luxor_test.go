@@ -31,6 +31,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"connectrpc.com/connect"
 	luxorsdk "go.luxor.ai/sandbox"
 )
 
@@ -238,6 +239,53 @@ func TestLuxorProvider_ExecuteCode_RejectsBadInputs(t *testing.T) {
 				t.Errorf("err = %v, want to contain %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLuxorProvider_CreateDisablesWorkspaceDefaults(t *testing.T) {
+	stop := errors.New("captured creation request")
+	inspect := connect.UnaryInterceptorFunc(func(connect.UnaryFunc) connect.UnaryFunc {
+		return func(_ context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			create, ok := req.Any().(interface {
+				GetDisableStorageDefaults() bool
+				GetDisableTailnet() bool
+				GetAllowOutbound() bool
+			})
+			if !ok {
+				t.Fatalf("unexpected request: %s", req.Spec().Procedure)
+			}
+			if !create.GetDisableStorageDefaults() || !create.GetDisableTailnet() || create.GetAllowOutbound() {
+				t.Error("expected no workspace storage, tailnet or outbound access")
+			}
+			return nil, stop
+		}
+	})
+	client, err := luxorsdk.New(luxorsdk.WithAuthToken("lx_test"), luxorsdk.WithHTTPClient(&http.Client{}),
+		luxorsdk.WithBaseURL("http://127.0.0.1:1"), luxorsdk.WithConnectClientOptions(connect.WithInterceptors(inspect)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	p := newLuxorProviderFromConfig(nil)
+	p.client, p.initialized = client, true
+	if _, err := p.CreateInstance(t.Context(), "python"); !errors.Is(err, stop) {
+		t.Fatalf("expected creation request: %v", err)
+	}
+}
+
+func TestLuxorProvider_ResourceValidation(t *testing.T) {
+	cfg := map[string]any{"api_key": "lx_test", "timeout": 30, "max_lifetime": 3600, "max_output_bytes": 1024, "max_artifact_bytes": 1024}
+	for _, tc := range []struct {
+		memory, disk int
+		valid        bool
+	}{
+		{0, 0, true}, {256, 5, true}, {65536, 100, true},
+		{254, 0, false}, {257, 0, false}, {0, 4, false},
+	} {
+		cfg["memory_mb"], cfg["disk_size_gb"] = tc.memory, tc.disk
+		if err := ValidateConfig(string(ProviderLuxor), cfg); (err == nil) != tc.valid {
+			t.Errorf("memory_mb=%d disk_size_gb=%d: %v, want valid=%t", tc.memory, tc.disk, err, tc.valid)
+		}
 	}
 }
 
@@ -581,14 +629,19 @@ func newLuxorTestEndpoint(t *testing.T) (string, *atomic.Int32) {
 
 func TestLuxorProvider_InitializeUsesEffectiveEndpoint(t *testing.T) {
 	cases := []struct {
-		name     string
-		luxorURL string
-		luxorSet bool
-		admin    bool
-		adminURL string
-		want     string
+		name           string
+		luxorURL       string
+		luxorSet       bool
+		admin          bool
+		adminURL       string
+		noLegacyURL    bool
+		legacyEndpoint bool
+		want           string
 	}{
 		{name: "absent LUXOR_API_URL keeps TENKI_API_URL", want: "legacy"},
+		{name: "SDK endpoint cannot override hosted default", noLegacyURL: true, admin: true, want: "hosted"},
+		{name: "legacy endpoint still works", noLegacyURL: true, legacyEndpoint: true, want: "legacy"},
+		{name: "explicit blank overrides legacy endpoint", noLegacyURL: true, legacyEndpoint: true, luxorSet: true, want: "hosted"},
 		{name: "empty LUXOR_API_URL selects the hosted default", luxorSet: true, want: "hosted"},
 		{name: "LUXOR_API_URL overrides TENKI_API_URL", luxorURL: "luxor", luxorSet: true, want: "luxor"},
 		{name: "Admin endpoint overrides empty LUXOR_API_URL", luxorSet: true, admin: true, adminURL: "admin", want: "admin"},
@@ -598,7 +651,7 @@ func TestLuxorProvider_InitializeUsesEffectiveEndpoint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			urls := map[string]string{}
 			hits := map[string]*atomic.Int32{}
-			for _, name := range []string{"legacy", "hosted", "luxor", "admin"} {
+			for _, name := range []string{"legacy", "hosted", "luxor", "admin", "sdk"} {
 				urls[name], hits[name] = newLuxorTestEndpoint(t)
 			}
 			previousDefault := luxorDefaultBaseURL
@@ -611,7 +664,14 @@ func TestLuxorProvider_InitializeUsesEffectiveEndpoint(t *testing.T) {
 				}
 			}
 			t.Setenv("LUXOR_API_KEY", "tk_test")
-			t.Setenv("TENKI_API_URL", urls["legacy"])
+			t.Setenv("LUXOR_API_ENDPOINT", urls["sdk"])
+			t.Setenv("TENKI_API_URL", "")
+			if !tc.noLegacyURL {
+				t.Setenv("TENKI_API_URL", urls["legacy"])
+			}
+			if tc.legacyEndpoint {
+				t.Setenv("TENKI_API_ENDPOINT", urls["legacy"])
+			}
 			if tc.luxorSet {
 				t.Setenv("LUXOR_API_URL", urls[tc.luxorURL])
 			}

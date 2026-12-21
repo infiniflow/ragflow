@@ -21,6 +21,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	luxorsdk "go.luxor.ai/sandbox"
 )
 
 // ValidationError marks a sandbox configuration rejected at the admin boundary.
@@ -158,6 +160,15 @@ func ValidateConfig(provider string, config map[string]any) error {
 	case "tenki":
 		if strings.TrimSpace(stringValue(config["api_key"])) == "" {
 			return invalid("Luxor API key is required")
+		}
+		resource := func(key string) *int32 {
+			if n := int32(integer(config[key])); n != 0 {
+				return &n
+			}
+			return nil
+		}
+		if err := luxorsdk.ValidateCreateResources(resource("cpu_cores"), resource("memory_mb"), resource("disk_size_gb")); err != nil {
+			return invalid("%s", err)
 		}
 		for _, key := range []string{"timeout", "max_lifetime", "max_output_bytes", "max_artifact_bytes"} {
 			if integerOr(config[key], 0) <= 0 {
@@ -363,14 +374,14 @@ func sshSchema() map[string]any {
 func luxorSchema() map[string]any {
 	return map[string]any{
 		"api_key":            fieldWith("string", true, "API Key", "secret", true, "placeholder", "lx_...", "description", "Luxor API key. Create one at https://luxor.ai under API Keys."),
-		"base_url":           fieldWith("string", false, "API Endpoint", "placeholder", "https://api.luxor.ai", "description", "Override the Luxor API endpoint. Leave empty for the default."),
+		"base_url":           fieldWith("string", false, "API Endpoint", "placeholder", "https://api.luxor.ai", "description", "Set the API endpoint for private deployments. Leave empty to use the environment settings or the hosted service."),
 		"image":              fieldWith("string", false, "Sandbox Image", "description", "Base image for sandboxes. Empty uses the Luxor default image (includes python3 and node)."),
 		"allow_outbound":     fieldWith("boolean", false, "Allow Outbound Network", "default", false, "description", "Security-relevant. Disabled by default so sandboxed code has no network access. Enable it to let code make outbound connections (e.g. to install packages)."),
 		"timeout":            limits("integer", false, "Timeout (seconds)", 30, 1, 600, "Maximum execution time for a single run."),
 		"max_lifetime":       limits("integer", false, "Max Sandbox Lifetime (seconds)", 3600, 60, 86400, "Luxor reclaims a sandbox after this, guarding against leaks if the run is interrupted."),
 		"cpu_cores":          limits("integer", false, "vCPU Cores", 0, 0, 16, "vCPU per sandbox. 0 uses the Luxor default."),
-		"memory_mb":          limits("integer", false, "Memory (MB)", 0, 0, 65536, "Memory per sandbox in MB. 0 uses the Luxor default."),
-		"disk_size_gb":       limits("integer", false, "Disk Size (GB)", 0, 0, 100, "Disk size per sandbox in GB. 0 uses the Luxor default."),
+		"memory_mb":          limits("integer", false, "Memory (MiB)", 0, 0, 65536, "Use an even number from 256 to 65536 MiB, or 0 for the Luxor default."),
+		"disk_size_gb":       limits("integer", false, "Disk Size (GiB)", 0, 0, 100, "Use 5 to 100 GiB, or 0 for the Luxor default."),
 		"max_output_bytes":   limits("integer", false, "Max Output Bytes", 1048576, 1024, 10485760, "Maximum combined stdout and stderr size."),
 		"max_artifacts":      limits("integer", false, "Max Artifacts", 20, 0, 100, "Maximum number of files collected from the sandbox artifacts directory."),
 		"max_artifact_bytes": limits("integer", false, "Max Artifact Bytes", 10485760, 1024, 104857600, "Maximum size of a single artifact file in bytes."),

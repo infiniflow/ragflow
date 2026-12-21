@@ -216,25 +216,27 @@ Create a workspace API key in the [Luxor console](https://luxor.ai). For provide
 | Setting                            | Required | Default       | Description                                                                     |
 | ---------------------------------- | -------- | ------------- | ------------------------------------------------------------------------------- |
 | **API Key**                        | Yes      | —             | Workspace API key beginning with `lx_` or `tk_`; the key selects the workspace. |
-| **API Endpoint**                   | No       | Luxor default | Override the Luxor API endpoint. Leave empty for the hosted service.            |
+| **API Endpoint**                   | No       | Luxor default | Set the API endpoint explicitly for private deployments.                        |
 | **Sandbox Image**                  | No       | Luxor default | Custom images must include the required runtime.                                |
 | **Allow Outbound Network**         | No       | Disabled      | Enable only when required.                                                      |
 | **Timeout (seconds)**              | No       | `30`          | Range: 1–600.                                                                   |
 | **Max Sandbox Lifetime (seconds)** | No       | `3600`        | Range: 60–86400.                                                                |
 | **vCPU Cores**                     | No       | `0`           | `0` uses the provider default; maximum: 16.                                     |
-| **Memory (MB)**                    | No       | `0`           | `0` uses the provider default.                                                  |
-| **Disk Size (GB)**                 | No       | `0`           | `0` uses the provider default; maximum: 100.                                    |
+| **Memory (MiB)**                   | No       | `0`           | Use an even number from 256 to 65536, or `0` for the provider default.          |
+| **Disk Size (GiB)**                | No       | `0`           | Use 5 to 100, or `0` for the provider default.                                  |
 | **Max Output Bytes**               | No       | `1048576`     | Combined stdout and stderr.                                                     |
 | **Max Artifacts**                  | No       | `20`          | Number of returned files.                                                       |
 | **Max Artifact Bytes**             | No       | `10485760`    | Per returned file.                                                              |
 
-The Go provider uses `go.luxor.ai/sandbox v1.12.3`. Each execution runs in a fresh microVM with Python 3 and Node.js and terminates it afterward. Timed-out commands return exit code `124` with partial output preserved.
+The Go provider uses `go.luxor.ai/sandbox v1.12.3`. Each execution runs in a fresh microVM with Python 3 and Node.js. RAGFlow disables workspace storage mounts and tailnet access by default and terminates the microVM after execution. Timed-out commands return exit code `124` with partial output preserved.
 
-For environment-based setup, set `SANDBOX_PROVIDER_TYPE=luxor` and `LUXOR_API_KEY`. Optional settings are `LUXOR_API_URL`, `LUXOR_IMAGE`, `LUXOR_TIMEOUT`, and `LUXOR_ALLOW_OUTBOUND`. An empty `LUXOR_API_URL` selects the hosted service.
+For environment-based setup, set `SANDBOX_PROVIDER_TYPE=luxor` and `LUXOR_API_KEY`. Optional settings are `LUXOR_API_URL`, `LUXOR_IMAGE`, `LUXOR_TIMEOUT`, and `LUXOR_ALLOW_OUTBOUND`.
 
 `SANDBOX_PROVIDER_TYPE` accepts both `luxor` and `tenki`. Admin stores Luxor settings under `sandbox.tenki`. RAGFlow reads each `TENKI_*` setting when the corresponding `LUXOR_*` variable is absent.
 
 An API key configured in Admin takes precedence. If `LUXOR_API_KEY` contains a key for another product (without an `lx_` or `tk_` prefix), RAGFlow uses `TENKI_API_KEY`. Setting `LUXOR_API_KEY` to a blank value disables this fallback.
+
+For private deployments, set **API Endpoint** in Admin alongside the API key. Otherwise RAGFlow uses `LUXOR_API_URL`. If it is unset, RAGFlow checks `TENKI_API_URL` and then `TENKI_API_ENDPOINT`. A blank `LUXOR_API_URL` or no configured endpoint selects `https://api.luxor.ai`.
 
 Keep outbound networking disabled unless executed code requires it.
 
