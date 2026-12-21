@@ -406,7 +406,7 @@ const NumberEditor: React.FC<NumberEditorProps> = ({
             enumValues.map((value, index) => (
               <div
                 key={`enum-number-${value}`}
-                className="flex items-center bg-muted/40 border rounded-md px-2 py-1 text-xs"
+                className="flex items-center bg-bg-canvas/40 border rounded-md px-2 py-1 text-xs"
               >
                 <span className="mr-1">{value}</span>
                 <button

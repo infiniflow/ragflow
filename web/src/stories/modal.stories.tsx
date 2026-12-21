@@ -305,7 +305,7 @@ export const Large: Story = {
           This is a large modal with more content. It can accommodate forms,
           tables, or other complex content.
         </p>
-        <div className="bg-muted p-4 rounded-md">
+        <div className="bg-bg-card p-4 rounded-md">
           <p>Additional content area</p>
           <p className="mt-2">You can put any content here</p>
         </div>
@@ -353,7 +353,7 @@ const [open, setOpen] = useState(false);
     <p className="text-text-secondary mb-4">
       This is a large modal with more content. It can accommodate forms, tables, or other complex content.
     </p>
-    <div className="bg-muted p-4 rounded-md">
+    <div className="bg-bg-card p-4 rounded-md">
       <p>Additional content area</p>
       <p className="mt-2">You can put any content here</p>
     </div>
@@ -524,7 +524,7 @@ export const FullScreen: Story = {
           This modal takes up the full screen. Useful for complex workflows or
           when you need maximum space.
         </p>
-        <div className="flex-grow bg-muted rounded-md p-4">
+        <div className="flex-grow bg-bg-card rounded-md p-4">
           <p>Content area that can expand to fill available space</p>
         </div>
       </div>
@@ -571,7 +571,7 @@ const [open, setOpen] = useState(false);
     <p className="text-text-secondary mb-4">
       This modal takes up the full screen. Useful for complex workflows or when you need maximum space.
     </p>
-    <div className="flex-grow bg-muted rounded-md p-4">
+    <div className="flex-grow bg-bg-card rounded-md p-4">
       <p>Content area that can expand to fill available space</p>
     </div>
   </div>
