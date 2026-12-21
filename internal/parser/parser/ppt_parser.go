@@ -45,9 +45,8 @@ func (p *PPTParser) ConfigureFromSetup(setup map[string]any) {
 
 // ParseWithResult delegates to PPTXParser's structured output
 // for the legacy PPT format using the "ppt" container format
-// hint (OLE binary). The two file families differ only in the
-// binary container; the python parser.py:slides branch treats
-// them uniformly.
+// hint (OLE binary). Both .ppt and .pptx share the same slides
+// parsing path and differ only in the binary container.
 func (p *PPTParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	return p.pptx.ParseWithResult(ctx, filename, data)
 }

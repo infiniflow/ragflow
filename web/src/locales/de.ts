@@ -892,9 +892,6 @@ Diese Auto-Tag-Funktion verbessert den Abruf, indem sie eine weitere Schicht dom
       howUseId: 'Wie verwendet man die Chat-ID?',
       description: 'Beschreibung des Assistenten',
       descriptionPlaceholder: 'z.B. Ein Chat-Assistent für Lebensläufe.',
-      useKnowledgeGraph: 'Wissensgraph verwenden',
-      useKnowledgeGraphTip:
-        'Ob ein Wissensgraph im angegebenen Wissensspeicher während der Wiederherstellung für die Beantwortung von Fragen mit mehreren Schritten verwendet werden soll. Wenn aktiviert, beinhaltet dies iterative Suchen über Entitäten-, Beziehungs- und Gemeinschaftsberichtssegmente, was die Wiederherstellungszeit erheblich verlängert.',
       keyword: 'Schlüsselwortanalyse',
       keywordTip:
         'LLM anwenden, um die Fragen des Benutzers zu analysieren und Schlüsselwörter zu extrahieren, die während der Relevanzberechnung hervorgehoben werden. Funktioniert gut bei langen Anfragen, erhöht jedoch die Antwortzeit.',

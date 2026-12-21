@@ -75,11 +75,6 @@ func (mockModelFactory) NewEmbeddingModel(context.Context, string) (*modelModule
 	return modelModule.NewEmbeddingModel(&modelModule.DummyModel{}, &name, &modelModule.APIConfig{}, 0), nil
 }
 
-func (mockModelFactory) NewDefaultChatModel(context.Context) (*modelModule.ChatModel, error) {
-	name := "test-model"
-	return modelModule.NewChatModel(&modelModule.DummyModel{}, &name, &modelModule.APIConfig{}), nil
-}
-
 type mockMetadataService struct {
 	MetadataServiceIface
 	getFlattedMetaFn    func(ctx context.Context, kbIDs []string) (common.MetaData, error)
@@ -556,45 +551,6 @@ func TestDifyRetrieval_InvalidJSON(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestDifyRetrieval_UseKG(t *testing.T) {
-	h, r := setupDifyTest(t, "user1")
-	h.metadataSvc = &mockMetadataService{
-		labelQuestionFn: func(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64 {
-			return map[string]float64{"tag_1": 0.8}
-		},
-	}
-	body := `{"knowledge_id":"kb1","query":"test","use_kg":true}`
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestCanIncludeDifyKnowledgeGraphRequiresAllReadableDocuments(t *testing.T) {
-	for _, test := range []struct {
-		name                string
-		readableDocumentIDs []string
-		totalDocuments      int64
-		hasMetadataFilter   bool
-		want                bool
-	}{
-		{name: "all documents readable", readableDocumentIDs: []string{"doc-1", "doc-2"}, totalDocuments: 2, want: true},
-		{name: "unreadable document", readableDocumentIDs: []string{"doc-1"}, totalDocuments: 2},
-		{name: "no readable documents", totalDocuments: 1},
-		{name: "no-match sentinel", readableDocumentIDs: []string{service.NoMatchDocIDSentinel}, totalDocuments: 1},
-		{name: "metadata filter", readableDocumentIDs: []string{"doc-1"}, totalDocuments: 1, hasMetadataFilter: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := canIncludeDifyKnowledgeGraph(test.readableDocumentIDs, test.totalDocuments, test.hasMetadataFilter); got != test.want {
-				t.Fatalf("canIncludeDifyKnowledgeGraph() = %t, want %t", got, test.want)
-			}
-		})
 	}
 }
 
