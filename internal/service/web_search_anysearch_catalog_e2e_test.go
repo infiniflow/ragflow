@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build e2e
 
 package service
@@ -26,6 +42,7 @@ type anySearchSavedCatalogCase struct {
 		Params     map[string]any `json:"params,omitempty"`
 		Zone       string         `json:"zone,omitempty"`
 		Language   string         `json:"language,omitempty"`
+		Format     string         `json:"format,omitempty"`
 		MaxResults int            `json:"max_results"`
 	} `json:"request"`
 }
@@ -89,6 +106,9 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 			}
 			if tc.Request.Params != nil {
 				inputs["params"] = map[string]any{"type": "object", "value": tc.Request.Params}
+			}
+			if tc.Request.Format != "" {
+				inputs["format"] = map[string]any{"type": "line", "value": tc.Request.Format}
 			}
 			if tc.Request.Zone != "" {
 				params["zone"] = tc.Request.Zone
@@ -188,6 +208,9 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 				got, _ := json.Marshal(wire["request"])
 				if wire["method"] != http.MethodPost || wire["url"] != "https://api.anysearch.com/v1/search" || wire["status"] != float64(http.StatusOK) || wire["business_code"] != float64(0) || !bytes.Equal(got, want) {
 					t.Fatal("correlated AnySearch wire request did not match the saved catalog selection")
+				}
+				if authenticated, ok := wire["auth_present"].(bool); !ok || authenticated != (key != "") {
+					t.Fatal("correlated AnySearch request auth did not match the saved configuration")
 				}
 				assertAnySearchObservedResults(t, wire, q.Results, tc.Request.MaxResults)
 				h.receipt("catalog-"+tc.Name+"-wire", wire)

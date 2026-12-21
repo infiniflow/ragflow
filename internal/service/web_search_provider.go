@@ -413,7 +413,7 @@ func (e webSearchHTTPStatusError) Error() string {
 	return fmt.Sprintf("status %d", int(e))
 }
 
-type webSearchResponseObserver func(status int, body []byte)
+type webSearchResponseObserver func(status int, headers http.Header, body []byte)
 
 // webSearchRequest performs one provider call and returns the response body.
 // Providers differ only in method, headers and body; the shared helper bounds
@@ -456,7 +456,7 @@ func webSearchRequest(
 	}
 	for _, observe := range observers {
 		if observe != nil {
-			observe(response.StatusCode, observedBody)
+			observe(response.StatusCode, response.Header, observedBody)
 		}
 	}
 	if failed {

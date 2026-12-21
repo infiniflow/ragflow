@@ -52,6 +52,7 @@ func TestAnySearchProviderDiagnostics(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer credential-secret" {
 				t.Error("configured bearer missing")
 			}
+			w.Header().Set("X-Request-ID", "different-header-id")
 			w.WriteHeader(http.StatusTooManyRequests)
 			io.WriteString(w, `{"code":429,"request_id":"rid-rate","message":"credential-secret query-secret"}`)
 		}))
@@ -146,10 +147,28 @@ func TestAnySearchProviderDiagnosticsSafeIDs(t *testing.T) {
 	}
 }
 
+func TestAnySearchProviderDiagnosticsRequestIDHeader(t *testing.T) {
+	logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Request-ID", "header-id")
+		w.WriteHeader(http.StatusBadGateway)
+		io.WriteString(w, `<html>bad gateway</html>`)
+	}))
+	defer server.Close()
+	_, err := retrieveAnySearchWebSearch(t.Context(), server.Client(), server.URL, "", "query-secret")
+	if err == nil || !strings.Contains(err.Error(), "header-id") {
+		t.Fatalf("error = %v, want header request ID", err)
+	}
+	entries := logs.FilterMessage("AnySearch response").All()
+	if len(entries) != 1 || entries[0].ContextMap()["request_id"] != "header-id" {
+		t.Fatal("missing request ID in diagnostics")
+	}
+}
+
 func TestAnySearchProviderDiagnosticsWarnLevel(t *testing.T) {
 	logs := captureAnySearchLogs(t, zapcore.WarnLevel)
 	d := anySearchWebSearchDiagnostic{}
-	d.observe(200, []byte(`{"code":0,"request_id":"rid-filtered"}`))
+	d.observe(200, nil, []byte(`{"code":0,"request_id":"rid-filtered"}`))
 	if logs.Len() != 0 || d.requestID != "rid-filtered" {
 		t.Fatal("info filtering changed safe diagnostic parsing")
 	}

@@ -152,10 +152,12 @@ func TestAnySearch_KeyedSendsTrimmedBearer(t *testing.T) {
 func TestAnySearch_FlightStatusParameters(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, params, departure, wantErr string
+		name, params string
+		departure    any
+		wantErr      string
 	}{
-		{"airport omitted", `{"flight_number":"CA981"}`, "", ""},
-		{"airport empty", `{"flight_number":"CA981","departure":""}`, "", ""},
+		{"airport omitted", `{"flight_number":"CA981"}`, nil, ""},
+		{"airport empty", `{"flight_number":"CA981","departure":""}`, nil, ""},
 		{"airport supplied", `{"flight_number":"CA981","departure":"PEK"}`, "PEK", ""},
 		{"flight missing", `{"departure":"PEK"}`, "", "flight_number"},
 		{"flight blank", `{"flight_number":"  "}`, "", "flight_number"},
@@ -179,8 +181,9 @@ func TestAnySearch_FlightStatusParameters(t *testing.T) {
 				t.Fatalf("result=%s requests=%d", out, len(rec.all()))
 			}
 			params := decodeAnySearchBody(t, rec.all()[0].Body)["params"].(map[string]any)
-			if params["flight_number"] != "CA981" || params["departure"] != tc.departure {
-				t.Fatalf("request params=%#v, want flight_number CA981 and departure %q", params, tc.departure)
+			departure, supplied := params["departure"]
+			if params["flight_number"] != "CA981" || departure != tc.departure || supplied != (tc.departure != nil) {
+				t.Fatalf("request params=%#v, want flight_number CA981 and departure %v", params, tc.departure)
 			}
 		})
 	}
@@ -216,6 +219,8 @@ func TestAnySearch_BodyMappingAndNodeDefaults(t *testing.T) {
 			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en"}},
 		{"model overrides node", `{"query":"q","zone":"cn","language":"zh-CN","max_results":3}`,
 			map[string]any{"query": "q", "max_results": json.Number("3"), "zone": "cn", "language": "zh-CN"}},
+		{"markdown format", `{"query":"q","format":"markdown"}`,
+			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en", "format": "markdown"}},
 		{"vertical with params", `{"query":"AAPL","tag":" finance.quote ","params":{"type":"stock","symbol":"AAPL","cn_code":""}}`,
 			map[string]any{"query": "AAPL", "tag": "finance.quote", "max_results": json.Number("7"), "zone": "intl", "language": "en",
 				"params": map[string]any{"type": "stock", "symbol": "AAPL", "cn_code": ""}}},
@@ -290,6 +295,7 @@ func TestAnySearch_ArgumentErrorsNeverReachTheAPI(t *testing.T) {
 		{"params without tag", `{"query":"q","params":{"a":"b"}}`, "params require a tag"},
 		{"bad zone", `{"query":"q","zone":"mars"}`, `zone "mars"`},
 		{"bad zone inside queries", `{"queries":[{"query":"q","zone":"mars"}]}`, `zone "mars"`},
+		{"unsupported format", `{"query":"q","format":"html"}`, "format"},
 		{"unparseable arguments", `{"query":`, "parse arguments"},
 		{"trailing data", `{"query":"a"}{"query":"b"}`, "trailing data"},
 		{"empty queries array", `{"queries":[]}`, "at least one item"},
@@ -385,6 +391,33 @@ func TestAnySearch_ResponseStrictness(t *testing.T) {
 			}
 			if n := len(rec.all()); n != tc.calls {
 				t.Errorf("%d upstream requests, want %d (no retry of a POST)", n, tc.calls)
+			}
+		})
+	}
+}
+
+func TestAnySearch_RequestIDFallsBackToResponseHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, header, id string
+		status                 int
+	}{
+		{"successful result", `{"code":0,"data":{"results":[]}}`, "header-id", "header-id", 200},
+		{"body takes precedence", `{"code":0,"request_id":"body-id","data":{"results":[]}}`, "header-id", "body-id", 200},
+		{"non-JSON failure", `<html>bad gateway</html>`, "header-id", "header-id", 502},
+		{"credential echo", `{}`, "credential-secret", "", 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				w.Header().Set("X-Request-ID", tc.header)
+				writeAnySearch(w, tc.status, tc.body)
+			})
+			out, err := NewAnySearchToolWith(helper, "credential-secret").InvokableRun(t.Context(), `{"query":"q"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := decodeAnySearchEnvelope(t, out)
+			if len(env.Queries) != 1 || env.Queries[0].RequestID != tc.id || strings.Contains(out, "credential-secret") {
+				t.Fatalf("response = %s, want request ID %q and no credentials", out, tc.id)
 			}
 		})
 	}
