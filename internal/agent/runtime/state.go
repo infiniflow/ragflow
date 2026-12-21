@@ -35,6 +35,7 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1094,7 +1095,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 //  1. nil  → return nil
 //  2. string → try json.Unmarshal, then continue on the parsed value
 //  3. map[string]any → index by key
-//  4. []any → index by int (cast failure → nil)
+//  4. generic or object list → index by int (cast failure → nil)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
@@ -1127,15 +1128,18 @@ func step(cur any, key string) any {
 		}
 		return nil
 	case []any:
-		var idx int
-		if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
-			return nil
-		}
-		if idx < 0 || idx >= len(v) {
-			return nil
-		}
-		return v[idx]
+		return listPathValue(v, key)
+	case []map[string]any:
+		return listPathValue(v, key)
 	default:
 		return nil
 	}
+}
+
+func listPathValue[T any](list []T, key string) any {
+	idx, err := strconv.Atoi(key)
+	if err != nil || idx < 0 || idx >= len(list) {
+		return nil
+	}
+	return list[idx]
 }
