@@ -36,9 +36,10 @@
 // the following intentional or incidental differences exist (all documented so
 // the divergences are auditable against the Python golden behavior):
 //
-//  1. (Fixed here) Closed ATX headings: Python's CommonMark strips BOTH the
-//     leading and the trailing '#' run ("## Title ##" -> "Title"). This port
-//     now strips the trailing '#' too, in headingRawText.
+//  1. Closed ATX headings need no special handling: goldmark's Heading.Lines
+//     already applies CommonMark's closing-'#' rule, so "## Title ##" yields
+//     "Title" while "# C#" keeps the '#' of its text, as Python's CommonMark
+//     does. headingRawText adds no '#' trimming of its own.
 //
 //  2. Heading text is taken from the raw source line (goldmark's
 //     Heading.Lines) instead of goldmark's inline-parsed text, so inline
@@ -427,10 +428,10 @@ func toBlock(n ast.Node, src []byte) mdBlock {
 // and trailing '#' runs are removed (deviation #1 fixed: Python's CommonMark
 // strips the closing '#' sequence too).
 func headingRawText(n *ast.Heading, src []byte) string {
-	raw := strings.TrimSpace(rawLines(n, src, "\n"))
-	raw = strings.TrimLeft(raw, "#")
-	raw = strings.TrimRight(raw, "#")
-	return strings.TrimSpace(raw)
+	// goldmark's Heading.Lines holds the CommonMark heading text: the ATX
+	// opening run and the optional closing '#' run are already gone, and a '#'
+	// that belongs to the text is kept. Trimming here would eat that one.
+	return strings.TrimSpace(rawLines(n, src, "\n"))
 }
 
 // rawLines joins a node's source lines (sep between lines). For fenced code
