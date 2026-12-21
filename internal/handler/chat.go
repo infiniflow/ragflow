@@ -19,6 +19,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"ragflow/internal/common"
 	"strconv"
@@ -142,10 +143,8 @@ func (h *ChatHandler) Create(c *gin.Context) {
 		return
 	}
 
-	var req map[string]interface{}
-	decoder := json.NewDecoder(c.Request.Body)
-	decoder.UseNumber()
-	if err = decoder.Decode(&req); err != nil {
+	req, err := decodeChatSettings(c.Request.Body)
+	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
@@ -412,6 +411,43 @@ func (h *ChatHandler) PatchChat(c *gin.Context) {
 	h.updateChatByMethod(c, true)
 }
 
+// Keep numeric literals intact for exact token-budget validation. Storage
+// reads JSON maps as float64, so check their range before writing anything.
+func decodeChatSettings(body io.Reader) (map[string]any, error) {
+	var req map[string]any
+	decoder := json.NewDecoder(body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&req); err != nil {
+		return nil, err
+	}
+	if err := checkChatNumberRange(req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+func checkChatNumberRange(value any) error {
+	switch v := value.(type) {
+	case json.Number:
+		if _, err := v.Float64(); err != nil {
+			return fmt.Errorf("chat setting contains an out-of-range JSON number")
+		}
+	case map[string]any:
+		for _, item := range v {
+			if err := checkChatNumberRange(item); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if err := checkChatNumberRange(item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	common.StartOperationLog(c, "update_chat")
 	defer common.FinishOperationLog(c)
@@ -423,18 +459,13 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 		return
 	}
 
-	var req map[string]interface{}
-	// Match Create: preserve the literal until the token budget has
-	// been checked. Decoding to float64 can turn a fraction into zero.
-	decoder := json.NewDecoder(c.Request.Body)
-	decoder.UseNumber()
-	if err := decoder.Decode(&req); err != nil {
+	req, err := decodeChatSettings(c.Request.Body)
+	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
 
 	var result map[string]interface{}
-	var err error
 	ctx := c.Request.Context()
 	if patch {
 		result, err = h.chatService.PatchChat(ctx, chatID, req)

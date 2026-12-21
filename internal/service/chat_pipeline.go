@@ -891,11 +891,11 @@ func (s *ChatPipelineService) AsyncChat(
 		//   - Knowledge graph retrieval (if use_kg is enabled).
 		// Populates kbinfos (chunks + doc_aggs) and knowledges.
 		// When false, the entire block is skipped.
-		searchQuestion := strings.Join(questions, " ")
 		if hasKnowledgeParam {
 			// Regular RAG mirroring Python's async_chat — native docStore
 			// retrieval, then the child chunk / web search / KG
 			// enhancements below.
+			searchQuestion := strings.Join(questions, " ")
 			if embModel != nil {
 				rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
 				{
@@ -1130,6 +1130,7 @@ func (s *ChatPipelineService) AsyncChat(
 		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
 		compressionTokens, _ := knowledgeCompressionTokens(promptConfig["knowledge_compression_tokens"])
 		compression := newKnowledgeCompression(compressionTokens, systemTemplate)
+		searchQuestion := strings.Join(questions, " ")
 		knowledges = s.kbPrompt(kbinfos, budget, searchQuestion, compression)
 		var visible citationScope
 		if compression != nil {
@@ -1163,7 +1164,7 @@ func (s *ChatPipelineService) AsyncChat(
 		//      the final event (e.g. the OpenAI-compatible endpoint) would
 		//      otherwise see an empty reply.
 		if emptyResponseApplies(len(knowledges), attachments, hasImageAttachments) {
-			if visible.budgetExhausted(attachments, hasImageAttachments) {
+			if visible.budgetExhausted() {
 				sendResult(knowledgeBudgetFailure())
 				return
 			}
@@ -1262,8 +1263,10 @@ func (s *ChatPipelineService) AsyncChat(
 			llmMessage["content"] = content
 			llmMessages = append(llmMessages, llmMessage)
 		}
+		attachmentStart := -1
 		if attachments != "" && len(llmMessages) > 0 {
 			if lastContent, ok := llmMessages[len(llmMessages)-1]["content"].(string); ok {
+				attachmentStart = len(lastContent)
 				llmMessages[len(llmMessages)-1]["content"] = lastContent + attachments
 			}
 		}
@@ -1272,10 +1275,6 @@ func (s *ChatPipelineService) AsyncChat(
 		usedTokenCount, llmMessages := s.messageFitIn(llmMessages, int(float64(modelMaxTokens)*0.95))
 		if fitted := s.stringContent(llmMessages[0]); visible != nil && fitted != systemPrompt {
 			visible.restrictToPrompt(fitted, knowledges)
-			if visible.budgetExhausted(attachments, hasImageAttachments) {
-				sendResult(knowledgeBudgetFailure())
-				return
-			}
 		}
 		for i := range llmMessages[:len(llmMessages)-1] {
 			llmMessages[i], err = s.chatHistoryMessage(ctx, llmMessages[i], modelType, factoryName)
@@ -1303,6 +1302,11 @@ func (s *ChatPipelineService) AsyncChat(
 					llmMessages[lastIdx] = converted
 				}
 			}
+		}
+
+		if visible.budgetExhausted() && !hasFittedAttachment(llmMessages, attachmentStart) {
+			sendResult(knowledgeBudgetFailure())
+			return
 		}
 
 		prompt := systemPrompt
@@ -2710,8 +2714,35 @@ func gateImageAttachments(llmID, modelType string, images []string) (kept []stri
 
 // A non-empty scope records actual retrieval, even if no complete passage
 // survived compression or final fitting. Attachments can stand on their own.
-func (scope citationScope) budgetExhausted(attachments string, hasImages bool) bool {
-	return len(scope) > 0 && !slices.Contains(scope, true) && attachments == "" && !hasImages
+func (scope citationScope) budgetExhausted() bool {
+	return len(scope) > 0 && !slices.Contains(scope, true)
+}
+
+// The token fitter keeps a prefix of the last message. Only text beyond
+// the original question and images converted for the driver are evidence.
+func hasFittedAttachment(messages []map[string]any, attachmentStart int) bool {
+	for i, message := range messages {
+		if message["role"] != "user" {
+			continue
+		}
+		switch content := message["content"].(type) {
+		case string:
+			if i == len(messages)-1 && attachmentStart >= 0 && len(content) > attachmentStart &&
+				strings.TrimSpace(content[attachmentStart:]) != "" {
+				return true
+			}
+		case []map[string]any:
+			// ConvertLastUserMsgToMultimodal returns a string when no
+			// images survive, and rendered parts for multimodal messages.
+			for _, part := range content {
+				if part["image_url"] != nil || part["type"] == "image" ||
+					part["inline_data"] != nil || part["file_data"] != nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func knowledgeBudgetFailure() AsyncChatResult {

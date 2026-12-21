@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
@@ -364,11 +365,11 @@ func TestKnowledgeCompressionSharesTotalAcrossSlots(t *testing.T) {
 	// An enabled cap smaller than the number of slots cannot fall back to
 	// uncapped retrieval or look like an empty search.
 	c := newKnowledgeCompression(1, "{knowledge}{knowledge}")
-	if got := svc.kbPrompt(info, 8192, "policy", c); len(got) != 0 || !c.visible.budgetExhausted("", false) {
+	if got := svc.kbPrompt(info, 8192, "policy", c); len(got) != 0 || !c.visible.budgetExhausted() {
 		t.Fatalf("tiny cap: got %v with scope %v", got, c.visible)
 	}
 	miss := newKnowledgeCompression(1, "{knowledge}")
-	if got := svc.kbPrompt(nil, 8192, "policy", miss); len(got) != 0 || len(miss.visible) != 0 || miss.visible.budgetExhausted("", false) {
+	if got := svc.kbPrompt(nil, 8192, "policy", miss); len(got) != 0 || len(miss.visible) != 0 || miss.visible.budgetExhausted() {
 		t.Fatalf("empty search: got %v with scope %v", got, miss.visible)
 	}
 }
@@ -442,14 +443,76 @@ func TestKnowledgeCompressionFittedScope(t *testing.T) {
 	} {
 		mask := citationScope{false, true, true}
 		mask.restrictToPrompt(tc.prompt, blocks)
-		if got := mask.budgetExhausted("", false); got != (tc.want == "") {
+		if got := mask.budgetExhausted(); got != (tc.want == "") {
 			t.Fatalf("unexpected budget refusal %t for scope %v", got, mask)
-		}
-		if mask.budgetExhausted("file contents", false) || mask.budgetExhausted("", true) {
-			t.Fatal("attachments should still reach the model")
 		}
 		if got := mask.filter("[ID:0][ID:1][ID:2]"); got != tc.want {
 			t.Fatalf("got %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestCompressionNeedsEvidenceAfterMessageFit(t *testing.T) {
+	svc := &ChatPipelineService{}
+	scope := citationScope{false}
+	question := "question"
+	system := "rules"
+	limit := tokenizer.NumTokensFromString(system) + tokenizer.NumTokensFromString(question)
+	for _, tc := range []struct {
+		name, attachment, model, factory string
+		limit                            int
+		wantExhausted                    bool
+	}{
+		{"all text trimmed", " attached evidence", "", "", limit, true},
+		{"only whitespace", "   ", "", "", 1024, true},
+		{"partial attachment", " attached evidence", "", "", limit + 1, false},
+		{"text retained", " attached evidence", "", "", 1024, false},
+		{"image dropped by model", "", "chat", "", limit, true},
+		{"image retained", "", "image2text", "", limit, false},
+		{"inline image", "", "image2text", "gemini", limit, false},
+		{"source image", "", "image2text", "anthropic", limit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages := []map[string]any{
+				{"role": "system", "content": system},
+				{"role": "user", "content": question + tc.attachment},
+			}
+			_, fitted := svc.messageFitIn(messages, tc.limit)
+			if tc.model != "" {
+				kept, _ := gateImageAttachments("test", tc.model, []string{"data:image/png;base64,YWJj"})
+				converted, err := common.ConvertLastUserMsgToMultimodal(fitted[1], kept, tc.factory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fitted[1] = converted
+			}
+			exhausted := scope.budgetExhausted() && !hasFittedAttachment(fitted, len(question))
+			if exhausted != tc.wantExhausted {
+				t.Fatalf("budget exhausted = %t, want %t for fitted message %v", exhausted, tc.wantExhausted, fitted[1])
+			}
+		})
+	}
+}
+
+func TestCompressionOnlyCountsRetainedHistoryImages(t *testing.T) {
+	svc := &ChatPipelineService{}
+	image, err := common.ConvertLastUserMsgToMultimodal(
+		map[string]any{"role": "user", "content": "previous"},
+		[]string{"https://example.org/image.png"}, "gemini",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := []map[string]any{
+		{"role": "system", "content": "rules"}, image,
+		{"role": "assistant", "content": strings.Repeat("history ", 80)},
+		{"role": "user", "content": "question"},
+	}
+	if !hasFittedAttachment(messages, -1) {
+		t.Fatal("missing retained history image")
+	}
+	_, fitted := svc.messageFitIn(messages, 32)
+	if hasFittedAttachment(fitted, -1) {
+		t.Fatal("discarded history exempted an empty prompt")
 	}
 }
