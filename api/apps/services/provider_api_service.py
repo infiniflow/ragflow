@@ -495,7 +495,7 @@ async def update_provider_instance(
     if model_info:
         submitted_model_names = {m.get("model_name") for m in model_info if m.get("model_name")}
     elif model_info is not None:
-        # model_info is explicitly an empty list — remove all models
+        # model_info is explicitly an empty list: remove all models
         submitted_model_names = set()
     models_to_remove = set(existing_model_names.keys()) - submitted_model_names
     if models_to_remove:
@@ -535,7 +535,7 @@ async def update_provider_instance(
                     msg += _msg
     else:
         if model_info is None:
-            # model_info not provided — add all factory default models (same as create)
+            # model_info not provided: add all factory default models (same as create)
             factory_info = [f for f in FACTORY_LLM_INFOS if f["name"] == provider_name]
             factory_llms = factory_info[0]["llm"]
             for llm in factory_llms:
@@ -971,8 +971,14 @@ async def verify_api_key(provider_id_or_name: str, api_key: str | dict, base_url
                     msg += f"\nRerank model from {provider_name} is not supported yet."
                     model_verify_result[llm["llm_name"]] = ModelVerifyStatusEnum.FAIL.value
                     continue
-                mdl = RerankModel[provider_name](api_key_str, llm["llm_name"], base_url=base_url)
                 label = f"model({provider_name}/{llm['llm_name']})"
+                try:
+                    mdl = RerankModel[provider_name](api_key_str, llm["llm_name"], base_url=base_url)
+                except Exception as e:
+                    logging.exception("Fail to init %s", label)
+                    msg += f"\nFail to access {label}.{str(e)}"
+                    model_verify_result[llm["llm_name"]] = ModelVerifyStatusEnum.FAIL.value
+                    continue
                 ok, result = await _run_verification(label, asyncio.to_thread(mdl.similarity, "What's the weather?", ["Is it sunny today?"]), timeout_seconds)
                 if not ok:
                     msg += result

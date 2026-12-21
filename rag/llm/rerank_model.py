@@ -506,16 +506,28 @@ class BedrockRerank(Base):
         self.model_arn = f"arn:aws:bedrock:{self.bedrock_region}::foundation-model/{self.model_name}"
         # Rerank lives on the bedrock-agent-runtime service, not bedrock-runtime.
         if mode == "access_key_secret":
+            bedrock_ak = key.get("bedrock_ak")
+            bedrock_sk = key.get("bedrock_sk")
+            if not bedrock_ak or not bedrock_sk:
+                raise ValueError("Bedrock access_key_secret mode requires both bedrock_ak and bedrock_sk in the key")
             self.client = boto3.client(
                 service_name="bedrock-agent-runtime",
                 region_name=self.bedrock_region,
-                aws_access_key_id=key.get("bedrock_ak"),
-                aws_secret_access_key=key.get("bedrock_sk"),
+                aws_access_key_id=bedrock_ak,
+                aws_secret_access_key=bedrock_sk,
             )
         elif mode == "iam_role":
+            aws_role_arn = key.get("aws_role_arn")
+            if not aws_role_arn:
+                raise ValueError("Bedrock iam_role mode requires aws_role_arn in the key")
             sts_client = boto3.client("sts", region_name=self.bedrock_region)
-            resp = sts_client.assume_role(RoleArn=key.get("aws_role_arn"), RoleSessionName="BedrockSession")
-            creds = resp["Credentials"]
+            try:
+                resp = sts_client.assume_role(RoleArn=aws_role_arn, RoleSessionName="BedrockSession")
+            except Exception as exc:
+                raise RuntimeError(f"Bedrock iam_role assume_role failed for role {aws_role_arn!r} in region {self.bedrock_region!r}: {exc}") from exc
+            creds = resp.get("Credentials")
+            if not creds:
+                raise RuntimeError(f"Bedrock iam_role assume_role returned no Credentials for role {aws_role_arn!r}: {resp!r}")
             self.client = boto3.client(
                 service_name="bedrock-agent-runtime",
                 region_name=self.bedrock_region,
