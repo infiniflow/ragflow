@@ -1539,9 +1539,10 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 				return nil
 			})
 			if err != nil {
-				// Fail closed only for descriptions. Ordinary passages remain
-				// usable when the owner lookup is temporarily unavailable.
-				return slices.DeleteFunc(ranked, func(i int) bool { return rejected[i] }), nil
+				// Fail closed only for descriptions in this owner batch. Continue
+				// with other KBs so one unavailable index does not hide healthy
+				// description matches from the same request.
+				continue
 			}
 		}
 	}
@@ -1562,24 +1563,28 @@ func (s *RetrievalService) hasEnabledTextChild(ctx context.Context, indexes []st
 	if parentID == "" || docID == "" {
 		return false, nil
 	}
-	children, err := s.docEngine.Search(ctx, &types.SearchRequest{
+	enabled := false
+	err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
 		IndexNames: indexes, KbIDs: []string{kb}, IncludeUnavailable: true,
 		SelectFields: []string{"id", "extra", "available_int"},
-		Filter:       map[string]any{"doc_id": docID, "mom_id": parentID}, Limit: 128,
+		Filter:       map[string]any{"doc_id": docID, "mom_id": parentID}, Limit: 256,
+	}, func(children []map[string]any) error {
+		for _, child := range children {
+			if entity.SourceImageID(child) != "" {
+				continue
+			}
+			available, ok := common.GetInt(child["available_int"])
+			if !ok || available != 0 {
+				enabled = true
+				return nil
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return false, err
 	}
-	for _, child := range children.Chunks {
-		if entity.SourceImageID(child) != "" {
-			continue
-		}
-		available, ok := common.GetInt(child["available_int"])
-		if !ok || available != 0 {
-			return true, nil
-		}
-	}
-	return false, nil
+	return enabled, nil
 }
 
 func disabledImageOwner(row map[string]any) bool {
