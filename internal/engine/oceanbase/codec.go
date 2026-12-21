@@ -63,12 +63,14 @@ var knownChunkColumns = func() map[string]bool {
 
 var memoryFieldToColumn = map[string]string{
 	"message_type": "message_type_kwd",
+	"fact_type":    "fact_type_kwd",
 	"status":       "status_int",
 	"content":      "content_ltks",
 }
 
 var memoryColumnToField = map[string]string{
 	"message_type_kwd": "message_type",
+	"fact_type_kwd":    "fact_type",
 	"status_int":       "status",
 	"content_ltks":     "content",
 }

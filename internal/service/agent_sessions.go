@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package service
 
@@ -204,7 +204,7 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 		if !ok {
 			continue
 		}
-		result = append(result, map[string]interface{}{
+		formatted := map[string]interface{}{
 			"id":            firstNonNil(chunk["chunk_id"], chunk["id"]),
 			"content":       firstNonNil(chunk["content_with_weight"], chunk["content"]),
 			"document_id":   firstNonNil(chunk["doc_id"], chunk["document_id"]),
@@ -212,7 +212,11 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 			"dataset_id":    firstNonNil(chunk["kb_id"], chunk["dataset_id"]),
 			"image_id":      firstNonNil(chunk["image_id"], chunk["img_id"]),
 			"positions":     firstNonNil(chunk["positions"], chunk["position_int"]),
-		})
+		}
+		if refs := entity.DecodeChunkImageRefs(chunk); len(refs) > 0 {
+			formatted[entity.ChunkImageRefsKey] = refs
+		}
+		result = append(result, formatted)
 	}
 	return result
 }

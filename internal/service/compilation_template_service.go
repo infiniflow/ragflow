@@ -39,9 +39,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// fillConfigDefaultLLM mirrors Python CompilationTemplateService.
-// fill_config_default_llm: when the config has no explicit llm_id it lazily
-// fills the current member's default chat model id (read-side only; the DB row is left
+// fillConfigDefaultLLM lazily fills the current member's default chat model id
+// when the config has no explicit llm_id (read-side only; the DB row is left
 // untouched).
 func fillConfigDefaultLLM(ctx context.Context, config entity.JSONMap, tenantID string) entity.JSONMap {
 	if len(config) == 0 || tenantID == "" {
@@ -140,7 +139,11 @@ func (s *CompilationTemplateService) ListBuiltins(ctx context.Context) ([]*Built
 
 // LoadWikiPresets loads the wiki page-structure presets from the
 func (s *CompilationTemplateService) LoadWikiPresets() ([]*WikiPreset, error) {
-	wikiDir := filepath.Join(utility.GetProjectBaseDirectory(), "internal", "ingestion", "knowledge_compile", "templates", "wiki")
+	dir, err := resolveKnowledgeCompileTemplateDir(knowledgeCompileTemplateDirCandidates())
+	if err != nil {
+		return []*WikiPreset{}, nil
+	}
+	wikiDir := filepath.Join(dir, "wiki")
 	entries, err := os.ReadDir(wikiDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -283,8 +286,8 @@ func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error 
 	return nil
 }
 
-// sortBuiltins mirrors Python _sort_builtins: empty-kind entries first, then by
-// display name.
+// sortBuiltins orders built-in templates with empty-kind entries first, then
+// by display name.
 func (s *CompilationTemplateService) sortBuiltins(templates []*BuiltinTemplate) []*BuiltinTemplate {
 	sort.SliceStable(templates, func(i, j int) bool {
 		emptyI := templates[i].Kind == "empty" || templates[i].ID == "empty"
@@ -297,8 +300,54 @@ func (s *CompilationTemplateService) sortBuiltins(templates []*BuiltinTemplate) 
 	return templates
 }
 
+// knowledgeCompileTemplateDirCandidates returns the directories the built-in
+// compilation templates may live in, in trial order.
+//
+// The source tree keeps them under internal/ingestion/knowledge_compile/templates.
+// A packaged desktop build has no source tree: desktop/stage-resources.sh copies
+// the directory into conf/knowledge_compile_templates, next to the other staged
+// catalogues, and that path resolves from the executable rather than the working
+// directory. Resolving only from the working directory is why a clean install
+// could not find memory_facts.yaml and every memory extraction produced zero
+// facts with a "template not found" warning nobody saw.
+func knowledgeCompileTemplateDirCandidates() []string {
+	candidates := make([]string, 0, 12)
+	if conf := utility.ConfDir(); conf != "" {
+		candidates = append(candidates, filepath.Join(conf, "knowledge_compile_templates"))
+	}
+	relative := filepath.Join("internal", "ingestion", "knowledge_compile", "templates")
+	if wd, err := os.Getwd(); err == nil {
+		dir := wd
+		for depth := 0; depth < 8; depth++ {
+			candidates = append(candidates, filepath.Join(dir, relative))
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	candidates = append(candidates, filepath.Join(utility.GetProjectBaseDirectory(), relative), relative)
+	return candidates
+}
+
+// resolveKnowledgeCompileTemplateDir returns the first candidate that exists as
+// a directory, or an error naming every place that was tried.
+func resolveKnowledgeCompileTemplateDir(candidates []string) (string, error) {
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("knowledge compile templates directory not found (tried %s)",
+		strings.Join(candidates, ", "))
+}
+
 func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
-	dir := filepath.Join(utility.GetProjectBaseDirectory(), "internal", "ingestion", "knowledge_compile", "templates")
+	dir, err := resolveKnowledgeCompileTemplateDir(knowledgeCompileTemplateDirCandidates())
+	if err != nil {
+		return nil, err
+	}
 	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))
 	if err != nil {
 		return nil, err
@@ -311,6 +360,38 @@ func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
 		_, err := kccommon.KindToVariant(template.Kind)
 		return err != nil
 	}), nil
+}
+
+// BuiltinTemplateByID returns the built-in YAML template with this id.
+//
+// Built-in templates live only on disk: they are never inserted into the
+// compilation_template table. Anything that takes a template id from user
+// configuration (a canvas node, the memory pipeline) has to be able to resolve
+// one, or the template exists and still cannot be selected.
+func BuiltinTemplateByID(id string) (*BuiltinTemplate, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("compilation template id is required")
+	}
+	templates, err := loadBuiltinTemplates()
+	if err != nil {
+		return nil, err
+	}
+	for _, template := range templates {
+		if template.ID == id {
+			return template, nil
+		}
+	}
+	return nil, fmt.Errorf("compilation template %q not found", id)
+}
+
+// builtinTemplateDoc is one built-in template YAML file. The template id is the
+// file stem, so a file holds exactly one template.
+type builtinTemplateDoc struct {
+	Kind        string                 `yaml:"kind"`
+	DisplayName string                 `yaml:"display_name"`
+	Description string                 `yaml:"description"`
+	Config      map[string]interface{} `yaml:"config"`
 }
 
 func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
@@ -330,21 +411,15 @@ func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
 		if rerr != nil {
 			continue
 		}
-		var doc struct {
-			Kind        string                 `yaml:"kind"`
-			DisplayName string                 `yaml:"display_name"`
-			Description string                 `yaml:"description"`
-			Config      map[string]interface{} `yaml:"config"`
-		}
-		if yerr := yaml.Unmarshal(data, &doc); yerr != nil {
+		var doc builtinTemplateDoc
+		if uerr := yaml.Unmarshal(data, &doc); uerr != nil {
 			continue
 		}
 		if doc.Kind == "" || doc.DisplayName == "" || doc.Config == nil {
 			continue
 		}
-		id := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		templates = append(templates, &BuiltinTemplate{
-			ID:          id,
+			ID:          strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
 			Kind:        doc.Kind,
 			DisplayName: doc.DisplayName,
 			Description: doc.Description,
