@@ -45,7 +45,7 @@ type ChatChannelService struct {
 
 func NewChatChannelService() *ChatChannelService {
 	return &ChatChannelService{
-		chatChannelDAO: dao.NewChatChannel(),
+		chatChannelDAO: dao.NewChatChannelDAO(),
 	}
 }
 

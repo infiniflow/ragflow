@@ -25,7 +25,6 @@ import (
 	"slices"
 	"strings"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
@@ -365,7 +364,7 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		return nil, fmt.Errorf("resolve storage address for document %s: %w", docID, err)
 	}
 
-	data, err := blobs.Fetch(ctx, ref)
+	data, err := storage.Fetch(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("read document bytes for %s: %w", docID, err)
 	}

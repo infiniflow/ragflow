@@ -16,13 +16,12 @@
 
 //go:build !desktop
 
-// Package capability reports which features the running build exposes.
-package capability
+package handler
 
-// LocalFileSource reports whether a dataset may be created against a local
-// folder on this host. The deployed build says no: its parse workers may run
-// on another host, where the path does not exist.
-const LocalFileSource = false
+// localFileSourceEnabled reports whether a dataset may be created against a
+// local folder on this host. The deployed build says no: its parse workers may
+// run on another host, where the path does not exist.
+const localFileSourceEnabled = false
 
-// Desktop is false here: a deployed server has no working directory to pick.
-const Desktop = false
+// desktopBuild is false here: a deployed server has no working directory to pick.
+const desktopBuild = false

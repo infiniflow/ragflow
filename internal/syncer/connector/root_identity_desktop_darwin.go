@@ -14,10 +14,23 @@
 //  limitations under the License.
 //
 
-//go:build !desktop
+//go:build desktop && darwin
 
-package localfs
+package connector
 
-// rootIdentity is empty outside the desktop build: the deployed build has no
-// local folder sources, so there is no volume to identify.
-func rootIdentity(string) string { return "" }
+import (
+	"fmt"
+	"syscall"
+)
+
+// rootIdentity reads the filesystem id of the volume holding path. Both the
+// kernel's fsid halves take part: a reformatted volume may reuse one of them,
+// and the pair is what statfs promises to keep stable for the life of the
+// mount.
+func rootIdentity(path string) string {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("v1:%d:%d", stat.Fsid.Val[0], stat.Fsid.Val[1])
+}

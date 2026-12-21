@@ -14,23 +14,10 @@
 //  limitations under the License.
 //
 
-//go:build desktop && darwin
+//go:build !ee
 
-package localfs
+package main
 
-import (
-	"fmt"
-	"syscall"
-)
+func enterpriseLicenseCheckEnabled() bool { return false }
 
-// rootIdentity reads the filesystem id of the volume holding path. Both the
-// kernel's fsid halves take part: a reformatted volume may reuse one of them,
-// and the pair is what statfs promises to keep stable for the life of the
-// mount.
-func rootIdentity(path string) string {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return ""
-	}
-	return fmt.Sprintf("v1:%d:%d", stat.Fsid.Val[0], stat.Fsid.Val[1])
-}
+func isEnterpriseToolFile(string) bool { return false }

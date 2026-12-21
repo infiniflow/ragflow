@@ -168,7 +168,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		mapDSLError(c, componentID, err)
 		return
 	}
-	dslParams, _ := dsl.ExtractComponentParams(cv.DSL, componentID)
+	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)
+	if err != nil {
+		mapDSLError(c, componentID, err)
+		return
+	}
 
 	// Build the Invoke inputs map by flattening the request body's
 	// {param: {value: ...}} shape into {param: value}.
