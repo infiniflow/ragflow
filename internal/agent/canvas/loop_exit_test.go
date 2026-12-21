@@ -205,3 +205,55 @@ func TestLoop_CanvasGlobalCannotRequestExitLoop(t *testing.T) {
 	}
 	assertLoopVar(t, state, "Loop:Main@counter", 4)
 }
+
+// TestLoop_ExitLoopCheckpointKeepsVariableNamedLikeTheRequest: the
+// pending request is stored apart from the loop variables in the loop
+// checkpoint, so any variable name round-trips unchanged and only a real
+// ExitLoop run is restored as a request.
+func TestLoop_ExitLoopCheckpointKeepsVariableNamedLikeTheRequest(t *testing.T) {
+	const name = "__exit_loop_requested__"
+	for _, tc := range []struct {
+		label         string
+		exitRequested bool
+	}{
+		{"no pending exit", false},
+		{"pending exit", true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			saved := NewCanvasState("run", "session")
+			saved.SetVar("loop", name, true)
+			saved.SetVar("loop", "counter", float64(1))
+			if tc.exitRequested {
+				saved.SetVar(exitLoopBucket("loop"), exitLoopRequestedKey, true)
+			}
+			data, err := snapshotLoopVariables(WithState(t.Context(), saved), "loop")
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored := NewCanvasState("run", "session")
+			if err := restoreLoopVariables(WithState(t.Context(), restored), "loop", data); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := restored.GetVar("loop@" + name); got != true {
+				t.Fatalf("loop@%s = %v, want true", name, got)
+			}
+			assertLoopVar(t, restored, "loop@counter", 1)
+			if got := exitLoopRequested(restored, "loop"); got != tc.exitRequested {
+				t.Fatalf("exit requested after restore = %v, want %v", got, tc.exitRequested)
+			}
+		})
+	}
+	t.Run("checkpoint written before ExitLoop was supported", func(t *testing.T) {
+		restored := NewCanvasState("run", "session")
+		data := []byte(`{"` + name + `":true,"counter":1}`)
+		if err := restoreLoopVariables(WithState(t.Context(), restored), "loop", data); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := restored.GetVar("loop@" + name); got != true {
+			t.Fatalf("loop@%s = %v, want true", name, got)
+		}
+		if exitLoopRequested(restored, "loop") {
+			t.Fatal("a loop variable must not be restored as an exit request")
+		}
+	})
+}
