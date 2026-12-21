@@ -1409,4 +1409,128 @@ describe('useSmartAutoScroll', () => {
       global.ResizeObserver = OriginalRO;
     }
   });
+
+  it('clears tail ownership when a pinned answer grows past the viewport so a queued turn does not yank the reader', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    });
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1400,
+        clientHeight: 600,
+        scrollTop: 800,
+      });
+      const containerRef = { current: container.el };
+      const spacer = document.createElement('div');
+      const spacerRef = { current: spacer };
+
+      let totalSize = 1520;
+      const measurements: Array<{ start: number; size: number; end: number }> =
+        [
+          { start: 0, size: 1400, end: 1400 },
+          { start: 1400, size: 80, end: 1480 },
+          { start: 1480, size: 40, end: 1520 },
+        ];
+      const virtualizer = {
+        getTotalSize: () => totalSize,
+        get measurementsCache() {
+          return measurements;
+        },
+      } as unknown as Parameters<typeof useSmartAutoScroll>[0]['virtualizer'];
+
+      const baseMessages: IMessage[] = [
+        { id: 'a0', role: MessageType.Assistant, content: 'Old' },
+      ];
+
+      const { result, rerender } = renderHook(
+        ({ messages, isStreaming }) =>
+          useSmartAutoScroll({
+            conversationId: 'conv-pinned-overflow',
+            messages,
+            isStreaming,
+            containerRef,
+            trailingSpacerRef: spacerRef,
+            virtualizer,
+          }),
+        { initialProps: { messages: baseMessages, isStreaming: false } },
+      );
+
+      act(() => {
+        result.current.scrollNewTurnToTop('conv-pinned-overflow', 'u1');
+      });
+
+      container.setScrollHeight(2000);
+      rerender({
+        messages: [
+          ...baseMessages,
+          { id: 'u1', clientKey: 'u1', role: MessageType.User, content: 'Q1' },
+          {
+            id: 'u1',
+            clientKey: 'u1',
+            role: MessageType.Assistant,
+            content: '',
+          },
+        ],
+        isStreaming: true,
+      });
+      expect(container.el.scrollTop).toBe(1400);
+
+      // Pinned answer grows past one viewport without changing scrollTop.
+      totalSize = 2400;
+      measurements[2] = { start: 1480, size: 920, end: 2400 };
+      container.setScrollHeight(2400);
+      rerender({
+        messages: [
+          ...baseMessages,
+          { id: 'u1', clientKey: 'u1', role: MessageType.User, content: 'Q1' },
+          {
+            id: 'u1',
+            clientKey: 'u1',
+            role: MessageType.Assistant,
+            content: 'Long answer beyond viewport',
+          },
+        ],
+        isStreaming: false,
+      });
+      expect(result.current.isAtBottom).toBe(false);
+
+      // Queued turn starts streaming: reader is still reading Q1's long answer
+      // and must NOT be glided away to Q2.
+      totalSize = 2520;
+      measurements.push(
+        { start: 2400, size: 80, end: 2480 },
+        { start: 2480, size: 40, end: 2520 },
+      );
+      container.setScrollHeight(2520);
+      rerender({
+        messages: [
+          ...baseMessages,
+          { id: 'u1', clientKey: 'u1', role: MessageType.User, content: 'Q1' },
+          {
+            id: 'u1',
+            clientKey: 'u1',
+            role: MessageType.Assistant,
+            content: 'Long answer beyond viewport',
+          },
+          { id: 'u2', clientKey: 'u2', role: MessageType.User, content: 'Q2' },
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.Assistant,
+            content: '',
+          },
+        ],
+        isStreaming: true,
+      });
+
+      expect(container.el.scrollTop).toBe(1400);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

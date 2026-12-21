@@ -15,7 +15,7 @@
  */
 
 const ReferenceDefReg = /(?:^|\n)[ \t]*(?:>[ \t]*)*\[[^\]]+\]:\s*\S/;
-const FenceStartReg = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FenceStartReg = /^ {0,3}(`{3,}|~{3,})([^\r]*)\r?$/;
 const MathDollarOpenReg = /^ {0,3}(\${2,})(?:[^$\n]*)?$/;
 const MathDollarCloseReg = /^ {0,3}(\${2,})\s*$/;
 const MathBracketOpenReg = /^\s*\\{1,2}\[\s*$/;

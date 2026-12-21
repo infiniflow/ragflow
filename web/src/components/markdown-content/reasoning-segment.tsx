@@ -32,7 +32,7 @@ export type ContentSegment =
   | { kind: 'think' | 'retrieving'; text: string; closed: boolean };
 
 const OpenReasoningTagReg = /^<(think|retrieving)>/i;
-const FenceLineStartReg = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FenceLineStartReg = /^ {0,3}(`{3,}|~{3,})([^\r]*)\r?$/;
 const IndentedCodeLineReg = /^(?: {4}|\t)/;
 
 function isEscaped(content: string, index: number): boolean {

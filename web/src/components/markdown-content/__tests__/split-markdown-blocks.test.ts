@@ -215,5 +215,12 @@ describe('splitMarkdownBlocks', () => {
       '```sample```',
       'Next paragraph',
     ]);
+
+    const crlfFence =
+      '~~~xml\r\n<think>literal</think>\r\n\r\nstill code\r\n~~~\r\n\r\nAfter';
+    expect(splitMarkdownBlocks(crlfFence)).toEqual([
+      '~~~xml\r\n<think>literal</think>\r\n\r\nstill code\r\n~~~\r',
+      'After',
+    ]);
   });
 });

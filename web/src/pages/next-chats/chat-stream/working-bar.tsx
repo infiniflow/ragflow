@@ -15,6 +15,7 @@
  */
 
 import { splitReasoningSegments } from '@/components/markdown-content/reasoning-segment';
+import { MessageType } from '@/constants/chat';
 import type { IMessage, TurnBlock } from '@/interfaces/database/chat';
 import { cn } from '@/lib/utils';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -106,7 +107,11 @@ function deriveWorkingLabel(
     };
   }
 
-  if (item.content && item.content.trim().length > 0) {
+  if (
+    item.role === MessageType.Assistant &&
+    item.content &&
+    item.content.trim().length > 0
+  ) {
     const segments = splitReasoningSegments(item.content);
     const trailingSegment = segments.at(-1);
     if (

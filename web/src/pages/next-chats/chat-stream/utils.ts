@@ -71,10 +71,10 @@ export function buildQuestionAndPlaceholder(message: IMessage): IMessage[] {
  * dropped before the first SSE frame), `idAliases` maps that server message ID
  * back to the optimistic pair's `clientMessageId` so its keys stay stable.
  *
- * Never restore `local.turn_view` when the server omitted `has_turn_view`:
- * `ChatSessionService` omits `has_turn_view` when an operator disables turn
- * views, so only reuse `local.turn_view` as an in-memory cache when the server
- * confirms `has_turn_view` is enabled.
+ * Never carry over `local.turn_view` across history refreshes: server history
+ * carries `has_turn_view` so `ChatTurnView` fetches the authoritative,
+ * access-checked view on demand rather than displaying a stale partial stream
+ * snapshot or bypassing dataset access revalidation.
  */
 export function mergeLocalFiles(
   serverMessages: IMessage[],
@@ -99,9 +99,6 @@ export function mergeLocalFiles(
       ...x,
       ...(local.clientKey ? { clientKey: local.clientKey } : {}),
       ...(local.files?.length ? { files: local.files } : {}),
-      ...(!x.turn_view && x.has_turn_view && local.turn_view?.blocks?.length
-        ? { turn_view: local.turn_view }
-        : {}),
     };
   });
 }

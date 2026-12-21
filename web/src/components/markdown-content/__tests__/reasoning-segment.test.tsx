@@ -133,6 +133,12 @@ describe('splitReasoningSegments', () => {
       { kind: 'think', text: 'real', closed: true },
       { kind: 'markdown', text: 'Answer' },
     ]);
+
+    const crlfFence =
+      '~~~xml\r\n<think>literal</think>\r\n\r\nstill code\r\n~~~';
+    expect(splitReasoningSegments(crlfFence)).toEqual([
+      { kind: 'markdown', text: crlfFence },
+    ]);
   });
 });
 

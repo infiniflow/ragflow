@@ -291,6 +291,9 @@ export function useSmartAutoScroll({
       expectedScrollTopRef.current = container.scrollTop;
       const nearBottom =
         getDistanceFromBottom(container) <= AtBottomThresholdPx;
+      if (!nearBottom) {
+        anchoredToTailRef.current = false;
+      }
       isAtBottomRef.current = nearBottom;
       setIsAtBottom(nearBottom);
       return;
@@ -336,6 +339,9 @@ export function useSmartAutoScroll({
         animatingTopRef.current = false;
         const nearBottom =
           getDistanceFromBottom(currentContainer) <= AtBottomThresholdPx;
+        if (!nearBottom) {
+          anchoredToTailRef.current = false;
+        }
         isAtBottomRef.current = nearBottom;
         setIsAtBottom(nearBottom);
         return;
@@ -782,6 +788,9 @@ export function useSmartAutoScroll({
         }
         const nearBottom =
           getDistanceFromBottom(currentContainer) <= AtBottomThresholdPx;
+        if (!nearBottom) {
+          anchoredToTailRef.current = false;
+        }
         isAtBottomRef.current = nearBottom;
         setIsAtBottom(nearBottom);
       });
@@ -822,6 +831,7 @@ export function useSmartAutoScroll({
       !wasStreaming &&
       isStreaming &&
       anchoredToTailRef.current &&
+      isAtBottomRef.current &&
       !needsTurnScrollRef.current &&
       !pendingPinRef.current
     ) {
@@ -914,6 +924,9 @@ export function useSmartAutoScroll({
     }
 
     const nearBottom = getDistanceFromBottom(container) <= AtBottomThresholdPx;
+    if (!nearBottom) {
+      anchoredToTailRef.current = false;
+    }
     isAtBottomRef.current = nearBottom;
     setIsAtBottom(nearBottom);
   }, [

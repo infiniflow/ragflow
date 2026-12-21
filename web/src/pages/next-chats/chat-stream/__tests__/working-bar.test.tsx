@@ -268,4 +268,52 @@ describe('ChatWorkingBar', () => {
       'chat.thinking',
     );
   });
+
+  it('does not infer writing or thinking status from a restored user prompt', () => {
+    const { rerender } = render(
+      <ChatWorkingBar
+        item={{
+          id: 'u-restored',
+          role: MessageType.User,
+          content: 'Explain <think> tags',
+          phase: 'running',
+        }}
+        loading={false}
+      />,
+    );
+
+    expect(screen.getByTestId('chat-working-bar')).toHaveTextContent(
+      'chat.turn.running',
+    );
+
+    rerender(
+      <ChatWorkingBar
+        item={{
+          id: 'u-restored',
+          role: MessageType.User,
+          content: 'Explain <think> tags',
+          phase: 'running',
+          turn_view: {
+            version: 1,
+            turn_id: 't-restored',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'b1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'running',
+              },
+            ],
+          },
+        }}
+        loading={false}
+      />,
+    );
+
+    expect(screen.getByTestId('chat-working-bar')).toHaveTextContent(
+      'chat.turn.toolGrepChunks',
+    );
+  });
 });

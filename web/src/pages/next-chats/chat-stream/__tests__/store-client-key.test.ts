@@ -78,7 +78,7 @@ describe('chat stream stable clientKey', () => {
     );
   });
 
-  it('preserves optimistic clientKey via receipt idAliases and respects omitted has_turn_view', () => {
+  it('preserves optimistic clientKey via receipt idAliases without restoring cached turn_view', () => {
     const local = [
       {
         id: 'client-msg-1',
@@ -94,22 +94,24 @@ describe('chat stream stable clientKey', () => {
         turn_view: {
           version: 1 as const,
           turn_id: 'turn-1',
-          phase: 'completed' as const,
+          phase: 'running' as const,
           blocks: [
             {
               block_id: 'b1',
               attempt_id: 'a1',
-              kind: 'reasoning' as const,
-              text: 'Hidden when operator disables views',
+              kind: 'tool' as const,
+              tool: 'grep_chunks',
+              status: 'running',
             },
           ],
         },
       },
     ];
 
-    // Server omits has_turn_view (views disabled): local.turn_view must NOT be copied back,
-    // while clientKey is preserved across the receipt id alias.
-    const mergedWithoutView = mergeLocalFiles(
+    // Server refresh preserves clientKey across the receipt id alias and never
+    // carries over local.turn_view (even when has_turn_view is true), so
+    // ChatTurnView fetches the authoritative, access-checked view on demand.
+    const merged = mergeLocalFiles(
       [
         {
           id: 'server-msg-99',
@@ -120,29 +122,16 @@ describe('chat stream stable clientKey', () => {
           id: 'server-msg-99',
           role: MessageType.Assistant,
           content: 'Answer',
-        },
-      ],
-      local,
-      { 'server-msg-99': 'client-msg-1' },
-    );
-
-    expect(mergedWithoutView.map((m) => m.clientKey)).toEqual(['ck-1', 'ck-1']);
-    expect(mergedWithoutView[1].turn_view).toBeUndefined();
-
-    // When server confirms has_turn_view: true, local.turn_view is reused as cache.
-    const mergedWithView = mergeLocalFiles(
-      [
-        {
-          id: 'server-msg-99',
-          role: MessageType.Assistant,
-          content: 'Answer',
           has_turn_view: true,
         },
       ],
       local,
       { 'server-msg-99': 'client-msg-1' },
     );
-    expect(mergedWithView[0].turn_view?.blocks).toHaveLength(1);
+
+    expect(merged.map((m) => m.clientKey)).toEqual(['ck-1', 'ck-1']);
+    expect(merged[1].has_turn_view).toBe(true);
+    expect(merged[1].turn_view).toBeUndefined();
   });
 
   it('skips restoring a sole reasoning block that duplicates the final answer', () => {
