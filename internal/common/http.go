@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -117,6 +118,21 @@ func newSSRFHTTPClient() *http.Client {
 	t.DisableCompression = false
 	t.ResponseHeaderTimeout = ProviderResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
 	t.TLSHandshakeTimeout = 30 * time.Second
+
+	// Validate the address the socket is about to reach. net.Dialer.Control runs
+	// after the hostname is resolved and before the connect, so the IP checked
+	// there is the IP dialed: a hostname that resolves differently between the
+	// request-level check and the connect cannot reach an address the guard
+	// refuses. The standard dialer keeps its own family scheduling, dial budget
+	// and socket ownership, so nothing here reimplements it.
+	t.DialContext = (&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   ssrfDialControl,
+	}).DialContext
+	// A proxied request is dialed to the proxy, which resolves the target
+	// itself, so the hook would never see the address the request ends up at.
+	t.Proxy = nil
 
 	var rt http.RoundTripper = t
 	rt = &strictSSRFTransport{base: rt}
@@ -475,6 +491,28 @@ var AssertURLSafeWithContext = func(ctx context.Context, rawURL string) (hostnam
 	return assertURLSafe(rawURL, func(host string) ([]string, error) {
 		return net.DefaultResolver.LookupHost(ctx, host)
 	})
+}
+
+// ssrfDialControl validates the concrete address a dial is about to connect to.
+// net.Dialer calls it after the hostname is resolved and before the connect,
+// which is the one point where the checked address and the dialed address are
+// the same by construction.
+func ssrfDialControl(_, address string, _ syscall.RawConn) error {
+	if allowAnyHost() {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("ssrf guard: cannot read the dial address %q: %w", address, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("ssrf guard: the dial address %q is not an IP address", address)
+	}
+	if !IsGlobalIP(effectiveIP(ip)) {
+		return fmt.Errorf("ssrf guard: refusing to connect to a non-public address (%s)", ip.String())
+	}
+	return nil
 }
 
 func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostname, resolvedIP string, err error) {
