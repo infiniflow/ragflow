@@ -595,12 +595,14 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	taskRootCtx = dao.WithIngestionRun(taskRootCtx, taskMessage.TaskID, taskMessage.RunID)
 	task, err := e.ingestionTaskSvc.TransitionTaskToRunning(taskRootCtx, taskMessage.TaskID)
 	if err != nil {
-		if errors.Is(err, dao.ErrStaleIngestionRun) {
-			e.ackHandle(hb, handle, taskMessage.TaskID)
-			return
-		}
-		if errors.Is(err, common.ErrTaskNotFound) {
-			common.Warn(fmt.Sprintf("task %s not found, skipping", taskMessage.TaskID))
+		if errors.Is(err, dao.ErrStaleIngestionRun) || errors.Is(err, common.ErrTaskNotFound) {
+			// A replacement (or deletion) may have retired a run that
+			// already changed the index. Never execute the new binding.
+			if handoffErr := knowledge_compile.ResumeHandoff(taskRootCtx, e.ingestionDB(), taskMessage.TaskID, taskMessage.RunID); handoffErr != nil {
+				common.Error("resume ingestion compile handoff", handoffErr)
+				e.nackHandle(hb, handle, taskMessage.TaskID)
+				return
+			}
 			e.ackHandle(hb, handle, taskMessage.TaskID)
 			return
 		}
@@ -919,6 +921,7 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 		perTaskCancel()
 	}
 
+	defer e.clearPendingCompileEvent(task.ID)
 	e.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool {
 		return e.runTask(ctx, task)
 	})
@@ -1042,16 +1045,13 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 
 	settled, err := e.completeTask(ctx, task.ID)
 	if errors.Is(err, dao.ErrStaleIngestionRun) {
-		// The index changes are already committed. A retry cannot rediscover
-		// a removed variant, so hand it off without settling the new run.
-		// Keep the delivery heartbeat running until the queue owns the
-		// event. A per-task cancellation belongs to the replacement run;
-		// only ingestor shutdown should interrupt this handoff.
-		handoff := knowledge_compile.WithSupersededRun(e.ctx)
-		_, err := backoff.Retry(handoff, func() (struct{}, error) {
-			return struct{}{}, e.publishPendingCompileEvent(handoff, task)
-		}, backoff.WithMaxElapsedTime(0))
-		return err == nil
+		// A replacement cannot rediscover a removed variant. Let the
+		// broker retry a failed append instead of holding this worker.
+		if err := e.handoffSupersededRun(task); err != nil {
+			common.Error("handoff superseded ingestion run", err)
+			return false
+		}
+		return true
 	}
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
@@ -1528,6 +1528,34 @@ func (e *Ingestor) clearPendingCompileEvent(taskID string) {
 	e.compileEventsMu.Lock()
 	delete(e.pendingCompileEvents, taskID)
 	e.compileEventsMu.Unlock()
+}
+
+func (e *Ingestor) handoffSupersededRun(task *entity.IngestionTask) error {
+	e.compileEventsMu.Lock()
+	event, ok := e.pendingCompileEvents[task.ID]
+	e.compileEventsMu.Unlock()
+	if !ok {
+		return nil
+	}
+	if task.PipelineLogID == nil || *task.PipelineLogID == "" || e.ingestionDB() == nil {
+		return errors.New("missing run identity or database for compile handoff")
+	}
+	h := knowledge_compile.CompileHandoff{
+		RunID: *task.PipelineLogID, TenantID: event.tenantID, DatasetID: task.DatasetID,
+		DocID: task.DocumentID, Variants: event.variants, TaskTypes: event.taskTypes,
+	}
+	// Finish the short durable write even if shutdown has begun. Once it
+	// commits, any worker can retry by run ID without re-running the task.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+	defer cancel()
+	if err := knowledge_compile.SaveHandoff(ctx, e.ingestionDB(), task.ID, h); err != nil {
+		return err
+	}
+	if err := knowledge_compile.ResumeHandoff(e.ctx, e.ingestionDB(), task.ID, h.RunID); err != nil {
+		return err
+	}
+	e.clearPendingCompileEvent(task.ID)
+	return nil
 }
 
 func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.IngestionTask) error {

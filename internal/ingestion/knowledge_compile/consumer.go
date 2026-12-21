@@ -621,24 +621,32 @@ func (c *Consumer) resolveReconciliations(ctx context.Context, kb string, entrie
 	// Ack uses the original event type. Only classify a copy, and never
 	// undo a queued deletion just because the document row still exists.
 	resolved := slices.Clone(entries)
-	prior := make(map[string]EventType, len(ids))
+	prior := make(map[string]BacklogEntry, len(ids))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, entry := range entries {
 		id := entry.DocID
 		if entry.EventType != string(eventTypeReconcile) {
-			prior[id] = EventType(entry.EventType)
+			prior[id] = entry
 			continue
 		}
 		active, exists := available[id]
-		last, seen := prior[id]
+		previous, seen := prior[id]
+		last := EventType(previous.EventType)
 		switch {
 		case !exists || last == EventTypeDeleted || (!seen && c.tombs[kb][id] != 0):
 			resolved[i].EventType = string(EventTypeDeleted)
 		case !active || last == EventTypeDisabled:
 			resolved[i].EventType = string(EventTypeDisabled)
+		case last == EventTypeCompleted || last == EventTypeEnabled:
+			// A replacement in this batch owns the exact routing.
+			resolved[i] = previous
 		default:
+			// The replacement may already have been consumed. Reconcile
+			// against all current products: an old wiki-only filter must
+			// not discard a newer tree from the navigation merge.
 			resolved[i].EventType = string(EventTypeCompleted)
+			resolved[i].Variants = nil
 		}
 	}
 	return resolved, nil

@@ -75,9 +75,8 @@ func TestSQLSchedulerSupersededRunSurvivesFailedStatusReads(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	late := WithSupersededRun(ctx)
 	for _, id := range []string{"active", "disabled", "deleted", "deleting"} {
-		if err := s.Publish(late, "tenant", "kb", id, string(EventTypeCompleted), []string{"tree", "wiki"}, []string{"wiki"}); err != nil {
+		if err := s.Publish(ctx, "tenant", "kb", id, string(eventTypeReconcile), []string{"tree", "wiki"}, []string{"wiki"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,7 +119,11 @@ func TestSQLSchedulerSupersededRunSurvivesFailedStatusReads(t *testing.T) {
 	}
 	for i, want := range []EventType{EventTypeCompleted, EventTypeDisabled, EventTypeDeleted, EventTypeDeleted} {
 		entry := resolved[i+1]
-		if EventType(entry.EventType) != want || !reflect.DeepEqual(entry.Variants, []string{"tree", "wiki"}) || !reflect.DeepEqual(entry.TaskTypes, []string{"wiki"}) {
+		wantVariants := []string{"tree", "wiki"}
+		if want == EventTypeCompleted {
+			wantVariants = nil // no stale filter on current products
+		}
+		if EventType(entry.EventType) != want || !reflect.DeepEqual(entry.Variants, wantVariants) || !reflect.DeepEqual(entry.TaskTypes, []string{"wiki"}) {
 			t.Errorf("resolved entry=%+v, want %s with routing intact", entry, want)
 		}
 	}
@@ -164,6 +167,108 @@ func TestSQLReconciliationCannotReviveDeletedDocument(t *testing.T) {
 				t.Fatalf("got %+v, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReconciliationDoesNotFilterReplacementProducts(t *testing.T) {
+	s := newSQLTestScheduler(t)
+	if err := s.db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&entity.Document{ID: "doc", KbID: "kb", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := &Consumer{db: s.db}
+	late := BacklogEntry{DocID: "doc", EventType: string(eventTypeReconcile), Variants: []string{"wiki"}}
+	current := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"tree"}}
+	for _, tc := range []struct {
+		name    string
+		entries []BacklogEntry
+		want    []string
+	}{
+		{"same batch", []BacklogEntry{current, late}, current.Variants},
+		{"later batch", []BacklogEntry{late}, nil},
+		{"newer completion last", []BacklogEntry{late, current}, current.Variants},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := c.resolveReconciliations(t.Context(), "kb", tc.entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := got[len(got)-1]
+			if last.EventType != string(EventTypeCompleted) || !reflect.DeepEqual(last.Variants, tc.want) {
+				t.Fatalf("winning routing = %+v, want %v", last, tc.want)
+			}
+			if late.Variants[0] != "wiki" {
+				t.Fatal("mutated the claim")
+			}
+		})
+	}
+}
+
+func TestHandoffCommitsOnceWithTheBacklog(t *testing.T) {
+	s := newSQLTestScheduler(t)
+	if err := s.db.AutoMigrate(&entity.IngestionTaskLog{}, &entity.IngestionTask{}); err != nil {
+		t.Fatal(err)
+	}
+	oldPublisher, oldClaimer := defaultPublisher, defaultClaimer
+	t.Cleanup(func() { defaultPublisher, defaultClaimer = oldPublisher, oldClaimer })
+	SetScheduler(s)
+	ctx := t.Context()
+	const taskID = "task"
+	replacement := "replacement"
+	if err := s.db.Create(&entity.IngestionTask{ID: taskID, DocumentID: "doc", DatasetID: "kb", PipelineLogID: &replacement, Schema: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	h := CompileHandoff{RunID: "first", DatasetID: "kb", TenantID: "tenant", DocID: "doc", Variants: []string{"wiki"}, TaskTypes: []string{"Wiki"}}
+	for range 2 {
+		if err := SaveHandoff(ctx, s.db, taskID, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.db.Create(&entity.IngestionTaskLog{TaskID: taskID, PipelineLogID: &replacement, Checkpoint: entity.JSONMap{}, Message: "running"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeHandoff(ctx, s.db, taskID, "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	assertSQLQueueCounts(t, s, "kb", 0, 0)
+	// Fail between appending the entry and consuming the intent. They
+	// must roll back together, including the new dataset scheduler row.
+	failDelete := true
+	if err := s.db.Callback().Delete().Before("gorm:delete").Register("fail_handoff_delete", func(tx *gorm.DB) {
+		if failDelete && tx.Statement.Table == (entity.IngestionTaskLog{}).TableName() {
+			tx.AddError(errors.New("handoff delete failed"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeHandoff(ctx, s.db, taskID, h.RunID); err == nil || !strings.Contains(err.Error(), "handoff delete failed") {
+		t.Fatalf("handoff error=%v", err)
+	}
+	assertSQLQueueCounts(t, s, "kb", 0, 0)
+	failDelete = false
+	for range 2 {
+		if err := ResumeHandoff(ctx, s.db, taskID, h.RunID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertSQLQueueCounts(t, s, "kb", 1, 0)
+	var pending int64
+	if err := s.db.Model(&entity.IngestionTaskLog{}).Where("pipeline_log_id IS NULL").Count(&pending).Error; err != nil || pending != 0 {
+		t.Fatalf("pending=%d err=%v", pending, err)
+	}
+	var kept entity.IngestionTaskLog
+	if err := s.db.Where("pipeline_log_id = ?", replacement).First(&kept).Error; err != nil || kept.Message != "running" {
+		t.Fatalf("replacement history: %+v err=%v", kept, err)
+	}
+	claim, ok, err := s.Claim(ctx, "kb")
+	if err != nil || !ok || len(claim.Entries) != 1 {
+		t.Fatalf("claim=%+v ok=%v err=%v", claim, ok, err)
+	}
+	entry := claim.Entries[0]
+	if entry.DocID != h.DocID || entry.EventType != string(eventTypeReconcile) || !reflect.DeepEqual(entry.Variants, h.Variants) || !reflect.DeepEqual(entry.TaskTypes, h.TaskTypes) {
+		t.Fatalf("handoff routing changed: %+v", entry)
 	}
 }
 

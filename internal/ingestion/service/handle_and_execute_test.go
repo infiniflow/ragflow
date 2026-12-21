@@ -869,11 +869,21 @@ func TestReboundRunPublishesCommittedVariants(t *testing.T) {
 			if err != nil || current.Status != common.RUNNING || current.PipelineLogID == nil || *current.PipelineLogID != "retry" {
 				t.Fatalf("changed replacement: %+v, err=%v", current, err)
 			}
-			if shutdown {
-				if handle.acks.Load() != 0 || handle.nacks.Load() != 1 || scheduler.PublishedCount() != 0 {
-					t.Fatalf("shutdown: acks=%d nacks=%d published=%d", handle.acks.Load(), handle.nacks.Load(), scheduler.PublishedCount())
+			if handle.nacks.Load() != 1 || handle.acks.Load() != 0 || scheduler.PublishedCount() != 0 {
+				t.Fatalf("failed append: acks=%d nacks=%d published=%d", handle.acks.Load(), handle.nacks.Load(), scheduler.PublishedCount())
+			}
+			// The worker and its in-memory event map disappear before redelivery.
+			restarted := newUnitIngestor("restarted", 1)
+			restarted.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+				t.Fatal("redelivery executed the replacement")
+				return nil
+			}
+			for range 2 {
+				handle = &fakeTaskHandle{msg: handle.msg}
+				restarted.handleAndExecute(nil, handle)
+				if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+					t.Fatalf("redelivery: acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
 				}
-				return
 			}
 			if pub.attempts != 2 || handle.acks.Load() != 1 || scheduler.PublishedCount() != 1 {
 				t.Fatalf("attempts=%d acks=%d compile events=%d", pub.attempts, handle.acks.Load(), scheduler.PublishedCount())
