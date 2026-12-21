@@ -40,7 +40,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/retrievalaccount"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 )
@@ -629,7 +628,7 @@ func (t *instrumentedTool) InvokableRun(ctx context.Context, args string, opts .
 		// so the mode-8 runner — which only has the MCP result text — classifies
 		// identically. It is a leaf because this package pulls in dao, which imports
 		// codexagent, so codexagent cannot import this one back.
-		acc := retrievalaccount.AccountToolOutput(name, out)
+		acc := AccountToolOutput(name, out)
 		t.docs.Add(acc.RetrievedDocs...)
 		if acc.DeepChunks > 0 {
 			t.chunks.AddDeep(acc.DeepChunks)

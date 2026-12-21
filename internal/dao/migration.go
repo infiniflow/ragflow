@@ -936,21 +936,20 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 		// AutoMigrate therefore rewrote the column back to bigint immediately
 		// after this pass ran, and the two owners traded the column on every
 		// startup. AutoMigrate is the single owner now.
-		// tenant_llm.api_key mirrors Python's TextField(null=True).
+		// tenant_llm.api_key is a nullable text column.
 		{
 			table: "tenant_llm", column: "api_key",
 			columnType: "text", nullable: true,
 			definition: "text",
 		},
 		tenantModelInstanceAPIKeyColumnSpec,
-		// api_token.dialog_id mirrors Python's CharField(max_length=32, null=True).
+		// api_token.dialog_id is a nullable varchar(32) column.
 		{
 			table: "api_token", column: "dialog_id",
 			columnType: "varchar(32)", nullable: true,
 			definition: "varchar(32)",
 		},
-		// canvas_template.title/description mirror Python's JSONField, which is a
-		// nullable LONGTEXT.
+		// canvas_template.title/description are nullable LONGTEXT columns for JSON data.
 		{
 			table: "canvas_template", column: "title",
 			columnType: "longtext", nullable: true,
@@ -961,13 +960,13 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 			columnType: "longtext", nullable: true,
 			definition: "longtext NULL",
 		},
-		// system_settings.value mirrors Python's EmptyStringTextField(null=False).
+		// system_settings.value is a non-nullable text column.
 		{
 			table: "system_settings", column: "value",
 			columnType: "text", nullable: false,
 			definition: "text NOT NULL",
 		},
-		// knowledgebase task timestamps mirror Python's DateTimeField.
+		// knowledgebase task timestamps are nullable datetime columns.
 		{
 			table: "knowledgebase", column: "raptor_task_finish_at",
 			columnType: "datetime", nullable: true,

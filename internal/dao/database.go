@@ -391,7 +391,7 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	// the historical DDL emits no DEFAULT, so columns it created carry no
 	// DB-level default while the Go model declares defaults — gorm would
 	// MODIFY each on the first Go start. Where a stored default does exist
-	// (columns created by Python's migration scripts), adopting it avoids
+	// (columns created by legacy migration scripts), adopting it avoids
 	// the same ALTER in reverse. The policies are direction-agnostic: adopt
 	// the stored default state whatever it is.
 	case "knowledgebase.parser_id":

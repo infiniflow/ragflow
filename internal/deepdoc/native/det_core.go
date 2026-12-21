@@ -386,11 +386,10 @@ func getMiniBoxes(box [4]pt) [4]pt {
 }
 
 // minAreaRect computes the minimum-area enclosing rectangle of a convex
-// polygon via rotating calipers, mirroring cv2.minAreaRect + cv2.boxPoints,
-// then reorders the 4 corners the way DBPostProcess.get_mini_boxes does
-// (sorted by x, canonical clockwise from top-left). Returns the 4 corners and
-// the smaller side length (min(w,h)). It is float-precision (no integer
-// rounding) so it matches Python's cv2.minAreaRect exactly.
+// polygon via rotating calipers (equivalent to cv2.minAreaRect + cv2.boxPoints),
+// then reorders the 4 corners (sorted by x, canonical clockwise from top-left).
+// Returns the 4 corners and the smaller side length (min(w,h)) in float
+// precision without integer rounding.
 func minAreaRect(poly []pt) ([4]pt, float64) {
 	var corners [4]pt
 	n := len(poly)
@@ -458,11 +457,9 @@ func minAreaRect(poly []pt) ([4]pt, float64) {
 	return getMiniBoxes(box), math.Min(bw, bh)
 }
 
-// boxScoreFast mirrors DBPostProcess.box_score_fast: rasterize the quad into a
-// mask and return the mean of pred over that region (cv2.mean with mask). The
-// scanline fillPoly uses the quad's sub-pixel coordinates, matching Python's
-// float fillPoly more closely than OpenCV's integer-point fillPoly, so this is
-// shared by both builds for consistent thresholding.
+// boxScoreFast rasterizes the quad into a mask and returns the mean of pred
+// over that region (equivalent to cv2.mean with mask). Vertices are truncated
+// toward zero before rasterization to match integer-point fillPoly semantics.
 func boxScoreFast(pred []float32, w, h int, box [4]pt) float32 {
 	xmin := clampi(int(math.Floor(minX(box))), 0, w-1)
 	xmax := clampi(int(math.Ceil(maxX(box))), 0, w-1)
@@ -538,8 +535,7 @@ func clipDetRes(p [4][2]float32, srcH, srcW int) [4][2]float32 {
 	return out
 }
 
-// Wire emits the detect wire format matched by deepdoc/server/adapters/
-// ocr_adapter.py detect mode: {"output": [[ [ [x,y]*4, ... ] ]]}.
+// Wire emits the detect wire format: {"output": [[ [ [x,y]*4, ... ] ]]}.
 // Boxes live at output[0][0] (page -> batch -> boxes).
 func (r DetResult) Wire() string {
 	quads := make([][][2]float32, 0, len(r.Boxes))

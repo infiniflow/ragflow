@@ -20,11 +20,20 @@ package main
 
 import (
 	"context"
-
 	"ragflow/internal/admin"
+
 	"ragflow/internal/common"
 	"ragflow/internal/server/bootstrap"
+	"ragflow/internal/server/chatter"
 )
+
+func runChatterServer(ctx context.Context, serverType common.ServerType, arguments *bootstrap.ServerArgs) error {
+	return chatter.Run(ctx, serverType, arguments)
+}
+
+func runStandaloneChatter(ctx context.Context, arguments *bootstrap.ServerArgs) error {
+	return chatter.Run(ctx, common.ServerTypeStandalone, arguments)
+}
 
 func standaloneModes() []string {
 	return []string{"admin", "api", "ingestor", "syncer", "chatter"}

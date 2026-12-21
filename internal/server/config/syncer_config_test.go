@@ -14,6 +14,29 @@
 //  limitations under the License.
 //
 
-package graph
+//  Unless required by applicable law or agreed to in writing,
 
-func strPtr(s string) *string { return &s }
+package config
+
+import (
+	"testing"
+
+	"github.com/spf13/viper"
+)
+
+func TestParseSyncerConfigDefaultsEndpoint(t *testing.T) {
+	t.Setenv("RAGFLOW_SYNCER_HOST", "")
+	t.Setenv("RAGFLOW_SYNCER_PORT", "")
+
+	c := &Config{}
+	if err := c.ParseSyncerConfig(viper.New()); err != nil {
+		t.Fatalf("ParseSyncerConfig: %v", err)
+	}
+	host, port, err := c.GetIngestorHost()
+	if err != nil {
+		t.Fatalf("GetIngestorHost: %v", err)
+	}
+	if host != "0.0.0.0" || port != 9384 {
+		t.Fatalf("default endpoint = %s:%d, want 0.0.0.0:9384", host, port)
+	}
+}
