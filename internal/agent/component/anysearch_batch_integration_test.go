@@ -32,9 +32,9 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
 )
 
 // This exercises the production Agent/registry/ReAct path against real AnySearch.
