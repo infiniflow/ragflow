@@ -117,3 +117,25 @@ func TestSplitCommaList(t *testing.T) {
 		})
 	}
 }
+
+// TestDeepDocKEnvConstants pins the canonical env names used by the
+// adaptive-K tunables. They live here (not in the native package) so every
+// layer shares one definition of each key.
+func TestDeepDocKEnvConstants(t *testing.T) {
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"per-run VRAM", EnvDeepDocKPerRunMB, "RAGFLOW_DEEPDOC_K_VRAM_PER_RUN_MB"},
+		{"weights override", EnvDeepDocKWeightsMB, "RAGFLOW_DEEPDOC_K_WEIGHTS_MB"},
+		{"max K", EnvDeepDocKMax, "RAGFLOW_DEEPDOC_K_MAX"},
+		{"k mode", EnvDeepDocKMode, "RAGFLOW_DEEPDOC_K_MODE"},
+		{"gpu mem limit", EnvDeepDocGPUMemLimitMB, "RAGFLOW_DEEPDOC_GPU_MEM_LIMIT_MB"},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+}

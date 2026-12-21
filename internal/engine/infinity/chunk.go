@@ -313,7 +313,7 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 }
 
 // parserIDFromChunks reports the parser that produced a batch: a chunk carrying
-// chunk_data comes from the table parser (Python's create_idx(parser_id)).
+// chunk_data comes from the table parser.
 func parserIDFromChunks(chunks []map[string]interface{}) string {
 	for _, chunk := range chunks {
 		if chunkData, ok := chunk["chunk_data"].(map[string]interface{}); ok && chunkData != nil {
@@ -481,8 +481,8 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	}
 
 	// Reconcile the parser column here too: an existing table is opened through
-	// GetTable and never reaches createChunkStoreWithDB. Best effort, like Python's
-	// ensure_columns — a column that stays missing surfaces on the insert below.
+	// GetTable and never reaches createChunkStoreWithDB. Best effort — a column
+	// that stays missing surfaces on the insert below.
 	if parserIDFromChunks(chunks) == "table" {
 		if err := e.ensureChunkDataColumn(table, hasChunkData); err != nil {
 			common.Warn("Failed to add chunk_data column", zap.Error(err))
@@ -652,8 +652,8 @@ func declaredChunkColumns(mappingFileName string) (map[string]bool, error) {
 // Table name format: {baseName}_{datasetID}
 // chunkUpdateDeleteFields are pipeline-only / transformed fields stripped from
 // the engine update dict at the write boundary. This list must match the
-// ingestion delete list (infinity_conn.py); "summary" is pipeline-only and has
-// no column in Infinity's default table (only summary_with_weight exists).
+// ingestion delete list; "summary" is pipeline-only and has no column in
+// Infinity's default table (only summary_with_weight exists).
 var chunkUpdateDeleteFields = []string{
 	"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
 	"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_ltks",
@@ -672,8 +672,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
-		// Tolerate missing table (mirrors Python's docStoreConn which
-		// silently returns False on a non-existent table).
+		// Tolerate missing table as a no-op.
 		errMsg := strings.ToLower(err.Error())
 		if strings.Contains(errMsg, "not found") || strings.Contains(errMsg, "doesn't exist") {
 			// Tolerated to mirror docStoreConn, but logged: a memory update that
@@ -747,8 +746,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	// Remove original fields that were transformed (they're now in transformed with new names/types)
-	// Also remove intermediate token fields that shouldn't be stored in Infinity
-	// This must match Python's delete list in infinity_conn.py
+	// and intermediate token fields that shouldn't be stored in Infinity.
 	for _, key := range chunkUpdateDeleteFields {
 		delete(newValue, key)
 	}
@@ -1201,12 +1199,10 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 		}
 
-		// minMatch comes from matchText.ExtraOptions when set (Python parity).
-		// Mirrors rag/utils/infinity_conn.py which reads
-		// matchExpr.extra_options.get("minimum_should_match", 0.0) — for the
-		// English (non-Chinese) path, the Go Question() builder omits
-		// minimum_should_match, so the default is 0.0 to match Python's
-		// effective 0% threshold for English queries.
+		// minMatch comes from matchText.ExtraOptions["minimum_should_match"] when
+		// set. For the English (non-Chinese) path, the Question() builder omits
+		// minimum_should_match, so the default is 0.0 (an effective 0% threshold
+		// for English queries).
 		minMatch := 0.0
 		var questionText string
 		var vectorData []float64
@@ -1962,7 +1958,7 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 	}
 	defer release()
 
-	// Collect chunks from all tables (same as Python's concat_dataframes)
+	// Collect chunks from all tables
 	allChunks := make(map[string]map[string]interface{})
 
 	for _, tblName := range tableNames {
@@ -2853,9 +2849,9 @@ func isLatinKeyword(keyword string) bool {
 	return keyword != ""
 }
 
-// KNNScores for Infinity - since Infinity normalizes scores during fusion,
-// we just need to return a result structure that GetScores can parse.
-// This matches Python's approach where Infinity doesn't use the two-pass KNN.
+// KNNScores for Infinity - since Infinity normalizes scores during fusion and
+// does not use a two-pass KNN search, return a result structure that GetScores
+// can parse.
 func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{}, queryVector []float64, topK int) (map[string]interface{}, error) {
 	if len(chunks) == 0 {
 		return nil, nil
@@ -3522,8 +3518,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 }
 
 // decodeJSONFields converts Infinity JSON-column values back into their Go
-// representation, mirroring Python's read-side parse_json_list for the list
-// columns (infinity_conn.py:937-947): a slice passes through, nil becomes [], a
+// representation for list columns: a slice passes through, nil becomes [], a
 // JSON non-list value is wrapped, a legacy "###" string is split, and object
 // columns such as source_chunk_hashes keep their shape.
 func decodeJSONFields(chunk map[string]interface{}) {
@@ -3737,9 +3732,8 @@ func appendJSONUnique(dst, add []interface{}) []interface{} {
 	return dst
 }
 
-// asJSONList normalizes a list-column value the way Python's parse_json_list
-// does (infinity_conn.py:938-944): a slice passes through unchanged, a nil value
-// becomes [] and any other scalar is wrapped in a single-element list.
+// asJSONList normalizes a list-column value: a slice passes through unchanged,
+// a nil value becomes [], and any other scalar is wrapped in a single-element list.
 func asJSONList(value interface{}) interface{} {
 	if value == nil {
 		return []interface{}{}
@@ -4022,13 +4016,13 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			// title_kwd is a column of its own in the Infinity mapping: the
 			// compiled wiki/nav rows carry their label there, and nav keys its
 			// cluster updates on it (title_kwd = <cluster name>). Folding it away
-			// into docnm (Python's chunk-title alias, infinity_conn.py:522-527)
-			// wrote ONLY docnm, so on Infinity every reader of title_kwd saw ""
-			// while ES returned the field verbatim: nav labels degraded to the
-			// description's first line and every cluster lookup matched nothing,
-			// so each document opened a new root cluster instead of merging.
-			// Keep the column, and still mirror it into docnm when the row has no
-			// docnm_kwd, preserving the chunk-title search behavior.
+			// into docnm as a chunk-title alias wrote ONLY docnm, so on Infinity
+			// every reader of title_kwd saw "" while ES returned the field verbatim:
+			// nav labels degraded to the description's first line and every cluster
+			// lookup matched nothing, so each document opened a new root cluster
+			// instead of merging. Keep the column, and still mirror it into docnm
+			// when the row has no docnm_kwd, preserving the chunk-title search
+			// behavior.
 			title := utility.ConvertToString(v)
 			d["title_kwd"] = title
 			if _, exists := chunk["docnm_kwd"]; !exists {
@@ -4039,11 +4033,11 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["docnm"] = utility.ConvertToString(v)
 			}
 		case "important_kwd":
-			// Python: list2str(tokens, ",") plus the count of the empty entries
-			// (infinity_conn.py:528-535). The extractor and the tokenizer hand
-			// over a Go-NATIVE []string, which the old []interface{}-only branch
-			// fed to ConvertToString — writing "[a b]" into important_keywords
-			// and leaving important_kwd_empty_count unset.
+			// Format as comma-separated tokens plus the count of empty entries.
+			// The extractor and the tokenizer hand over a Go-native []string,
+			// which the old []interface{}-only branch fed to ConvertToString —
+			// writing "[a b]" into important_keywords and leaving
+			// important_kwd_empty_count unset.
 			parts := utility.ConvertToStringSlice(v)
 			tokens := make([]string, 0, len(parts))
 			emptyCount := 0
@@ -4115,9 +4109,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["kb_id"] = v
 			}
 		case "position_int", "page_num_int", "top_int":
-			// Python flattens the position rows and hex-encodes every number
-			// (infinity_conn.py: `[num for row in v for num in row]`, "%08x").
-			// The input may be Go-NATIVE: the ingestion pipeline's addPDFPositions
+			// Flatten the position rows and hex-encode every number ("%08x").
+			// The input may be Go-native: the ingestion pipeline's addPDFPositions
 			// emits []int / [][]int, and those used to miss the
 			// []interface{}-only branch and reach Infinity as a raw tensor
 			// ("Not support to convert Tensor(int64,5) to Varchar", 3049).
@@ -4129,10 +4122,10 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 		case "chunk_data":
 			d["chunk_data"] = utility.ConvertMapToJSONString(v)
 		case "extra":
-			// Python json-encodes a dict-valued `extra` (infinity_conn.py:572-581);
-			// raw, the SDK reads the map as a sparse-vector literal and rejects the
-			// string keys. meta_fields is not a chunk column — InsertMetadata
-			// encodes it on the doc-meta path (infinity/metadata.go).
+			// JSON-encode a map-valued `extra`; raw, the SDK reads the map as a
+			// sparse-vector literal and rejects the string keys. meta_fields is
+			// not a chunk column — InsertMetadata encodes it on the doc-meta path
+			// (infinity/metadata.go).
 			d[k] = utility.ConvertMapToJSONString(v)
 		default:
 			if fieldJSON(k) {
@@ -4194,8 +4187,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 // encodeJSONField renders a json column value as the string Infinity stores. The
 // Go SDK cannot encode a []string constant (3058), so a list is JSON-dumped; a
 // non-list value falls back to the column default ("[]" for the json-list columns,
-// infinity_conn.py:557-558; "{}" for the object one). Strings pass through, so
-// re-transforming a row stays idempotent.
+// "{}" for the object one). Strings pass through, so re-transforming a row
+// stays idempotent.
 func encodeJSONField(fieldName string, value interface{}) interface{} {
 	listField := fieldJSONList(fieldName)
 	fallback := "{}"

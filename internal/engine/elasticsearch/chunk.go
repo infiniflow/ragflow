@@ -1301,12 +1301,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// ES rejects from + size combinations where from + size > index.max_result_window
 	// (default 10,000) — see https://www.elastic.co/guide/en/elasticsearch/reference/current/paginate-search-results.html.
 	// For those requests we must drop `from` and walk the result set with
-	// `search_after` instead. The preconditions mirror the Python reference
-	// (rag/utils/es_conn.py):
+	// `search_after` instead, subject to these preconditions:
 	//   - explicit OrderBy is required (search_after needs a stable cursor,
 	//     and _score / KNN-similarity sorts are not unique enough to be safe)
 	//   - no dense/KNN match (knn queries do not honour `search_after` in the
-	//     same way and the Python path explicitly disallows them here)
+	//     same way and are disallowed here)
 	hasDense := hasVectorMatch
 	hasExplicitSort := req.OrderBy != nil && len(req.OrderBy.Fields) > 0
 	useSearchAfter := limit > 0 && (offset+limit > common.MAX_RESULT_WINDOW) && hasExplicitSort && !hasDense
@@ -1619,8 +1618,6 @@ type searchAfterFetcher func(
 // result set. Used when offset+limit exceeds common.MAX_RESULT_WINDOW
 // and ES would otherwise reject the from/size combination.
 //
-// Mirrors rag/utils/es_conn.py:ESConnection._search_with_search_after:
-//
 //  1. Drop from/size from the base query (the caller has already omitted
 //     them on this path; this is a defensive no-op).
 //  2. Skip phase: discard hits until we have skipped `offset` of them.
@@ -1744,7 +1741,7 @@ func searchAfterPaginate(
 			mergeHitFields(chunk, hit.Fields)
 			chunk["_score"] = hit.Score
 			chunk["_id"] = hit.ID
-			chunk["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+			chunk["id"] = hit.ID // shim id to _id
 			chunk["_index"] = hit.Index
 			collected = append(collected, chunk)
 			collectedTake++
@@ -1836,8 +1833,7 @@ func (e *Engine) executeSearchRequest(
 // iterations means the index is exhausted.
 
 // mapMemoryMessageToESDoc converts a logical memory message into the
-// Elasticsearch storage document, mirroring Python
-// memory/utils/es_conn.py:map_message_to_es_fields. Elasticsearch has no
+// Elasticsearch storage document. Elasticsearch has no
 // server-side rag tokenizer, so tokenized_content_ltks is computed here
 // before write; on Infinity the equivalent insert path stores content
 // verbatim and lets Infinity tokenize on save.
@@ -2119,8 +2115,7 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 // matches whichever field it addressed: the stored id field or the
 // Elasticsearch _id. The caller makes the result mandatory.
 //
-// The query shapes mirror the Python reference (rag/utils/es_conn.py): a
-// scalar id is a term, a list of ids is a terms query.
+// A scalar id becomes a term query; a list of ids becomes a terms query.
 func idTermClauses(value interface{}) []interface{} {
 	switch val := value.(type) {
 	case nil:
@@ -2870,7 +2865,7 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		mergeHitFields(chunks[i], hit.Fields)
 		chunks[i]["_score"] = hit.Score
 		chunks[i]["_id"] = hit.ID
-		chunks[i]["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+		chunks[i]["id"] = hit.ID // shim id to _id
 		chunks[i]["_index"] = hit.Index
 		if len(hit.Highlight) > 0 {
 			chunks[i]["highlight"] = hit.Highlight
@@ -2882,7 +2877,7 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 // mergeHitFields copies values Elasticsearch returns only under the hit's
 // `fields` projection (dense_vector on ES 9.x, where _source drops them) into
 // the chunk. _source wins on duplicate keys, and the extra array level around
-// a vector value ([[v1, v2, ...]]) is unwrapped, matching Python get_fields.
+// a vector value ([[v1, v2, ...]]) is unwrapped.
 func mergeHitFields(chunk, fields map[string]interface{}) {
 	for name, value := range fields {
 		if _, ok := chunk[name]; ok {
@@ -2896,13 +2891,3 @@ func mergeHitFields(chunk, fields map[string]interface{}) {
 		chunk[name] = value
 	}
 }
-
-// parseOrderByExpr parses the OrderBy expression into ES sort format
-
-// calculateScores calculates _score for chunks
-
-// toFloat64 converts a value to float64
-
-// sortByScore sorts chunks by _score descending and limits
-
-// getChunkScore extracts the score from a chunk
