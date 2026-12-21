@@ -6,21 +6,23 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/entity"
 )
 
 const outgoingRowMarker = `(?:(?:comment\s+response\s+)?continued\s+` + nextPageQualifier + `|续下页|下页续)`
 const incomingRowMarker = `(?:continued\s+from\s+(?:the\s+)?previous\s+page|` + fromPreviousPageChinese + `|续上页)`
 
 var (
+	// A leading enumerated heading is independent even when no numeric
+	// sequence can be established (e.g. "B. New record").
+	recordIDLetters    = regexp.MustCompile(`[A-Za-z]+`)
 	standaloneRecordID = regexp.MustCompile(`^(?:[A-Z]{1,3}|[A-Za-z]+[-./_\x{2011}]?[0-9０-９]+(?:[-./_\x{2011}][0-9０-９]+)*|[（(]?[0-9０-９]+(?:[.-][0-9０-９]+)*)[.．)）]?$`)
 	prefixedRecordID   = regexp.MustCompile(`^(?:[A-Z]|[0-9０-９]+)[.)）．] +\S`)
-	recordIDLetters    = regexp.MustCompile(`[A-Za-z]+`)
-	decimalOrDateValue = regexp.MustCompile(`^(?:[+-]?[0-9０-９]+[.][0-9０-９]{2}|[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2})$`)
 	completeAmount     = regexp.MustCompile(`^(?:(?:[A-Z]{3}|人民币)\s*|\p{Sc}\s*)?[−+－-]?\s*(?:[0-9０-９]+|[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+)(?:[.．][0-9０-９]+)?\s*(?:[A-Z]{3}|\p{Sc}|人民币|亿元|万元|千元|元)?$`)
-	recordIDDigits     = regexp.MustCompile(`[0-9０-９]+`)
 )
 
 var (
@@ -30,82 +32,164 @@ var (
 	rowContinued    = regexp.MustCompile(`(?i)^(?:[（(]\s*` + incomingRowMarker + `\s*[）)]|` + incomingRowMarker + `(?:$|[\s\p{Zs}.。:：]))`)
 )
 
-// pageRowContinuation reports the source tail and rows to consume. It also
-// signals when verified row boundaries must survive orphan cleanup.
-func pageRowContinuation(left, right pdf.TableItem, leftGrid, rightGrid [][]pdf.TSRCell, ar, br pdf.Position, record [][]pdf.TSRCell, headers []string) (tail, count int, preserve bool) {
-	if left.RenderVH || right.RenderVH || len(leftGrid) == 0 || len(rightGrid) == 0 {
-		return 0, 0, false
-	}
-	ld, rd := pageColumnDividers(left, ar), pageColumnDividers(right, br)
-	if ld == nil || rd == nil || len(ld) != len(rd) {
-		return 0, 0, false
+// pageRowContinuation runs only after the ordinary cross-page table gate.
+// Physical rows establish the candidate band; existing TableData owners
+// supply the record values and cell boundaries.
+func pageRowContinuation(left, right pdf.TableItem, leftGrid, rightGrid [][]pdf.TSRCell,
+	leftData, rightData *entity.TableData, ar, br pdf.Position, previousConsumed, recordIndependent bool,
+	record []entity.TableCell, recordParts, history [][]entity.TableCell, headers []string, numbering map[int]numberPattern) (tail, count int, columns continuationColumns, candidate int) {
+	if left.RenderVH || right.RenderVH || len(leftGrid) == 0 || len(rightGrid) == 0 ||
+		leftData == nil || rightData == nil || len(leftData.Grid) != len(leftGrid) || len(rightData.Grid) != len(rightGrid) {
+		return 0, 0, columns, candidate
 	}
 	tail = lastDataRow(left, leftGrid)
-	count = headRowCount(right, rightGrid)
-	if tail < 0 || count == 0 || !rowFitsColumns(left, leftGrid[tail], ar, ld) {
-		return 0, 0, false
+	if tail < 0 {
+		return 0, 0, columns, candidate
+	}
+	count = headRowCount(right, rightGrid, rightData.Grid)
+	if count == 0 || (right.HeaderRows > 0 && len(rightGrid) == len(right.Grid)) {
+		return tail, 0, columns, candidate
+	}
+	fragments := rightData.Grid[:count]
+	remaining := rightData.Grid[count:]
+	tailGroup := leftData.Grid[tail : tail+1]
+	if previousConsumed {
+		tailGroup = leftData.Grid[:tail+1]
+	}
+	if len(record) == 0 {
+		record = tailGroup[0]
+	}
+	if len(recordParts) == 0 {
+		recordParts = tailGroup
+	}
+	// The actual page-head group is a possible continuation before the owner
+	// plan is checked. Its unresolved identity cannot train a later seam.
+	if hasPotentialRowContinuation(tailGroup, recordParts, fragments) {
+		candidate = count
+	}
+	ld, rd := logicalPageColumnDividers(left, ar), logicalPageColumnDividers(right, br)
+	if ld == nil || rd == nil || len(ld) != len(rd) || !rowFitsColumns(left, leftGrid[tail], ar, ld) {
+		return tail, 0, columns, candidate
 	}
 	for _, row := range rightGrid[:count] {
 		if !rowFitsColumns(right, row, br, rd) {
-			return 0, 0, false
+			return tail, 0, columns, candidate
 		}
 	}
-	fragments := rightGrid[:count]
-	remaining := rightGrid[count:]
-	tailGroupStart := tail
-	tailGroup := leftGrid[tail : tail+1]
-	if len(record) > 0 {
-		// The previous page was entirely part of this already accepted record.
-		tailGroupStart = 0
-		tailGroup = leftGrid
-	} else {
-		record = tailGroup
-	}
-	numbered := len(remaining) > 0 && rowFitsColumns(right, remaining[0], br, rd) &&
-		hasNumberedRowContinuation(record, fragments, remaining[0], headers)
 	marked := hasPairedRowMarkers(tailGroup, fragments)
-	if !numbered && !marked {
-		return 0, 0, false
+	width := len(ld) + 1
+	sameWidth := func(rows [][]entity.TableCell) bool {
+		return !slices.ContainsFunc(rows, func(row []entity.TableCell) bool { return len(row) != width })
 	}
-	if rowGroupHasCrossColumnSpan(left, leftGrid, tailGroupStart, len(tailGroup)) ||
-		rowGroupHasCrossColumnSpan(right, rightGrid, 0, count) ||
-		hasIndependentAmounts(record, fragments, headers) {
-		return tail, 0, true
+	if len(record) != width || !sameWidth(tailGroup) || !sameWidth(recordParts) || !sameWidth(fragments) {
+		return tail, 0, columns, candidate
 	}
-	if numbered && !hasIndependentRecord(record[0], fragments, headers, false) {
-		return tail, count, true
+	// The boundary probe uses confirmed records before the break and the first
+	// separately retained record after it. Candidate fragments never train it.
+	learnNumbering(numbering, headers, history)
+	nextRecord := len(remaining) > 0 && len(remaining[0]) == width && rowFitsColumns(right, rightGrid[count], br, rd) && independentRecordRows(right, rightGrid, rightData.Grid)[count]
+	var next []entity.TableCell
+	if nextRecord {
+		next = remaining[0]
+		if recordIndependent {
+			learnNumbering(numbering, headers, [][]entity.TableCell{record, next})
+		}
 	}
-	if marked && !hasIndependentRecord(record[0], fragments, headers, true) {
-		return tail, count, true
+	activeNumbering := numbering
+	// An already confirmed horizontal span may supply the owner when the
+	// other page only sees one covered slot. Use precisely the same
+	// correspondence for semantic evidence and the eventual owner plan.
+	columns, compatible := matchContinuationColumns(record, fragments)
+	if !compatible {
+		return tail, 0, columns, candidate
 	}
-	return tail, 0, true
-}
-
-func canWriteRowFragments(grid [][]pdf.TSRCell, tail int, fragments [][]pdf.TSRCell, item pdf.TableItem) bool {
-	hasSpans := slices.ContainsFunc(grid, func(row []pdf.TSRCell) bool {
-		return slices.ContainsFunc(row, func(cell pdf.TSRCell) bool {
-			return strings.Contains(cell.Label, "spanning")
-		})
-	})
-	if !hasSpans {
-		return true
-	}
-	_, covered := calSpans(grid, tableColumnCenters(item.Cells), false)
-	for _, row := range fragments {
-		for col, cell := range row {
-			if covered[[2]int{tail, col}] && strings.TrimSpace(cell.Text) != "" {
-				return false
+	if slices.ContainsFunc(columns.width, func(n int) bool { return n > 1 }) {
+		alignedTail := columns.alignEvidence(tailGroup)
+		alignedParts := columns.alignEvidence(recordParts)
+		if alignedTail == nil || alignedParts == nil {
+			return tail, 0, columns, candidate
+		}
+		alignedRecord := columns.alignEvidence([][]entity.TableCell{record})
+		alignedFragments := columns.alignEvidence(fragments)
+		if alignedRecord == nil || alignedFragments == nil {
+			return tail, 0, columns, candidate
+		}
+		record, fragments, recordParts = alignedRecord[0], alignedFragments, alignedParts
+		marked = hasPairedRowMarkers(alignedTail, fragments)
+		headers = columns.alignHeaders(headers)
+		activeNumbering = make(map[int]numberPattern)
+		ambiguous := make(map[int]bool)
+		for c, pattern := range numbering {
+			if c >= len(columns.owner) {
+				continue
+			}
+			origin := columns.owner[c]
+			if prior, exists := activeNumbering[origin]; exists && prior != pattern {
+				ambiguous[origin] = true
+			}
+			activeNumbering[origin] = pattern
+		}
+		for c := range ambiguous {
+			delete(activeNumbering, c)
+		}
+		if nextRecord {
+			alignedNext := columns.alignEvidence([][]entity.TableCell{next})
+			nextRecord = alignedNext != nil
+			if nextRecord {
+				next = alignedNext[0]
+				if recordIndependent {
+					learnNumbering(activeNumbering, headers, [][]entity.TableCell{record, next})
+				}
 			}
 		}
 	}
-	return true
+	numbered := nextRecord && hasNumberedRowContinuation(record, recordParts, fragments, next, activeNumbering)
+	if !numbered && !marked {
+		return tail, 0, columns, candidate
+	}
+	candidate = count
+	if hasIndependentAmounts([][]entity.TableCell{record}, fragments, headers) ||
+		hasIndependentRecord(record, fragments, headers, activeNumbering, marked) {
+		return tail, 0, columns, candidate
+	}
+	return tail, count, columns, candidate
+}
+
+// Independent records occupy a detected TSR row band without another Grid
+// fragment of that band. Use the same text/owner membership as headRowCount.
+func independentRecordRows(item pdf.TableItem, rows [][]pdf.TSRCell, logical [][]entity.TableCell) map[int]bool {
+	membership := make(map[int]int)
+	shared := make(map[int]bool)
+	for _, band := range GridRowBands(item.Cells) {
+		var members []int
+		for r, row := range rows {
+			inside, outside := textInBand(row, logical, r, band)
+			if inside {
+				members = append(members, r)
+				if outside {
+					shared[r] = true
+				}
+			}
+		}
+		for _, r := range members {
+			membership[r]++
+			if len(members) != 1 {
+				shared[r] = true
+			}
+		}
+	}
+	out := make(map[int]bool)
+	for r, n := range membership {
+		out[r] = n == 1 && !shared[r]
+	}
+	return out
 }
 
 func appendRowFragments(grid [][]pdf.TSRCell, tail int, fragments [][]pdf.TSRCell, item pdf.TableItem, region pdf.Position) [][]pdf.TSRCell {
 	merged := slices.Clone(grid)
 	target := slices.Clone(grid[tail])
 	merged[tail] = target
-	dividers := pageColumnDividers(item, region)
+	dividers := logicalPageColumnDividers(item, region)
 	edges := append(append([]float64{0}, dividers...), 1)
 	y0, y1 := math.Inf(1), math.Inf(-1)
 	for _, cell := range target {
@@ -141,6 +225,9 @@ func appendRowFragments(grid [][]pdf.TSRCell, tail int, fragments [][]pdf.TSRCel
 
 func lastDataRow(item pdf.TableItem, rows [][]pdf.TSRCell) int {
 	last := len(rows) - 1
+	if len(rows) == len(item.Grid) && last < item.HeaderRows {
+		return -1
+	}
 	row := rows[last]
 	if len(row) == 0 || !parentRowNumber.MatchString(strings.TrimSpace(row[0].Text)) ||
 		HasText([][]pdf.TSRCell{row[1:]}) {
@@ -179,94 +266,28 @@ func rowFitsColumns(item pdf.TableItem, row []pdf.TSRCell, region pdf.Position, 
 				physicalCol++
 			}
 		}
-		if physicalCol != col {
+		if physicalCol != col && !strings.Contains(cell.Label, "spanning") {
 			return false
 		}
 	}
 	return true
 }
 
-// A colspan can originate above the candidate row and cover its destination
-// cells. Check the same center coverage as rendering, using TSR bounds for
-// columns that have no standalone cells in the grid.
-func rowGroupHasCrossColumnSpan(item pdf.TableItem, grid [][]pdf.TSRCell, start, count int) bool {
-	var lefts, rights, tops, bottoms []float64
-	columns := tableColumnCells(item.Cells)
-	for _, cell := range item.Cells {
-		if !strings.Contains(cell.Label, "spanning") && cell.ColSpan <= 1 {
-			continue
-		}
-		covered := 0
-		for _, column := range columns {
-			if spanCoversCenter(cell.X0, cell.X1, column.X0, column.X1) {
-				covered++
-			}
-		}
-		if covered < 2 && cell.ColSpan <= 1 {
-			continue
-		}
-		for _, row := range grid[start : start+count] {
-			if inside, _ := textInBand(row, cell); inside {
-				return true
-			}
-		}
-	}
-	for i, row := range grid {
-		insideGroup := i >= start && i < start+count
-		for col, cell := range row {
-			if insideGroup && strings.Contains(cell.Label, "covered") {
-				return true
-			}
-			if cell.ColSpan <= 1 && !strings.Contains(cell.Label, "spanning") {
-				continue
-			}
-			if tops == nil {
-				lefts, rights, tops, bottoms = gridBounds(grid)
-				if len(tops) != len(grid) || len(columns) != len(lefts) {
-					return true
-				}
-			}
-			crosses := cell.ColSpan > 1 || cell.X1 <= cell.X0
-			for other, detected := range columns {
-				if crosses {
-					break
-				}
-				if other == col {
-					continue
-				}
-				x0, x1 := lefts[other], rights[other]
-				if x0 >= x1 {
-					x0, x1 = detected.X0, detected.X1
-				}
-				crosses = spanCoversCenter(cell.X0, cell.X1, x0, x1)
-			}
-			if !crosses {
-				continue
-			}
-			if insideGroup {
-				return true
-			}
-			for r := start; r < start+count; r++ {
-				if tops[r] <= bottoms[r] && spanCoversCenter(cell.Y0, cell.Y1, tops[r], bottoms[r]) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 // headRowCount identifies a whole physical row at the beginning of the
 // continuation. Conflicting row hypotheses are left as separate grid rows.
-func headRowCount(item pdf.TableItem, rows [][]pdf.TSRCell) int {
-	count := 0
+func headRowCount(item pdf.TableItem, rows [][]pdf.TSRCell, logical [][]entity.TableCell) int {
+	type hypothesis struct {
+		band  pdf.TSRCell
+		count int
+	}
+	var choices []hypothesis
 	for _, band := range item.Cells {
 		if band.Label != "table row" || band.Y1 <= band.Y0 {
 			continue
 		}
 		n := 0
-		for _, row := range rows {
-			inside, outside := textInBand(row, band)
+		for r, row := range rows {
+			inside, outside := textInBand(row, logical, r, band)
 			if outside || !inside {
 				if inside {
 					n = 0
@@ -278,13 +299,11 @@ func headRowCount(item pdf.TableItem, rows [][]pdf.TSRCell) int {
 		if n == 0 {
 			continue
 		}
-		// A projected header is a boundary even when it starts at the
-		// same position as the first ordinary row band.
 		for _, other := range item.Cells {
 			switch other.Label {
 			case "table projected row header":
-				for _, row := range rows[:n] {
-					if inside, _ := textInBand(row, other); inside {
+				for r, row := range rows[:n] {
+					if inside, _ := textInBand(row, logical, r, other); inside {
 						return 0
 					}
 				}
@@ -292,24 +311,67 @@ func headRowCount(item pdf.TableItem, rows [][]pdf.TSRCell) int {
 				if other.Y0 <= band.Y0 || other.Y0 >= band.Y1 {
 					continue
 				}
-				for _, row := range rows[1:n] {
-					if inside, outside := textInBand(row, other); inside && !outside {
+				for r, row := range rows[1:n] {
+					if inside, outside := textInBand(row, logical, r+1, other); inside && !outside {
 						return 0
 					}
 				}
 			}
 		}
-		if count != 0 && count != n {
+		choices = append(choices, hypothesis{band, n})
+	}
+	if len(choices) == 0 {
+		return 0
+	}
+	best := choices[0]
+	for _, choice := range choices {
+		if choice.count > best.count {
+			best = choice
+		}
+	}
+	for _, choice := range choices {
+		if choice.count == best.count {
+			continue
+		}
+		// A shorter overlapping detection is redundant if a common owner
+		// explicitly covers the additional fragments of the longer detection.
+		commonOwner := false
+		for _, c := range logical[0] {
+			if !c.Covered && c.RowSpan >= best.count {
+				commonOwner = true
+				break
+			}
+		}
+		if !commonOwner || choice.band.Y0 > best.band.Y0 || choice.band.Y1 >= best.band.Y1 {
 			return 0
 		}
-		count = n
 	}
-	return count
+	return best.count
 }
 
-func textInBand(row []pdf.TSRCell, band pdf.TSRCell) (inside, outside bool) {
-	for _, cell := range row {
-		if strings.TrimSpace(cell.Text) == "" {
+func textInBand(row []pdf.TSRCell, logical [][]entity.TableCell, r int, band pdf.TSRCell) (inside, outside bool) {
+	// Horizontal merged owners are row-local evidence. A vertically shared
+	// owner can cover later independent records, so its full bounds cannot
+	// determine the physical row of the originating text.
+	shared := func(col int) bool {
+		if col >= len(logical[r]) {
+			return false
+		}
+		cell := logical[r][col]
+		if cell.Covered {
+			cell = logical[cell.OriginRow][cell.OriginCol]
+		}
+		return cell.RowSpan > 1
+	}
+	local := false
+	for c, cell := range row {
+		if strings.TrimSpace(cell.Text) != "" && !shared(c) {
+			local = true
+			break
+		}
+	}
+	for c, cell := range row {
+		if strings.TrimSpace(cell.Text) == "" || (local && shared(c)) {
 			continue
 		}
 		mid := (cell.Y0 + cell.Y1) / 2
@@ -322,44 +384,25 @@ func textInBand(row []pdf.TSRCell, band pdf.TSRCell) (inside, outside bool) {
 	return inside, outside
 }
 
-func hasNumberedRowContinuation(record, fragments [][]pdf.TSRCell, nextRow []pdf.TSRCell, headers []string) bool {
-	keyCol := -1
-	knownIDColumn := slices.ContainsFunc(headers, isRecordIDHeader)
-	firstField := firstPopulatedColumn(record[0])
-	for col, cell := range record[0] {
-		header := columnHeader(headers, col)
-		if !isRecordIDHeader(header) && (knownIDColumn || header != "" || col != firstField) {
-			continue
-		}
-		key, next := strings.TrimSpace(cell.Text), strings.TrimSpace(nextRow[col].Text)
-		if !parentRowNumber.MatchString(key) || !parentRowNumber.MatchString(next) {
-			continue
-		}
-		id, _ := strconv.Atoi(key)
-		nextID, _ := strconv.Atoi(next)
-		if nextID != id+1 {
-			continue
-		}
-		if keyCol >= 0 {
-			return false
-		}
-		keyCol = col
-	}
-	if keyCol < 0 {
+func hasNumberedRowContinuation(record []entity.TableCell, recordParts, fragments [][]entity.TableCell, nextRow []entity.TableCell, numbering map[int]numberPattern) bool {
+	keyCol := numberingColumn(numbering)
+	if keyCol < 0 || keyCol >= len(record) || keyCol >= len(nextRow) || !numbering[keyCol].follows(record[keyCol].Text, nextRow[keyCol].Text) {
 		return false
 	}
 	for _, row := range fragments {
-		if strings.TrimSpace(row[keyCol].Text) != "" {
+		if recordBody(row[keyCol].Text) != "" {
 			return false
 		}
 	}
-	for col := range record[0] {
+	for col := range record {
 		if col == keyCol {
 			continue
 		}
 		var prior []int
-		for i := len(record) - 1; i >= 0 && len(prior) == 0; i-- {
-			prior = subitemNumbers(record[i][col].Text)
+		for i := len(recordParts) - 1; i >= 0 && len(prior) == 0; i-- {
+			if col < len(recordParts[i]) {
+				prior = subitemNumbers(recordParts[i][col].Text)
+			}
 		}
 		var following []int
 		for _, row := range fragments {
@@ -383,24 +426,27 @@ func hasNumberedRowContinuation(record, fragments [][]pdf.TSRCell, nextRow []pdf
 	return false
 }
 
-func recordColumnHeaders(item *pdf.TableItem) []string {
-	if item.HeaderRows <= 0 || item.HeaderRows > len(item.Grid) {
+func recordColumnHeaders(td *entity.TableData, detected int) []string {
+	if td == nil || detected <= 0 || detected > len(td.Grid) {
 		return nil
 	}
-	columns := tableColumnCells(item.Cells)
 	var headers []string
-	for _, row := range item.Grid[:item.HeaderRows] {
-		if len(columns) > 0 && len(row) != len(columns) {
-			// Compressed rows do not index the same physical columns.
-			return nil
-		}
+	for _, row := range td.Grid[:detected] {
 		for len(headers) < len(row) {
 			headers = append(headers, "")
 		}
 		for col, cell := range row {
-			text := normalizeTableHeaderCell(cell.Text)
-			if text != "" && !isRecordIDHeader(headers[col]) && !isAmountHeader(headers[col]) {
-				headers[col] = text
+			if cell.Covered {
+				continue
+			}
+			value := normalizeTableHeaderCell(cell.Text)
+			if value == "" {
+				continue
+			}
+			for c := col; c < min(len(row), col+max(1, cell.ColSpan)); c++ {
+				if !isRecordIDHeader(headers[c]) && !isAmountHeader(headers[c]) {
+					headers[c] = value
+				}
 			}
 		}
 	}
@@ -424,13 +470,13 @@ func isRecordIDHeader(header string) bool {
 	return false
 }
 
-func hasIndependentAmounts(record, fragments [][]pdf.TSRCell, headers []string) bool {
+func hasIndependentAmounts(record, fragments [][]entity.TableCell, headers []string) bool {
 	for col := range record[0] {
 		header := columnHeader(headers, col)
 		if !isAmountHeader(header) {
 			continue
 		}
-		hasAmount := func(row []pdf.TSRCell) bool {
+		hasAmount := func(row []entity.TableCell) bool {
 			value, _ := splitIncomingMarker(row[col].Text)
 			value = strings.TrimSpace(rowContinues.ReplaceAllString(value, ""))
 			if (strings.HasPrefix(value, "(") && strings.HasSuffix(value, ")")) ||
@@ -468,62 +514,226 @@ func isAmountHeader(header string) bool {
 	return header == "price" || header == "cost" || strings.HasSuffix(header, " price") || strings.HasSuffix(header, " cost")
 }
 
-func recordIDForm(text string) string {
-	if !standaloneRecordID.MatchString(text) {
-		return ""
-	}
-	text = strings.Trim(text, "(（)）.．")
-	text = strings.ReplaceAll(text, "\u2011", "-")
-	return recordIDLetters.ReplaceAllString(recordIDDigits.ReplaceAllString(text, "#"), "A")
+func firstPopulatedColumn(row []entity.TableCell) int {
+	return slices.IndexFunc(row, func(cell entity.TableCell) bool { return strings.TrimSpace(cell.Text) != "" })
 }
 
-func firstPopulatedColumn(row []pdf.TSRCell) int {
-	return slices.IndexFunc(row, func(cell pdf.TSRCell) bool {
-		return strings.TrimSpace(cell.Text) != ""
-	})
-}
-
-func hasIndependentRecord(tail []pdf.TSRCell, fragments [][]pdf.TSRCell, headers []string, guardUnlabelledFirstField bool) bool {
+func hasIndependentRecord(tail []entity.TableCell, fragments [][]entity.TableCell, headers []string, numbering map[int]numberPattern, markedContinuation bool) bool {
 	firstField := firstPopulatedColumn(tail)
 	knownIDColumn := slices.ContainsFunc(headers, isRecordIDHeader)
+	selected := numberingColumn(numbering)
 	for col, cell := range tail {
-		previous := strings.TrimSpace(cell.Text)
-		previousForm := recordIDForm(previous)
 		header := columnHeader(headers, col)
-		idColumn := isRecordIDHeader(header)
-		startsWithMarker := false
+		leading := !knownIDColumn && col <= firstField && (selected < 0 || col <= selected)
+		seenMarker := false
 		for _, row := range fragments {
-			text := strings.TrimSpace(row[col].Text)
+			text, marked := splitIncomingMarker(row[col].Text)
+			afterMarker := seenMarker && !marked
+			seenMarker = seenMarker || marked
+			text = recordBody(text)
 			if text == "" {
 				continue
 			}
-			if rest, marked := splitIncomingMarker(text); marked {
-				startsWithMarker = true
-				if idColumn && (recordIDForm(rest) != "" || prefixedRecordID.MatchString(rest)) {
-					return true
-				}
-				continue
-			}
-			form := recordIDForm(text)
-			// Values and parenthesized subitems in later fields are not record IDs.
-			matchingValue := col > firstField &&
-				((decimalOrDateValue.MatchString(previous) && decimalOrDateValue.MatchString(text)) ||
-					(rowSubitem.MatchString(previous) && rowSubitem.MatchString(text)))
-			if header == "" && form != "" && !matchingValue && (col < firstField || form == previousForm) {
+			if isRecordIDHeader(header) {
 				return true
 			}
-			if startsWithMarker {
-				if (idColumn || firstField == col) && (form != "" || prefixedRecordID.MatchString(text)) {
+			if pattern, learned := numbering[col]; learned {
+				// A confirmed ID column uses its format to recognize a new
+				// value, including a skipped or restarted sequence. It does
+				// not establish a new pattern from candidate text.
+				if _, compatible := pattern.value(text); compatible || sameCompactIDStructure(cell.Text, text) {
 					return true
 				}
+			}
+			if !knownIDColumn && (len(numbering) == 0 || leading) && header == "" {
+				// This is a local candidate boundary check, not a training sample.
+				// Only a complete field with the same advancing ID structure can veto.
+				if _, ok := independentNumberPattern(cell.Text, text, col == firstField, false); ok {
+					return true
+				}
+				// Matching compact alphanumeric fields also protect skipped
+				// identifiers. This is a veto, not +1 evidence.
+				if sameCompactIDStructure(cell.Text, text) {
+					return true
+				}
+			}
+			if !leading {
 				continue
 			}
-			if idColumn || (guardUnlabelledFirstField && !knownIDColumn && col <= firstField && !rowContinues.MatchString(previous)) {
+			if (col == firstField && afterMarker && standaloneRecordID.MatchString(text)) || col < firstField || (markedContinuation && ((!seenMarker && !rowContinues.MatchString(strings.TrimSpace(cell.Text))) || prefixedRecordID.MatchString(text))) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// sameCompactIDStructure keeps the legacy independent alphanumeric field
+// boundary when the next record skips a number.
+func sameCompactIDStructure(previous, next string) bool {
+	previous, next = recordBody(previous), recordBody(next)
+	if !standaloneRecordID.MatchString(previous) || !standaloneRecordID.MatchString(next) ||
+		!strings.ContainsFunc(previous, unicode.IsLetter) || !strings.ContainsFunc(next, unicode.IsLetter) ||
+		(completeAmount.MatchString(previous) && completeAmount.MatchString(next)) {
+		return false
+	}
+	return slices.Equal(digitRuns.Split(recordIDLetters.ReplaceAllString(previous, "A"), -1), digitRuns.Split(recordIDLetters.ReplaceAllString(next, "A"), -1))
+}
+
+// numberPattern retains the actual invariant prefix/suffix of a sequence.
+// It is learned from two independent values in the same logical column.
+type numberPattern struct {
+	prefix, suffix string
+}
+
+func numberingColumn(numbering map[int]numberPattern) int {
+	selected := -1
+	for col := range numbering {
+		if selected < 0 || col < selected {
+			selected = col
+		}
+	}
+	return selected
+}
+
+var digitRuns = regexp.MustCompile(`[0-9]+`)
+
+func recordBody(text string) string {
+	text, _ = splitIncomingMarker(text)
+	text = strings.TrimSpace(rowContinues.ReplaceAllString(text, ""))
+	return strings.Map(func(r rune) rune {
+		if r >= '０' && r <= '９' {
+			return '0' + r - '０'
+		}
+		switch r {
+		case '\u2011', '－':
+			return '-'
+		case '＋':
+			return '+'
+		case '．':
+			return '.'
+		case '，':
+			return ','
+		}
+		return r
+	}, text)
+}
+
+func (p numberPattern) value(text string) (int64, bool) {
+	text = recordBody(text)
+	if !strings.HasPrefix(text, p.prefix) || !strings.HasSuffix(text, p.suffix) ||
+		len(text) <= len(p.prefix)+len(p.suffix) {
+		return 0, false
+	}
+	digits := text[len(p.prefix) : len(text)-len(p.suffix)]
+	if strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	return n, err == nil
+}
+
+func (p numberPattern) follows(previous, next string) bool {
+	a, aok := p.value(previous)
+	b, bok := p.value(next)
+	return aok && bok && b > a && b-a == 1
+}
+
+func inferNumberPattern(previous, next string) (numberPattern, bool) {
+	previous = recordBody(previous)
+	for _, digits := range digitRuns.FindAllStringIndex(previous, -1) {
+		pattern := numberPattern{prefix: previous[:digits[0]], suffix: previous[digits[1]:]}
+		if pattern.follows(previous, next) {
+			return pattern, true
+		}
+	}
+	return numberPattern{}, false
+}
+
+// atomicRecordNumber accepts compact whole-field identifiers, excluding
+// dates and whitespace-delimited narrative. The advancing digit run is
+// established from the two actual field values.
+func atomicRecordNumber(text string) bool {
+	text = recordBody(text)
+	if text == "" || strings.IndexFunc(text, unicode.IsSpace) >= 0 || !digitRuns.MatchString(text) {
+		return false
+	}
+	if _, err := time.Parse("2006-1-2", strings.ReplaceAll(text, "/", "-")); err == nil {
+		return false
+	}
+	return true
+}
+
+func independentNumberPattern(previous, next string, allowNumeric, explicitID bool) (numberPattern, bool) {
+	if !atomicRecordNumber(previous) || !atomicRecordNumber(next) {
+		return numberPattern{}, false
+	}
+	p, ok := inferNumberPattern(previous, next)
+	if !ok {
+		return p, false
+	}
+	// A candidate value alone cannot establish a later numeric ID. In the
+	// learning path, both sampled values are independent records. A compound
+	// record number may advance its final numerical component.
+	body := recordBody(previous)
+	if strings.HasPrefix(body, "(") || strings.HasPrefix(body, "（") {
+		return p, false
+	}
+	amountDecoration := strings.ContainsFunc(body, func(r rune) bool { return unicode.IsLetter(r) || unicode.Is(unicode.Sc, r) }) ||
+		strings.ContainsRune(body, ',') || strings.ContainsRune("+-−", []rune(body)[0])
+	decoratedAmount := completeAmount.MatchString(body) && completeAmount.MatchString(recordBody(next)) && amountDecoration
+	_, percentErr := strconv.ParseFloat(strings.TrimSuffix(body, "%"), 64)
+	percent := strings.HasSuffix(body, "%") && percentErr == nil
+	if (!explicitID && (decoratedAmount || percent)) || (!allowNumeric && !strings.ContainsFunc(body, unicode.IsLetter)) {
+		return p, false
+	}
+	if digitRuns.MatchString(p.suffix) {
+		return p, false
+	}
+	return p, true
+}
+
+// Learn only from complete record rows of the same table. The latest
+// confirmed pair can establish a changed prefix or new section of numbering.
+func learnNumbering(numbering map[int]numberPattern, headers []string, rows [][]entity.TableCell) {
+	previous := make(map[int]string)
+	knownIDColumn := slices.ContainsFunc(headers, isRecordIDHeader)
+	// A table has one inferred numbering column. An explicit ID field takes
+	// precedence; among independently supported columns use the earliest one.
+	for col := range numbering {
+		if knownIDColumn && !isRecordIDHeader(columnHeader(headers, col)) {
+			delete(numbering, col)
+		}
+	}
+	selected := numberingColumn(numbering)
+	for col := range numbering {
+		if col != selected {
+			delete(numbering, col)
+		}
+	}
+	for _, row := range rows {
+		for col, cell := range row {
+			header := columnHeader(headers, col)
+			explicit := isRecordIDHeader(header)
+			if !explicit && (knownIDColumn || header != "") {
+				continue
+			}
+			body := recordBody(cell.Text)
+			if body == "" {
+				continue
+			}
+			if pattern, ok := independentNumberPattern(previous[col], body, true, explicit); ok {
+				if selected < 0 || col <= selected {
+					if col != selected {
+						clear(numbering)
+						selected = col
+					}
+					numbering[col] = pattern
+				}
+			}
+			previous[col] = body
+		}
+	}
 }
 
 func splitIncomingMarker(text string) (string, bool) {
@@ -548,21 +758,22 @@ func subitemNumbers(text string) []int {
 	return out
 }
 
-func hasPairedRowMarkers(tailGroup, fragments [][]pdf.TSRCell) bool {
+func hasPairedRowMarkers(tailGroup, fragments [][]entity.TableCell) bool {
 	var outgoing, incoming []int
-	seenText := make([]bool, len(tailGroup[0]))
-	for col := range tailGroup[0] {
-		for i := len(tailGroup) - 1; i >= 0; i-- {
-			text := strings.TrimSpace(tailGroup[i][col].Text)
-			if text == "" {
+	seenText := make(map[int]bool)
+	for i := len(tailGroup) - 1; i >= 0; i-- {
+		for col, cell := range tailGroup[i] {
+			text := strings.TrimSpace(cell.Text)
+			if text == "" || seenText[col] {
 				continue
 			}
 			if rowContinues.MatchString(text) {
 				outgoing = append(outgoing, col)
 			}
-			break
+			seenText[col] = true
 		}
 	}
+	clear(seenText)
 	for _, row := range fragments {
 		for col, cell := range row {
 			text := strings.TrimSpace(cell.Text)

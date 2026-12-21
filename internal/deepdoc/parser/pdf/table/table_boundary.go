@@ -84,10 +84,30 @@ func pageColumnsMatch(a, b pdf.TableItem, ar, br pdf.Position) bool {
 }
 
 func pageColumnDividers(table pdf.TableItem, region pdf.Position) []float64 {
+	// Keep the original table-to-table gate based on raw TSR detections.
+	// Deduplicating columns here can admit unrelated table regions.
+	var columns []pdf.TSRCell
+	for _, cell := range table.Cells {
+		if cell.Label == "table column" && cell.X1 > cell.X0 {
+			columns = append(columns, cell)
+		}
+	}
+	slices.SortFunc(columns, func(a, b pdf.TSRCell) int {
+		return cmp.Compare(a.X0, b.X0)
+	})
+	return columnDividers(table, region, columns)
+}
+
+// logicalPageColumnDividers uses the same columns as the structural grid.
+// It is applied only after the original table-to-table gate has accepted.
+func logicalPageColumnDividers(table pdf.TableItem, region pdf.Position) []float64 {
+	return columnDividers(table, region, tableColumnCells(table.Cells))
+}
+
+func columnDividers(table pdf.TableItem, region pdf.Position, columns []pdf.TSRCell) []float64 {
 	if table.Scale <= 0 {
 		return nil
 	}
-	columns := tableColumnCells(table.Cells)
 	if len(columns) == 0 {
 		return nil
 	}
@@ -102,21 +122,10 @@ func pageColumnDividers(table pdf.TableItem, region pdf.Position) []float64 {
 func tableColumnCells(cells []pdf.TSRCell) []pdf.TSRCell {
 	var columns []pdf.TSRCell
 	for _, cell := range cells {
-		if cell.Label == "table column" && cell.X1 > cell.X0 {
+		if strings.HasSuffix(cell.Label, "table column") {
 			columns = append(columns, cell)
 		}
 	}
-	slices.SortFunc(columns, func(a, b pdf.TSRCell) int {
-		return cmp.Compare(a.X0, b.X0)
-	})
-	return columns
-}
-
-func tableColumnCenters(cells []pdf.TSRCell) []float64 {
-	columns := tableColumnCells(cells)
-	centers := make([]float64, len(columns))
-	for i, column := range columns {
-		centers[i] = (column.X0 + column.X1) / 2
-	}
-	return centers
+	SortXFirstly(columns, 10)
+	return layoutCleanup(columns, nil, 5, 0.5)
 }

@@ -1,11 +1,13 @@
 package table
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strings"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/entity"
 )
 
 // MergeTablesAcrossPages joins table regions that border the break between
@@ -63,17 +65,29 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 		anchor := tables[it.idx]
 		merged[it.idx] = true
-		grids := [][][]pdf.TSRCell{anchor.Grid}
-		gridPages := []indexed{it}
-		previousPageRows := anchor.Grid
-		destinationRow := -1
-		destinationPage := it
-		var record [][]pdf.TSRCell
+		// PR1 retains the original page grids after repeated-header removal.
+		// The logical continuation draft is created only after an accepted
+		// table link and plausible textual row evidence.
+		joinedPages := []continuationPage{{index: it.idx, grid: anchor.Grid}}
+		var grids [][][]pdf.TSRCell
+		var gridPages []int
+		var logical *entity.TableData
+		var geometry ownerGeometry
+		protectedRows := make(map[int]bool)
+		var numbering map[int]numberPattern
+		var headers []string
+		var previousPageRows [][]pdf.TSRCell
+		var previousPageData *entity.TableData
+		rowCount := 0
+		previousConsumed := false
+		previousPrefix := 0
+		destinationRow, destinationGrid, destinationLogicalRow := -1, -1, -1
+		var record []entity.TableCell
+		var recordParts [][]entity.TableCell
+		var destinationIndependent bool
 		anchor.RegionPositions = tableRegionPositions(anchor)
-		// EE V/H per-page spans: record each page's slice of the flat Cells and
-		// its crop transform so the EE V/H renderer can overlay each page's
-		// boxes on only that page's cells. Harmless to OSS: no OSS TableItem
-		// sets VHPageSpans/RenderVH, so this data is never read there.
+		// EE V/H per-page spans record each page's slice of the flat Cells and
+		// its crop transform for the paged renderer.
 		var vhSpans []pdf.VHPageSpan
 		var hasContSpan bool
 		if len(anchor.Cells) > 0 {
@@ -83,8 +97,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			})
 		}
 
-		anchorHeader, anchorHeaderOK := tableHeaderOf(&anchor)
-		headers := recordColumnHeaders(&anchor)
+		anchorHeader, anchorHeaderOK := tableHeaderOf(&tables[it.idx])
 		for last[it.page] == index {
 			next, ok := first[it.page+1]
 			if !ok || merged[items[next].idx] {
@@ -103,49 +116,133 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				!pageColumnsMatch(tables[it.idx], *right, it.region, jt.region) {
 				break
 			}
-			// Merge: combine cells and positions. A continuation page that
-			// repeats the anchor's header must not contribute a second header
-			// block to the merged grid.
-			cells, grid := right.Cells, right.Grid
+			// PR1 accepts the table link and removes any repeated header.
+			cells, rawGrid := right.Cells, right.Grid
 			if anchorHeaderOK && candidateHeaderOK && candidateHeader.hasText &&
 				candidateHeader.text == anchorHeader.text {
-				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
+				cells, rawGrid = dropTableHeaderRows(*right, candidateHeader.rows)
 			}
-			sourceGrid := grid
-			if len(headers) == 0 {
-				headers = recordColumnHeaders(right)
-			}
-			if len(anchor.Grid) > 0 {
-				tail, count, preserve := pageRowContinuation(tables[it.idx], *right, previousPageRows, grid, it.region, jt.region, record, headers)
-				if preserve && !anchor.PreserveGridLayout {
-					anchor.PreserveGridLayout = true
-					anchor.GridColumnCenters = tableColumnCenters(tables[it.idx].Cells)
-					scale, offset := gridXTransform(tables[it.idx], it.region, anchor, gridPages[0].region)
-					for i, center := range anchor.GridColumnCenters {
-						anchor.GridColumnCenters[i] = center*scale + offset
-					}
+
+			// A candidate can use the earlier pages' owners, but speculative
+			// continuation state is retained only when a plan succeeds.
+			consumed := 0
+			page := continuationPage{index: jt.idx, grid: rawGrid}
+			priorPage := &joinedPages[len(joinedPages)-1]
+			possible := false
+			if !anchor.RenderVH && len(anchor.Grid) > 0 {
+				// Reuse the original single-page owner projection for evidence.
+				// Only a possible seam requires an accumulated logical table.
+				if priorPage.data == nil {
+					priorPage.rows, priorPage.data, priorPage.geometry = prepareLogicalPage(tables[priorPage.index], priorPage.grid)
 				}
-				lastGrid := len(grids) - 1
-				if destinationRow >= 0 {
-					tail = destinationRow
+				page.rows, page.data, page.geometry = prepareLogicalPage(*right, rawGrid)
+				possible = priorPage.data != nil && page.data != nil &&
+					hasPotentialRowContinuation(priorPage.data.Grid, priorPage.data.Grid, page.data.Grid)
+			}
+			if logical == nil && possible {
+				grids, gridPages, logical, geometry, previousPageRows, previousPageData, headers = prepareContinuationHistory(tables, joinedPages)
+				if logical != nil {
+					rowCount = len(logical.Grid)
+					numbering = make(map[int]numberPattern)
+				}
+			}
+			if logical != nil {
+				grid, rightData := page.rows, page.data
+				sourceGrid := grid
+				candidateHeaders := headers
+				if len(candidateHeaders) == 0 && right.HeaderRows > 0 {
+					_, headerData, _ := prepareLogicalPage(*right, right.Grid)
+					candidateHeaders = recordColumnHeaders(headerData, right.HeaderRows)
+				}
+				if rightData != nil {
+					history := continuationRecordHistory(tables, joinedPages, len(logicalPageColumnDividers(tables[it.idx], it.region))+1)
+					independent := destinationIndependent
+					if !previousConsumed && priorPage.data != nil && len(priorPage.rows) > 0 {
+						last := lastDataRow(tables[priorPage.index], priorPage.rows)
+						independent = last >= priorPage.excludedPrefix && independentRecordRows(tables[priorPage.index], priorPage.rows, priorPage.data.Grid)[last]
+					}
+					candidateNumbering := maps.Clone(numbering)
+					tail, count, columns, candidate := pageRowContinuation(tables[it.idx], *right,
+						previousPageRows, grid, previousPageData, rightData, it.region, jt.region,
+						previousConsumed, independent, record, recordParts, history, candidateHeaders, candidateNumbering)
+					page.excludedPrefix = candidate
+					sourceTail := tail
+					lastGrid := len(grids) - 1
+					if destinationRow >= 0 {
+						lastGrid = destinationGrid
+						tail = destinationRow
+					} else {
+						tail -= previousPrefix
+					}
+					if count > 0 && tail >= 0 {
+						target := rowCount - len(grids[lastGrid]) + tail
+						if destinationRow >= 0 {
+							target = destinationLogicalRow
+						}
+						if planned, plannedGeometry, ok := mergeLogicalTables(logical, rightData, geometry, page.geometry, target, count, columns, grids[lastGrid][tail]); ok {
+							syncContinuationOwners(grids, gridPages, tables, logical, planned, target)
+							logical = planned
+							geometry = plannedGeometry
+							numbering = candidateNumbering
+							protectedRows[target] = true
+							consumed = count
+							page.excludedPrefix = count
+							grid = grid[count:]
+							if count > lastDataRow(*right, sourceGrid) {
+								destinationRow, destinationGrid, destinationLogicalRow = tail, lastGrid, target
+								destinationIndependent = independent
+								record = logical.Grid[target][:len(columns.owner)]
+								if len(recordParts) == 0 {
+									recordParts = [][]entity.TableCell{previousPageData.Grid[sourceTail]}
+								}
+								recordParts = append(recordParts, rightData.Grid[:count]...)
+							}
+						}
+					}
+					if consumed == 0 {
+						combined, combinedGeometry, ok := mergeLogicalTables(logical, rightData, geometry, page.geometry, 0, 0, continuationColumns{}, nil)
+						if ok {
+							logical = combined
+							geometry = combinedGeometry
+						} else {
+							// No incomplete result may replace the original grid.
+							logical = nil
+							geometry = nil
+							clear(protectedRows)
+						}
+					}
 				} else {
-					destinationPage = it
+					// An empty source contributes no logical rows.
+					grid = nil
 				}
-				destination := tables[destinationPage.idx]
-				if count > 0 && canWriteRowFragments(grids[lastGrid], tail, grid[:count], destination) {
-					if destinationRow < 0 {
-						record = [][]pdf.TSRCell{grids[lastGrid][tail]}
+				if logical != nil {
+					headers = candidateHeaders
+					rowCount += len(grid)
+					if len(grid) > 0 {
+						grids = append(grids, grid)
+						gridPages = append(gridPages, jt.idx)
 					}
-					fragments := grid[:count]
-					grids[lastGrid] = appendRowFragments(grids[lastGrid], tail, fragments,
-						destination, destinationPage.region)
-					grid = grid[count:]
-					if len(grid) == 0 {
-						destinationRow = tail
-						record = append(record, fragments...)
-					}
+					previousPageRows, previousPageData = sourceGrid, rightData
+					previousConsumed = consumed > 0 && consumed > lastDataRow(*right, sourceGrid)
+					previousPrefix = consumed
 				}
 			}
+			joinedPages = append(joinedPages, page)
+			if len(protectedRows) == 0 {
+				// No accepted row continuation. Discard the speculative model;
+				// PR1's original grids and existing cleanup remain authoritative.
+				logical, grids, numbering, headers = nil, nil, nil, nil
+				geometry = nil
+				gridPages = nil
+				previousPageRows, previousPageData = nil, nil
+				previousConsumed, previousPrefix = false, 0
+			}
+			if !previousConsumed {
+				destinationRow, destinationGrid, destinationLogicalRow = -1, -1, -1
+				destinationIndependent = false
+				record, recordParts = nil, nil
+			}
+
 			contStart := len(anchor.Cells)
 			anchor.Cells = append(anchor.Cells, cells...)
 			if len(cells) > 0 {
@@ -157,18 +254,6 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			}
 			anchor.Positions = append(anchor.Positions, tables[jt.idx].Positions...)
 			anchor.RegionPositions = append(anchor.RegionPositions, tableRegionPositions(tables[jt.idx])...)
-			if len(grid) > 0 {
-				grids = append(grids, grid)
-				gridPages = append(gridPages, jt)
-			}
-			previousPageRows = grid
-			if destinationRow >= 0 && len(grid) == 0 && len(sourceGrid) > 0 {
-				// Keep this page's coordinates and outgoing marker for the next seam.
-				previousPageRows = sourceGrid
-			} else {
-				destinationRow = -1
-				record = nil
-			}
 			if tables[jt.idx].Caption != "" {
 				if anchor.Caption != "" {
 					anchor.Caption += " "
@@ -178,96 +263,172 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			merged[jt.idx] = true
 			it, index = jt, next
 		}
-		// Rebuild the merged Grid from the per-page grids so ConstructTable
-		// emits rows from every merged page, not just the stale anchor
-		// (page-0) grid. Only when the anchor already had a Grid (the
-		// production path); Grid-less tables fall back to the cells path
-		// and must be left untouched to avoid regression.
-		//
-		// The anchor and continuation pages form ONE logical table, but TSR
-		// can detect a slightly different number of columns per page (or even
-		// per row within a page). A non-uniform grid must NOT cause the
-		// continuation rows to be dropped — doing so silently deletes an
-		// entire continuation page from the output.
-		//
-		// We stack the unpadded per-page grids first, so the zero-coordinate
-		// padding cells never enter the Y-shift math in stackGrids /
-		// gridYExtent, then align the rebuilt grid to a shared column model:
-		// the maximum column count seen across all rows of all grids, padding
-		// shorter rows by index. Column i of a continuation page maps to
-		// column i of the anchor because they are the same logical column of
-		// one cross-page table, so padding keeps the grid uniform
-		// (CalSpans / CleanupOrphanColumns / ToTableData never see a jagged
-		// grid) while preserving every row.
-		anchor.Grid = grids[0]
+		preserve := len(protectedRows) > 0 && logical != nil
+		if !preserve {
+			grids = [][][]pdf.TSRCell{joinedPages[0].grid}
+			for _, page := range joinedPages[1:] {
+				if len(page.grid) > 0 {
+					grids = append(grids, page.grid)
+				}
+			}
+		}
+		// Keep PR1's stacking and source crop coordinates for ordinary cleanup.
+		// The successful continuation path additionally carries logical owners.
+		if len(joinedPages) > 1 {
+			anchor.Grid = grids[0]
+		}
 		if len(anchor.Grid) > 0 && len(grids) > 1 {
 			uniCols := 0
 			for _, g := range grids {
 				for _, row := range g {
-					if len(row) > uniCols {
-						uniCols = len(row)
-					}
+					uniCols = max(uniCols, len(row))
 				}
 			}
 			keep := true
 			for _, g := range grids {
 				if len(g) == 0 {
-					// Degenerate grid with no rows: degrade to anchor-only so
-					// we don't build a malformed grid.
 					keep = false
 					break
 				}
 			}
 			if keep {
-				if anchor.PreserveGridLayout {
-					// CalSpans reads one column frame across the rendered grid.
-					for i, page := range gridPages[1:] {
-						grids[i+1] = alignGridX(grids[i+1], tables[page.idx], page.region, anchor, gridPages[0].region)
-					}
-				}
-				// Stack the unpadded grids first so the padded zero-coordinate
-				// cells stay out of the Y-shift calculation, then align the
-				// rebuilt grid to the shared column model.
-				if rebuilt := stackGrids(grids...); len(rebuilt) > 0 {
+				// Stack unpadded grids before normalizing column counts.
+				if rebuilt := stackGridsWithGeometry(geometry, grids...); len(rebuilt) > 0 {
 					anchor.Grid = padGridCols(rebuilt, uniCols)
 				}
 			}
-			// Re-run the post-GroupCells cleanup that processOneTable would
-			// otherwise have applied per-page: stackGrids rebuilds the grid
-			// from raw (un-cleaned) per-page cells, so the empty / orphan
-			// cleanup done inside ConstructTable never runs on the merged
-			// grid. Without it, an extra "table row" detected next to a
-			// "table projected row header" on a cross-page continuation
-			// page (e.g. 13_crosspage_table.pdf page 2 y0=885) leaks into
-			// the merged grid as a row of empty cells, inflating
-			// item.Grid and breaking gridSim against Python's box.R
-			// grouping which never produces such a row. See
-			// table_construct.go dropAllEmptyRows for the matching
-			// per-page fix.
 			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
-				anchor.Grid = DropAllEmptyRows(anchor.Grid)
-				if !anchor.PreserveGridLayout {
+				if preserve {
+					anchor.Grid, logical = dropEmptyLogicalRows(anchor.Grid, logical, protectedRows, geometry)
+					anchor.Grid = cleanupUnownedOrphans(anchor.Grid, logical, protectedRows, geometry)
+				} else {
+					anchor.Grid = DropAllEmptyRows(anchor.Grid)
 					anchor.Grid = CleanupOrphanColumns(anchor.Grid)
 					anchor.Grid = CleanupOrphanRows(anchor.Grid)
 				}
 				anchor.Rows = RowsToStrings(anchor.Grid)
 			}
-		} else if anchor.PreserveGridLayout {
+		} else if preserve {
+			anchor.Grid, logical = dropEmptyLogicalRows(anchor.Grid, logical, protectedRows, geometry)
+			anchor.Grid = cleanupUnownedOrphans(anchor.Grid, logical, protectedRows, geometry)
 			anchor.Rows = RowsToStrings(anchor.Grid)
+		}
+		if preserve {
+			anchor.Grid = applyOwnerGeometry(anchor.Grid, geometry)
+			logical.Caption = anchor.Caption
+			anchor.LogicalTable = logical
+			anchor.Rows = logical.CellTexts()
+			anchor.GridColumnIndices = nil
 		}
 		if hasContSpan {
 			anchor.VHPageSpans = vhSpans
 		}
 		result = append(result, anchor)
 	}
-	// Append unprocessed tables (those with empty Positions) so they
-	// are not silently dropped from the output.
+	// Append unprocessed tables without page positions.
 	for i := range tables {
 		if !merged[i] {
 			result = append(result, tables[i])
 		}
 	}
 	return result
+}
+
+// continuationPage retains an original PR1 grid, enabling a later accepted
+// continuation to recover ownership from earlier pages in the same table.
+type continuationPage struct {
+	index          int
+	grid           [][]pdf.TSRCell
+	rows           [][]pdf.TSRCell
+	data           *entity.TableData
+	geometry       ownerGeometry
+	excludedPrefix int
+}
+
+// hasPotentialRowContinuation screens only for the existing textual evidence.
+// Matching columns, numbering, row bands and ownership are checked on demand.
+func hasPotentialRowContinuation(tail, prior, following [][]entity.TableCell) bool {
+	outgoing, priorSubitem := false, false
+	for _, row := range tail {
+		for _, cell := range row {
+			outgoing = outgoing || rowContinues.MatchString(strings.TrimSpace(cell.Text))
+		}
+	}
+	for _, row := range prior {
+		for _, cell := range row {
+			priorSubitem = priorSubitem || len(subitemNumbers(cell.Text)) > 0
+		}
+	}
+	if !outgoing && !priorSubitem {
+		return false
+	}
+	followingSubitems := 0
+	for _, row := range following {
+		for _, cell := range row {
+			if outgoing && rowContinued.MatchString(strings.TrimSpace(cell.Text)) {
+				return true
+			}
+			if priorSubitem {
+				followingSubitems += len(subitemNumbers(cell.Text))
+				if followingSubitems >= 2 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func prepareContinuationHistory(tables []pdf.TableItem, pages []continuationPage) (grids [][][]pdf.TSRCell, gridPages []int, logical *entity.TableData, geometry ownerGeometry, previousRows [][]pdf.TSRCell, previousData *entity.TableData, headers []string) {
+	for i, page := range pages {
+		item := tables[page.index]
+		previousRows, previousData = page.rows, page.data
+		if len(previousRows) > 0 && (previousData == nil || len(previousRows) != len(previousData.Grid)) {
+			return nil, nil, nil, nil, nil, nil, nil
+		}
+		if i == 0 || len(previousRows) > 0 {
+			grids = append(grids, previousRows)
+			gridPages = append(gridPages, page.index)
+		}
+		var ok bool
+		logical, geometry, ok = mergeLogicalTables(logical, previousData, geometry, page.geometry, 0, 0, continuationColumns{}, nil)
+		if !ok {
+			return nil, nil, nil, nil, nil, nil, nil
+		}
+		if len(headers) == 0 && item.HeaderRows > 0 {
+			_, headerData, _ := prepareLogicalPage(item, item.Grid)
+			headers = recordColumnHeaders(headerData, item.HeaderRows)
+		}
+	}
+	return
+}
+
+// Read numbering from the independent source records of the same joined
+// table. Rejected or consumed page-head groups cannot become training rows.
+func continuationRecordHistory(tables []pdf.TableItem, pages []continuationPage, width int) [][]entity.TableCell {
+	var history [][]entity.TableCell
+	for _, page := range pages {
+		if page.data == nil || len(page.rows) == 0 {
+			continue
+		}
+		item := tables[page.index]
+		region := tableRegionPositions(item)[0]
+		dividers := logicalPageColumnDividers(item, region)
+		if dividers == nil || len(dividers)+1 != width {
+			continue
+		}
+		start := page.excludedPrefix
+		if len(page.grid) == len(item.Grid) {
+			start = max(start, item.HeaderRows)
+		}
+		independent := independentRecordRows(item, page.rows, page.data.Grid)
+		for r := start; r <= lastDataRow(item, page.rows); r++ {
+			if independent[r] && rowFitsColumns(item, page.rows[r], region, dividers) && len(page.data.Grid[r]) == width {
+				history = append(history, page.data.Grid[r])
+			}
+		}
+	}
+	return history
 }
 
 func tableRegionPositions(item pdf.TableItem) []pdf.Position {
@@ -404,41 +565,15 @@ func dropTableHeaderRows(item pdf.TableItem, rows int) ([]pdf.TSRCell, [][]pdf.T
 	return cells, item.Grid[rows:]
 }
 
-// gridXTransform maps source crop pixels into the anchor's table-relative frame.
-func gridXTransform(from pdf.TableItem, source pdf.Position, to pdf.TableItem, target pdf.Position) (scale, offset float64) {
-	sourceWidth := (source.Right - source.Left) * from.Scale
-	targetWidth := (target.Right - target.Left) * to.Scale
-	if sourceWidth <= 0 || targetWidth <= 0 {
-		return 1, 0
-	}
-	scale = targetWidth / sourceWidth
-	offset = target.Left*to.Scale - to.CropOffX - (source.Left*from.Scale-from.CropOffX)*scale
-	return scale, offset
-}
-
-func alignGridX(grid [][]pdf.TSRCell, from pdf.TableItem, source pdf.Position, to pdf.TableItem, target pdf.Position) [][]pdf.TSRCell {
-	scale, offset := gridXTransform(from, source, to, target)
-	if scale == 1 && offset == 0 {
-		return grid
-	}
-	out := make([][]pdf.TSRCell, len(grid))
-	for i, row := range grid {
-		out[i] = append([]pdf.TSRCell(nil), row...)
-		for j, cell := range row {
-			if cell.X1 > cell.X0 {
-				out[i][j].X0 = cell.X0*scale + offset
-				out[i][j].X1 = cell.X1*scale + offset
-			}
-		}
-	}
-	return out
-}
-
 // stackGrids concatenates per-page grids (each already built correctly by
 // processOneTable) into one grid for a cross-page-merged table. Continuation
 // pages are shifted in Y so their rows sit strictly below the anchor rows,
 // keeping Y-based downstream logic (span detection, ordering) monotonic.
 func stackGrids(grids ...[][]pdf.TSRCell) [][]pdf.TSRCell {
+	return stackGridsWithGeometry(nil, grids...)
+}
+
+func stackGridsWithGeometry(geometry ownerGeometry, grids ...[][]pdf.TSRCell) [][]pdf.TSRCell {
 	var out [][]pdf.TSRCell
 	prevMaxY := 0.0
 	for _, g := range grids {
@@ -451,6 +586,14 @@ func stackGrids(grids ...[][]pdf.TSRCell) [][]pdf.TSRCell {
 			// gap of at least one row height to avoid false row grouping.
 			shift := prevMaxY - minY + math.Max(maxY-minY, 1)
 			g = shiftGridY(g, shift)
+			// Use the same source-page transform as the physical Grid.
+			for pos, cell := range geometry {
+				if pos[0] >= len(out) && pos[0] < len(out)+len(g) {
+					cell.Y0 += shift
+					cell.Y1 += shift
+					geometry[pos] = cell
+				}
+			}
 			maxY += shift
 		}
 		out = append(out, g...)

@@ -61,10 +61,10 @@ func spanCoversCenter(spanStart, spanEnd, start, end float64) bool {
 // Returns spanInfo (row,col → colspan,rowspan) and covered (cells hidden by spans).
 // Matches Python's __cal_spans (table_structure_recognizer.py:535).
 func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
-	return calSpans(rows, nil, true)
+	return calSpans(rows, nil, nil)
 }
 
-func calSpans(rows [][]pdf.TSRCell, columnCenters []float64, foldText bool) (map[[2]int][2]int, map[[2]int]bool) {
+func calSpans(rows [][]pdf.TSRCell, columnCenters, rowCenters []float64) (map[[2]int][2]int, map[[2]int]bool) {
 	spanInfo := make(map[[2]int][2]int)
 	covered := make(map[[2]int]bool)
 	if len(rows) == 0 || len(rows[0]) == 0 {
@@ -119,11 +119,17 @@ func calSpans(rows [][]pdf.TSRCell, columnCenters []float64, foldText bool) (map
 				if k == i {
 					continue
 				}
-				// Skip rows with no non-spanning cells.
-				if rowTop[k] == 1e9 && rowBott[k] == -1e9 {
+				// Page-local structural centers are explicit even when a
+				// logical slot has no text. The ordinary renderer keeps its
+				// existing non-spanning text-box bounds.
+				y0, y1 := rowTop[k], rowBott[k]
+				if len(rowCenters) == nRows {
+					y0, y1 = rowCenters[k], rowCenters[k]
+				}
+				if y0 > y1 {
 					continue
 				}
-				if spanCoversCenter(cell.Y0, cell.Y1, rowTop[k], rowBott[k]) {
+				if spanCoversCenter(cell.Y0, cell.Y1, y0, y1) {
 					rsRows = append(rsRows, k)
 				}
 			}
@@ -169,9 +175,6 @@ func calSpans(rows [][]pdf.TSRCell, columnCenters []float64, foldText bool) (map
 			// Fold covered-cell text into the span origin, matching Python's
 			// __cal_spans. Covered cells keep their bbox and text, so this is
 			// where their text reaches the rendered span cell.
-			if !foldText {
-				continue
-			}
 			var merged []string
 			seen := map[string]bool{}
 			for ri := minR; ri <= maxR && ri < nRows; ri++ {
@@ -206,10 +209,12 @@ func MarkCoveredCells(rows [][]pdf.TSRCell, covered map[[2]int]bool) {
 		if r >= len(rows) || c >= len(rows[r]) {
 			continue
 		}
-		if rows[r][c].Label != "" {
-			rows[r][c].Label += " "
+		if !strings.Contains(rows[r][c].Label, "covered") {
+			if rows[r][c].Label != "" {
+				rows[r][c].Label += " "
+			}
+			rows[r][c].Label += "table covered"
 		}
-		rows[r][c].Label += "table covered"
 	}
 }
 

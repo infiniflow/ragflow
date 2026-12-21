@@ -46,13 +46,12 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 	}
 
 	// 1. Collect and sort structural elements.
-	var cols, spans []pdf.TSRCell
+	cols := tableColumnCells(cells)
+	var spans []pdf.TSRCell
 	var header *pdf.TSRCell
 
 	for _, c := range cells {
 		switch {
-		case strings.HasSuffix(c.Label, "table column"):
-			cols = append(cols, c)
 		case strings.Contains(strings.ToLower(c.Label), "spanning"):
 			spans = append(spans, c)
 		case strings.HasSuffix(c.Label, "table column header"):
@@ -65,11 +64,6 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 	if len(rows) == 0 {
 		return nil
 	}
-
-	SortXFirstly(cols, 10)
-
-	// De-duplicate overlapping column lines, matching Python's layouts_cleanup.
-	cols = layoutCleanup(cols, nil, 5, 0.5)
 
 	// 2. If no column cells, synthesize one wide column from row extents.
 	if len(cols) == 0 {
@@ -105,43 +99,52 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		}
 	}
 
-	// 5. Span injection.
-	//
-	// Find the top-left grid cell whose centre lies inside the span bbox and
-	// extend it to the span's full extent; CalSpans later derives the covered
-	// rectangle from it. Covered cells keep their own bbox so their text can
-	// still be folded into the span origin at render time.
-	for _, sp := range spans {
+	// 5. Span injection on the same deduplicated structural slots used
+	// for text annotations and page-local logical table construction.
+	rowCenters := make([]float64, len(rows))
+	for i, row := range rows {
+		rowCenters[i] = (row.Y0 + row.Y1) / 2
+	}
+	colCenters := make([]float64, len(cols))
+	for i, col := range cols {
+		colCenters[i] = (col.X0 + col.X1) / 2
+	}
+	injectSpanningCells(grid, rowCenters, colCenters, spans, nil)
+	return grid
+}
+
+// injectSpanningCells preserves the original TSR ownership rule: the top-left
+// occupied structural slot is the span origin. Its full rectangle is then
+// consumed by CalSpans. Row centers may represent OCR fragments within a
+// structural row when those fragments must remain individually addressable.
+func injectSpanningCells(grid [][]pdf.TSRCell, rowCenters, colCenters []float64, spans []pdf.TSRCell, reportSource func([2]int, int)) {
+	for index, sp := range spans {
 		firstR, firstC := -1, -1
-		for ri := range grid {
-			// Use raw structure lines for the centre: an earlier span may have
-			// widened a grid cell and shifted its centre outside this span.
-			cy := (rows[ri].Y0 + rows[ri].Y1) / 2
-			if cy < sp.Y0 || cy > sp.Y1 {
+		for ri, cy := range rowCenters {
+			if !spanCoversCenter(sp.Y0, sp.Y1, cy, cy) {
 				continue
 			}
-			for cj := range grid[ri] {
-				cx := (cols[cj].X0 + cols[cj].X1) / 2
-				if cx >= sp.X0 && cx <= sp.X1 {
-					if firstR == -1 || ri < firstR || (ri == firstR && cj < firstC) {
-						firstR, firstC = ri, cj
-					}
+			for cj, cx := range colCenters {
+				if spanCoversCenter(sp.X0, sp.X1, cx, cx) {
+					firstR, firstC = ri, cj
+					break
 				}
 			}
+			if firstR >= 0 {
+				break
+			}
 		}
-		// Keep 1-cell spans: they render harmlessly and preserve TSR
-		// recognition. Skip only when no grid cell centre falls inside.
-		if firstR == -1 {
+		if firstR < 0 {
 			continue
 		}
-		grid[firstR][firstC].X0 = sp.X0
-		grid[firstR][firstC].Y0 = sp.Y0
-		grid[firstR][firstC].X1 = sp.X1
-		grid[firstR][firstC].Y1 = sp.Y1
-		grid[firstR][firstC].Label = sp.Label
+		origin := &grid[firstR][firstC]
+		origin.X0, origin.X1 = sp.X0, sp.X1
+		origin.Y0, origin.Y1 = sp.Y0, sp.Y1
+		origin.Label = sp.Label
+		if reportSource != nil {
+			reportSource([2]int{firstR, firstC}, index)
+		}
 	}
-
-	return grid
 }
 
 // GridRowBands returns the TSR "table row" lines used to build the grid.
