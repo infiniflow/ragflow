@@ -228,7 +228,7 @@ const ToolTimelineItem = ({
                     )}
                     {isShare && !isEmpty(tool.arguments) && (
                       <AccordionContent>
-                        <div className="space-y-2 bg-muted p-2">
+                        <div className="space-y-2 bg-bg-card p-2">
                           {tool &&
                             tool.arguments &&
                             Object.entries(tool.arguments).length &&
