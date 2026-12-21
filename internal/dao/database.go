@@ -1036,11 +1036,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = migrateTenantModelMaxTokens(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill tenant model max_tokens: %w", err)
 		}
-		// Index the compilation models every dataset compiles against. It runs
-		// after AutoMigrate, which creates the table it writes to.
-		if err = migrateDatasetModelRefs(ctx, db); err != nil {
-			return fmt.Errorf("failed to backfill dataset model references: %w", err)
-		}
 		if err = migratePermissions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate permissions: %w", err)
 		}

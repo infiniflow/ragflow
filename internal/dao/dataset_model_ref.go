@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -178,4 +179,65 @@ func (dao *DatasetModelRefDAO) CountByModelRefs(ctx context.Context, db *gorm.DB
 		return 0, err
 	}
 	return count, nil
+}
+
+// datasetModelRefRow reads one dataset's config as raw text, so a malformed
+// payload is skipped instead of failing the stage.
+type datasetModelRefRow struct {
+	ID           string  `gorm:"column:id"`
+	TenantID     string  `gorm:"column:tenant_id"`
+	ParserConfig *string `gorm:"column:parser_config"`
+}
+
+// BackfillDatasetModelRefs derives and stores the references of every stored
+// dataset, returning how many were indexed.
+//
+// It is idempotent: each dataset's rows are rewritten from its stored
+// parser_config, so retrying a partially applied upgrade converges to the same
+// index. Versioned migrations call it after creating dataset_model_ref.
+func BackfillDatasetModelRefs(ctx context.Context, db *gorm.DB) (int, error) {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable("knowledgebase") ||
+		!migrator.HasColumn("knowledgebase", "tenant_id") ||
+		!migrator.HasColumn("knowledgebase", "parser_config") {
+		// A database that predates these columns has no parser_config to index;
+		// the later schema migrations create them on the next upgrade.
+		return 0, nil
+	}
+	indexed := 0
+	lastID := ""
+	for {
+		var rows []datasetModelRefRow
+		query := db.WithContext(ctx).Table("knowledgebase").
+			Select("id", "tenant_id", "parser_config").Order("id").Limit(parserConfigMigrationBatchSize)
+		if lastID != "" {
+			query = query.Where("id > ?", lastID)
+		}
+		if err := query.Find(&rows).Error; err != nil {
+			return indexed, fmt.Errorf("read dataset parser configs: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, row := range rows {
+				config, ok := DecodeMigrationParserConfig(row.ParserConfig)
+				if !ok {
+					continue
+				}
+				if err := ReplaceDatasetModelRefs(ctx, tx, row.ID, row.TenantID, config); err != nil {
+					return fmt.Errorf("index model references of dataset %q: %w", row.ID, err)
+				}
+				indexed++
+			}
+			return nil
+		}); err != nil {
+			return indexed, err
+		}
+		lastID = rows[len(rows)-1].ID
+		if len(rows) < parserConfigMigrationBatchSize {
+			break
+		}
+	}
+	return indexed, nil
 }
