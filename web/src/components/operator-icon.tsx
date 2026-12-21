@@ -19,6 +19,7 @@ import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
+import exaLogo from '@/assets/exa.png';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import onecliLogo from '@/assets/svg/onecli.svg';
@@ -91,6 +92,7 @@ export const SVGIconMap = {
   [Operator.SearchApiSearch]: 'searchapi',
   [Operator.TinyFishSearch]: 'tinyfish',
   [Operator.OctenSearch]: 'octen',
+  [Operator.ExaSearch]: 'exa',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
@@ -192,6 +194,16 @@ const OperatorIcon = ({ name, className }: IProps) => {
     return (
       <img
         src={searchapiLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.ExaSearch) {
+    return (
+      <img
+        src={exaLogo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />
