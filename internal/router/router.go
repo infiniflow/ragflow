@@ -634,7 +634,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// from the same snapshot, so a reviewer and a consumer cannot end up
 			// holding different versions of the same contract.
 			v1.GET("/ontology-models/:template_id/contract", r.ontologyModelHandler.ExportContract)
-			// Assertion review: the only cross-dataset read of a model's rows.
+			// Assertion queue: the only cross-dataset read of a model's rows.
 			// The rows themselves are browsed per dataset (the ABox panel), but
 			// "what has this model produced that nobody checked" is a model-level
 			// question, so the queue still fans out.

@@ -35,10 +35,11 @@ import (
 // navigation uses the same root-cluster count the nav view displays.
 func (s *DatasetArtifactService) CompilationPresence(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) (map[string]bool, error) {
 	presence := map[string]bool{
-		"wiki":    false,
-		"tree":    false,
-		"graph":   false,
-		"mindmap": false,
+		"wiki":     false,
+		"tree":     false,
+		"graph":    false,
+		"mindmap":  false,
+		"ontology": false,
 	}
 	for kind := range additionalDatasetStructureKinds {
 		presence[kind] = false
@@ -61,6 +62,10 @@ func (s *DatasetArtifactService) CompilationPresence(ctx context.Context, tenant
 		return nil, err
 	}
 	presence["mindmap"], err = s.hasDatasetStructureWithSourceAccess(ctx, tenantID, datasetID, "mind_map", canAccess)
+	if err != nil {
+		return nil, err
+	}
+	presence["ontology"], err = s.hasDatasetStructureWithSourceAccess(ctx, tenantID, datasetID, "ontology", canAccess)
 	if err != nil {
 		return nil, err
 	}

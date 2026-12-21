@@ -1165,7 +1165,7 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 // it). Including the raw compile kind keeps timeline/graph/mindmap buckets from
 // colliding in the same dataset namespace; including the relation type keeps two
 // relation types between the same endpoints (e.g. "causes" vs "contradicts")
-// from colliding into one id (review fix).
+// from colliding into one id.
 //
 // The classes are part of the id for the same reason they are part of the fold
 // key: a dataset row states one class, so two classes sharing a name must be two

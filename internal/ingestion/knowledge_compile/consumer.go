@@ -1689,7 +1689,7 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 	// Bucket by (template, lower(name), class, compile kind) for entities and
 	// (template, lower(from), from class, relation type, lower(to), to class,
 	// compile kind) for relations — relations have no "name" and must not be
-	// silently dropped (review issue 3), and the relation type + compile kind
+	// silently dropped, and the relation type + compile kind
 	// keep distinct structure kinds and distinct relation types from collapsing
 	// into one dataset row.
 	//
@@ -1968,7 +1968,7 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 
 // appendBucket folds a structure product into a bucket: concatenates its
 // description, unions its declared attributes, unions its source doc/chunk ids,
-// and folds its vector into a true element-wise running mean (review issue 13).
+// and folds its vector into a true element-wise running mean.
 // VecCount tracks how many vectors have been folded so the mean is
 // order-independent.
 func appendBucket(b *StructureBucket, p kccommon.Product) {
