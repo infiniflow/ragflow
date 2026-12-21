@@ -16,15 +16,18 @@ implementation is `internal/migration/runner.go`.
 | `000016` | Normalize legacy model configuration IDs | Explicit migration runner |
 | `000017`–`000019` | Upstream model repair, membership index and memory fact backfill | Explicit migration runner |
 | `000020` | Create enterprise bot execution access settings | Explicit migration runner; community no-op |
-| `000021` | Create enterprise dataset availability settings | Explicit migration runner; community no-op |
-| `000022` | Create enterprise per-user dataset expiry caps | Explicit migration runner; community no-op |
-| `000023` | Bind generated file-manager folders to datasets | Explicit migration runner |
+| `000021` | Dataset availability (separate feature) | Not registered by this bot-only build |
+| `000022` | Dataset recipient expiry (separate feature) | Not registered by this bot-only build |
+| `000023` | Dataset folder identity (separate feature) | Not registered by this bot-only build |
 
-Versions 21–23 belong to dataset availability; version 20 belongs to bot
-execution access. The two feature PRs reserve different numbers and can merge
-and deploy in either order. A build registers only migrations whose feature files
-it owns; adding the other feature later applies its missing migrations even when
-a higher version is already recorded.
+Versions 21–23 belong to the separate dataset feature; this bot-only build
+registers migration 20, not 21–23. The branches can merge in either order, but
+successor deployments must retain all previously applied migrations. A database
+already at 23 requires a cumulative build supporting at least 23; a bot-only
+binary ending at 20 is rejected before missing steps are applied.
+`--not-check-database` bypasses startup validation only and does not apply
+migrations. Keep the newer-database guard rather than deploying a lower-version
+artifact over a newer database.
 
 Migration 16 converts exact legacy composite model references to existing model
 IDs when matching is unambiguous. Unmatched/malformed values remain unchanged.
