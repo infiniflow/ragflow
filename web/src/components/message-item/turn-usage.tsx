@@ -38,6 +38,12 @@ export function TurnUsage({
   if (!usage || !usage.total_tokens) return null;
 
   const seconds = elapsedMs ? elapsedMs / 1000 : undefined;
+  const cached = usage.cached_input_tokens;
+  const showCacheHit =
+    cached != null &&
+    cached >= 0 &&
+    cached <= usage.prompt_tokens &&
+    usage.prompt_tokens > 0;
 
   return (
     <div
@@ -49,6 +55,15 @@ export function TurnUsage({
         prompt: usage.prompt_tokens,
         completion: usage.completion_tokens,
       })}
+      {showCacheHit && (
+        <>
+          {' · '}
+          {t('cacheHit', {
+            cached,
+            percent: ((cached / usage.prompt_tokens) * 100).toFixed(1),
+          })}
+        </>
+      )}
       {seconds !== undefined && (
         <>
           {' · '}

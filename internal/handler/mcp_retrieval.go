@@ -1,10 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -17,12 +34,11 @@ import (
 // mcpRerankCandidatesCount is the fixed rerank candidate window sent with every
 // retrieval request, so the ranking cannot shift between pages of one
 // pagination sequence. Requests whose page * page_size exceeds it are rejected
-// up front. Keep in sync with _RERANK_CANDIDATES_COUNT in mcp/server/server.py.
+// up front.
 const mcpRerankCandidatesCount = 512
 
 // validateRetrievalWindow checks that the requested page fits inside the fixed
-// rerank candidate window. page/page_size default to the same values as the
-// Python MCP server (1/30) when unset. The comparison divides instead of
+// rerank candidate window. The comparison divides instead of
 // multiplying so a hostile page value cannot overflow page * pageSize.
 func validateRetrievalWindow(page, pageSize int) error {
 	if page <= 0 {
@@ -55,23 +71,35 @@ type mcpDocumentService interface {
 
 // mcpRetrieval executes a retrieval request on behalf of the MCP tool handler.
 // It translates the mcp.RetrievalRequest into a service.SearchDatasetsRequest
-// and calls DatasetService.SearchDatasets. The result is serialized as JSON.
-func mcpRetrieval(ctx context.Context, ds mcpDatasetService, req mcp.RetrievalRequest) (string, error) {
+// and calls DatasetService.SearchDatasets.
+func mcpRetrieval(ctx context.Context, ds mcpDatasetService, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
 	return mcpRetrievalWithDocs(ctx, ds, document.NewDocumentService(), req)
 }
 
-func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDocumentService, req mcp.RetrievalRequest) (string, error) {
+func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDocumentService, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
 	if permission.UserIDFromContext(ctx) == "" {
-		return "", permission.ErrUnauthenticated
+		return nil, permission.ErrUnauthenticated
 	}
 
 	if err := validateRetrievalWindow(req.Page, req.PageSize); err != nil {
-		return "", err
+		return nil, err
 	}
-	// Resolve dataset IDs: if none provided, fetch ALL accessible datasets
-	// across all pages (matching Python _fetch_all_datasets behaviour).
-	datasetIDs := req.DatasetIDs
-	if len(datasetIDs) == 0 {
+	if strings.TrimSpace(req.Question) == "" {
+		return nil, fmt.Errorf("question must not be empty")
+	}
+	if req.SearchAll && req.DatasetIDs != nil {
+		return nil, fmt.Errorf("dataset_ids and search_all=true cannot be used together")
+	}
+	if !req.SearchAll && len(req.DatasetIDs) == 0 {
+		return nil, fmt.Errorf("provide dataset_ids from ragflow_list_datasets, or set search_all=true to search all datasets")
+	}
+	for _, id := range req.DatasetIDs {
+		if strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("dataset_ids must not contain empty IDs")
+		}
+	}
+	datasetIDs := common.AppendUnique(nil, req.DatasetIDs)
+	if req.SearchAll {
 		ids, err := fetchAllDatasetIDs(func(page, pageSize int) ([]map[string]interface{}, int64, error) {
 			data, total, _, err := ds.ListDatasets(ctx,
 				"", "", page, pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}},
@@ -80,18 +108,22 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 			return data, total, err
 		}, common.MaxPageSize)
 		if err != nil {
-			return "", fmt.Errorf("cannot resolve accessible datasets: %w", err)
+			return nil, fmt.Errorf("cannot resolve accessible datasets: %w", err)
 		}
 		if len(ids) == 0 {
-			return "", fmt.Errorf("No accessible datasets found.")
+			return nil, fmt.Errorf("no accessible datasets found")
 		}
 		datasetIDs = ids
 	}
 
+	hybrid := req.RerankID == "" && req.VectorSimilarityWeight < 1
+	diversify := hybrid && !req.SearchAll && len(datasetIDs) > 1
 	searchReq := &service.SearchDatasetsRequest{
-		DatasetIDs:  datasetIDs,
-		Question:    req.Question,
-		DocumentIDs: req.DocumentIDs,
+		DatasetIDs:        datasetIDs,
+		BoostEvidence:     hybrid && !diversify,
+		DiversifyDatasets: diversify,
+		Question:          req.Question,
+		DocumentIDs:       req.DocumentIDs,
 	}
 
 	if req.Page > 0 {
@@ -129,47 +161,43 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 
 	resp, err := ds.SearchDatasets(ctx, searchReq)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	// Metadata reads use the same authorized service paths as the REST API.
 	datasetNames := make(map[string]string)
 	documentMetadata := make(map[string]map[string]any)
 
-	// Collect the unique document IDs per dataset first, so each dataset needs
-	// only one document-list and one metadata query. The first dataset that
-	// references a document wins, matching the previous per-chunk dedup order.
-	docIDsByDataset := make(map[string][]string, len(datasetIDs))
+	// Only enrich datasets represented on this page. Walk the authorized IDs
+	// in request order so the first successful dataset still owns a shared document.
+	byDataset := make(map[string][]string)
+	for _, chunk := range resp.Chunks {
+		id := chunkDatasetID(chunk)
+		if _, ok := byDataset[id]; !ok {
+			byDataset[id] = nil
+		}
+		if docID, _ := chunk["document_id"].(string); !req.Compact && docID != "" {
+			byDataset[id] = append(byDataset[id], docID)
+		}
+	}
 	seenDocIDs := make(map[string]bool)
-	seenDatasetIDs := make(map[string]bool, len(datasetIDs))
-	uniqueDatasetIDs := make([]string, 0, len(datasetIDs))
 	for _, id := range datasetIDs {
-		if seenDatasetIDs[id] {
+		ids, hit := byDataset[id]
+		if !hit {
 			continue
 		}
-		seenDatasetIDs[id] = true
-		uniqueDatasetIDs = append(uniqueDatasetIDs, id)
-	}
-	for _, id := range uniqueDatasetIDs {
 		info, code, err := ds.GetDataset(ctx, id)
 		if err != nil || code != common.CodeSuccess {
 			continue
 		}
-		name, _ := info["name"].(string)
-		datasetNames[id] = name
-		for _, chunk := range resp.Chunks {
-			chunkDataset, _ := chunk["dataset_id"].(string)
-			docID, _ := chunk["document_id"].(string)
-			if chunkDataset != id || docID == "" || seenDocIDs[docID] {
-				continue
+		datasetNames[id], _ = info["name"].(string)
+		docIDs := ids[:0]
+		for _, docID := range ids {
+			if !seenDocIDs[docID] {
+				seenDocIDs[docID] = true
+				docIDs = append(docIDs, docID)
 			}
-			seenDocIDs[docID] = true
-			docIDsByDataset[id] = append(docIDsByDataset[id], docID)
 		}
-	}
-
-	for _, id := range uniqueDatasetIDs {
-		docIDs := docIDsByDataset[id]
 		if len(docIDs) == 0 {
 			continue
 		}
@@ -213,13 +241,16 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
-	result, err := json.Marshal(mcpRetrievalResult(req, datasetIDs, resp, datasetNames, documentMetadata))
-	if err != nil {
-		return "", fmt.Errorf("failed to serialize retrieval result: %w", err)
+	out := mcpRetrievalResult(req, datasetIDs, resp, datasetNames, documentMetadata)
+	if req.Compact && req.SharedSource {
+		shareRetrievalSource(out)
 	}
-	return string(result), nil
+	if err := limitRetrieval(out, req); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // fetchAllDatasetIDs pages through listPage collecting dataset IDs until the
@@ -260,24 +291,37 @@ func fetchAllDatasetIDs(listPage func(page, pageSize int) ([]map[string]interfac
 	return ids, nil
 }
 
-// mcpRetrievalResult preserves REST chunk fields while adding the MCP envelope.
-func mcpRetrievalResult(req mcp.RetrievalRequest, datasetIDs []string, resp *service.SearchDatasetsResponse, names map[string]string, metadata map[string]map[string]any) map[string]any {
+func chunkDatasetID(chunk map[string]any) string {
+	id, _ := chunk["dataset_id"].(string)
+	if id == "" {
+		id, _ = chunk["kb_id"].(string)
+	}
+	return id
+}
+
+// mcpRetrievalResult projects the requested fields without mutating search results.
+func mcpRetrievalResult(req mcp.RetrievalRequest, datasetIDs []string, resp *service.SearchDatasetsResponse, names map[string]string, metadata map[string]map[string]any) *mcp.RetrievalOutput {
 	chunks := make([]map[string]any, 0, len(resp.Chunks))
 	for _, raw := range resp.Chunks {
-		chunk := maps.Clone(raw)
-		id, _ := chunk["dataset_id"].(string)
-		if id == "" {
-			id, _ = chunk["kb_id"].(string)
-		}
+		id := chunkDatasetID(raw)
 		name, ok := names[id]
 		if !ok {
 			name = "Unknown"
 		}
-		chunk["dataset_name"] = name
-		documentName, ok := chunk["document_keyword"]
+		documentName, ok := raw["document_keyword"]
 		if !ok {
 			documentName = ""
 		}
+		if req.Compact {
+			chunks = append(chunks, map[string]any{
+				"id": raw["id"], "dataset_id": id, "dataset_name": name,
+				"document_id": raw["document_id"], "document_name": documentName,
+				"similarity": raw["similarity"], "content": raw["content"],
+			})
+			continue
+		}
+		chunk := maps.Clone(raw)
+		chunk["dataset_name"] = name
 		chunk["document_name"] = documentName
 		docID, _ := chunk["document_id"].(string)
 		if doc, ok := metadata[docID]; ok {
@@ -292,9 +336,19 @@ func mcpRetrievalResult(req mcp.RetrievalRequest, datasetIDs []string, resp *ser
 	if size <= 0 {
 		size = common.DefaultPageSize
 	}
-	return map[string]any{
-		"chunks":     chunks,
-		"pagination": map[string]any{"page": page, "page_size": size, "total_chunks": resp.Total, "total_pages": (resp.Total + int64(size) - 1) / int64(size)},
-		"query_info": map[string]any{"question": req.Question, "similarity_threshold": req.SimilarityThreshold, "vector_weight": req.VectorSimilarityWeight, "keyword_search": req.Keyword, "dataset_count": len(datasetIDs)},
+	info := map[string]any{"dataset_count": len(datasetIDs)}
+	if resp.Total == 0 && req.SearchAll {
+		info["message"] = "No relevant content found; check the question, dataset scope, or similarity threshold."
+	}
+	if !req.Compact {
+		info["question"] = req.Question
+		info["similarity_threshold"] = req.SimilarityThreshold
+		info["vector_weight"] = req.VectorSimilarityWeight
+		info["keyword_search"] = req.Keyword
+	}
+	return &mcp.RetrievalOutput{
+		Chunks:     chunks,
+		Pagination: map[string]any{"page": page, "page_size": size, "total_chunks": resp.Total, "total_pages": (resp.Total + int64(size) - 1) / int64(size)},
+		QueryInfo:  info,
 	}
 }

@@ -107,7 +107,8 @@ type tavilyExtractRequestBody struct {
 }
 
 type tavilyExtractResponse struct {
-	Results []map[string]any `json:"results"`
+	Results       []map[string]any  `json:"results"`
+	FailedResults []json.RawMessage `json:"failed_results"`
 }
 
 type tavilyExtractEnvelope struct {
@@ -528,7 +529,12 @@ func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: decode response: %w", err)), nil
 	}
-	return tavilyExtractJSON(tavilyExtractEnvelope{Results: raw.Results}), nil
+	// Tavily can return HTTP 200 even when every URL failed extraction.
+	result := tavilyExtractEnvelope{Results: raw.Results}
+	if len(raw.Results) == 0 && len(raw.FailedResults) > 0 {
+		result.Error = "tavily_extract: extraction failed for all URLs"
+	}
+	return tavilyExtractJSON(result), nil
 }
 
 func mergeTavilyExtractParams(defaults, params tavilyExtractParams) tavilyExtractParams {

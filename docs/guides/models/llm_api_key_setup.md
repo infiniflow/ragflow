@@ -23,7 +23,7 @@ If the model provider you need is not listed, don't feel disheartened. The list 
 
 ### Select a Model Provider
 
-Go to **User settings** **>** **Model providers**. In **Available models**, select the provider you want to configure.
+Go to **Integrations > Models**. In **Available models**, select the provider you want to configure.
 
 ![Select model provider](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/select_model_provider.jpeg)
 
@@ -94,7 +94,7 @@ To add a custom model:
 
 Verify the models you plan to use with the instance's current credentials and endpoint.
 
-1. Open **User settings > Model providers**, select a provider, and open the instance you want to check.
+1. Open **Integrations > Models**, select a provider, and open the instance you want to check.
 2. Complete the required connection fields, such as **API Key** and **Base URL**, and make sure the required models are in the instance's model list.
 3. To check one model, click the circular-arrow verification icon on its row. The button is identified as **Verify** followed by the model name.
 4. To check multiple models, use the model search and type tabs to narrow the list, then click **Verify all models**. This checks the models displayed by the active filters. Clear the search and select **All models** if you want to check the full list.
@@ -118,11 +118,11 @@ If you have configured a rerank model, it is also recommended to set a default r
 
 **Decision model** selects the default model used to judge whether retrieved passages are relevant enough to pass to the LLM. It is separate from the LLM that generates the answer and from the rerank model that scores and orders candidates. Leave it unset if you do not need this filtering.
 
-1. Add and verify a model that supports the **Decision** type under **User settings > Model providers**.
+1. Add and verify a model that supports the **Decision** type under **Integrations > Models**.
 2. Open **Set default models** and select the model in **Decision model**.
 3. Check that the selected model and provider instance are displayed in the field.
 
-For a particular Chat, you can select its decision model under **Chat setting > Advanced settings > Agentic > Decision model** and save the Chat settings. See [Chat Configuration](../chat/chat_configuration.md#agentic-settings).
+For a particular Chat, you can select its decision model under **Configuration > Advanced settings > Agentic > Decision model** and save the Configurations. See [Chat Configuration](../chat/chat_configuration.md#agentic-settings).
 
 ## Model Types and Usage
 

@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
 	"ragflow/internal/service/document"
+	"ragflow/internal/testutil"
 )
 
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
@@ -216,6 +217,7 @@ type fakeDocumentService struct {
 	metadataByIDsErr       error
 	metadataSingleCalls    int
 	uploadLocalData        []map[string]interface{}
+	uploadLocalStatus      string
 	uploadLocalErrs        []string
 	uploadLocalKB          *entity.Knowledgebase
 	uploadLocalPath        string
@@ -244,6 +246,7 @@ type fakeDocumentService struct {
 	imageUserID            string
 	imageID                string
 	imageDocumentID        string
+	imageChunkID           string
 
 	cancelAllCalled      bool
 	cancelAllDataset     string
@@ -369,6 +372,10 @@ func (f *fakeDocumentService) ListDocuments(ctx context.Context, page, pageSize 
 func (f *fakeDocumentService) ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error) {
+	return nil, f.err
+}
+
 func (f *fakeDocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	f.listOpts = opts
 	return f.documentList, f.documentListTotal, nil
@@ -403,8 +410,9 @@ func (f *fakeDocumentService) GetDocumentImage(ctx context.Context, imageID stri
 	f.imageID = imageID
 	return f.imageData, f.imageErr
 }
-func (f *fakeDocumentService) GetDocumentImageForDocument(ctx context.Context, docID, imageID string) ([]byte, error) {
+func (f *fakeDocumentService) GetDocumentImageForDocument(ctx context.Context, docID, imageID, chunkID string) ([]byte, error) {
 	f.imageUserID = permission.UserIDFromContext(ctx)
+	f.imageChunkID = chunkID
 	f.imageDocumentID = docID
 	f.imageID = imageID
 	return f.imageData, f.imageErr
@@ -444,10 +452,11 @@ func (f *fakeDocumentService) GetDocumentMetadataByIDs(ctx context.Context, kbID
 	f.metadataByIDsDocIDs = append([]string(nil), docIDs...)
 	return f.metadataByIDsResult, f.metadataByIDsErr
 }
-func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	f.uploadLocalKB = kb
 	f.uploadLocalPath = parentPath
 	f.uploadOverride = parserConfigOverride
+	f.uploadLocalStatus = status
 	return f.uploadLocalData, f.uploadLocalErrs
 }
 func (f *fakeDocumentService) UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error) {
@@ -505,6 +514,7 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -838,6 +848,7 @@ func setupUploadHandlerDB(t *testing.T, role string) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -999,6 +1010,97 @@ func TestUploadDocumentsHandler_LocalUsesFullKBAndIgnoresBadParserConfig(t *test
 	}
 	if fake.uploadOverride != nil {
 		t.Fatalf("bad parser_config should be ignored, got %v", fake.uploadOverride)
+	}
+}
+
+// TestUploadDocumentsHandler_PassesTheRequestedCreationStatus pins doc/306 §8.2's
+// "create it disabled" capability at the only place the request shape exists: the
+// staging caller sends `status=0`, the flag reaches the service unchanged, and a
+// third value is refused before anything is written. The refusal matters as much as
+// the pass-through — the column is read by retrieval as "disabled" only for "0", so
+// storing "2" would create a row that looks quarantined and is actually served.
+func TestUploadDocumentsHandler_PassesTheRequestedCreationStatus(t *testing.T) {
+	db := setupUploadHandlerDB(t, "normal")
+	orig := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = orig })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1", "owner-1"); err != nil {
+		t.Fatalf("prepare upload permission fixture: %v", err)
+	}
+
+	fake := &fakeDocumentService{
+		uploadLocalData: []map[string]interface{}{
+			{"id": "doc-1", "kb_id": "ds-1", "parser_id": "naive", "chunk_num": int64(0), "token_num": int64(0), "name": "a.txt"},
+		},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+		"status": "0",
+	}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if fake.uploadLocalStatus != "0" {
+		t.Fatalf("status reaching the service = %q, want \"0\"", fake.uploadLocalStatus)
+	}
+
+	fake.uploadLocalStatus = ""
+	c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+		"status": "2",
+	}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	// This engine answers a bad argument with HTTP 200 and a business code; the
+	// refusal is the code, not the transport status (the error-code contract).
+	var refused map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decode refusal: %v", err)
+	}
+	if refused["code"] != float64(common.CodeArgumentError) {
+		t.Fatalf("status=2 must be refused with code %d, got %v: %s", common.CodeArgumentError, refused["code"], w.Body.String())
+	}
+	if fake.uploadLocalStatus != "" {
+		t.Fatalf("a refused status must not reach the service, got %q", fake.uploadLocalStatus)
+	}
+
+	// An explicitly blank status is a supplied value, not an omission: the
+	// advertised contract enables the default only for requests that omit the
+	// field, and promises CodeArgumentError for anything supplied that is not
+	// "0" or "1". Whitespace-only is as invalid as "2" — the default must not
+	// silently kick in for a caller who went out of their way to send a blank.
+	for _, blank := range []string{"", "   "} {
+		fake.uploadLocalStatus = ""
+		c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+			"status": blank,
+		}, "a.txt", []byte("abc"))
+		h.UploadDocuments(c)
+		var refusedBlank map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &refusedBlank); err != nil {
+			t.Fatalf("decode refusal for blank %q: %v", blank, err)
+		}
+		if refusedBlank["code"] != float64(common.CodeArgumentError) {
+			t.Fatalf("explicit blank status %q must be refused with code %d, got %v: %s", blank, common.CodeArgumentError, refusedBlank["code"], w.Body.String())
+		}
+		if fake.uploadLocalStatus != "" {
+			t.Fatalf("a refused blank status %q must not reach the service, got %q", blank, fake.uploadLocalStatus)
+		}
+	}
+
+	// An omitted status keeps the old default: the request succeeds and the
+	// empty status reaches the service, which is where the "enabled" default
+	// has always been applied.
+	fake.uploadLocalStatus = ""
+	c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for omitted status, got %d: %s", w.Code, w.Body.String())
+	}
+	if fake.uploadLocalStatus != "" {
+		t.Fatalf("omitted status must reach the service unchanged, got %q", fake.uploadLocalStatus)
 	}
 }
 
@@ -1362,6 +1464,7 @@ func setupHandlerAccessDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -2058,6 +2161,39 @@ func TestGetDocumentImagePassesPrincipalAndDisablesCaching(t *testing.T) {
 	}
 	if fake.imageUserID != "user-1" || fake.imageDocumentID != "doc-1" || fake.imageID != "imagetemps-page-1.png" {
 		t.Fatalf("service arguments: user=%q doc=%q image=%q", fake.imageUserID, fake.imageDocumentID, fake.imageID)
+	}
+}
+
+func TestDocumentImageForwardsChunkID(t *testing.T) {
+	fake := &fakeDocumentService{imageData: []byte("\x89PNG\r\n\x1a\nimage")}
+	h := &DocumentHandler{documentService: fake}
+	c, w := setupGinContextWithUser("GET", "/api/v1/documents/doc/images/kb-figure?chunk_id=parent", "")
+	c.Params = gin.Params{{Key: "id", Value: "doc"}, {Key: "image_id", Value: "kb-figure"}}
+	h.GetDocumentImageForDocument(c)
+	if w.Code != http.StatusOK || fake.imageChunkID != "parent" || fake.imageID != "kb-figure" {
+		t.Fatalf("image=%s chunk=%s status=%d", fake.imageID, fake.imageChunkID, w.Code)
+	}
+}
+
+func TestDocumentImageRejectsInvalidChunkScope(t *testing.T) {
+	for _, tc := range []struct {
+		query  string
+		err    error
+		status int
+	}{
+		{"", nil, http.StatusBadRequest},
+		{"parent", document.ErrDocumentImageNotFound, http.StatusNotFound},
+		{"parent", nil, http.StatusNotFound},
+		{"parent", errors.New("storage detail"), http.StatusInternalServerError},
+	} {
+		fake := &fakeDocumentService{imageData: []byte("not an image"), imageErr: tc.err}
+		h := &DocumentHandler{documentService: fake}
+		c, w := setupGinContextWithUser("GET", "/api/v1/documents/doc/images/kb-figure?chunk_id="+tc.query, "")
+		c.Params = gin.Params{{Key: "id", Value: "doc"}, {Key: "image_id", Value: "kb-figure"}}
+		h.GetDocumentImageForDocument(c)
+		if w.Code != tc.status || strings.Contains(w.Body.String(), "storage detail") || tc.query == "" && fake.imageID != "" {
+			t.Fatalf("chunk %q, error %v: status %d, response %s", tc.query, tc.err, w.Code, w.Body)
+		}
 	}
 }
 

@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // e2e integration tests for service.RunAgent covering the full
 // production chain.
 //

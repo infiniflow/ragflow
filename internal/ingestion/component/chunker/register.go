@@ -104,6 +104,18 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		return out, nil
 	}
 
+	if page, ok := d.inner.(*PageChunkerComponent); ok && page.param.forwardImage && page.param.references(ctx) {
+		for _, key := range []string{"name", "file_type", "bucket", "path", "doc_id", "file", "lang"} {
+			if v, ok := inputs[key]; ok {
+				out[key] = v
+			}
+		}
+		for _, row := range chunks {
+			if row[schema.ChunkFiguresKey] != nil {
+				return out, nil
+			}
+		}
+	}
 	chunks = previewChunks(ctx, chunks)
 	out["chunks"] = chunks
 
@@ -111,7 +123,37 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 
 	// Keep IDs assigned by streamed crop uploads or title-family processing.
 	// Assign the rest before upload so the index and object storage use the same ID.
-	for _, ck := range chunks {
+	var grouped []map[string]any
+	start := 0
+	seenPageIDs := make(map[string]int)
+	for i, ck := range chunks {
+		figures, _ := ck[schema.ChunkFiguresKey].([]schema.ChunkFigure)
+		delete(ck, schema.ChunkFiguresKey)
+		if len(figures) > 0 {
+			// A configured parent carries the figures once, on its first child.
+			end := i + 1
+			if identity := ck[schema.ParentImageIdentityKey]; identity != nil {
+				for end < len(chunks) && chunks[end][schema.ParentImageIdentityKey] == identity {
+					end++
+				}
+			}
+			children, err := uploadFigures(ctx, chunks[i:end], kbID, docID, figures)
+			if err != nil {
+				return nil, err
+			}
+			if len(children) > 0 {
+				grouped = append(grouped, chunks[start:end]...)
+				grouped = append(grouped, children...)
+				start = end
+			}
+		}
+		delete(ck, "media_omitted")
+		if ck["media_preview"] == true {
+			if text, _ := ck["text"].(string); strings.TrimSpace(removeTag(text)) == "" {
+				delete(ck, "media_ref")
+			}
+		}
+		delete(ck, "media_preview")
 		if id, ok := ck["id"]; ok && id != "" {
 			continue
 		}
@@ -121,6 +163,8 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		}
 		if occurrence := docxTableImageIdentity(ck); occurrence != "" {
 			text = occurrence
+		} else if pageIdentity := pageScopedChunkIdentity(ck, text, seenPageIDs); pageIdentity != "" {
+			text = pageIdentity
 		} else if text == "" {
 			docType, _ := ck["doc_type_kwd"].(string)
 			matrix := chunkPositionMatrix(ck)
@@ -144,6 +188,9 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		}
 	}
 
+	if grouped != nil {
+		out["chunks"] = append(grouped, chunks[start:]...)
+	}
 	return out, nil
 }
 
@@ -163,10 +210,37 @@ func docxTableImageIdentity(ck map[string]any) string {
 	return mediaChunkIDPrefix + table + ":" + strconv.FormatFloat(order, 'f', -1, 64) + ":" + ref.SHA256
 }
 
+// pageScopedChunkIdentity disambiguates non-PDF page-scoped chunks (such as
+// presentation slides, split sub-chunks, and textless image-only slides) that
+// carry identical text or media on different pages so they do not overwrite
+// each other's chunk ID or uploaded image object.
+func pageScopedChunkIdentity(ck map[string]any, text string, seen map[string]int) string {
+	if len(chunkPositionMatrix(ck)) > 0 {
+		return ""
+	}
+	page, ok := schema.NumericFromAny(ck["page_number"])
+	if !ok || int(page) <= 0 {
+		return ""
+	}
+	mediaKey := ""
+	if ref := entity.MediaRefFromAny(ck["media_ref"]); ref != nil {
+		mediaKey = ref.SHA256
+	} else if imgID, _ := ck["img_id"].(string); imgID != "" {
+		mediaKey = imgID
+	} else if img, _ := ck["image"].(string); img != "" {
+		mediaKey = img
+	}
+	pageStr := strconv.Itoa(int(page))
+	mediaLenStr := strconv.Itoa(len(mediaKey))
+	seenKey := pageStr + "\x00" + mediaLenStr + ":" + mediaKey + "\x00" + text
+	occ := seen[seenKey]
+	seen[seenKey] = occ + 1
+	return "\x00page:" + pageStr + ":" + strconv.Itoa(occ) + ":" + mediaLenStr + ":" + mediaKey + "\x00" + text
+}
+
 // ChunkerInputs is the static, registered input descriptor shared
 // by all chunker variants.
 var ChunkerInputs = map[string]string{
-	"text":          "Plain-text input. The chunker slices this into downstream chunks.",
 	"chunks":        "Optional upstream chunk list (structured JSON form).",
 	"name":          "Source document name. Not required on the payload: when absent it is read from the workflow-wide globals bag (CanvasState.Globals) via globals.GlobalOrInput.",
 	"file_type":     "Canonical parser routing extension used by GeneralChunker.",

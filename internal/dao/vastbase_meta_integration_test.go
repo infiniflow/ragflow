@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"github.com/lib/pq"
 	"gorm.io/gorm"
@@ -75,6 +76,7 @@ func vastbaseIntegrationConfig(t *testing.T) config.VastbaseMetaConfig {
 func openVastbaseIntegrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(newVastbaseDialector(vastbaseIntegrationConfig(t)), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {

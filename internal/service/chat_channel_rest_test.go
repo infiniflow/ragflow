@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package service
 
 import (
@@ -6,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -18,7 +37,6 @@ func TestChatChannelRESTExecution(t *testing.T) {
 			if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
 				t.Fatal(err)
 			}
-			serviceTestContext(t, "owner", "owner", "member")
 			for _, row := range []any{
 				&entity.User{ID: "owner", Email: "owner@example.com", AccessToken: new("owner-access")},
 				&entity.User{ID: "member", Email: "member@example.com", AccessToken: new("member-access")},
@@ -29,6 +47,7 @@ func TestChatChannelRESTExecution(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			serviceTestContext(t, "owner", "owner", "member")
 			channel := &entity.ChatChannel{Config: entity.JSONMap{}, ID: "channel", TenantID: "owner", Name: "Support", Status: 1, ChatID: new("target")}
 			if agent {
 				channel.ChatID = nil
@@ -98,6 +117,107 @@ func TestChatChannelRESTStreamFailures(t *testing.T) {
 	}
 }
 
+func TestChatChannelRESTClientRunsThinkingNotifierBeforeCompletion(t *testing.T) {
+	db := setupChatChannelServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.User{ID: "owner", Email: "owner@example.com", AccessToken: new("owner-access")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	serviceTestContext(t, "owner", "owner")
+	if err := db.Create(&entity.APIToken{TenantID: "owner", UserID: new("owner"), Token: "owner-key"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	createServiceTestDialog(t, db, "chat", "owner", "Support")
+	createServiceTestChannel(t, db, &entity.ChatChannel{
+		Config:   entity.JSONMap{},
+		ID:       "channel",
+		TenantID: "owner",
+		ChatID:   new("chat"),
+		Status:   1,
+	})
+
+	var notified atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !notified.Load() {
+			t.Error("completion started before the thinking placeholder")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"code\":0,\"data\":{\"answer\":\"answer\"}}\n\ndata: {\"code\":0,\"data\":true}\n\n")
+	}))
+	defer api.Close()
+
+	notifications := 0
+	answer, err := NewChatChannelRESTClient(api.URL).HandleIncomingMessage(
+		t.Context(),
+		ChatChannelIncomingMessage{AccountID: "channel", ChatID: "external", Text: "hello"},
+		nil,
+		func() error {
+			notifications++
+			notified.Store(true)
+			return fmt.Errorf("placeholder delivery failed")
+		},
+	)
+	if err != nil || answer != "answer" {
+		t.Fatalf("answer=%q error=%v", answer, err)
+	}
+	if notifications != 1 {
+		t.Fatalf("thinking notifications = %d, want 1", notifications)
+	}
+}
+
+func TestChatChannelRESTClientAgentFailureSendsFallbackAfterThinking(t *testing.T) {
+	for _, event := range []string{"error", "cancelled"} {
+		t.Run(event, func(t *testing.T) {
+			db := setupChatChannelServiceTestDB(t)
+			if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&entity.User{ID: "owner", Email: "owner@example.com", AccessToken: new("owner-access")}).Error; err != nil {
+				t.Fatal(err)
+			}
+			serviceTestContext(t, "owner", "owner")
+			if err := db.Create(&entity.APIToken{TenantID: "owner", UserID: new("owner"), Token: "owner-key"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "owner"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			createServiceTestChannel(t, db, &entity.ChatChannel{
+				Config:   entity.JSONMap{},
+				ID:       "channel",
+				TenantID: "owner",
+				AgentID:  new("agent"),
+				Status:   1,
+			})
+
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"event\":%q,\"data\":{\"message\":\"failed\"}}\n\n", event)
+			}))
+			defer api.Close()
+
+			notified := false
+			answer, err := NewChatChannelRESTClient(api.URL).HandleIncomingMessage(
+				t.Context(),
+				ChatChannelIncomingMessage{AccountID: "channel", ChatID: "external", Text: "hello"},
+				nil,
+				func() error {
+					notified = true
+					return nil
+				},
+			)
+			if err != nil || answer != chatChannelFailureReply {
+				t.Fatalf("answer=%q error=%v", answer, err)
+			}
+			if !notified {
+				t.Fatal("thinking placeholder was not attempted")
+			}
+		})
+	}
+}
+
 func TestChatChannelRESTPreservesFinalAndUserInput(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -145,10 +265,10 @@ func TestChatChannelRESTRejectsMissingKeyAndStopsDisabledChannel(t *testing.T) {
 func TestChatChannelRESTRejectsBusinessErrorWithoutLeakingMessage(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
 	createChatChannelTestAPIKey(t, db, "owner")
-	serviceTestContext(t, "owner", "owner")
 	if err := db.Create(&entity.User{ID: "owner", Email: "owner@example.com", AccessToken: new("owner-access")}).Error; err != nil {
 		t.Fatal(err)
 	}
+	serviceTestContext(t, "owner", "owner")
 	createServiceTestDialog(t, db, "chat", "owner", "Support")
 	createServiceTestChannel(t, db, &entity.ChatChannel{ID: "channel", TenantID: "owner", Config: entity.JSONMap{}, ChatID: new("chat"), Status: 1})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
