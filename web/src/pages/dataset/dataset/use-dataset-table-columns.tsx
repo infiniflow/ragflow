@@ -26,6 +26,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { useDatasetEditButtonDisabled } from '@/ee/hooks/logic-hooks/use-permission';
 import {
   hasDocumentManagementPermission,
@@ -181,34 +182,38 @@ export function useDatasetTableColumns({
           );
         },
       },
-      {
-        accessorKey: 'source_locator',
-        header: t('sourceDirectory'),
-        enableSorting: false,
-        meta: { cellClassName: 'max-w-[16vw]' },
-        cell: ({ row }) => {
-          const locator: string | undefined = row.original.source_locator;
-          const directory =
-            locator && locator.includes('/')
-              ? locator.slice(0, locator.lastIndexOf('/'))
-              : '';
-          if (!directory) {
-            return <span className="text-text-secondary">—</span>;
-          }
-          return (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="truncate text-text-secondary">
-                  {directory}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>{directory}</p>
-              </TooltipContent>
-            </Tooltip>
-          );
-        },
-      },
+      ...(IS_DESKTOP_BUILD
+        ? ([
+            {
+              accessorKey: 'source_locator',
+              header: t('sourceDirectory'),
+              enableSorting: false,
+              meta: { cellClassName: 'max-w-[16vw]' },
+              cell: ({ row }) => {
+                const locator: string | undefined = row.original.source_locator;
+                const directory =
+                  locator && locator.includes('/')
+                    ? locator.slice(0, locator.lastIndexOf('/'))
+                    : '';
+                if (!directory) {
+                  return <span className="text-text-secondary">—</span>;
+                }
+                return (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="truncate text-text-secondary">
+                        {directory}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      <p>{directory}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              },
+            },
+          ] satisfies ColumnDef<IDocumentInfo>[])
+        : []),
       {
         accessorKey: 'create_time',
         header: ({ column }) => {

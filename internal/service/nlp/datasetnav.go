@@ -28,7 +28,6 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/service/nav"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 )
@@ -1931,7 +1930,7 @@ func payloadJSONNav(v map[string]interface{}) string {
 
 // truncateString caps s to n runes (not bytes).
 func truncateString(s string, n int) string {
-	return utility.TruncateRunes(s, n)
+	return common.TruncateRunes(s, n)
 }
 
 // shortHash8 is a stable 8-char hash suffix for readable nav names.

@@ -71,7 +71,7 @@ const standardSchema = z
   })
   .superRefine((data, ctx) => {
     // Same enabled-with-nothing-to-extract rules as the canvas checklist
-    // (pages/agent/utils/canvas-checklist.ts): a group switched on with
+    // (pages/agent/utils/canvas-checklist/required-fields.ts): a group switched on with
     // top_n < 1 fails the Go canvas build at parse time, and tags without
     // a tag file silently skip — catch both at save time instead.
     if (isGroupEnabled(data.keywords?.enabled)) {
