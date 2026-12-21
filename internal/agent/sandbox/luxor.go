@@ -23,6 +23,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"os"
 	"path"
@@ -191,13 +192,15 @@ func (p *LuxorProvider) CreateInstance(ctx context.Context, template string) (*S
 	}
 	sess, err := p.client.Create(ctx, opts...)
 	if err != nil {
+		var waitErr *luxorsdk.WaitReadyFailedError
+		if errors.As(err, &waitErr) && waitErr.Session != nil {
+			closeLuxorSession(ctx, waitErr.Session)
+		}
 		return nil, fmt.Errorf("luxor: Create: %w", err)
 	}
 	remoteWorkDir := luxorWorkspacePath(sess.ID)
 	if err := sess.Mkdir(ctx, path.Join(remoteWorkDir, "artifacts")); err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		_ = sess.Close(cleanupCtx)
-		cancel()
+		closeLuxorSession(ctx, sess)
 		return nil, fmt.Errorf("luxor: create workspace: %w", err)
 	}
 	instanceID := sess.ID
@@ -285,10 +288,9 @@ func (p *LuxorProvider) ExecuteCode(
 	}
 	result := buildLuxorExecutionResult(res, lang, start)
 	artifacts, artifactErr := p.collectArtifacts(ctx, sess, path.Join(instance.remoteWorkDir, "artifacts"), 0)
-	if artifactErr != nil {
-		return nil, fmt.Errorf("luxor: collect artifacts: %w", artifactErr)
+	if err := attachLuxorArtifacts(result, res.Status, artifacts, artifactErr); err != nil {
+		return nil, err
 	}
-	result.Metadata["artifacts"] = artifacts
 	result.Metadata["remote_work_dir"] = instance.remoteWorkDir
 	result.Metadata["timeout"] = timeout
 	return result, nil
@@ -313,6 +315,36 @@ func buildLuxorExecutionResult(r *luxorsdk.Result, lang string, start time.Time)
 			"tenki_status":      string(r.Status),
 		},
 	}
+}
+
+// attachLuxorArtifacts records collected artifacts; a timed-out run keeps its result when collection fails.
+func attachLuxorArtifacts(result *ExecutionResult, status luxorsdk.CommandStatus, artifacts []map[string]any, err error) error {
+	if err != nil {
+		if !status.IsTimedOut() {
+			return fmt.Errorf("luxor: collect artifacts: %w", err)
+		}
+		artifacts = []map[string]any{}
+		result.Metadata["artifacts_error"] = "luxor: collect artifacts: " + err.Error()
+	}
+	result.Metadata["artifacts"] = artifacts
+	return nil
+}
+
+// closeLuxorSession terminates a session the provider does not track, even after ctx is canceled.
+func closeLuxorSession(ctx context.Context, sess *luxorsdk.Session) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = sess.Close(cleanupCtx)
+}
+
+// readLuxorArtifact reads at most maxBytes+1 bytes so the caller can reject an artifact that grew after listing.
+func readLuxorArtifact(ctx context.Context, sess *luxorsdk.Session, remotePath string, maxBytes int) ([]byte, error) {
+	r, err := sess.ReadFileStream(ctx, remotePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	return io.ReadAll(io.LimitReader(r, int64(maxBytes)+1))
 }
 
 // DestroyInstance terminates the sandbox; already-terminal sessions count as success.
@@ -430,7 +462,7 @@ func (p *LuxorProvider) collectArtifactsRecursive(ctx context.Context, sess *lux
 		if _, ok := allowedArtifactExts[ext]; !ok {
 			return nil, fmt.Errorf("luxor: unsupported artifact type: %s", relativePath)
 		}
-		content, readErr := sess.ReadFile(ctx, remotePath)
+		content, readErr := readLuxorArtifact(ctx, sess, remotePath, p.maxArtifactBytes)
 		if readErr != nil {
 			return nil, readErr
 		}

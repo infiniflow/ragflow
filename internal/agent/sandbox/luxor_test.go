@@ -18,6 +18,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"reflect"
@@ -315,6 +316,30 @@ func TestLuxorProvider_BuildLuxorExecutionResult_Status(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLuxorProvider_AttachLuxorArtifacts(t *testing.T) {
+	t.Parallel()
+	collectErr := errors.New("unsupported artifact type: run.bin")
+	timedOut := &ExecutionResult{ExitCode: 124, Stdout: "partial", Metadata: map[string]any{}}
+	if err := attachLuxorArtifacts(timedOut, luxorsdk.CommandStatusTimedOut, nil, collectErr); err != nil {
+		t.Fatalf("timed-out run lost its result: %v", err)
+	}
+	artifacts, ok := timedOut.Metadata["artifacts"].([]map[string]any)
+	reason, _ := timedOut.Metadata["artifacts_error"].(string)
+	if !ok || len(artifacts) != 0 || !strings.Contains(reason, "run.bin") || timedOut.ExitCode != 124 || timedOut.Stdout != "partial" {
+		t.Fatalf("timed-out result = %+v", timedOut)
+	}
+	if err := attachLuxorArtifacts(&ExecutionResult{Metadata: map[string]any{}}, luxorsdk.CommandStatusFailed, nil, collectErr); !errors.Is(err, collectErr) {
+		t.Fatalf("non-timeout collection error = %v, want %v", err, collectErr)
+	}
+	collected := &ExecutionResult{Metadata: map[string]any{}}
+	if err := attachLuxorArtifacts(collected, luxorsdk.CommandStatusSucceeded, []map[string]any{{"name": "result.json"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if artifacts, _ := collected.Metadata["artifacts"].([]map[string]any); len(artifacts) != 1 || collected.Metadata["artifacts_error"] != nil {
+		t.Fatalf("collected metadata = %+v", collected.Metadata)
 	}
 }
 

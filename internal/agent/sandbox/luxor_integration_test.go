@@ -112,6 +112,20 @@ func TestLuxorProvider_Integration(t *testing.T) {
 	if !ok || structured["value"] != false {
 		t.Fatalf("timed-out command continued running: %v", structured)
 	}
+	result, err = p.ExecuteCode(ctx, inst, `def main():
+    import time
+    from pathlib import Path
+    Path("artifacts/unsupported.bin").write_text("x")
+    print("partial stdout", flush=True)
+    time.sleep(3)
+`, "python", 1, nil)
+	if err != nil {
+		t.Fatalf("timed-out run with an invalid artifact lost its result: %v", err)
+	}
+	reason, _ := result.Metadata["artifacts_error"].(string)
+	if result.ExitCode != 124 || !strings.Contains(result.Stdout, "partial stdout") || !strings.Contains(reason, "unsupported artifact type") {
+		t.Fatalf("timed-out run with an invalid artifact: %+v", result)
+	}
 	if err := p.DestroyInstance(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
