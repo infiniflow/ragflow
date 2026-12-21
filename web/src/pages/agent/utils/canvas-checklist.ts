@@ -171,6 +171,9 @@ type ReferenceValidationContext = {
   childIdsByParent: Map<string, string[]>;
   edges: Edge[];
   beginInputKeys: Set<string>;
+  // Webhook-mode Begin declares its request schema as flat dotted output
+  // keys (`body.product_id`, `headers.x`), not as inputs.
+  beginOutputKeys: string[];
   variables?: Record<string, any>;
   reachableCache: Map<string, Set<string>>;
 };
@@ -239,7 +242,16 @@ function isReferenceValid(
   const rootOutputKey = reference.slice(atIndex + 1).split('.')[0];
 
   if (nodeId === BeginId) {
-    return ctx.beginInputKeys.has(rootOutputKey);
+    if (ctx.beginInputKeys.has(rootOutputKey)) {
+      return true;
+    }
+    const path = reference.slice(atIndex + 1);
+    return ctx.beginOutputKeys.some(
+      (key) =>
+        path === key ||
+        path.startsWith(`${key}.`) ||
+        key.startsWith(`${path}.`),
+    );
   }
 
   const targetNode = ctx.nodeMap.get(nodeId);
@@ -478,6 +490,7 @@ export function collectCanvasIssues({
   const beginInputKeys = new Set(
     Object.keys(beginNode?.data?.form?.inputs ?? {}),
   );
+  const beginOutputKeys = Object.keys(beginNode?.data?.form?.outputs ?? {});
   const connectedNodeIds = new Set<string>();
   for (const edge of edges) {
     connectedNodeIds.add(edge.source);
@@ -533,6 +546,7 @@ export function collectCanvasIssues({
     childIdsByParent: new Map(),
     edges,
     beginInputKeys,
+    beginOutputKeys,
     variables,
     reachableCache: new Map(),
   };

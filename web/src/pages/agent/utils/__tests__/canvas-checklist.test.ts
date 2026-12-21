@@ -342,6 +342,32 @@ describe('collectCanvasIssues: begin/sys/env references', () => {
     expect(invalidVariables).toEqual(['begin@removed']);
   });
 
+  it('accepts webhook request schema fields declared as Begin outputs', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('begin', 'Begin', {
+          mode: 'Webhook',
+          inputs: {},
+          outputs: {
+            'body.product_id': { type: 'number' },
+            'body.issue_name': { type: 'string' },
+          },
+        }),
+        makeNode('Message:m1', 'Message', {
+          content: [
+            '{begin@body.product_id} {begin@body.issue_name} {begin@body.removed}',
+          ],
+        }),
+      ],
+      edges: [makeEdge('begin', 'Message:m1')],
+    });
+
+    const invalidVariables = issues
+      .filter((x) => x.type === CanvasIssueType.InvalidVariable)
+      .map((x) => x.messageParams?.variable);
+    expect(invalidVariables).toEqual(['begin@body.removed']);
+  });
+
   it('treats sys.* globals as always resolvable', () => {
     const issues = collect({
       nodes: [makeNode('Message:m1', 'Message', { content: ['{sys.query}'] })],
