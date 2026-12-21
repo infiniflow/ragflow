@@ -334,11 +334,10 @@ func (s *DocumentService) ensureKBFolder(ctx context.Context, kb *entity.Knowled
 	return kbFolder, err
 }
 
-// newAFileFromKB returns the existing folder named name under parentID, or
-// creates it.
+// newAFileFromKB resolves a dataset folder by identity, or the generated root by name.
 func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID, datasetID string) (*entity.File, error) {
 	var existingFolders []*entity.File
-	err := db.WithContext(ctx).Where("parent_id = ? AND tenant_id = ? AND type = ? AND ((dataset_id = ? AND dataset_id <> ?) OR (name = ? AND (? = ? OR (source_type = ? AND dataset_id IS NULL))))", parentID, tenantID, "folder", datasetID, "", name, datasetID, "", string(entity.FileSourceLocal)).
+	err := db.WithContext(ctx).Where("parent_id = ? AND tenant_id = ? AND type = ? AND ((dataset_id = ? AND dataset_id <> ?) OR (name = ? AND ? = ? AND source_type = ?))", parentID, tenantID, "folder", datasetID, "", name, datasetID, "", string(entity.FileSourceKnowledgebase)).
 		Order("create_time ASC").Find(&existingFolders).Error
 	if err != nil {
 		return nil, err

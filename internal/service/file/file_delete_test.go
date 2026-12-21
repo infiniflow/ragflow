@@ -56,7 +56,7 @@ func TestDeleteFolderLeavesNonemptyBucket(t *testing.T) {
 	t.Cleanup(func() { common.Logger = previousLogger })
 
 	service := testFileService()
-	if err := service.deleteFolderRecursive(t.Context(), folder); err != nil {
+	if err := service.deleteFolderRecursive(fileTestContext(t, "tenant-1", "tenant-1"), folder); err != nil {
 		t.Fatalf("delete folder with nonempty bucket: %v", err)
 	}
 	if !store.ObjExist(t.Context(), folder.ID, "untracked") {
@@ -88,7 +88,7 @@ func TestDeleteFolderContinuesWhenStorageIsMissing(t *testing.T) {
 	previous := factory.GetStorage()
 	factory.SetStorage(storage.NewMemoryStorage())
 	t.Cleanup(func() { factory.SetStorage(previous) })
-	if err := service.deleteFolderRecursive(t.Context(), folder); err != nil {
+	if err := service.deleteFolderRecursive(fileTestContext(t, "tenant-1", "tenant-1"), folder); err != nil {
 		t.Fatalf("delete folder with missing storage: %v", err)
 	}
 	if _, err := service.fileDAO.GetByID(t.Context(), db, folder.ID); err == nil {

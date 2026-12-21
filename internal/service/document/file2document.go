@@ -25,6 +25,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -349,6 +350,15 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs,
 	// touches, and half of it would be documents whose addition nothing recorded.
 	if len(prepared) > 0 {
 		if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Lock files before dataset counters, matching File Manager deletion.
+			var sources []entity.File
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+				Where("id IN ?", fileIDs).Order("id").Find(&sources).Error; err != nil {
+				return err
+			}
+			if len(sources) != len(fileIDs) {
+				return ErrLinkFileNotFound
+			}
 			for _, p := range prepared {
 				if err := s.documentSvc.insertDocumentTx(ctx, tx, p.doc); err != nil {
 					return fmt.Errorf("convertFiles: create document %s in dataset %s: %w", p.docName, p.kbID, err)

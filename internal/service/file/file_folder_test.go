@@ -627,6 +627,15 @@ func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 // name to every linked document.
 func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"kb-1", "kb-2"} {
+		if err := db.Create(&entity.Knowledgebase{ID: id, TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
 	insertFolderTestDocument(t, "doc-2", "kb-2", "old.pdf")
@@ -634,7 +643,7 @@ func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	insertFolderTestFile2Document(t, "f2d-2", "file-1", "doc-2")
 
 	svc := testFileService()
-	ctx := t.Context()
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
 	destFolder, err := dao.NewFileDAO().GetByID(ctx, db, "folder-1")
 	if err != nil {
 		// folder-1 does not exist as a row; construct the minimal folder entity

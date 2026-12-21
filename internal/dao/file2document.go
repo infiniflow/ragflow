@@ -22,6 +22,7 @@ import (
 	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // File2DocumentDAO file to document mapping data access object
@@ -89,5 +90,15 @@ func (dao *File2DocumentDAO) DeleteByDocumentID(ctx context.Context, db *gorm.DB
 
 // Create inserts a new file2document mapping record.
 func (dao *File2DocumentDAO) Create(ctx context.Context, db *gorm.DB, mapping *entity.File2Document) error {
-	return db.WithContext(ctx).Create(mapping).Error
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if mapping.FileID != nil {
+			var file entity.File
+			// Serialize new links with File Manager rename and deletion.
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+				Select("id").Where("id = ?", *mapping.FileID).Take(&file).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(mapping).Error
+	})
 }

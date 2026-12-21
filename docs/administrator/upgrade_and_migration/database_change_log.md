@@ -15,16 +15,18 @@ implementation is `internal/migration/runner.go`.
 | `000001`–`000015` | Existing numbered metadata migrations | Explicit migration runner |
 | `000016` | Normalize legacy model configuration IDs | Explicit migration runner |
 | `000017`–`000019` | Upstream model repair, membership index and memory fact backfill | Explicit migration runner |
-| `000020` | Create enterprise bot execution access settings | Explicit migration runner; community no-op |
+| `000020` | Bot execution access settings (separate PR) | Not registered by this dataset-only build |
 | `000021` | Create enterprise dataset availability settings | Explicit migration runner; community no-op |
 | `000022` | Create enterprise per-user dataset expiry caps | Explicit migration runner; community no-op |
 | `000023` | Bind generated file-manager folders to datasets | Explicit migration runner |
 
-Versions 21–23 belong to dataset availability; version 20 belongs to bot
-execution access. The two feature PRs reserve different numbers and can merge
-and deploy in either order. A build registers only migrations whose feature files
-it owns; adding the other feature later applies its missing migrations even when
-a higher version is already recorded.
+Versions 21–23 belong to this dataset build; version 20 is reserved by the
+separate bot feature. Deploy a cumulative build retaining every previously
+applied migration: missing IDs are filled only when its maximum registered
+version is at least the database maximum. A lower-version artifact is rejected.
+`--not-check-database` bypasses startup validation only; it does not run migrations.
+The feature branches may merge in either order, but this does not make swapping
+standalone feature artifacts in either order a supported upgrade.
 
 Migration 16 converts exact legacy composite model references to existing model
 IDs when matching is unambiguous. Unmatched/malformed values remain unchanged.
@@ -33,18 +35,24 @@ Migrations 21–22 create additive enterprise settings tables. Missing rows reta
 online/infinite dataset access under existing grants. General and per-user
 expiry combine without deleting content; effective owners retain direct access.
 
-Migration 23 adds nullable `file.dataset_id`, binds unambiguous generated roots
-using ownership/name or unique document links, and propagates identity through
-nested folders. Shared roots remain available; ambiguous historical synthetic
-folders stay hidden with data preserved. Independent library originals retain
-their existing access contract.
+Migration 23 adds nullable `file.dataset_id` and binds generated roots only when
+independent provenance identifies a dataset without conflicting document links.
+Unresolved folders remain unbound; existing community listing rules can still
+return them. Shared roots and independent library originals retain their access
+contract. No document link alone transfers a library folder into dataset ownership.
 
-Migration 20 creates `bot_execution_access` in Enterprise. Missing rows preserve
-existing execution eligibility for live saved bots. Turning off access for
-others permits only private effective-owner execution; it does not revoke keys,
-grants, versions, configuration or history. Ordinary authorization remains
-required. Community reserves the version without creating the enterprise table.
+Version 20 is planned here, not registered or recorded by this dataset-only
+community build. The separate bot PR registers it as a community no-op and
+creates `bot_execution_access` in Enterprise. Missing settings retain existing
+execution eligibility; owner-only state preserves keys, grants and history.
 
 These are additive schema changes. An older backend without the corresponding
 access policy does not enforce restricted state; binary rollback alone is not
 a privacy-preserving recovery. Keep metadata backups before migrations.
+
+File Manager mutations authorize the captured document links and recheck under a
+file-row lock before removing the object. New links force a retry instead of
+being deleted without authorization. Document cleanup commits per document;
+a later storage failure retains the file for retry, but completed document
+removals are not rolled back. Object storage and the final metadata commit are
+not atomic.

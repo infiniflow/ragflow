@@ -666,9 +666,6 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		return errors.New("Source files not found!")
 	}
 	file := filesByID[srcFileIDs[0]]
-	if err := s.fileDAO.UpdateByID(ctx, dao.DB, file.ID, map[string]interface{}{"name": newName}); err != nil {
-		return fmt.Errorf("Database error (File rename)!: %w", err)
-	}
 	if err := s.renameLinkedDocuments(ctx, file.ID, newName); err != nil {
 		return fmt.Errorf("Database error (Document rename)!: %w", err)
 	}
@@ -713,20 +710,21 @@ func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.
 // given file so the new name is reflected in all linked datasets. Only the
 // document name is synced; no other denormalized field is updated on rename.
 func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName string) error {
-	informs, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
-	if err != nil {
-		return err
-	}
-	documentDAO := dao.NewDocumentDAO()
-	for _, inform := range informs {
-		if inform.DocumentID == nil {
-			continue
-		}
-		if err := documentDAO.UpdateByID(ctx, dao.DB, *inform.DocumentID, map[string]interface{}{"name": newName}); err != nil {
+	return s.withLockedFileLinks(ctx, fileID, permission.OperationUpdate, func(tx *gorm.DB, file *entity.File, links []*entity.File2Document) error {
+		if err := s.fileDAO.UpdateByID(ctx, tx, file.ID, map[string]interface{}{"name": newName}); err != nil {
 			return err
 		}
-	}
-	return nil
+		documentDAO := dao.NewDocumentDAO()
+		for _, link := range links {
+			if link.DocumentID == nil {
+				continue
+			}
+			if err := documentDAO.UpdateByID(ctx, tx, *link.DocumentID, map[string]interface{}{"name": newName}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // uniqueStorageLocation returns an object name free in the destination bucket.
@@ -825,10 +823,6 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 
 		updates["parent_id"] = destFolder.ID
 		updates["location"] = newLocation
-	}
-
-	if overrideName != "" {
-		updates["name"] = overrideName
 	}
 
 	if len(updates) > 0 {

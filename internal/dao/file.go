@@ -622,11 +622,10 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 	return nil
 }
 
-// newAFileFromDataset creates a new file from knowledgebase, or returns the existing one.
-// Deduplicates duplicate entries that may have been created by race conditions.
+// newAFileFromDataset resolves a dataset folder by identity, or the generated root by name.
 func (dao *FileDAO) newAFileFromDataset(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID, datasetID string) (*entity.File, error) {
 	var existingFiles []*entity.File
-	err := db.WithContext(ctx).Where("tenant_id = ? AND parent_id = ? AND type = ? AND ((dataset_id = ? AND dataset_id <> ?) OR (name = ? AND ((? = ? AND source_type = ?) OR (source_type = ? AND dataset_id IS NULL))))", tenantID, parentID, "folder", datasetID, "", name, datasetID, "", string(entity.FileSourceKnowledgebase), string(entity.FileSourceLocal)).Order("create_time ASC").Find(&existingFiles).Error
+	err := db.WithContext(ctx).Where("tenant_id = ? AND parent_id = ? AND type = ? AND ((dataset_id = ? AND dataset_id <> ?) OR (name = ? AND ? = ? AND source_type = ?))", tenantID, parentID, "folder", datasetID, "", name, datasetID, "", string(entity.FileSourceKnowledgebase)).Order("create_time ASC").Find(&existingFiles).Error
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +760,7 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 		DocumentID: &doc.ID,
 	}
 
-	if err = db.WithContext(ctx).Create(f2d).Error; err != nil {
+	if err = file2DocumentDAO.Create(ctx, db, f2d); err != nil {
 		return err
 	}
 

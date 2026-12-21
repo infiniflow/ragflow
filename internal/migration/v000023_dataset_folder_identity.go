@@ -1,14 +1,25 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-// http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package migration
 
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"ragflow/internal/entity"
 
@@ -21,7 +32,11 @@ func init() {
 
 func migrateDatasetFolderIdentity(ctx context.Context, db *gorm.DB) error {
 	db = db.WithContext(ctx)
-	if !db.Migrator().HasTable(&entity.File{}) {
+	tables, err := db.Migrator().GetTables()
+	if err != nil {
+		return fmt.Errorf("inspect file table: %w", err)
+	}
+	if !slices.Contains(tables, "file") {
 		return nil
 	}
 	if !db.Migrator().HasColumn(&entity.File{}, "DatasetID") {
@@ -50,13 +65,13 @@ func migrateDatasetFolderIdentity(ctx context.Context, db *gorm.DB) error {
 		byID[folder.ID] = folder
 		children[folder.ParentID] = append(children[folder.ParentID], folder)
 	}
-	// Renamed historical roots can be recovered from a unique linked dataset.
+	// Document links can veto a name match, but cannot establish folder ownership.
 	var links []struct{ ParentID, DatasetID string }
 	if err := db.Table("file").Select("DISTINCT file.parent_id, document.kb_id AS dataset_id").
 		Joins("JOIN file2document ON file2document.file_id = file.id").
 		Joins("JOIN document ON document.id = file2document.document_id").
 		Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id AND knowledgebase.tenant_id = file.tenant_id").
-		Where("file.source_type <> ?", string(entity.FileSourceLocal)).Scan(&links).Error; err != nil {
+		Scan(&links).Error; err != nil {
 		return err
 	}
 	evidence := make(map[string]string)
@@ -90,7 +105,7 @@ func migrateDatasetFolderIdentity(ctx context.Context, db *gorm.DB) error {
 				queue = append(queue, folder)
 				continue
 			}
-			if folder.SourceType != string(entity.FileSourceKnowledgebase) && folder.SourceType != string(entity.FileSourceLocal) {
+			if folder.SourceType != string(entity.FileSourceKnowledgebase) {
 				continue
 			}
 			var matches []string
@@ -103,13 +118,9 @@ func migrateDatasetFolderIdentity(ctx context.Context, db *gorm.DB) error {
 					matches = append(matches, dataset.ID)
 				}
 			}
-			// Names resolve historical rows only; ambiguous roots stay hidden.
-			if len(matches) == 1 {
+			linkedID, linked := evidence[folder.ID]
+			if len(matches) == 1 && (!linked || linkedID == matches[0]) {
 				folder.DatasetID = &matches[0]
-			} else if len(matches) == 0 {
-				if id := evidence[folder.ID]; id != "" {
-					folder.DatasetID = &id
-				}
 			}
 			if folder.DatasetID != nil {
 				queue = append(queue, folder)
