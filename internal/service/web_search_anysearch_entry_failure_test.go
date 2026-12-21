@@ -105,7 +105,7 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 				defer llm.Close()
 
 				db := setupChatRESTUpdateServiceTestDB(t)
-				if err := db.AutoMigrate(&entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{}); err != nil {
+				if err := db.AutoMigrate(&entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{}); err != nil {
 					t.Fatal(err)
 				}
 				if err := models.InitProviderManager("../../conf/models"); err != nil {
