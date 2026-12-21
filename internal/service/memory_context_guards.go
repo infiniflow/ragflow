@@ -14,17 +14,14 @@
 //  limitations under the License.
 //
 
-// memory_context_guards.go — the three opt-in cut-offs between fusion and the
-// answer model.
+// memory_context_guards.go — optional cut-offs between fusion and the answer
+// model.
 //
 // A fixed top-n always hands the model a full context, so "the memory has
 // nothing on this" and "the memory has sixty rows about it" reach the answer
-// prompt in exactly the same shape. The BEAM runs show the cost: on abstention
-// questions the top fused score is no lower than on answerable ones, because a
-// rank sum measures how high the arms placed a row, never how close it is to the
-// question. These guards read the *per-arm* scores instead, and stay off unless
-// the caller asks for them, so the default ranking is still the one fusion and
-// the reranker produced.
+// prompt in exactly the same shape. These guards read the caller's per-arm
+// signals or explicit budgets and stay off unless the caller asks for them, so
+// the default ranking is still the one fusion and the reranker produced.
 
 package service
 
@@ -40,17 +37,7 @@ const (
 	// strong hit still needs the rows around it: a date, a name, the sentence
 	// that states the outcome.
 	memoryGuardMinRows = 5
-	// memoryGuardDefaultObservationQuota is the share observations may occupy
-	// when the caller does not set one. A consolidation pass rewrites many facts
-	// into a handful of summaries, so an unbounded observation share pushes the
-	// source statements out of a fixed window: measured on BEAM, observations
-	// filled 35 of 41 rows. 0.4 leaves the statements the majority.
-	memoryGuardDefaultObservationQuota = 0.4
-	// memoryGuardFactPoolTokens is the budget the source facts are read under,
-	// in tokens: hindsight's recall budget. Observations are appended after the
-	// facts rather than competing with them for the same slots.
-	memoryGuardFactPoolTokens = 4096
-	// memoryGuardFactPoolCharsPerToken converts that budget into characters, the
+	// memoryGuardFactPoolCharsPerToken converts an explicit token budget into characters, the
 	// same rough ratio the answer path uses (memory rows are short and this path
 	// has no tokenizer).
 	memoryGuardFactPoolCharsPerToken = 4
@@ -60,21 +47,20 @@ const (
 	memoryGuardFactPoolFloor = 5
 )
 
-// applyMemoryContextGuards narrows a reranked candidate list with the knobs the
-// BEAM runs showed are missing. Every knob is opt-in; absent params change
-// nothing.
+// applyMemoryContextGuards narrows a reranked candidate list with optional
+// caller-supplied cut-offs. Every knob is opt-in; absent params change nothing.
 //
 //   - evidence_floor: the dense arm's best score must reach it. Below the floor
 //     the memory holds nothing about the question and the caller gets no rows,
 //     which is what turns an abstention question into an abstention answer.
 //     never fewer than memoryGuardMinRows.
-//   - observation_quota: share of the *page* observation rows may occupy. A
-//     consolidation pass can otherwise push the source facts out of a fixed
-//     window. Defaults to memoryGuardDefaultObservationQuota; 1 disables it.
+//   - observation_quota: share of the *page* observation rows may occupy; 1
+//     disables the cap. When the caller does not supply it the page order is
+//     left untouched.
 //   - fact_pool_tokens: character budget the page's source facts are read
 //     under. Observations are appended after them, so a summary never takes a
-//     slot a statement needed. Defaults to memoryGuardFactPoolTokens; 0
-//     disables it.
+//     slot a statement needed. When the caller does not supply it the page is
+//     left untouched; 0 also disables it.
 //
 // pageLen is how many rows the caller will actually return. The two share-based
 // guards are scoped to that page, not to the fused pool: the pool is deeper than
@@ -152,10 +138,7 @@ func memoryGuardObservationQuotaPage(rows []*memoryFusionScore, params map[strin
 		pageLen = len(rows)
 	}
 	quota, ok := memoryGuardParam(params, "observation_quota")
-	if !ok {
-		quota = memoryGuardDefaultObservationQuota
-	}
-	if quota < 0 || quota >= 1 {
+	if !ok || quota < 0 || quota >= 1 {
 		return append([]*memoryFusionScore(nil), rows[:pageLen]...), rows[pageLen:]
 	}
 	if quota == 0 {
@@ -202,10 +185,7 @@ func memoryGuardObservationQuotaPage(rows []*memoryFusionScore, params map[strin
 // context instead of being dropped.
 func memoryGuardFactPoolBudget(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
 	tokens, ok := memoryGuardParam(params, "fact_pool_tokens")
-	if !ok {
-		tokens = memoryGuardFactPoolTokens
-	}
-	if tokens <= 0 {
+	if !ok || tokens <= 0 {
 		return rows
 	}
 	budget := int(tokens) * memoryGuardFactPoolCharsPerToken

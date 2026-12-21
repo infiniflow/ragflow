@@ -96,7 +96,6 @@ func TestSearchDatasetRequestToSearchDatasetsRequest(t *testing.T) {
 	pageSize := 15
 	knnTopK := 128
 	knnNumCandidates := 256
-	useKG := true
 	keyword := true
 	similarityThreshold := 0.42
 	vectorSimilarityWeight := 0.8
@@ -108,7 +107,6 @@ func TestSearchDatasetRequestToSearchDatasetsRequest(t *testing.T) {
 		Page:                   &page,
 		PageSize:               &pageSize,
 		DocumentIDs:            []string{"doc-1", "doc-2"},
-		UseKG:                  &useKG,
 		KNNTopK:                &knnTopK,
 		KNNNumCandidates:       &knnNumCandidates,
 		CrossLanguages:         []string{"en", "zh"},
@@ -133,7 +131,7 @@ func TestSearchDatasetRequestToSearchDatasetsRequest(t *testing.T) {
 	if len(converted.DocumentIDs) != 2 || converted.DocumentIDs[0] != "doc-1" || converted.DocumentIDs[1] != "doc-2" {
 		t.Fatalf("document_ids=%v want [doc-1 doc-2]", converted.DocumentIDs)
 	}
-	if converted.UseKG != req.UseKG || converted.KNNTopK != req.KNNTopK || converted.KNNNumCandidates != req.KNNNumCandidates || converted.SearchID != req.SearchID {
+	if converted.KNNTopK != req.KNNTopK || converted.KNNNumCandidates != req.KNNNumCandidates || converted.SearchID != req.SearchID {
 		t.Fatalf("converted request did not preserve optional fields: %#v", converted)
 	}
 	if converted.MetadataCondition["logic"] != "and" || converted.RerankID != req.RerankID || converted.Keyword != req.Keyword {

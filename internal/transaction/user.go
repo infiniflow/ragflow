@@ -27,27 +27,24 @@ import (
 )
 
 func CreateUser(ctx context.Context, db *gorm.DB, user *entity.User, tenant *entity.Tenant, userTenant *entity.UserTenant, rootFile *entity.File, tenantDAO *dao.TenantDAO) (*entity.User, error) {
-	txErr := db.Transaction(func(tx *gorm.DB) error {
-		var err error
-		if err = tx.Create(user).Error; err != nil {
+	txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(user).Error; err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
-		if err = tenantDAO.Create(ctx, tx, tenant); err != nil {
+		if err := tenantDAO.Create(ctx, tx, tenant); err != nil {
 			return fmt.Errorf("failed to create tenant: %w", err)
 		}
-
-		if err = tx.Create(userTenant).Error; err != nil {
+		if err := tx.Create(userTenant).Error; err != nil {
 			return fmt.Errorf("failed to create user tenant relation: %w", err)
 		}
-
-		if err = tx.Create(rootFile).Error; err != nil {
+		if err := tx.Create(rootFile).Error; err != nil {
 			return fmt.Errorf("failed to create root folder: %w", err)
 		}
 		return nil
 	})
 
 	if txErr != nil {
-		return nil, fmt.Errorf("fail to create transaction: %w", txErr)
+		return nil, fmt.Errorf("failed to create transaction: %w", txErr)
 	}
 
 	return user, nil

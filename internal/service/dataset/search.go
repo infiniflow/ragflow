@@ -69,10 +69,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if req.RerankCandidatesCount != nil {
 		rerankCandidatesCount = *req.RerankCandidatesCount
 	}
-	useKG := false
-	if req.UseKG != nil {
-		useKG = *req.UseKG
-	}
 	similarityThreshold := 0.2
 	if req.SimilarityThreshold != nil {
 		similarityThreshold = *req.SimilarityThreshold
@@ -205,9 +201,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 			if scRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
 				rerankCandidatesCount = scRerankCandidatesCount
-			}
-			if scUseKG, ok := searchConfig["use_kg"].(bool); ok {
-				useKG = scUseKG
 			}
 			if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
 				crossLanguages = make([]string, len(scLangs))
@@ -419,10 +412,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 
 		filteredChunks := retrievalResult.Chunks
-
-		if useKG {
-			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
-		}
 
 		if req.BoostEvidence || req.DiversifyDatasets {
 			// Evidence or diversification ordered this page; parent expansion

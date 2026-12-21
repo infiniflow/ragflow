@@ -1153,9 +1153,6 @@ export default {
       howUseId: 'Chat ID’dan qanday foydalanish?',
       description: 'Yordamchi tavsifi',
       descriptionPlaceholder: 'Men chat yordamchisiman.',
-      useKnowledgeGraph: 'Bilimlar grafidan foydalanish',
-      useKnowledgeGraphTip:
-        'Ko‘p bosqichli savol-javob uchun qidiruvda belgilangan to‘plamlardagi bilimlar grafi(lar)i ishlatilsinmi. Yoqilganda obyekt, munosabat va jamoa hisoboti bo‘laklari bo‘ylab iterativ qidiruvlar o‘tkaziladi, bu qidiruv vaqtini sezilarli oshiradi.',
       keyword: 'Kalit so‘z tahlili',
       keywordTip:
         'LLM yordamida foydalanuvchi savollarini tahlil qilib, tegishlilik hisoblashda urg‘u beriladigan kalit so‘zlarni ajratib oladi. Uzun so‘rovlar bilan yaxshi ishlaydi, lekin javob vaqtini oshiradi.',

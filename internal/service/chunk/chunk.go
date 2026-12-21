@@ -153,8 +153,7 @@ func NewChunkService() *ChunkService {
 //     - Performs hybrid search (text + vector) with rank features
 //     - Reranks results
 //     - Builds doc_aggs by aggregating chunks per document
-//  7. knowledge graph retrieval (not implemented)
-//  8. Apply retrieval by children to group child chunks under parent chunks
+//  7. Apply retrieval by children to group child chunks under parent chunks
 func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.RetrievalTestRequest) (*service.RetrievalTestResponse, error) {
 	common.Info("RetrievalTest started", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question))
 
@@ -163,7 +162,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		"    question=%s\n"+
 		"    page=%v, size=%v\n"+
 		"    docIDs=%v\n"+
-		"    useKG=%v, topK=%v\n"+
+		"    topK=%v\n"+
 		"    crossLanguages=%v\n"+
 		"    searchID=%v\n"+
 		"    filter=%v\n"+
@@ -172,7 +171,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		"    similarityThreshold=%v, vectorSimilarityWeight=%v",
 		req.Datasets, req.Question,
 		common.PtrString(req.Page), common.PtrString(req.Size), req.DocIDs,
-		common.PtrString(req.UseKG), common.PtrString(req.TopK), req.CrossLanguages, common.PtrString(req.SearchID),
+		common.PtrString(req.TopK), req.CrossLanguages, common.PtrString(req.SearchID),
 		req.Filter,
 		common.PtrString(req.RerankID),
 		common.PtrString(req.Keyword),
@@ -469,12 +468,6 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		}
 
 		filteredChunks := retrievalResult.Chunks
-
-		// Handle knowledge graph retrieval
-		// TODO: KG retrieval requires GraphRAG infrastructure which is not yet implemented in Go
-		if req.UseKG != nil && *req.UseKG {
-			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
-		}
 
 		// Apply retrieval_by_children - aggregate child chunks into parent chunks
 		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, s.docEngine, ctx)
