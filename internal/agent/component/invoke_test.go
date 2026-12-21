@@ -883,6 +883,49 @@ func TestInvoke_POSTVariablesLiteralJSONStringStaysString(t *testing.T) {
 	}
 }
 
+// TestInvoke_POSTVariablesLaterRowReplacesProvenance pins review
+// feedback on PR #20620: when two variable rows share a key, the
+// later row wins both the value and its provenance. A literal that
+// overwrites a ref-resolved value stays a string, and a ref that
+// overwrites a literal embeds structurally.
+func TestInvoke_POSTVariablesLaterRowReplacesProvenance(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var seenBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &seenBody); err != nil {
+			t.Errorf("server: body is not valid JSON: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewInvokeComponent(map[string]any{
+		"variables": []any{
+			map[string]any{"key": "ref_then_literal", "ref": "Retrieval:Search@json", "value": ""},
+			map[string]any{"key": "ref_then_literal", "type": "string", "value": `[1,2]`},
+			map[string]any{"key": "literal_then_ref", "type": "string", "value": `[9,9]`},
+			map[string]any{"key": "literal_then_ref", "ref": "Retrieval:Search@json", "value": ""},
+		},
+	})
+	_, err := c.Invoke(t.Context(), nil, map[string]any{
+		"method":                "POST",
+		"url":                   srv.URL,
+		"Retrieval:Search@json": `[1,2]`,
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := seenBody["ref_then_literal"].(string); got != `[1,2]` {
+		t.Errorf("ref_then_literal = %#v, want string %q (winning literal keeps its provenance)", seenBody["ref_then_literal"], `[1,2]`)
+	}
+	if _, ok := seenBody["literal_then_ref"].([]any); !ok {
+		t.Errorf("literal_then_ref = %#v, want JSON array (winning ref embeds)", seenBody["literal_then_ref"])
+	}
+}
+
 // TestInvoke_POSTVariablesAsFormBody pins issue #20612 for the form
 // datatype: variables become application/x-www-form-urlencoded fields.
 func TestInvoke_POSTVariablesAsFormBody(t *testing.T) {

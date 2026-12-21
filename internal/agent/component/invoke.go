@@ -222,8 +222,13 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			}
 			key, _ := variable["key"].(string)
 			value := variable["value"]
-			if ref, _ := variable["ref"].(string); ref != "" {
-				fromRef[key] = true
+			// Provenance follows the winning row: a later row
+			// with the same key replaces both the value and its
+			// provenance, so a literal that overwrites a
+			// ref-resolved value stays a literal.
+			ref, _ := variable["ref"].(string)
+			fromRef[key] = ref != ""
+			if ref != "" {
 				var found bool
 				value, found = inputs[ref]
 				if !found {
