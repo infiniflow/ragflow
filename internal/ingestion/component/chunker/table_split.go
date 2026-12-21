@@ -28,8 +28,8 @@ import (
 // splitting it into sub-tables that fit. Splitting is row-granular: every
 // emitted sub-table is a whole number of complete rows (never a partial row),
 // so the per-row chunk produced downstream keeps full row semantics. The token
-// budget is counted on the HTML rendering of each row — the text actually
-// stored on the chunk — so a rendered part never exceeds the budget.
+// budget counts each data row's HTML contribution. A single row or linked
+// group that exceeds the budget gets a part of its own.
 //
 // Splitting is also span-safe: a cut never falls inside a merged cell's
 // rowspan, so an origin and every row it covers stay in the same part, and a
@@ -41,8 +41,7 @@ import (
 // into every part — each part has to stand alone — but they are fixed
 // boilerplate that does not grow with content, so charging them per part would
 // shrink every part's data allowance and, on a wide-header table, fragment the
-// data into one-row chunks. A part may therefore exceed maxTokens by up to the
-// size of the replicated header. When that header alone meets or exceeds the
+// data into one-row chunks. When the header alone meets or exceeds the
 // whole budget the table width and the configured chunk size disagree, which is
 // reported through a warning rather than silently absorbed.
 //
@@ -71,7 +70,7 @@ func splitLargeTable(td *entity.TableData, maxTokens int, countTokens func(strin
 
 	// Base tokens: header rows + caption, replicated into every sub-table,
 	// counted on the HTML rendering — the text actually stored on the chunk —
-	// so a rendered part never exceeds the budget. The <table> wrapper + caption
+	// just like the data rows below. The <table> wrapper + caption
 	// appear once per part; emptyWrapper isolates them so each data row below is
 	// charged only its own <tr> contribution. The base count no longer feeds
 	// the splitting budget; it is kept only to detect a header that cannot fit
@@ -149,22 +148,23 @@ func splitLargeTable(td *entity.TableData, maxTokens int, countTokens func(strin
 		currentTokens = 0
 	}
 
-	for i, row := range dataRows {
-		if i < start {
-			continue // already belongs to a flushed part
-		}
-		rowTokens := countTokens(tableutil.RenderTableHTML(&entity.TableData{Grid: [][]entity.TableCell{row}, Caption: td.Caption})) - emptyWrapper
-		// Flush the running batch before this row if adding it would exceed the
-		// budget. A single row that alone exceeds the budget still becomes its
-		// own chunk (row integrity wins over the budget).
-		if i > start && currentTokens+rowTokens > maxTokens {
-			end := safeCut(i)
-			flush(end)
-			if i < end {
-				continue // this row is inside the flushed part
+	// Decide whether a whole rowspan group fits before adding its first row.
+	// Otherwise a cut through the group drags it into the preceding part,
+	// even when it would fit on its own.
+	for i := 0; i < len(dataRows); {
+		end := safeCut(i + 1)
+		groupTokens := 0
+		for _, row := range dataRows[i:end] {
+			groupTokens += countTokens(tableutil.RenderTableHTML(&entity.TableData{Grid: [][]entity.TableCell{row}, Caption: td.Caption})) - emptyWrapper
+			if groupTokens > maxTokens {
+				break // The group already needs a part of its own.
 			}
 		}
-		currentTokens += rowTokens
+		if currentTokens+groupTokens > maxTokens {
+			flush(i)
+		}
+		currentTokens += groupTokens
+		i = end
 	}
 	flush(len(dataRows))
 

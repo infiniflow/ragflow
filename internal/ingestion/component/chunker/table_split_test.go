@@ -423,3 +423,38 @@ func TestSplitLargeTableWarnsWhenHeaderExceedsBudget(t *testing.T) {
 		}
 	})
 }
+
+// A cut after the first row of a merged pair used to drag the second row
+// into the same part as a preceding standalone row, even if the pair fit alone.
+func TestSplitLargeTableStartsNewPartBeforeRowspan(t *testing.T) {
+	td, err := tableutil.ParseTableHTML(`<table>
+<tr><th>Item</th><th>Cost</th></tr>
+<tr><td>Freight</td><td>60</td></tr>
+<tr><td rowspan="2">Install</td><td>800</td></tr>
+<tr><td>3200</td></tr>
+</table>`)
+	if err != nil || td == nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	cost := func(rows [][]entity.TableCell) int {
+		return charTokens(tableutil.RenderTableHTML(&entity.TableData{Grid: rows})) -
+			charTokens(tableutil.RenderTableHTML(&entity.TableData{}))
+	}
+	data := td.Grid[td.HeaderRows:]
+	// Both the prefix plus the first row of the pair and the complete
+	// pair fit. Only the latter is a valid way to spend the budget.
+	budget := max(cost(data[:2]), cost(data[1:]))
+	parts, ranges, _ := splitLargeTable(td, budget, charTokens, "")
+	if want := [][2]int{{0, 1}, {1, 3}}; !reflect.DeepEqual(ranges, want) {
+		t.Fatalf("ranges = %v, want %v (budget %d)", ranges, want, budget)
+	}
+	for i, part := range parts {
+		assertPartGridContract(t, &part, i)
+	}
+
+	// An exact fit must still take the unsplit fast path.
+	if _, ranges, _ := splitLargeTable(td, cost(data), charTokens, ""); ranges != nil {
+		t.Fatalf("unexpected split at exact fit: %v", ranges)
+	}
+}
