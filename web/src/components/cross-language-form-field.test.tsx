@@ -18,21 +18,16 @@ import { Form } from '@/components/ui/form';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import English from '@/locales/en';
 import Portuguese from '@/locales/pt-br';
-import {
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-  within,
-} from '@testing-library/react';
+import { LanguageFormField } from '@/pages/agent/form/parser-form/common-form-fields';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
-import { PropsWithChildren } from 'react';
 import { useForm } from 'react-hook-form';
 import { I18nextProvider } from 'react-i18next';
-import {
-  CrossLanguageFormField,
-  useCrossLanguageOptions,
-} from './cross-language-form-field';
+import { CrossLanguageFormField } from './cross-language-form-field';
+
+jest.mock('@/pages/agent/context', () => ({
+  useOwnerTenantId: () => 'tenant-1',
+}));
 
 beforeAll(() => {
   global.ResizeObserver = class {
@@ -56,7 +51,7 @@ async function createWrapper(language: string) {
     interpolation: { escapeValue: false },
   });
   /** Supplies the translation and tooltip contexts required by the field. */
-  function Wrapper({ children }: PropsWithChildren) {
+  function Wrapper({ children }: { children?: import('react').ReactNode }) {
     return (
       <I18nextProvider i18n={i18n}>
         <TooltipProvider>{children}</TooltipProvider>
@@ -88,34 +83,51 @@ function Harness({ name }: { name?: string }) {
   );
 }
 
+/** Renders the same language field used in the PDF parser settings. */
+function ParserHarness() {
+  const form = useForm({ defaultValues: { setups: [{ lang: 'English' }] } });
+  const language = form.watch('setups.0.lang');
+  return (
+    <Form {...form}>
+      <LanguageFormField prefix="setups.0" />
+      <output data-testid="ocr-language">{language}</output>
+    </Form>
+  );
+}
+
 describe('cross-language Portuguese support', () => {
-  it('preserves Slovak and Czech alongside Portuguese after merging upstream', async () => {
+  it('keeps Portuguese out of the PDF OCR picker without changing saved language values', async () => {
     const wrapper = await createWrapper('en');
-    const { result } = renderHook(() => useCrossLanguageOptions(), { wrapper });
-    expect(result.current).toEqual(
-      expect.arrayContaining([
-        { label: 'Slovak', value: 'Slovak' },
-        { label: 'Czech', value: 'Czech' },
-        { label: 'Portuguese', value: 'Portuguese' },
-      ]),
-    );
-    const values = result.current.map(({ value }) => value);
-    expect(new Set(values).size).toBe(values.length);
+    render(<ParserHarness />, { wrapper });
+
+    fireEvent.click(screen.getByRole('combobox'));
+    expect(
+      screen.queryByRole('option', { name: 'Portuguese' }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'Chinese' }));
+    expect(screen.getByTestId('ocr-language')).toHaveTextContent('Chinese');
   });
 
-  it.each([
-    ['en', 'Portuguese'],
-    ['pt-BR', 'Português'],
-  ])(
-    'localizes the label in %s while preserving the API value',
-    async (language, label) => {
-      const wrapper = await createWrapper(language);
-      const { result } = renderHook(() => useCrossLanguageOptions(), {
-        wrapper,
-      });
-      expect(result.current).toContainEqual({ label, value: 'Portuguese' });
-    },
-  );
+  it('preserves Slovak and Czech alongside Portuguese after merging upstream', async () => {
+    const wrapper = await createWrapper('en');
+    render(<Harness />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+    for (const name of ['Slovak', 'Czech', 'Portuguese']) {
+      expect(
+        screen.getByRole('option', { name, exact: true }),
+      ).toBeInTheDocument();
+    }
+  });
+
+  it('selects the English Portuguese label without changing the submitted value', async () => {
+    const wrapper = await createWrapper('en');
+    render(<Harness />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Portuguese' }));
+    expect(screen.getByTestId('languages')).toHaveTextContent(
+      '["English","Portuguese"]',
+    );
+  });
 
   it.each([undefined, 'cross_languages'])(
     'selects and deselects Portuguese without changing English for field %s',
