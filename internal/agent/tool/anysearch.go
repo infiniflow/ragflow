@@ -221,14 +221,10 @@ func (c *anySearchClient) call(ctx context.Context, method, path string, body []
 	}
 	defer resp.Body.Close()
 
-	safeID := func(value any) string {
-		id, _ := value.(string)
-		if c.safeText(id, 64, diagnosticSecrets...) != id {
-			return ""
-		}
-		return id
+	requestID := resp.Header.Get("X-Request-ID")
+	if c.safeText(requestID, 64, diagnosticSecrets...) != requestID {
+		requestID = ""
 	}
-	requestID := safeID(resp.Header.Get("X-Request-ID"))
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, anySearchMaxResponseBytes+1))
 	if err != nil {
 		return nil, anySearchFailure("response unreadable", "", requestID)
@@ -255,7 +251,7 @@ func (c *anySearchClient) call(ctx context.Context, method, path string, body []
 		}
 		return nil, anySearchFailure(fmt.Sprintf("invalid JSON response (HTTP %d)", resp.StatusCode), "", requestID)
 	}
-	if bodyID := safeID(envelope.RequestID); bodyID != "" {
+	if bodyID := c.safeText(envelope.RequestID, 64, diagnosticSecrets...); bodyID != "" {
 		requestID = bodyID
 	}
 	message := c.safeText(envelope.Message, anySearchMessageRunes, diagnosticSecrets...)

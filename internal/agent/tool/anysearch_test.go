@@ -403,6 +403,7 @@ func TestAnySearch_RequestIDFallsBackToResponseHeader(t *testing.T) {
 	}{
 		{"successful result", `{"code":0,"data":{"results":[]}}`, "header-id", "header-id", 200},
 		{"body takes precedence", `{"code":0,"request_id":"body-id","data":{"results":[]}}`, "header-id", "body-id", 200},
+		{"body keeps redacted identifier", `{"code":0,"request_id":"rid-credential-secret","data":{"results":[]}}`, "header-id", "rid-[redacted]", 200},
 		{"non-JSON failure", `<html>bad gateway</html>`, "header-id", "header-id", 502},
 		{"credential echo", `{}`, "credential-secret", "", 502},
 	} {
