@@ -46,7 +46,7 @@ var pubmedDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;ba
 
 var pubmedNewlinePattern = regexp.MustCompile(`\n+`)
 
-// pubmedParams mirrors Python PubMedParam. Info() still only exposes query to
+// pubmedParams holds the PubMed search parameters. Info() exposes only query to
 // the LLM; top_n and email are canvas-side params merged with constructor
 // defaults at runtime.
 type pubmedParams struct {
@@ -55,8 +55,7 @@ type pubmedParams struct {
 	Email string `json:"email" schema:"-" component:"-"`
 }
 
-// pubmedResult is one PubMed reference rendered with the same fields and
-// fallbacks as Python PubMed._format_pubmed_content.
+// pubmedResult is one formatted PubMed reference entry.
 type pubmedResult struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`

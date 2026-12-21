@@ -509,9 +509,6 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 	if val, ok := cmd.Params["keyword"]; ok {
 		payload["keyword"] = val
 	}
-	if val, ok := cmd.Params["use_kg"]; ok {
-		payload["use_kg"] = val
-	}
 	if val, ok := cmd.Params["rerank_id"]; ok {
 		payload["rerank_id"] = val
 	}

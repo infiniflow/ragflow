@@ -55,19 +55,6 @@ func TestRetrieval_StubsErrorWhenServiceMissing(t *testing.T) {
 	}
 }
 
-func TestRetrieval_RejectsUseKG(t *testing.T) {
-	ctx := t.Context()
-	t.Parallel()
-	rt := NewRetrievalTool()
-	out, err := rt.InvokableRun(ctx, `{"query":"x","use_kg":true}`)
-	if !errors.Is(err, ErrGraphRAGNotSupported) {
-		t.Fatalf("err = %v, want ErrGraphRAGNotSupported", err)
-	}
-	if !strings.Contains(out, "GraphRAG") {
-		t.Errorf("output %q should mention GraphRAG", out)
-	}
-}
-
 func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()
@@ -98,7 +85,7 @@ func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	if !strings.Contains(string(raw), `"query"`) {
 		t.Errorf("schema JSON does not contain 'query' key: %s", raw)
 	}
-	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight", "use_kg"} {
+	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight"} {
 		if strings.Contains(string(raw), `"`+nodeConfig+`"`) {
 			t.Errorf("schema JSON exposes Canvas node config %q to the model: %s", nodeConfig, raw)
 		}
@@ -587,11 +574,12 @@ func TestRetrieval_UsesEmptyResponseWhenSearchHasNoChunks(t *testing.T) {
 	}
 }
 
-func TestRetrieval_IgnoresCanvasMetadataNodeParams(t *testing.T) {
+func TestRetrieval_IgnoresUnusedCanvasNodeParams(t *testing.T) {
 	built, err := BuildByName("retrieval", map[string]any{
-		"kb_ids":  []any{"kb-1"},
-		"inputs":  map[string]any{"query": "upstream"},
-		"outputs": map[string]any{"formalized_content": "downstream"},
+		"kb_ids":        []any{"kb-1"},
+		"inputs":        map[string]any{"query": "upstream"},
+		"outputs":       map[string]any{"formalized_content": "downstream"},
+		"unused_option": true,
 	})
 	if err != nil {
 		t.Fatalf("BuildByName(retrieval): %v", err)

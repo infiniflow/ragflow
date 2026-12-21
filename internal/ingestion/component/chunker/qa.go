@@ -167,8 +167,8 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 
 func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.ChunkDoc {
 	qPrefix, aPrefix := "问题：", "回答："
-	// The component's lang wins, else the dataset language (as Python's
-	// qa.chunk(lang=...)); Chinese when neither is set.
+	// The component's lang wins, else the dataset language; Chinese when
+	// neither is set.
 	prefixLang := c.param.Lang
 	if prefixLang == "" {
 		prefixLang = lang
@@ -245,9 +245,9 @@ type qaPair struct {
 // cannot be confused with leading text that way and keep accepting a space.
 var rmQAPrefixRe = regexp.MustCompile(`(?i)^(?:(?:问题|答案|回答|问|答)[\t:： ]+|(?:user|assistant|question|answer|q|a) *[\t:：][\t:： ]*)`)
 
-// rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
-// then remove a leading question/answer label. The table path hands over cells
-// exactly as the parser read them, so a single leading space used to defeat the
+// rmQAPrefix strips surrounding whitespace first and only then removes a
+// leading question/answer label. The table path hands over cells exactly as
+// the parser read them, so a single leading space used to defeat the
 // ^-anchored pattern and leave the label in place — the chunk then read
 // "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
@@ -375,9 +375,8 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 }
 
 // detectDelimiter decides how a text Q&A payload separates question from
-// answer, mirroring Python's csv_pair_delimiter (rag/app/qa.py): TAB is the
-// documented delimiter, but a file that reads as comma separated must keep
-// reading with comma.
+// answer: TAB is the documented delimiter, but a file that reads as comma
+// separated must keep reading with comma.
 //
 // A file with no TAB anywhere is comma separated. Otherwise the payload is read
 // as comma-separated records, and a record that carries a TAB is TAB separated

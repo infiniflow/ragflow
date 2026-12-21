@@ -36,7 +36,6 @@ import (
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
 	"ragflow/internal/service/file"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 	"regexp"
@@ -299,15 +298,7 @@ type TurnUsage struct {
 //	├───────────────────────────────────────────────────────┤
 //	│ 9. Retrieval (if hasKnowledgeParam):                  │
 //	│                                                       │
-//	│  reasoning=true?                                      │
-//	│   YES → DeepResearcher (recursive, maxDepth=3)        │
-//	│         each layer: KB → Web search → KG(use_kg)      │
-//	│         → sufficiencyCheck → multiQueriesGen → recurse│
-//	│   NO  → Standard vector retrieval                     │
-//	│         vector/hybrid search → rerank →               │
-//	│         child chunk retrieval →                       │
-//	│         Web search → KG retrieval (prepend)           │
-//	│                                                       │
+//	│    Hybrid search → rerank → child chunks → web search │
 //	│    enrichChunksWithMetadata (doc metadata)            │
 //	│    kbPrompt (build knowledge blocks)                  │
 //	├───────────────────────────────────────────────────────┤
@@ -731,8 +722,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// template expects to be substituted.
 		//
 		// hasKnowledgeParam gates the entire RAG retrieval phase below.
-		// When true: vector / DeepResearcher / TOC / Tavily / KG retrieval
-		// populates kbinfos (from which knowledges is derived afterward).
+		// When true, retrieval populates kbinfos for the knowledge prompt.
 		// When false: skip retrieval and rely on caller-supplied
 		// kwargs["knowledge"] or LLM-only.
 		var parameters []interface{}
@@ -907,12 +897,9 @@ func (s *ChatPipelineService) AsyncChat(
 		// When hasKnowledgeParam is true, runs standard retrieval, then:
 		//   - Child chunk retrieval.
 		//   - Web search provider (if internet is enabled).
-		//   - Knowledge graph retrieval (if use_kg is enabled).
 		// Populates kbinfos (chunks + doc_aggs) and knowledges.
 		// When false, the entire block is skipped.
 		if hasKnowledgeParam {
-			// Regular RAG: native docStore retrieval, followed by the
-			// child chunk / web search / KG enhancements below.
 			searchQuestion := strings.Join(questions, " ")
 			if embModel != nil {
 				rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
@@ -1079,34 +1066,6 @@ func (s *ChatPipelineService) AsyncChat(
 					if existingAggs, ok := kbinfos["doc_aggs"].([]interface{}); ok {
 						if newAggs, ok := webResult["doc_aggs"].([]interface{}); ok {
 							kbinfos["doc_aggs"] = append(existingAggs, newAggs...)
-						}
-					}
-				}
-			}
-
-			// Knowledge Graph retrieval
-			if useKG, _ := chat.PromptConfig["use_kg"].(bool); useKG && chatModel != nil && len(kbs) > 0 {
-				kgIDs := kbIDStrings(kbs)
-				if len(kgIDs) > 0 {
-					kgPipeline := graph.NewPipeline(engine.Get(), kgIDs, kbTenantIDStrings(kbs), searchQuestion)
-					kgPipeline.SetChatModel(chatModel)
-					if embModel != nil {
-						kgPipeline.SetEmbModel(embModel)
-					}
-					kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-					if kgErr != nil {
-						common.Warn("KG retrieval failed; falling through to vector-only",
-							zap.Error(kgErr))
-					} else if kgChunk != nil {
-						if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-							if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-								newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-								newChunks = append(newChunks, kgChunk)
-								newChunks = append(newChunks, existingChunks...)
-								kbinfos["chunks"] = newChunks
-								common.Debug("KG chunk prepended",
-									zap.Int("total_chunks", len(newChunks)))
-							}
 						}
 					}
 				}
@@ -1323,7 +1282,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// provider a prompt plus completion that overruns the context window.
 		citationTokens := 0
 		if prompt4citation != "" {
-			citationTokens = graph.NumTokensFromString(prompt4citation)
+			citationTokens = tokenizer.NumTokensFromString(prompt4citation)
 		}
 		if adjusted, ok, err := clampChatConfigMaxTokens(chatCfg, modelMaxTokens, usedTokenCount+citationTokens); err != nil {
 			sendResult(chatFailure(err))
@@ -3030,7 +2989,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		cnt += c
 		result = append(result, cnt)
 
-		usedTokenCount += graph.NumTokensFromString(cnt)
+		usedTokenCount += tokenizer.NumTokensFromString(cnt)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
@@ -3098,28 +3057,28 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	// Step 3: trim content to fit.
-	ll := graph.NumTokensFromString(s.stringContent(result[0]))
-	ll2 := graph.NumTokensFromString(s.stringContent(result[len(result)-1]))
+	ll := tokenizer.NumTokensFromString(s.stringContent(result[0]))
+	ll2 := tokenizer.NumTokensFromString(s.stringContent(result[len(result)-1]))
 	total := ll + ll2
 	if total <= 0 {
 		return 0, result
 	}
 
 	if len(result) == 1 {
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
 		return s.countAllTokens(result), result
 	}
 
 	if float64(ll)/float64(total) > 0.8 {
 		preservedLast := min(ll2, maxTokens)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
+		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
 		remaining := max(0, maxTokens-preservedLast)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
 	} else {
 		preservedSystem := min(ll, maxTokens)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
 		remaining := max(0, maxTokens-preservedSystem)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
+		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
 	}
 
 	return s.countAllTokens(result), result
@@ -3129,7 +3088,7 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 func (s *ChatPipelineService) countAllTokens(messages []map[string]interface{}) int {
 	total := 0
 	for _, m := range messages {
-		total += graph.NumTokensFromString(s.stringContent(m))
+		total += tokenizer.NumTokensFromString(s.stringContent(m))
 	}
 	return total
 }
@@ -3624,7 +3583,7 @@ func (s *ChatPipelineService) decorateAnswer(
 	// token-count / token-speed lines that the existing OpenAI endpoint
 	// already exposes. Total wall-clock is rounded to ms.
 	totalMs := timer.Total().Seconds() * 1000
-	tkNum := graph.NumTokensFromString(think + ans)
+	tkNum := tokenizer.NumTokensFromString(think + ans)
 
 	prompt += fmt.Sprintf("\n\n### Query:\n%s", strings.Join(questions, " "))
 
@@ -5420,9 +5379,9 @@ func completionReserve(cfg *modelModule.ChatConfig, modelMaxOutput, modelMaxToke
 func (s *ChatPipelineService) knowledgeTokenBudget(modelMaxTokens int, systemTemplate string, kwargs map[string]interface{}, quote bool, reserve int) int {
 	params := maps.Clone(kwargs)
 	delete(params, "knowledge")
-	used := graph.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
+	used := tokenizer.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
 	if quote {
-		used += graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+		used += tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	}
 	insertions := max(strings.Count(systemTemplate, "{knowledge}"), 1)
 	return max(modelMaxTokens-used, 0) / insertions

@@ -67,7 +67,6 @@ type SearchDatasetsRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
 	KNNNumCandidates         *int                   `json:"knn_num_candidates,omitempty"`
@@ -103,7 +102,6 @@ type SearchDatasetRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
 	KNNNumCandidates         *int                   `json:"knn_num_candidates,omitempty"`
@@ -135,7 +133,6 @@ func (req *SearchDatasetRequest) ToSearchDatasetsRequest(datasetID string) *Sear
 		RerankCandidatesCount:    req.RerankCandidatesCount,
 		DocumentIDs:              req.DocumentIDs,
 		DocIDs:                   req.DocIDs,
-		UseKG:                    req.UseKG,
 		KNNTopK:                  req.KNNTopK,
 		TopK:                     req.TopK,
 		KNNNumCandidates:         req.KNNNumCandidates,

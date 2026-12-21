@@ -35,7 +35,6 @@ import (
 )
 
 // Parser is the core PDF text/layout extraction pipeline.
-// It corresponds to RAGFlowPdfParser in pdf_parser.py.
 // Stateless after construction — safe to reuse across documents.
 type Parser struct {
 	Config pdf.ParserConfig
