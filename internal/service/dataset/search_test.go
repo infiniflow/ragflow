@@ -357,6 +357,14 @@ type pageSearchEngine struct {
 	candidateErr          error
 }
 
+func (e *pageSearchEngine) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
+	result, err := e.data.Search(ctx, req)
+	if err != nil {
+		return err
+	}
+	return visit(result.Chunks)
+}
+
 func (e *pageSearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if req.IncludeUnavailable {
 		e.parentReads++
@@ -471,6 +479,49 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 			check(len(tc.want)+1, 1, nil)
 		})
 	}
+
+	t.Run("image evidence ranks with its owner before pagination", func(t *testing.T) {
+		description := func(score float64) map[string]any {
+			row := hit("image", "p", score)
+			row["extra"] = map[string]any{"source_image_id": "kb-parent-image"}
+			row["content_with_weight"] = "chart"
+			return row
+		}
+		hidden := parent("p")
+		hidden["chunk_order_int"] = common.ParentChunkOrderBase
+		entity.SetChunkImageRefs(hidden, entity.StoredChunkImageRefs(p))
+		for _, tc := range []struct {
+			rows []map[string]any
+			want string
+		}{
+			{[]map[string]any{live, description(0.60)}, "p@0.80"},
+			{[]map[string]any{description(0.95), live}, "p@0.95"},
+			{[]map[string]any{hidden, description(0.60), hit("text", "p", 0.90)}, "p@0.75"},
+		} {
+			e.data.rows = append(tc.rows, hit("plain", "", 0.72))
+			for i, want := range []string{tc.want, "plain@0.72"} {
+				r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
+					Question: "alpha", DatasetIDs: []string{"kb"}, Page: new(i + 1), PageSize: new(1),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Total != 2 || len(r.Chunks) != 1 || len(r.DocAggs) != 1 || r.DocAggs[0]["count"] != 2 {
+					t.Fatalf("page %d: unexpected image grouping: %+v", i+1, r)
+				}
+				chunk := r.Chunks[0]
+				if got := fmt.Sprintf("%s@%.2f", chunk["id"], chunk["similarity"]); got != want {
+					t.Fatalf("page %d: got %s, want %s", i+1, got, want)
+				}
+				if i == 0 {
+					refs := entity.DecodeChunkImageRefs(chunk)
+					if len(refs) != 1 || refs[0].MatchRank != 1 || !reflect.DeepEqual(chunk["matched_image_descriptions"], []string{"chart"}) {
+						t.Fatalf("missing image evidence: %v", chunk)
+					}
+				}
+			}
+		}
+	})
 
 	t.Run("partial candidate search cannot create a parent page", func(t *testing.T) {
 		e.data.rows = []map[string]any{a, b, c, p, q}

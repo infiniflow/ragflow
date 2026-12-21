@@ -41,8 +41,6 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 
 	maxAttempts := 3
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		fmt.Printf("Please input your password: ")
-
 		password, err := ReadPassword()
 
 		if password == "" {
@@ -130,6 +128,12 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminPassword = &password
 	default:
 		return fmt.Errorf("invalid server type")
+	}
+	// The filesystem engine caches the account's root folder. A new login can be
+	// a different tenant on the same server, so start from a fresh engine instead
+	// of reusing the previous account's root.
+	if c.Config.CLIMode == APIMode {
+		c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 	}
 	return nil
 }
@@ -1759,7 +1763,7 @@ func ReadPassword() (string, error) {
 		return ReadPasswordFallback()
 	}
 
-	fmt.Print("Password: ")
+	fmt.Print("Please input your password: ")
 	passwordBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Println()
 

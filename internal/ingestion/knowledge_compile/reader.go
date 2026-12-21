@@ -598,7 +598,7 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	// root/summary), and the dataset-nav dispatch (B2) keys off Meta["kind"] to
 	// pick the root/graph summary. Prefer these over the generic entity default.
 	// Use asString (not a bare type assertion): the engine may return a
-	// list-wrapped keyword column (review Major).
+	// list-wrapped keyword column.
 	if v := asString(c["type_kwd"]); v != "" {
 		meta["kind"] = v
 	} else if v := asString(c["knowledge_graph_kwd"]); v != "" {

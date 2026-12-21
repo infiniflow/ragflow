@@ -35,10 +35,13 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"ragflow/internal/entity"
 
 	"github.com/cloudwego/eino/compose"
 )
@@ -943,6 +946,13 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	for _, chunk := range chunks {
 		if id, ok := retrievalReferenceID(chunk); ok {
 			if _, exists := seenChunkIDs[id]; exists {
+				for _, value := range chunkValues {
+					existing, ok := value.(map[string]any)
+					if ok && retrievalReferenceIDEquals(existing, id) {
+						mergeRetrievalImageReferences(existing, chunk)
+						break
+					}
+				}
 				continue
 			}
 			seenChunkIDs[id] = struct{}{}
@@ -983,6 +993,34 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	}
 	s.Retrieval["chunks"] = chunkValues
 	s.Retrieval["doc_aggs"] = docAggValues
+}
+
+func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
+	got, ok := retrievalReferenceID(chunk)
+	return ok && got == id
+}
+
+func mergeRetrievalImageReferences(dst, src map[string]any) {
+	incoming := entity.DecodeChunkImageRefs(src)
+	if len(incoming) == 0 {
+		return
+	}
+	merged := entity.DecodeChunkImageRefs(dst)
+	positions := make(map[string]int, len(merged))
+	for i, ref := range merged {
+		positions[ref.ImageID] = i
+	}
+	for _, ref := range incoming {
+		if i, ok := positions[ref.ImageID]; ok {
+			if ref.MatchRank > 0 && (merged[i].MatchRank == 0 || ref.MatchRank < merged[i].MatchRank) {
+				merged[i].MatchRank = ref.MatchRank
+			}
+			continue
+		}
+		positions[ref.ImageID] = len(merged)
+		merged = append(merged, ref)
+	}
+	dst[entity.ChunkImageRefsKey] = merged
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {
@@ -1094,7 +1132,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 //  1. nil  → return nil
 //  2. string → try json.Unmarshal, then continue on the parsed value
 //  3. map[string]any → index by key
-//  4. []any → index by int (cast failure → nil)
+//  4. generic or object list → index by int (cast failure → nil)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
@@ -1127,15 +1165,18 @@ func step(cur any, key string) any {
 		}
 		return nil
 	case []any:
-		var idx int
-		if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
-			return nil
-		}
-		if idx < 0 || idx >= len(v) {
-			return nil
-		}
-		return v[idx]
+		return listPathValue(v, key)
+	case []map[string]any:
+		return listPathValue(v, key)
 	default:
 		return nil
 	}
+}
+
+func listPathValue[T any](list []T, key string) any {
+	idx, err := strconv.Atoi(key)
+	if err != nil || idx < 0 || idx >= len(list) {
+		return nil
+	}
+	return list[idx]
 }

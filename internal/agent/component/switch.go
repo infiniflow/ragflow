@@ -128,7 +128,7 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// Wrapped as a list so the MultiBranch condition can consume it
 	// uniformly — the same shape the matched-condition path above
 	// returns, so an ELSE branch fanning out to several end_cpn_ids
-	// fires all of them (#22314).
+	// fires all of them.
 	nextAny := make([]any, len(defaultTargets))
 	for i, t := range defaultTargets {
 		nextAny[i] = t
@@ -177,9 +177,8 @@ func evaluateGroup(group map[string]any, state *runtime.CanvasState) (bool, erro
 		// An empty group must NOT match — otherwise a Switch with
 		// no clauses (or all skipped `cpn_id`s) routes to the empty
 		// group's `to` target before reaching the else / end_cpn_ids
-		// branch. Mirrors PR #15644: the Python `if all(res):` form
-		// was buggy for the same reason (all([]) is True) and was
-		// tightened to `if res and all(res):`. The Go fix is the
+		// branch. Mirrors Python's `if res and all(res):` tightening
+		// (since bare `all([])` is True). The Go fix is the
 		// empty-clauses short-circuit: an un-matchable group falls
 		// through to the next condition or the end targets.
 		return false, nil
@@ -389,13 +388,11 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 	right := clause["right"]
 	lv := leftValue(left, state)
 
-	// Port of python PR #16320: for the four string operators,
-	// coerce nil on either side to "". In Python this avoids
-	// AttributeError on `.lower()`; in Go there's no crash (fmt
-	// renders nil as "<nil>"), but the Python post-fix semantic —
-	// where "foo" contains None is True — diverges from Go's
-	// "<nil>" rendering. Coercing to "" aligns the Go port with
-	// the Python workflow.
+	// For the four string operators, coerce nil on either side to "".
+	// In Python this avoids AttributeError on `.lower()`; in Go there's
+	// no crash (fmt renders nil as "<nil>"), but Python's semantic —
+	// where "foo" contains None is True — diverges from Go's "<nil>"
+	// rendering. Coercing to "" aligns the Go port with Python.
 	if op == "contains" || op == "not contains" || op == "start with" || op == "end with" {
 		if lv == nil {
 			lv = ""

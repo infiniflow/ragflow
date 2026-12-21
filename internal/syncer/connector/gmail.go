@@ -61,7 +61,7 @@ type GmailConnector struct {
 	getThread         func(ctx context.Context, userEmail, threadID string) (gmailThread, error)
 }
 
-// NewGmailConnector creates a Gmail connector from Python-compatible config.
+// NewGmailConnector creates a Gmail connector from connector config.
 func NewGmailConnector(config map[string]any) (*GmailConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	return &GmailConnector{
@@ -751,7 +751,7 @@ func decodeGmailBody(value string) string {
 	return ""
 }
 
-// gmailTimeRangeQuery builds Python-compatible Gmail time range query text.
+// gmailTimeRangeQuery builds Gmail search query clauses (after:/before: epoch seconds) for the sync window.
 func gmailTimeRangeQuery(windowStart *time.Time, windowEnd time.Time) string {
 	parts := []string{}
 	if windowStart != nil && !windowStart.IsZero() {
@@ -807,7 +807,7 @@ func gmailOwnersMetadata(owners map[string]string) []map[string]string {
 	return out
 }
 
-// sanitizeGmailName mirrors Python's sanitized filename intent.
+// sanitizeGmailName replaces path and filename-unsafe characters with underscores.
 func sanitizeGmailName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {

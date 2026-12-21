@@ -168,7 +168,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		mapDSLError(c, componentID, err)
 		return
 	}
-	dslParams, _ := dsl.ExtractComponentParams(cv.DSL, componentID)
+	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)
+	if err != nil {
+		mapDSLError(c, componentID, err)
+		return
+	}
 
 	// Build the Invoke inputs map by flattening the request body's
 	// {param: {value: ...}} shape into {param: value}.
@@ -271,7 +275,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 // Centralised so both handlers return consistent error shapes. The
 // default arm surfaces unknown errors as 500 (server error) so a
 // future unmapped dsl sentinel doesn't silently masquerade as a
-// user-data problem (code-review MEDIUM).
+// user-data problem.
 func mapDSLError(c *gin.Context, componentID string, err error) {
 	switch {
 	case errors.Is(err, dsl.ErrComponentNotFound):

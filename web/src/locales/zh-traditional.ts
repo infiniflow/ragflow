@@ -242,7 +242,7 @@ export default {
         '沿用目前分塊器預設的圖片處理方式。變更後需重新解析現有文件。',
       imageReferences: '圖片引用',
       imageReferencesDescription:
-        '將圖片與所在內文建立關聯，在檢索結果和聊天引用中一併顯示。變更後需重新解析現有文件。',
+        '將圖片與所在內文建立關聯，在檢索結果和聊天引用中一併顯示。視覺模型產生的圖片描述會以獨立子區塊參與檢索。變更後需重新解析現有文件。',
       parsingMode: '解析方式',
       builtInSuffix: ' (built in)',
       settings: '設定',
@@ -445,6 +445,7 @@ export default {
         '區塊被聚集成層次化的社區，其中實體和關係透過更高層次的抽象將每個部分連接起來。然後，我們使用 LLM 產生每個社群的摘要，即社群報告。更多資訊：https://www.microsoft.com/en-us/research/blog/graphrag-improving-global-search-via-dynamic-community-selection/',
     },
     chunk: {
+      imageDescription: '圖片描述',
       documentFigure: '文件圖片',
       figureUnavailable: '圖片暫不可用',
       fullFigureContent: '展開完整正文',

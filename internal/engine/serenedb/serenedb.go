@@ -18,9 +18,7 @@
 // PostgreSQL-wire engine whose single inverted index carries both a scored
 // text column (@@, BM25) and an IVF vector column (<#>, inner product), so
 // hybrid search is one SQL statement. It connects with database/sql + lib/pq
-// and emits SQL directly; the query shapes mirror the Python
-// SereneDBConnection (rag/utils/serenedb_conn.py) that reached Elasticsearch
-// retrieval parity.
+// and emits SQL directly for Elasticsearch retrieval parity.
 //
 // Table layout follows the Elasticsearch/OceanBase model: one chunk table per
 // tenant (the index name) with kb_id as a filter column, so BM25 statistics are
