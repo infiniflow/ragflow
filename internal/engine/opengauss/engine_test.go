@@ -127,3 +127,65 @@ func TestMemoryEmbeddingsAndTokenOffsets(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultChunkSelectFields(t *testing.T) {
+	columns := map[string]columnMeta{
+		"q_2_vec":       {},
+		"q_3_vec":       {},
+		"q_2_vec_extra": {},
+	}
+
+	baseFields := []string{
+		"doc_id",
+		"docnm_kwd",
+		"kb_id",
+		"content_with_weight",
+		"doc_type_kwd",
+		"img_id",
+		"position_int",
+	}
+
+	fields := defaultChunkSelectFields(false, columns)
+
+	if !reflect.DeepEqual(fields, baseFields) {
+		t.Fatalf("default fields = %#v, want %#v", fields, baseFields)
+	}
+
+	fields = defaultChunkSelectFields(true, columns)
+
+	expectedMetadata := []string{
+		"doc_id",
+		"docnm_kwd",
+		"kb_id",
+		"content_with_weight",
+		"doc_type_kwd",
+		"img_id",
+		"position_int",
+		"extra",
+		"available_int",
+		"chunk_order_int",
+	}
+
+	if len(fields) != 12 {
+		t.Fatalf("IncludeUnavailable fields count = %d, want 12; fields = %#v", len(fields), fields)
+	}
+
+	if !reflect.DeepEqual(fields[:10], expectedMetadata) {
+		t.Fatalf("IncludeUnavailable metadata = %#v, want %#v", fields[:10], expectedMetadata)
+	}
+
+	found := make(map[string]bool)
+	for _, field := range fields {
+		found[field] = true
+	}
+
+	for _, vector := range []string{"q_2_vec", "q_3_vec"} {
+		if !found[vector] {
+			t.Errorf("dynamic vector column %q was not included", vector)
+		}
+	}
+
+	if found["q_2_vec_extra"] {
+		t.Error("non-vector column q_2_vec_extra should not be included")
+	}
+}
