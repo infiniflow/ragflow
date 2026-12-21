@@ -14,7 +14,8 @@
 //  limitations under the License.
 //
 
-// Package blobs resolves "where are this document's bytes" and reads them.
+// Document blob resolution: resolves "where are this document's bytes" and
+// reads them.
 //
 // A document carries one of two kinds of address:
 //
@@ -25,11 +26,11 @@
 //     that produced the document (SourceType names it, Locator is the
 //     source-native path). Nothing is copied.
 //
-// The package is a leaf: it depends on the entity and DAO layers and on no
-// service, ingestion or syncer code, so both the ingestion path and the
-// document service can resolve a document without an import cycle. Connectors
-// register themselves as Resolvers from their own package.
-package blobs
+// The resolution and read seam sits in this package (with no imports of the
+// service, ingestion or syncer layers), so those layers can all resolve a
+// document without an import cycle. Connectors register themselves as
+// Resolvers from their own package.
+package storage
 
 import (
 	"context"
@@ -42,7 +43,6 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/storage"
 )
 
 // MaxFetchBytes bounds one whole-file read. The parse path still materialises a
@@ -214,7 +214,7 @@ func FetchLimited(ctx context.Context, ref Ref, maxBytes int64) ([]byte, error) 
 		}
 		return data, nil
 	case KindObject:
-		storageImpl := storage.GetStorageFactory().GetStorage()
+		storageImpl := GetStorageFactory().GetStorage()
 		if storageImpl == nil {
 			return nil, fmt.Errorf("no storage backend registered")
 		}

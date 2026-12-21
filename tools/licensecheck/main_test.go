@@ -88,7 +88,7 @@ func TestProcessFileOSS(t *testing.T) {
 		},
 		{
 			name: "build tag before license moves license to top",
-			path: "internal/capability/capability_default.go",
+			path: "internal/handler/capabilities_default.go",
 			input: "//go:build !desktop\n\n" +
 				"// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.\n" +
 				"//\n" +
