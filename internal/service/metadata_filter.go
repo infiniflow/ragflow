@@ -903,10 +903,10 @@ func applyMetaDataFilterWithLoader(
 		}
 		conditions = normalized
 		common.Debug("metadata filter normalized conditions",
-			zap.Any("conditions", conditions),
+			zap.Int("conditionCount", len(conditions)),
 			zap.String("logic", logic),
 			zap.Bool("generated", generated),
-			zap.Any("fieldTypes", fieldTypes),
+			zap.Int("fieldTypeCount", len(fieldTypes)),
 			zap.Strings("kbIDs", kbIDs),
 		)
 
@@ -926,7 +926,7 @@ func applyMetaDataFilterWithLoader(
 			common.Debug("metadata filter push-down result",
 				zap.Bool("definitive", ok),
 				zap.Int("count", len(pushdownIDs)),
-				zap.Any("condMaps", condMaps),
+				zap.Int("conditionCount", len(condMaps)),
 				zap.String("logic", logic),
 			)
 			if ok {

@@ -27,7 +27,11 @@ Use **Metadata** to restrict retrieval by document metadata. Available fields de
 
 Select the languages used in your Datasets and choose a [Model](#model) to translate each query before retrieval. For example, if your documents are in English and German, select both languages so a query in either language can find documents in both.
 
-This setting also applies to shared and embedded searches, AI summaries, and query mindmaps. Translation can increase latency and model usage. If translation fails, Search uses the original query. Leave the language list empty to skip translation.
+This setting also applies to shared and embedded searches, AI summaries, and query mindmaps. Translation can increase latency and model usage. Leave the language list empty to skip translation.
+
+Search sends translation requests only to the selected model or members of the selected model group. If the model is unavailable, access is denied, or translation fails, Search continues with the original query.
+
+For API requests, an absent or empty `chat_id` in the app configuration selects the app tenant's default chat model. A malformed value such as `null` or a number skips translation. Direct retrieval with `cross_languages` and no `search_id` uses the dataset tenant's default chat model.
 
 ## Similarity threshold
 

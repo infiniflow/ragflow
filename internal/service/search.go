@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 )
@@ -474,11 +476,17 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 }
 
 // BuildAskStreamOptions maps a saved search configuration to Ask retrieval options.
+// When searchID is present, cross_languages is intentionally left empty so
+// retrieval reads both languages and the translation model from the same
+// authorized Search App snapshot.
 func BuildAskStreamOptions(searchID string, searchConfig map[string]interface{}) AskStreamOptions {
+	trimmedSearchID := strings.TrimSpace(searchID)
 	opts := AskStreamOptions{
-		SearchID:       searchID,
-		DocIDs:         stringSliceFromSearchConfig(searchConfig["doc_ids"]),
-		CrossLanguages: ResolveCrossLanguages(nil, searchConfig),
+		SearchID: trimmedSearchID,
+		DocIDs:   stringSliceFromSearchConfig(searchConfig["doc_ids"]),
+	}
+	if trimmedSearchID == "" {
+		opts.CrossLanguages = ResolveCrossLanguages(nil, searchConfig)
 	}
 	if value, ok := intFromSearchConfig(searchConfig["top_k"]); ok {
 		opts.TopK = &value
@@ -552,23 +560,125 @@ func ResolveCrossLanguages(requested []string, searchConfig map[string]any) []st
 	return stringSliceFromSearchConfig(searchConfig["cross_languages"])
 }
 
-// TranslateSearchQuestion uses the saved app's chat model when available.
-func TranslateSearchQuestion(ctx context.Context, question string, languages []string, datasetTenantID, searchTenantID, chatID string) string {
-	if len(languages) == 0 {
+// ClassifyModelCallError maps a model resolution or provider invocation error
+// to a fixed log category and optional HTTP status code without exposing raw
+// provider response bodies that may echo prompts or user queries.
+func ClassifyModelCallError(err error) (reason string, statusCode int) {
+	if err == nil {
+		return "", 0
+	}
+	if errors.Is(err, context.Canceled) {
+		return "context_canceled", 0
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout", 0
+	}
+	var statusErr *modelModule.APIStatusError
+	if errors.As(err, &statusErr) {
+		return "provider_http_error", statusErr.Status
+	}
+	if errors.Is(err, permission.ErrUnauthenticated) ||
+		errors.Is(err, permission.ErrPermissionDenied) ||
+		errors.Is(err, permission.ErrMembershipNotFound) {
+		return "model_access_denied", 0
+	}
+	if errors.Is(err, ErrNoDefaultModel) {
+		return "default_model_unconfigured", 0
+	}
+	if errors.Is(err, errModelConfigUnavailable) {
+		return "model_unavailable", 0
+	}
+	return "model_call_failed", 0
+}
+
+func logSearchTranslationFailure(stage string, err error, hasExplicitModel, isModelGroup bool, languageCount int) {
+	reason, statusCode := ClassifyModelCallError(err)
+	fields := []zap.Field{
+		zap.String("stage", stage),
+		zap.String("reason", reason),
+		zap.Bool("hasExplicitModel", hasExplicitModel),
+		zap.Bool("isModelGroup", isModelGroup),
+		zap.Int("languageCount", languageCount),
+	}
+	if statusCode > 0 {
+		fields = append(fields, zap.Int("statusCode", statusCode))
+	}
+	common.Warn("Failed to translate search question", fields...)
+}
+
+// TranslateSearchQuestion translates a retrieval question according to the
+// Search App's model selection policy:
+//   - Empty languages or empty question: skips translation.
+//   - Search App present with an explicit single chat_id: resolves only that
+//     model in the Search App's tenant using the caller's identity and never
+//     falls back to a tenant default model.
+//   - Search App present with a gp- model group: preserves in-group failover
+//     and never falls back outside the group.
+//   - Missing or empty chat_id uses the app tenant's default. Invalid types
+//     skip translation so malformed settings cannot redirect a query.
+//   - Search App present with missing tenant: refuses to fall back to the
+//     dataset tenant and returns the original question.
+//   - No Search App: uses the dataset tenant's default chat model.
+func TranslateSearchQuestion(ctx context.Context, question string, languages []string, datasetTenantID, searchID, searchTenantID string, searchConfig map[string]any) string {
+	if len(languages) == 0 || question == "" {
 		return question
 	}
-	tenantID := datasetTenantID
-	modelID := ""
-	if owner := strings.TrimSpace(searchTenantID); owner != "" {
+	searchID = strings.TrimSpace(searchID)
+	searchTenantID = strings.TrimSpace(searchTenantID)
+
+	if searchID != "" {
+		if searchTenantID == "" {
+			common.Warn("Skipping search question translation",
+				zap.String("reason", "missing_search_tenant"),
+				zap.Int("languageCount", len(languages)))
+			return question
+		}
+		raw, configured := searchConfig["chat_id"]
+		chatID, valid := raw.(string)
+		if configured && !valid {
+			common.Warn("Skipping search question translation", zap.String("reason", "invalid_chat_id"))
+			return question
+		}
+		modelID := strings.TrimSpace(chatID)
 		// WithTenantID preserves the active tenant, which may differ from the
-		// owner of the authorized search app and its saved model.
-		tenantID = owner
-		modelID = strings.TrimSpace(chatID)
-		ctx = permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), owner)
+		// owner of the authorized search app and its saved model. Preserve the
+		// caller's user ID rather than escalating to the app owner.
+		modelCtx := permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), searchTenantID)
+		if modelID == "" {
+			translated, err := CrossLanguages(modelCtx, searchTenantID, "", question, languages)
+			if err != nil {
+				logSearchTranslationFailure("translate_default", err, false, false, len(languages))
+				return question
+			}
+			return translated
+		}
+		if _, isGroup := common.ParseGroupModelRef(modelID); isGroup {
+			translated, err := CrossLanguages(modelCtx, searchTenantID, modelID, question, languages)
+			if err != nil {
+				logSearchTranslationFailure("translate_group", err, true, true, len(languages))
+				return question
+			}
+			return translated
+		}
+		chatModel, err := NewModelFactory().NewChatModel(modelCtx, modelID)
+		if err != nil || chatModel == nil {
+			if err == nil {
+				err = errModelConfigUnavailable
+			}
+			logSearchTranslationFailure("resolve_model", err, true, false, len(languages))
+			return question
+		}
+		translated, err := crossLanguagesWithModel(modelCtx, chatModel, question, languages)
+		if err != nil {
+			logSearchTranslationFailure("translate_model", err, true, false, len(languages))
+			return question
+		}
+		return translated
 	}
-	translated, err := CrossLanguages(ctx, tenantID, modelID, question, languages)
+
+	translated, err := CrossLanguages(ctx, datasetTenantID, "", question, languages)
 	if err != nil {
-		common.Warn("Failed to translate question", zap.String("llmID", modelID), zap.Error(err))
+		logSearchTranslationFailure("translate_dataset_default", err, false, false, len(languages))
 		return question
 	}
 	return translated

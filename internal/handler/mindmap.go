@@ -150,6 +150,7 @@ func mindMapRetrievalRequest(question string, kbIDs common.StringSlice, searchID
 	rerankCandidatesCount := intFromConfig(searchConfig, "rerank_candidates_count", 100)
 	similarityThreshold := floatFromConfig(searchConfig, "similarity_threshold", 0.2)
 	vectorSimilarityWeight := floatFromConfig(searchConfig, "vector_similarity_weight", 0.3)
+	trimmedSearchID := strings.TrimSpace(searchID)
 	req := &service.RetrievalTestRequest{
 		Datasets:               kbIDs,
 		Question:               question,
@@ -160,11 +161,14 @@ func mindMapRetrievalRequest(question string, kbIDs common.StringSlice, searchID
 		SimilarityThreshold:    &similarityThreshold,
 		VectorSimilarityWeight: &vectorSimilarityWeight,
 		DocIDs:                 stringSliceFromConfig(searchConfig, "doc_ids"),
-		CrossLanguages:         service.ResolveCrossLanguages(nil, searchConfig),
 		Filter:                 mapFromConfig(searchConfig, "meta_data_filter"),
 	}
-	if searchID != "" {
-		req.SearchID = &searchID
+	if trimmedSearchID != "" {
+		req.SearchID = &trimmedSearchID
+	} else {
+		// Without a SearchID, RetrievalTest cannot load saved search_config,
+		// so preserve any inline cross_languages from searchConfig.
+		req.CrossLanguages = service.ResolveCrossLanguages(nil, searchConfig)
 	}
 	if rerankID, _ := searchConfig["rerank_id"].(string); rerankID != "" {
 		req.RerankID = &rerankID

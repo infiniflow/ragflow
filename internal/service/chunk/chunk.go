@@ -155,24 +155,23 @@ func NewChunkService() *ChunkService {
 //     - Builds doc_aggs by aggregating chunks per document
 //  7. Apply retrieval by children to group child chunks under parent chunks
 func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.RetrievalTestRequest) (*service.RetrievalTestResponse, error) {
-	common.Info("RetrievalTest started", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question))
+	common.Info("RetrievalTest started", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets))
 
 	common.Debug(fmt.Sprintf("RetrievalTest request:\n"+
 		"    kbID=%v\n"+
-		"    question=%s\n"+
 		"    page=%v, size=%v\n"+
-		"    docIDs=%v\n"+
+		"    docIDCount=%d\n"+
 		"    topK=%v\n"+
-		"    crossLanguages=%v\n"+
+		"    crossLanguageCount=%d\n"+
 		"    searchID=%v\n"+
-		"    filter=%v\n"+
+		"    hasFilter=%t\n"+
 		"    rerankID=%v\n"+
 		"    keyword=%v\n"+
 		"    similarityThreshold=%v, vectorSimilarityWeight=%v",
-		req.Datasets, req.Question,
-		common.PtrString(req.Page), common.PtrString(req.Size), req.DocIDs,
-		common.PtrString(req.TopK), req.CrossLanguages, common.PtrString(req.SearchID),
-		req.Filter,
+		req.Datasets,
+		common.PtrString(req.Page), common.PtrString(req.Size), len(req.DocIDs),
+		common.PtrString(req.TopK), len(req.CrossLanguages), common.PtrString(req.SearchID),
+		req.Filter != nil,
 		common.PtrString(req.RerankID),
 		common.PtrString(req.Keyword),
 		common.PtrString(req.SimilarityThreshold), common.PtrString(req.VectorSimilarityWeight)))
@@ -239,18 +238,23 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		rerankCandidatesCount = *req.RerankCandidatesCount
 	}
 
-	if req.SearchID != nil && *req.SearchID != "" {
+	searchID := ""
+	if req.SearchID != nil {
+		searchID = strings.TrimSpace(*req.SearchID)
+	}
+	if searchID != "" {
 		// If search_id is set, get meta_data_filter and chat_id from search_config
 		if s.searchService == nil {
 			return nil, fmt.Errorf("search service not configured")
 		}
-		searchDetail, err := s.searchService.GetDetail(ctx, *req.SearchID)
+		searchDetail, err := s.searchService.GetDetail(ctx, searchID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get search app %s: %w", *req.SearchID, err)
+			return nil, fmt.Errorf("failed to get search app %s: %w", searchID, err)
 		}
+		searchTenantID, _ = searchDetail["tenant_id"].(string)
+		searchTenantID = strings.TrimSpace(searchTenantID)
 		if cfg, ok := searchConfigMap(searchDetail["search_config"]); ok && cfg != nil {
 			searchConfig = cfg
-			searchTenantID, _ = searchDetail["tenant_id"].(string)
 			if req.RerankCandidatesCount == nil || *req.RerankCandidatesCount == 0 {
 				rerankCandidatesCount = 100
 				if configuredRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
@@ -272,7 +276,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			}
 			chatID, _ = searchConfig["chat_id"].(string)
 		} else {
-			common.Warn("No search_config found in search detail", zap.String("searchID", *req.SearchID))
+			common.Warn("No search_config found in search detail", zap.String("searchID", searchID))
 		}
 	}
 
@@ -300,7 +304,8 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		// The metadata store is read lazily, and a failed read must not silently
 		// drop the filter: the user's conditions would then be ignored and the
 		// search could return the documents they explicitly excluded.
-		common.Info("metadata filter conditions", zap.Any("filter", filter))
+		filterMethod, _ := filter["method"].(string)
+		common.Info("Applying metadata filter", zap.String("method", filterMethod))
 		datasetIDs := []string(req.Datasets)
 		filteredDocIDs, filterErr := service.ApplyMetaDataFilterWithLoader(ctx, filter,
 			service.NewMetadataService().Loader(datasetIDs),
@@ -324,7 +329,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	}
 
 	crossLanguages := service.ResolveCrossLanguages(req.CrossLanguages, searchConfig)
-	modifiedQuestion := service.TranslateSearchQuestion(ctx, req.Question, crossLanguages, tenantIDs[0], searchTenantID, chatID)
+	modifiedQuestion := service.TranslateSearchQuestion(ctx, req.Question, crossLanguages, tenantIDs[0], searchID, searchTenantID, searchConfig)
 	auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
 
 	// Apply keyword extraction on the question (append keywords to question)
@@ -335,18 +340,22 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			extractedKeywords = kw
 			return kwErr
 		}); err != nil {
-			common.Warn("Failed to extract keywords from question", zap.Error(err))
+			reason, statusCode := service.ClassifyModelCallError(err)
+			fields := []zap.Field{zap.String("reason", reason)}
+			if statusCode > 0 {
+				fields = append(fields, zap.Int("statusCode", statusCode))
+			}
+			common.Warn("Failed to extract keywords from question", fields...)
 		} else {
 			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
 		}
 	}
 
-	if modifiedQuestion != req.Question {
-		common.Info("Modified question after transformations",
-			zap.String("originalQuestion", req.Question),
-			zap.String("modifiedQuestion", modifiedQuestion),
-			zap.Strings("crossLanguages", crossLanguages),
-			zap.Bool("keywordExtraction", req.Keyword != nil && *req.Keyword))
+	if len(crossLanguages) > 0 || (req.Keyword != nil && *req.Keyword) {
+		common.Info("Question transformations completed",
+			zap.Int("crossLanguageCount", len(crossLanguages)),
+			zap.Bool("keywordExtraction", req.Keyword != nil && *req.Keyword),
+			zap.Bool("questionChanged", modifiedQuestion != req.Question))
 	}
 
 	// Get tag-based rank features via LabelQuestion. The result is logged inside
@@ -470,7 +479,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
 		}
 
-		common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
+		common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
 		return &service.RetrievalTestResponse{
 			Chunks:  filteredChunks,

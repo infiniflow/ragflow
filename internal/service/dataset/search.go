@@ -53,7 +53,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		return nil, err
 	}
 	userID := permission.UserIDFromContext(ctx)
-	common.Info("SearchDatasets started", zap.String("userID", userID), zap.Any("datasets", req.DatasetIDs), zap.String("question", req.Question))
+	common.Info("SearchDatasets started", zap.String("userID", userID), zap.Any("datasets", req.DatasetIDs))
 
 	page := common.DefaultPage
 	if req.Page != nil {
@@ -98,7 +98,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	searchID := ""
 	if req.SearchID != nil {
-		searchID = *req.SearchID
+		searchID = strings.TrimSpace(*req.SearchID)
 	}
 	rerankID := ""
 	if req.RerankID != nil {
@@ -181,9 +181,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			return nil, fmt.Errorf("invalid search_id")
 		}
 		searchConfig, _ = searchDetail["search_config"].(map[string]any)
+		searchTenantID, _ = searchDetail["tenant_id"].(string)
+		searchTenantID = strings.TrimSpace(searchTenantID)
 		if searchConfig != nil {
-			searchTenantID, _ = searchDetail["tenant_id"].(string)
-			searchTenantID = strings.TrimSpace(searchTenantID)
 			rerankCandidatesCount = 100
 			if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
 				metadataFilter = scMetadataFilter
@@ -333,7 +333,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 
 	// Apply cross_languages and keyword extraction
 	crossLanguages := service.ResolveCrossLanguages(req.CrossLanguages, searchConfig)
-	modifiedQuestion := service.TranslateSearchQuestion(ctx, question, crossLanguages, tenantIDs[0], searchTenantID, chatID)
+	modifiedQuestion := service.TranslateSearchQuestion(ctx, question, crossLanguages, tenantIDs[0], searchID, searchTenantID, searchConfig)
 	if keyword {
 		auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
 		// Group failover: a gp- default model whose member fails the keyword
@@ -344,7 +344,12 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			extractedKeywords = kw
 			return kwErr
 		}); err != nil {
-			common.Warn("Failed to extract keywords from question", zap.Error(err))
+			reason, statusCode := service.ClassifyModelCallError(err)
+			fields := []zap.Field{zap.String("reason", reason)}
+			if statusCode > 0 {
+				fields = append(fields, zap.Int("statusCode", statusCode))
+			}
+			common.Warn("Failed to extract keywords from question", fields...)
 		} else {
 			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
 		}
@@ -409,7 +414,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
-		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
+		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
 		pyChunks := common.ConvertFloatsToPyFormat(filteredChunks).([]map[string]interface{})
 

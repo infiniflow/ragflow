@@ -758,3 +758,99 @@ func TestGinSSEWriter_WriteMultipleDeltasAndDisconnect(t *testing.T) {
 		t.Fatalf("expected delta3 to not be written after disconnect, got: %q", body)
 	}
 }
+
+func TestSearchBotsBetaAuthShareAndEmbedIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("guest without valid token is blocked before handler on retrieval, ask, and mindmap", func(t *testing.T) {
+		var serviceCalls int
+		ret := &mockChunkService{
+			retrievalTestFn: func(req *service.RetrievalTestRequest) (*service.RetrievalTestResponse, error) {
+				serviceCalls++
+				return &service.RetrievalTestResponse{}, nil
+			},
+		}
+		h := NewSearchBotHandler(nil, nil, service.NewModelFactory(), ret)
+		auth := &AuthHandler{userService: &stubUserTokenResolver{}}
+
+		r := gin.New()
+		group := r.Group("/api/v1/searchbots")
+		group.Use(auth.BetaAuthMiddleware())
+		group.POST("/retrieval", h.RetrievalTest)
+		group.POST("/ask", h.Ask)
+		group.POST("/mindmap", h.MindMap)
+
+		for _, endpoint := range []string{"/api/v1/searchbots/retrieval", "/api/v1/searchbots/ask", "/api/v1/searchbots/mindmap"} {
+			for _, header := range []string{"", "Bearer invalid-guest-token"} {
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"kb_ids":["kb1"],"question":"hello","search_id":"app"}`))
+				req.Header.Set("Content-Type", "application/json")
+				if header != "" {
+					req.Header.Set("Authorization", header)
+				}
+				r.ServeHTTP(w, req)
+
+				var resp struct {
+					Code common.ErrorCode `json:"code"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("%s (%q) unmarshal error: %v", endpoint, header, err)
+				}
+				if resp.Code != common.CodeDataError {
+					t.Errorf("%s (%q) code = %v, want %v", endpoint, header, resp.Code, common.CodeDataError)
+				}
+			}
+		}
+		if serviceCalls != 0 {
+			t.Errorf("service calls for rejected guests = %d, want 0", serviceCalls)
+		}
+	})
+
+	t.Run("valid beta token propagates token owner identity into retrieval context", func(t *testing.T) {
+		var gotUserID, gotTenantID string
+		ret := &contextCapturingRetriever{
+			fn: func(ctx context.Context, req *service.RetrievalTestRequest) (*service.RetrievalTestResponse, error) {
+				gotUserID = permission.UserIDFromContext(ctx)
+				gotTenantID = permission.TenantIDFromContext(ctx)
+				return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, nil
+			},
+		}
+		h := NewSearchBotHandler(nil, nil, nil, ret)
+		auth := &AuthHandler{
+			userService: &stubUserTokenResolver{
+				resolveBetaAPITokenFn: func(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error) {
+					return &service.AuthIdentity{
+						User:     &entity.User{ID: "token-owner"},
+						TenantID: "token-tenant",
+					}, common.CodeSuccess, nil
+				},
+			},
+		}
+
+		r := gin.New()
+		group := r.Group("/api/v1/searchbots")
+		group.Use(auth.BetaAuthMiddleware())
+		group.POST("/retrieval", h.RetrievalTest)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/searchbots/retrieval", strings.NewReader(`{"kb_ids":["kb1"],"question":"hello","search_id":"app"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer valid-beta-token")
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+		}
+		if gotUserID != "token-owner" || gotTenantID != "token-tenant" {
+			t.Errorf("propagated identity = (%q, %q), want (%q, %q)", gotUserID, gotTenantID, "token-owner", "token-tenant")
+		}
+	})
+}
+
+type contextCapturingRetriever struct {
+	fn func(ctx context.Context, req *service.RetrievalTestRequest) (*service.RetrievalTestResponse, error)
+}
+
+func (c *contextCapturingRetriever) RetrievalTest(ctx context.Context, req *service.RetrievalTestRequest) (*service.RetrievalTestResponse, error) {
+	return c.fn(ctx, req)
+}

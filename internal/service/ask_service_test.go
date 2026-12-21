@@ -19,10 +19,15 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
 
 // ---- mocks ----
@@ -292,6 +297,144 @@ func TestAskService_TemperatureMissingUsesLLMSettingDefaults(t *testing.T) {
 	}
 	if llm.gotConfig.TopP == nil || *llm.gotConfig.TopP != DefaultAskTopP {
 		t.Errorf("expected LLM_SETTING_DEFAULTS top_p %v, got %+v", DefaultAskTopP, llm.gotConfig)
+	}
+}
+
+func TestBuildAskStreamOptionsCrossLanguagesPolicy(t *testing.T) {
+	cfg := map[string]interface{}{
+		"cross_languages": []interface{}{" English ", "German"},
+	}
+
+	t.Run("with search id keeps search id and omits saved cross_languages override", func(t *testing.T) {
+		opts := BuildAskStreamOptions("search-1", cfg)
+		if opts.SearchID != "search-1" {
+			t.Fatalf("SearchID = %q, want %q", opts.SearchID, "search-1")
+		}
+		if len(opts.CrossLanguages) != 0 {
+			t.Fatalf("CrossLanguages = %v, want empty when SearchID is set", opts.CrossLanguages)
+		}
+	})
+
+	t.Run("without search id preserves inline cross_languages", func(t *testing.T) {
+		opts := BuildAskStreamOptions("", cfg)
+		if opts.SearchID != "" {
+			t.Fatalf("SearchID = %q, want empty", opts.SearchID)
+		}
+		if len(opts.CrossLanguages) != 2 || opts.CrossLanguages[0] != "English" || opts.CrossLanguages[1] != "German" {
+			t.Fatalf("CrossLanguages = %v, want [English German]", opts.CrossLanguages)
+		}
+	})
+
+	t.Run("explicit caller CrossLanguages still flows through AskService to RetrievalTest", func(t *testing.T) {
+		var captured *RetrievalTestRequest
+		ret := &capturingRetriever{
+			fn: func(ctx context.Context, req *RetrievalTestRequest) (*RetrievalTestResponse, error) {
+				captured = req
+				return &RetrievalTestResponse{
+					Chunks: []map[string]interface{}{{"id": "c1", "content_with_weight": "chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"}},
+				}, nil
+			},
+		}
+		llm := &fakeStreamLLM{chunks: []string{"answer"}}
+		svc := NewAskService(ret, nil, 0, 0)
+		opts := BuildAskStreamOptions("search-1", cfg)
+		opts.CrossLanguages = []string{"French"}
+		collect(svc.StreamWithOptions(t.Context(), llm, "test", []string{"kb1"}, opts))
+		if captured == nil {
+			t.Fatal("RetrievalTest was not called")
+		}
+		if captured.SearchID == nil || *captured.SearchID != "search-1" {
+			t.Fatalf("SearchID = %v, want search-1", captured.SearchID)
+		}
+		if len(captured.CrossLanguages) != 1 || captured.CrossLanguages[0] != "French" {
+			t.Fatalf("CrossLanguages = %v, want [French]", captured.CrossLanguages)
+		}
+	})
+}
+
+type capturingRetriever struct {
+	fn func(ctx context.Context, req *RetrievalTestRequest) (*RetrievalTestResponse, error)
+}
+
+func (r *capturingRetriever) RetrievalTest(ctx context.Context, req *RetrievalTestRequest) (*RetrievalTestResponse, error) {
+	return r.fn(ctx, req)
+}
+
+func TestClassifyModelCallErrorDoesNotExposeBody(t *testing.T) {
+	reason, code := ClassifyModelCallError(fmt.Errorf("wrapped: %w", &modelModule.APIStatusError{
+		Status: 400,
+		Body:   `{"error":"SECRET_PROMPT_ECHO"}`,
+	}))
+	if reason != "provider_http_error" || code != 400 {
+		t.Fatalf("got (%q, %d), want (%q, 400)", reason, code, "provider_http_error")
+	}
+	reason, code = ClassifyModelCallError(context.DeadlineExceeded)
+	if reason != "timeout" || code != 0 {
+		t.Fatalf("got (%q, %d), want (%q, 0)", reason, code, "timeout")
+	}
+	reason, code = ClassifyModelCallError(ErrNoDefaultModel)
+	if reason != "default_model_unconfigured" || code != 0 {
+		t.Fatalf("got (%q, %d), want (%q, 0)", reason, code, "default_model_unconfigured")
+	}
+	reason, code = ClassifyModelCallError(fmt.Errorf("upstream error: SECRET_BODY"))
+	if reason != "model_call_failed" || code != 0 {
+		t.Fatalf("got (%q, %d), want (%q, 0)", reason, code, "model_call_failed")
+	}
+}
+
+func TestTranslateSearchQuestionMissingSearchTenantDoesNotUseDatasetDefault(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	var datasetDefaultCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		datasetDefaultCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Translated"}}]}`)
+	}))
+	defer srv.Close()
+
+	status := string(entity.StatusValid)
+	for _, row := range []any{
+		&entity.UserTenant{ID: "ut-ds", UserID: "ds-team", TenantID: "ds-team", Role: "owner", InvitedBy: "ds-team", LLMID: "ds-default", Status: &status},
+		&entity.TenantModelProvider{ID: "ds-prov", UserID: "ds-team", TenantID: "ds-team", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "ds-inst", ProviderID: "ds-prov", InstanceName: "local", APIKey: "test", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, srv.URL)},
+		&entity.TenantModel{ID: "ds-default", ProviderID: "ds-prov", InstanceID: "ds-inst", ModelName: "ds-model", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := permission.WithIdentity(t.Context(), "ds-team", "ds-team")
+
+	// Confirm the dataset default model actually works when there is no Search App ID.
+	if got := TranslateSearchQuestion(ctx, "original", []string{"English"}, "ds-team", "", "", nil); got != "Translated" {
+		t.Fatalf("without searchID got %q, want Translated", got)
+	}
+	if got := datasetDefaultCalls.Load(); got != 1 {
+		t.Fatalf("dataset default calls without searchID = %d, want 1", got)
+	}
+
+	// With a Search App ID present and an empty searchTenantID, translation must
+	// refuse to fall back to the dataset tenant's default model.
+	datasetDefaultCalls.Store(0)
+	if got := TranslateSearchQuestion(ctx, "original", []string{"English"}, "ds-team", "search-app-1", "", map[string]any{"chat_id": "some-model"}); got != "original" {
+		t.Fatalf("with searchID and empty searchTenantID got %q, want original", got)
+	}
+	if got := datasetDefaultCalls.Load(); got != 0 {
+		t.Errorf("dataset default calls with missing search tenant = %d, want 0", got)
+	}
+	const original = "  Original question?\n第二行 "
+	for _, id := range []any{"missing-model", nil, 42, "gp-0123456789abcdef0123456789abcdef"} {
+		got := TranslateSearchQuestion(ctx, original, []string{"English"}, "ds-team", "search-app-1", "ds-team", map[string]any{"chat_id": id})
+		if got != original || datasetDefaultCalls.Load() != 0 {
+			t.Errorf("chat_id=%v: question=%q, default calls=%d", id, got, datasetDefaultCalls.Load())
+		}
+	}
+	if got := TranslateSearchQuestion(ctx, original, []string{"English"}, "ds-team", "search-app-1", "ds-team", nil); got != "Translated" {
+		t.Errorf("absent chat_id: got %q, want tenant default translation", got)
 	}
 }
 
