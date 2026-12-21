@@ -128,9 +128,7 @@ async def test_missing_access_key_halves_name_the_fields_instead_of_raising(monk
 
     module = _load_service(monkeypatch)
     with patch("boto3.client") as client_factory:
-        ok, message, result = await module.verify_api_key(
-            PROVIDER, _key(bedrock_ak="", bedrock_sk=""), model_info=MODEL_INFO
-        )
+        ok, message, result = await module.verify_api_key(PROVIDER, _key(bedrock_ak="", bedrock_sk=""), model_info=MODEL_INFO)
         client_factory.assert_not_called()
 
     assert ok is False
@@ -145,9 +143,7 @@ async def test_missing_access_key_halves_name_the_fields_instead_of_raising(monk
 async def test_iam_role_without_an_arn_names_the_arn_field(monkeypatch):
     module = _load_service(monkeypatch)
     with patch("boto3.client") as client_factory:
-        ok, message, result = await module.verify_api_key(
-            PROVIDER, _key(auth_mode="iam_role", aws_role_arn=""), model_info=MODEL_INFO
-        )
+        ok, message, result = await module.verify_api_key(PROVIDER, _key(auth_mode="iam_role", aws_role_arn=""), model_info=MODEL_INFO)
         client_factory.assert_not_called()
 
     assert ok is False
@@ -162,9 +158,7 @@ async def test_assume_role_failure_names_the_role_and_region(monkeypatch):
     sts = MagicMock()
     sts.assume_role.side_effect = RuntimeError("AccessDenied")
     with patch("boto3.client", return_value=sts):
-        ok, message, result = await module.verify_api_key(
-            PROVIDER, _key(auth_mode="iam_role", aws_role_arn="arn:aws:iam::1:role/r"), model_info=MODEL_INFO
-        )
+        ok, message, result = await module.verify_api_key(PROVIDER, _key(auth_mode="iam_role", aws_role_arn="arn:aws:iam::1:role/r"), model_info=MODEL_INFO)
 
     assert ok is False
     assert "arn:aws:iam::1:role/r" in message
