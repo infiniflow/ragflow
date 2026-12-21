@@ -38,11 +38,9 @@ import (
 // they exist only so v1 DSLs that reference Python-era sentinel
 // components ("ExitLoop") still compile and run in the Go port.
 //
-// Membership semantics inside a Loop's sub-graph: legacy names that
-// appear as descendants of a Loop are absorbed as no-op members of the
-// sub-graph; they do not contribute to loop control. Termination is
-// driven by the Loop's loop_termination_condition predicate, not by
-// reaching an ExitLoop node.
+// Inside a Loop's sub-graph, an ExitLoop member is a `break`: when it
+// runs, the Loop stops after the current iteration (see exitLoopBody in
+// loop_subgraph.go). Outside a Loop it stays a no-op.
 var legacyNoOpNames = map[string]bool{
 	"exitloop": true,
 }

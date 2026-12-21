@@ -259,6 +259,9 @@ func buildSubWorkflow(
 		if err != nil {
 			return nil, err
 		}
+		if strings.EqualFold(name, "ExitLoop") {
+			body = exitLoopBody(loopID, body)
+		}
 		nodes[cpnID] = sub.AddLambdaNode(cpnID,
 			compose.InvokableLambda[map[string]any, map[string]any](withStateBracket(cpnID, name, body)),
 			compose.WithNodeName(cpnID),
@@ -396,6 +399,37 @@ func subCanvasForMembers(c *Canvas, members map[string]bool) *Canvas {
 		sub.Components[id] = comp
 	}
 	return sub
+}
+
+// exitLoopBody wraps the body of an ExitLoop member of loopID's
+// sub-graph. Running it records a break request for that loop, which
+// the loop condition (translateLoopCondition) consumes at the end of the
+// current iteration.
+func exitLoopBody(loopID string, body nodeBodyFn) nodeBodyFn {
+	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
+		state, err := GetStateFromContext(ctx)
+		if err != nil || state == nil {
+			return nil, fmt.Errorf("agent: loop %q: exit loop: no canvas state in context", loopID)
+		}
+		state.SetGlobal(exitLoopKey(loopID), true)
+		return body(ctx, in)
+	}
+}
+
+// takeExitLoopRequest reports whether an ExitLoop member of loopID ran
+// in the current iteration, and clears the request.
+func takeExitLoopRequest(state *CanvasState, loopID string) bool {
+	requested, _ := state.GetGlobal(exitLoopKey(loopID))
+	if requested != true {
+		return false
+	}
+	state.SetGlobal(exitLoopKey(loopID), false)
+	return true
+}
+
+// exitLoopKey is the Globals key holding loopID's pending break request.
+func exitLoopKey(loopID string) string {
+	return "__exit_loop__:" + loopID
 }
 
 // loopInitKey is the synthetic cpn_id used for the LoopInit entry node
@@ -573,6 +607,9 @@ func translateLoopCondition(loopID string, params map[string]any) (workflowx.Loo
 		state, err := GetStateFromContext(ctx)
 		if err != nil || state == nil {
 			return false, fmt.Errorf("loop %q: condition eval: no canvas state in context", loopID)
+		}
+		if takeExitLoopRequest(state, loopID) {
+			return true, nil
 		}
 		if len(conditions) == 0 {
 			// No conditions mean the loop only stops at max count
