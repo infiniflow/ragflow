@@ -30,7 +30,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/harness/core"
 	"ragflow/internal/harness/core/schema"
-	"ragflow/internal/utility"
 )
 
 // TriggerCondition defines when summarization activates.
@@ -299,7 +298,7 @@ func truncateText(s string, maxLen int) string {
 	if maxLen > utf8.RuneCountInString(s) {
 		return s
 	}
-	return utility.TruncateRunes(s, maxLen) + "..."
+	return common.TruncateRunes(s, maxLen) + "..."
 }
 
 func buildSummaryPrompt[M core.MessageType](content string) M {

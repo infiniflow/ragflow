@@ -40,7 +40,6 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
@@ -264,7 +263,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 		}
 		name = strings.TrimSpace(nameStr)
 	}
-	name = utility.TruncateRunes(name, 255)
+	name = common.TruncateRunes(name, 255)
 
 	prologue := ""
 	if dialog.PromptConfig != nil {
@@ -515,7 +514,7 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		if !ok || strings.TrimSpace(nameStr) == "" {
 			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
-		req["name"] = utility.TruncateRunes(strings.TrimSpace(nameStr), 255)
+		req["name"] = common.TruncateRunes(strings.TrimSpace(nameStr), 255)
 	}
 
 	updateFields := make(map[string]interface{})
@@ -1567,19 +1566,19 @@ func channelSessionName(firstQuery, channelName string) string {
 	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
 	channel := normalizeChannelSessionNameText(channelName)
 	if channel == "" {
-		return utility.TruncateRunes(query, channelSessionNameMaxRunes)
+		return common.TruncateRunes(query, channelSessionNameMaxRunes)
 	}
 
 	prefix := "(channel: " + channel + ") "
 	if query == "" {
-		return utility.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+		return common.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
 	}
 	prefixRunes := []rune(prefix)
 	if len(prefixRunes) >= channelSessionNameMaxRunes {
 		return string(prefixRunes[:channelSessionNameMaxRunes])
 	}
 	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
-		query = utility.TruncateRunes(query, room)
+		query = common.TruncateRunes(query, room)
 	}
 	return prefix + query
 }

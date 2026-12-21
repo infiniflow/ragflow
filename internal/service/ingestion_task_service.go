@@ -34,7 +34,6 @@ import (
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
 	"ragflow/internal/service/chunkversion"
-	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -1531,7 +1530,7 @@ func (s *IngestionTaskService) buildOpenLogInput(ctx context.Context, task *enti
 			}
 		}
 	}
-	input.PipelineTitle = utility.TruncateRunes(input.PipelineTitle, common.PipelineTitleLimit)
+	input.PipelineTitle = common.TruncateRunes(input.PipelineTitle, common.PipelineTitleLimit)
 	return input, nil
 }
 
@@ -1719,7 +1718,7 @@ func (s *IngestionTaskService) truncateIngestionEventMessage(message string) str
 	// The marker is tiny relative to the configured limits for any practical
 	// input. Keep a defensive fallback for an unexpectedly huge rune count.
 	marker := fmt.Sprintf("… [truncated, %d chars dropped]", len(runes))
-	return utility.TruncateRunes(marker, limits.MaxMessageChars)
+	return common.TruncateRunes(marker, limits.MaxMessageChars)
 }
 
 // FinalizeStoppingTask finalizes a task left in STOPPING after its worker
