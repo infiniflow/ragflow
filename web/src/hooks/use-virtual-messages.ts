@@ -80,11 +80,13 @@ export const useVirtualMessages = (
   }, [containerRef]);
 
   // A replaced transcript (mount or conversation switch) has no append to
-  // follow (whether handled by followOnAppend or an external scroll owner),
-  // so open it at the bottom.
+  // follow, so open it at the bottom unless an external scroll owner manages
+  // initial positioning (avoiding an uncancellable TanStack scroll reconcile).
   useEffect(() => {
-    scrollToBottom();
-  }, [resetKey, scrollToBottom]);
+    if (!disableAutoFollow) {
+      scrollToBottom();
+    }
+  }, [disableAutoFollow, resetKey, scrollToBottom]);
 
   return { virtualizer, scrollToBottom };
 };
