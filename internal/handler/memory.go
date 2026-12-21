@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -868,19 +867,12 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 
 	query := c.Query("query")
 
-	similarityThreshold, err := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
-	if err != nil || math.IsNaN(similarityThreshold) || math.IsInf(similarityThreshold, 0) || similarityThreshold < 0 || similarityThreshold > 1 {
-		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
+	similarityThreshold, keywordsSimilarityWeight, ok := parseMemoryRetrievalWeights(c)
+	if !ok {
 		return
 	}
-	keywordsSimilarityWeight, err := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
-	if err != nil || math.IsNaN(keywordsSimilarityWeight) || math.IsInf(keywordsSimilarityWeight, 0) || keywordsSimilarityWeight < 0 || keywordsSimilarityWeight > 1 {
-		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
-		return
-	}
-	topN, _ := strconv.Atoi(c.DefaultQuery("top_n", "5"))
-	if topN <= 0 || topN > 100 {
-		common.RespondError(c, common.CodeArgumentError, "top_n must be between 1 and 100")
+	topN, ok := parseMemoryPageLimit(c, "top_n", 5)
+	if !ok {
 		return
 	}
 
@@ -951,19 +943,12 @@ func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
 // parseListMemoryFactsParams validates and builds the filter and search parameter
 // maps for GET /api/v1/memories/:memory_id/facts.
 func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[string]interface{}, bool) {
-	similarityThreshold, err := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
-	if err != nil || math.IsNaN(similarityThreshold) || math.IsInf(similarityThreshold, 0) || similarityThreshold < 0 || similarityThreshold > 1 {
-		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
+	similarityThreshold, keywordsSimilarityWeight, ok := parseMemoryRetrievalWeights(c)
+	if !ok {
 		return nil, nil, false
 	}
-	keywordsSimilarityWeight, err := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
-	if err != nil || math.IsNaN(keywordsSimilarityWeight) || math.IsInf(keywordsSimilarityWeight, 0) || keywordsSimilarityWeight < 0 || keywordsSimilarityWeight > 1 {
-		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
-		return nil, nil, false
-	}
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
-	if limit <= 0 || limit > 100 {
-		common.RespondError(c, common.CodeArgumentError, "limit must be between 1 and 100")
+	limit, ok := parseMemoryPageLimit(c, "limit", 10)
+	if !ok {
 		return nil, nil, false
 	}
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
@@ -988,7 +973,7 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 		"offset":                     offset,
 	}
 	// The parameters a caller can reason about. Experiment controls (arms,
-	// boosts, fusion, pool, the channel quotas, the context cut-offs, the
+	// boosts, fusion, the channel quotas, the context cut-offs, the
 	// superseded-row policy) are not part of this endpoint: they live on
 	// POST /internal/memories/{memory_id}/retrieve as one `overrides` object.
 	// Naming one here is an error rather than a silent no-op — a dropped knob is
@@ -1087,9 +1072,8 @@ func (h *MemoryHandler) GetMessages(c *gin.Context) {
 
 	agentID := c.DefaultQuery("agent_id", "")
 	sessionID := c.DefaultQuery("session_id", "")
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
-	if limit <= 0 || limit > 100 {
-		common.RespondError(c, common.CodeArgumentError, "limit must be between 1 and 100")
+	limit, ok := parseMemoryPageLimit(c, "limit", 10)
+	if !ok {
 		return
 	}
 	if len(memoryIDs) == 0 {

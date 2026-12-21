@@ -79,7 +79,6 @@ func TestMemoryRetrieveParamsAcceptsOverridesInternally(t *testing.T) {
 		Limit: 5,
 		Overrides: map[string]interface{}{
 			"fusion":            "rrf",
-			"pool":              float64(200),
 			"topic_quota":       float64(8),
 			"observation_quota": 0.4,
 			"superseded_last":   "on",
@@ -90,12 +89,107 @@ func TestMemoryRetrieveParamsAcceptsOverridesInternally(t *testing.T) {
 	if !ok {
 		t.Fatalf("internal retrieve rejected the overrides: %s", context.Errors.String())
 	}
-	if params["pool"] != 200 || params["topic_quota"] != 8 {
-		t.Fatalf("integer overrides = %v/%v, want 200/8", params["pool"], params["topic_quota"])
+	if params["topic_quota"] != 8 {
+		t.Fatalf("integer overrides = %v, want 8", params["topic_quota"])
 	}
 	if params["observation_quota"] != 0.4 || params["fusion"] != "rrf" || params["superseded_last"] != "on" {
 		t.Fatalf("overrides = %v", params)
 	}
+}
+
+// TestMemoryRetrieveParamsRejectsRetiredOverrides pins that the two retired
+// knobs no longer have any effect: they must fail like any unknown override
+// rather than being accepted and silently dropped.
+func TestMemoryRetrieveParamsRejectsRetiredOverrides(t *testing.T) {
+	for _, key := range []string{"pool", "rule_quota"} {
+		t.Run(key, func(t *testing.T) {
+			context, recorder := retrieveContext(t)
+			request := &memoryRetrieveRequest{Query: "q", Limit: 5, Overrides: map[string]interface{}{key: float64(200)}}
+			if _, _, ok := memoryRetrieveParams(context, request, true); ok {
+				t.Fatalf("retired override %q was accepted", key)
+			}
+			body := decodeBody(t, recorder)
+			if code := body["code"]; code != float64(101) {
+				t.Fatalf("code = %v, want 101", code)
+			}
+			if message, _ := body["message"].(string); message != "unknown override: "+key {
+				t.Fatalf("message = %q, want unknown override: %s", message, key)
+			}
+		})
+	}
+}
+
+// TestMemoryRetrieveParamsDefaultsAndBounds pins the contract of the body
+// endpoint: the documented default page size, clamping above the cap, explicit
+// zero weights kept intact, and out-of-range weights rejected.
+func TestMemoryRetrieveParamsDefaultsAndBounds(t *testing.T) {
+	context, _ := retrieveContext(t)
+	_, params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{Query: "q"}, false)
+	if !ok {
+		t.Fatalf("default request rejected: %s", context.Errors.String())
+	}
+	if params["top_n"] != 20 || params["offset"] != 0 {
+		t.Fatalf("defaults = top_n %v offset %v, want 20/0", params["top_n"], params["offset"])
+	}
+	if params["similarity_threshold"] != memorySimilarityThresholdDefault ||
+		params["keywords_similarity_weight"] != memoryKeywordsSimilarityWeightDefault {
+		t.Fatalf("default weights = %v/%v, want 0.2/0.7", params["similarity_threshold"], params["keywords_similarity_weight"])
+	}
+
+	zero, one := 0.0, 1.0
+	contextExplicit, _ := retrieveContext(t)
+	_, explicitParams, ok := memoryRetrieveParams(contextExplicit, &memoryRetrieveRequest{
+		Query:               "q",
+		Limit:               20,
+		Offset:              3,
+		SimilarityThreshold: &zero,
+		KeywordsSimilarityW: &one,
+	}, false)
+	if !ok {
+		t.Fatalf("explicit boundary weights rejected: %s", contextExplicit.Errors.String())
+	}
+	if explicitParams["similarity_threshold"] != 0.0 || explicitParams["keywords_similarity_weight"] != 1.0 {
+		t.Fatalf("explicit weights = %v/%v, want 0/1", explicitParams["similarity_threshold"], explicitParams["keywords_similarity_weight"])
+	}
+	if explicitParams["offset"] != 3 {
+		t.Fatalf("offset = %v, want 3", explicitParams["offset"])
+	}
+
+	for _, tc := range []struct {
+		name        string
+		threshold   *float64
+		keywords    *float64
+		offset      int
+		wantMessage string
+	}{
+		{name: "threshold above one", threshold: floatPtr(1.1), wantMessage: "similarity_threshold must be a finite number between 0 and 1"},
+		{name: "threshold below zero", threshold: floatPtr(-0.1), wantMessage: "similarity_threshold must be a finite number between 0 and 1"},
+		{name: "keyword weight above one", keywords: floatPtr(1.5), wantMessage: "keywords_similarity_weight must be a finite number between 0 and 1"},
+		{name: "keyword weight below zero", keywords: floatPtr(-0.01), wantMessage: "keywords_similarity_weight must be a finite number between 0 and 1"},
+		{name: "negative offset", offset: -1, wantMessage: "offset must be greater than or equal to 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			context, recorder := retrieveContext(t)
+			request := &memoryRetrieveRequest{
+				Query:               "q",
+				Limit:               5,
+				Offset:              tc.offset,
+				SimilarityThreshold: tc.threshold,
+				KeywordsSimilarityW: tc.keywords,
+			}
+			if _, _, ok := memoryRetrieveParams(context, request, false); ok {
+				t.Fatal("invalid retrieve request was accepted")
+			}
+			body := decodeBody(t, recorder)
+			if body["code"] != float64(101) || body["message"] != tc.wantMessage {
+				t.Fatalf("response = %v, want code 101 message %q", body, tc.wantMessage)
+			}
+		})
+	}
+}
+
+func floatPtr(value float64) *float64 {
+	return &value
 }
 
 // TestMemoryRetrieveParamsRejectsBadOverrides pins the validation: an unknown
@@ -108,7 +202,7 @@ func TestMemoryRetrieveParamsRejectsBadOverrides(t *testing.T) {
 		"bad enum":     {"fusion": "magic"},
 		"ratio out of": {"observation_quota": 1.5},
 		"negative int": {"topic_quota": -1},
-		"non-numeric":  {"pool": "many"},
+		"non-numeric":  {"topic_quota": "many"},
 	} {
 		context, _ := retrieveContext(t)
 		request := &memoryRetrieveRequest{Query: "q", Limit: 5, Overrides: overrides}

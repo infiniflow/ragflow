@@ -130,6 +130,149 @@ func TestSearchMessageRejectsInvalidSimilarity(t *testing.T) {
 	}
 }
 
+// TestParseMemoryRetrievalWeights pins the shared query-string defaults and the
+// explicit boundary values: omitting either knob yields 0.2 / 0.7, while an
+// explicit 0 or 1 is a legitimate request and out-of-range values are rejected
+// with the same argument message every endpoint uses.
+func TestParseMemoryRetrievalWeights(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		query      string
+		wantThresh float64
+		wantWeight float64
+	}{
+		{name: "defaults", query: "", wantThresh: 0.2, wantWeight: 0.7},
+		{name: "explicit zero and one", query: "?similarity_threshold=0&keywords_similarity_weight=1", wantThresh: 0, wantWeight: 1},
+		{name: "explicit one and zero", query: "?similarity_threshold=1&keywords_similarity_weight=0", wantThresh: 1, wantWeight: 0},
+		{name: "mid values", query: "?similarity_threshold=0.35&keywords_similarity_weight=0.6", wantThresh: 0.35, wantWeight: 0.6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/x"+tc.query, nil)
+			threshold, weight, ok := parseMemoryRetrievalWeights(context)
+			if !ok {
+				t.Fatalf("valid request rejected: %s", recorder.Body.String())
+			}
+			if threshold != tc.wantThresh || weight != tc.wantWeight {
+				t.Fatalf("weights = %v/%v, want %v/%v", threshold, weight, tc.wantThresh, tc.wantWeight)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		query   string
+		message string
+	}{
+		{query: "similarity_threshold=-0.1", message: "similarity_threshold must be a finite number between 0 and 1"},
+		{query: "similarity_threshold=1.1", message: "similarity_threshold must be a finite number between 0 and 1"},
+		{query: "similarity_threshold=nan", message: "similarity_threshold must be a finite number between 0 and 1"},
+		{query: "similarity_threshold=inf", message: "similarity_threshold must be a finite number between 0 and 1"},
+		{query: "similarity_threshold=bad", message: "similarity_threshold must be a finite number between 0 and 1"},
+		{query: "keywords_similarity_weight=-0.1", message: "keywords_similarity_weight must be a finite number between 0 and 1"},
+		{query: "keywords_similarity_weight=1.1", message: "keywords_similarity_weight must be a finite number between 0 and 1"},
+		{query: "keywords_similarity_weight=nan", message: "keywords_similarity_weight must be a finite number between 0 and 1"},
+		{query: "keywords_similarity_weight=inf", message: "keywords_similarity_weight must be a finite number between 0 and 1"},
+		{query: "keywords_similarity_weight=bad", message: "keywords_similarity_weight must be a finite number between 0 and 1"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/x?"+tc.query, nil)
+			if _, _, ok := parseMemoryRetrievalWeights(context); ok {
+				t.Fatalf("%s was accepted", tc.query)
+			}
+			var payload struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Code != int(common.CodeArgumentError) || payload.Message != tc.message {
+				t.Fatalf("payload = %+v, want code 101 message %q", payload, tc.message)
+			}
+		})
+	}
+}
+
+// TestParseMemoryPageLimit pins the bounded page parameter: defaults differ per
+// endpoint, 1 and 100 are inclusive bounds, and anything else is rejected with
+// the key-specific message.
+func TestParseMemoryPageLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		key       string
+		fallback  int
+		query     string
+		want      int
+		wantError string
+	}{
+		{name: "top_n default", key: "top_n", fallback: 5, query: "", want: 5},
+		{name: "limit default", key: "limit", fallback: 10, query: "", want: 10},
+		{name: "top_n low bound", key: "top_n", fallback: 5, query: "?top_n=1", want: 1},
+		{name: "top_n high bound", key: "top_n", fallback: 5, query: "?top_n=100", want: 100},
+		{name: "limit low bound", key: "limit", fallback: 10, query: "?limit=1", want: 1},
+		{name: "limit high bound", key: "limit", fallback: 10, query: "?limit=100", want: 100},
+		{name: "top_n zero", key: "top_n", fallback: 5, query: "?top_n=0", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n above cap", key: "top_n", fallback: 5, query: "?top_n=101", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n not a number", key: "top_n", fallback: 5, query: "?top_n=lots", wantError: "top_n must be between 1 and 100"},
+		{name: "limit zero", key: "limit", fallback: 10, query: "?limit=0", wantError: "limit must be between 1 and 100"},
+		{name: "limit above cap", key: "limit", fallback: 10, query: "?limit=101", wantError: "limit must be between 1 and 100"},
+		{name: "limit not a number", key: "limit", fallback: 10, query: "?limit=lots", wantError: "limit must be between 1 and 100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/x"+tc.query, nil)
+			got, ok := parseMemoryPageLimit(context, tc.key, tc.fallback)
+			if tc.wantError != "" {
+				if ok {
+					t.Fatalf("%s was accepted as %d", tc.query, got)
+				}
+				var payload struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				}
+				if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Code != int(common.CodeArgumentError) || payload.Message != tc.wantError {
+					t.Fatalf("payload = %+v, want code 101 message %q", payload, tc.wantError)
+				}
+				return
+			}
+			if !ok || got != tc.want {
+				t.Fatalf("limit = %d ok=%v, want %d", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+// TestSearchMessageRejectsInvalidTopN pins the endpoint-level limit check on
+// /messages/search, including the documented default of 5.
+func TestSearchMessageRejectsInvalidTopN(t *testing.T) {
+	for _, query := range []string{"top_n=0", "top_n=101", "top_n=abc"} {
+		t.Run(query, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("user", &entity.User{ID: "user-1"})
+			c.Request = httptest.NewRequest("GET", "/messages/search?"+query, nil)
+			(&MemoryHandler{}).SearchMessage(c)
+			var payload struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Code != int(common.CodeArgumentError) || payload.Message != "top_n must be between 1 and 100" {
+				t.Fatalf("response=%s", w.Body.String())
+			}
+		})
+	}
+}
+
 // TestParseListMemoryFactsParamsRejectsExperimentKnobs pins the split between
 // the two retrieval paths. The ablation knobs (which arm ran, how the arms were
 // combined, how deep the pool went, how the page was allocated) are accepted
@@ -142,7 +285,6 @@ func TestParseListMemoryFactsParamsRejectsExperimentKnobs(t *testing.T) {
 		"fusion=rrf",
 		"arms=semantic",
 		"boosts=none",
-		"pool=200",
 		"raw_quota=0",
 		"topic_quota=8",
 		"entity_quota=0",
@@ -192,6 +334,89 @@ func TestParseListMemoryFactsParamsKeepsProductParameters(t *testing.T) {
 	}
 	if params["top_n"] != 20 {
 		t.Fatalf("top_n = %v, want 20", params["top_n"])
+	}
+}
+
+// TestParseListMemoryFactsParamsIgnoresRetiredQueryParams pins the agreed
+// compatibility behaviour for the two query keys that used to name removed
+// knobs: they are ignored rather than rejected, and they never reach the
+// retrieval parameters.
+func TestParseListMemoryFactsParamsIgnoresRetiredQueryParams(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, query := range []string{"pool=200", "rule_quota=8", "pool=200&rule_quota=8"} {
+		t.Run(query, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?"+query, nil)
+			_, params, ok := parseListMemoryFactsParams(context)
+			if !ok {
+				t.Fatalf("retired query parameter %q was rejected: %s", query, recorder.Body.String())
+			}
+			if _, present := params["pool"]; present {
+				t.Fatalf("pool leaked into retrieve parameters: %v", params)
+			}
+			if _, present := params["rule_quota"]; present {
+				t.Fatalf("rule_quota leaked into retrieve parameters: %v", params)
+			}
+			if params["top_n"] != 10 {
+				t.Fatalf("default limit = %v, want 10", params["top_n"])
+			}
+		})
+	}
+}
+
+// TestParseListMemoryFactsParamsDefaultsAndBounds pins the query-string
+// contract: default limit 10, bounds enforced with parameter errors, default
+// weights, and explicit 0/1 accepted.
+func TestParseListMemoryFactsParamsDefaultsAndBounds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts", nil)
+	_, params, ok := parseListMemoryFactsParams(context)
+	if !ok {
+		t.Fatalf("default request rejected: %s", recorder.Body.String())
+	}
+	if params["top_n"] != 10 || params["offset"] != 0 {
+		t.Fatalf("default page = top_n %v offset %v, want 10/0", params["top_n"], params["offset"])
+	}
+	if params["similarity_threshold"] != memorySimilarityThresholdDefault ||
+		params["keywords_similarity_weight"] != memoryKeywordsSimilarityWeightDefault {
+		t.Fatalf("default weights = %v/%v", params["similarity_threshold"], params["keywords_similarity_weight"])
+	}
+
+	recorderExplicit := httptest.NewRecorder()
+	contextExplicit, _ := gin.CreateTestContext(recorderExplicit)
+	contextExplicit.Request = httptest.NewRequest(http.MethodGet,
+		"/memories/mem-1/facts?limit=100&offset=5&similarity_threshold=0&keywords_similarity_weight=1", nil)
+	_, explicitParams, explicitOK := parseListMemoryFactsParams(contextExplicit)
+	if !explicitOK {
+		t.Fatalf("explicit boundary request rejected: %s", recorderExplicit.Body.String())
+	}
+	if params := explicitParams; params["top_n"] != 100 || params["offset"] != 5 ||
+		params["similarity_threshold"] != 0.0 || params["keywords_similarity_weight"] != 1.0 {
+		t.Fatalf("explicit params = %v", explicitParams)
+	}
+
+	for _, query := range []string{"limit=0", "limit=101", "limit=lots", "offset=-1"} {
+		t.Run(query, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?"+query, nil)
+			if _, _, ok := parseListMemoryFactsParams(context); ok {
+				t.Fatalf("%s was accepted", query)
+			}
+			var payload struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Code != int(common.CodeArgumentError) {
+				t.Fatalf("code = %d, want %d", payload.Code, common.CodeArgumentError)
+			}
+		})
 	}
 }
 

@@ -6541,19 +6541,21 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `similarity_threshold`: `float`, *Optional*
 
-  The minimum cosine similarity score required for a message to be considered a match. A higher value  yields more precise but fewer results. Defaults to `0.2`.
+  Threshold used by the embedding match and the text query. Defaults to `0.2`.
 
-  - Range [0.0, 1.0]
+  - Range [0.0, 1.0]. Values outside the range, `NaN`, infinities, or non-numeric strings are rejected with code `101`.
 
 - `keywords_similarity_weight`: `float`, *Optional*
 
-  Controls the influence of keyword matching versus semantic (embedding-based) matching in the final relevance score. A value of 0.5 gives them equal weight. Defaults to `0.7`.
+  Keyword weight in the hybrid search. The embedding weight is `1 - keywords_similarity_weight`. Defaults to `0.7`.
 
-  - Range [0.0, 1.0]
+  - Range [0.0, 1.0]. Values outside the range, `NaN`, infinities, or non-numeric strings are rejected with code `101`.
 
 - `top_n`: `int`, *Optional*
 
   The maximum number of most relevant messages to return. This limits the result set size for efficiency. Defaults to `5`.
+
+  - Range `1`–`100`. Values outside the range or non-numeric values are rejected with code `101`.
 
 - `offset`: `int`, *Optional*
 
@@ -6561,11 +6563,11 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Restricts the result to certain message types. Rows are stored under the type they were extracted as, so the accepted values are `raw`, `memory_facts`, `memory_transcript`, `memory_topics` and `observation` (the consolidated rows). Omitting it returns every extracted type, so a raw-only search must pass `raw` (see [List Memory Facts](#list-memory-facts)). Raw rows are truncated to 1200 characters unless `raw_agent_chars` asks for a different bound; an explicit `0` returns the full text.
+  Restricts the result by stored message type. Supported values are `raw`, `memory_facts`, `memory_transcript`, `memory_topics`, `observation`, `entity`, and `link`. By default, the search excludes transcript, topic, entity, and link rows. Pass `raw` for a raw-only search.
 
 - `as_of`: `timestamp`, *Optional*
 
-  Returns only the messages that were true at that instant. A message is true when its `valid_at` is not later than `as_of` and its `invalid_at` is either empty or later than `as_of`. Accepts `YYYY-MM-DD HH:MM:SS` or RFC 3339.
+  Returns only the messages that were true at that instant. A message is true when its `valid_at` is not later than `as_of` and its `invalid_at` is either empty or later than `as_of`. Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. The same timestamp formats apply to `valid_at_from` and `valid_at_to`.
 
 - `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
 
@@ -6721,7 +6723,7 @@ The response has the same shape as Get memory consolidation, and reports the sta
 
 **GET** `/api/v1/memories/{memory_id}/facts?limit={limit}&offset={offset}&query={query}`
 
-Lists or searches only the facts one memory has extracted. Raw conversations are excluded, so this is the entry point for recalling what a memory knows rather than what was said.
+Lists or searches the facts one memory has extracted. The default recall can include topic and transcript passages. To search stored raw conversations, include `raw` in `message_type`.
 
 #### Request
 
@@ -6749,23 +6751,37 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Restricts the result to specific row types: `memory_facts`, `memory_transcript`, `memory_topics` and `observation`. Defaults to the memory's fact types (see [Retrieve Memory Facts](#retrieve-memory-facts)).
+  Selects row types for the main recall query. Defaults to the memory's fact types and observations. The default fusion path can supplement those rows with topic and transcript passages.
+
+- `agent_id`, `session_id`, `user_id`: `string`, *Optional*
+
+  Restrict recall to rows associated with the given agent, session, or user.
 
 - `limit`: `int`, *Optional*
 
-  Page size, `1`–`100`. Defaults to `10`.
+  Page size, `1`–`100`. Defaults to `10`. Values outside the range or non-numeric values are rejected with code `101` (never clamped).
 
 - `offset`: `int`, *Optional*
 
-  Number of facts to skip. Defaults to `0`.
+  Number of facts to skip. Defaults to `0`. Negative values are rejected with code `101`.
 
 - `as_of` / `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
 
   Temporal filters over the fact's `valid_at`/`invalid_at` window; same semantics as [Search Message](#search-message).
 
+- `query_date`: `string`, *Optional*
+
+  Reserved on this public endpoint. The internal retrieve endpoint uses this field when the recency boost is enabled.
+
 - `similarity_threshold`, `keywords_similarity_weight`: *Optional*
 
-  Hybrid retrieval knobs, same meaning and defaults (`0.2`, `0.7`) as [Search Message](#search-message).
+  Defaults to `0.2` and `0.7`, respectively. The similarity threshold is used by the embedding match and the text query. In reciprocal rank fusion, the BM25 arm has weight `0.5 + keywords_similarity_weight` and the semantic arm has weight `1`. Both inputs accept values in `[0.0, 1.0]`, including `0` and `1`. Invalid values are rejected with code `101`.
+
+- `raw_agent_chars`: `int`, *Optional*
+
+  Maximum characters kept per reply in `raw` rows. Long rows can also be shortened as a whole. Defaults to `1200`. An explicit `0` returns the stored text. Negative or non-integer values are rejected with HTTP 400 and code `101`. [Search Message](#search-message) returns raw rows without this compaction.
+
+- A supported experiment knob supplied with a non-blank query value is rejected with code `101`. The error points at the internal retrieve endpoint.
 
 #### Response
 
@@ -6879,7 +6895,6 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
     "as_of": "2026-02-11T09:12:03+08:00",
     "valid_at_from": "2026-01-01T00:00:00+08:00",
     "valid_at_to": "2026-03-01T00:00:00+08:00",
-    "query_date": "2026-02-11T09:12:03+08:00",
     "profile": "default",
     "similarity_threshold": 0.2,
     "keywords_similarity_weight": 0.7
@@ -6887,16 +6902,19 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 ```
 
 - `query`: `string`, *Optional*. A natural-language question. Empty lists facts newest first.
-- `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request.
-- `offset`: `int`, *Optional*. Rows to skip. Default `0`.
-- `types`: `list[string]`, *Optional*. Row types to return: `memory_facts`, `memory_transcript`, `memory_topics`, `observation`. Defaults to the memory's fact types.
-- `as_of`, `valid_at_from`, `valid_at_to`, `query_date`: `timestamp` with a zone (`2026-02-11T09:12:03+08:00`), *Optional*. Temporal filters, same semantics as [List Memory Facts](#list-memory-facts). A value without a zone is read as UTC.
-- `profile`: `string`, *Optional*. A server-side retrieval preset. Selecting a name is the supported way to change retrieval behaviour.
-- `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. Hybrid retrieval knobs, defaults `0.2` and `0.7`.
+- `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request; values below or equal to `0` fall back to the default.
+- `offset`: `int`, *Optional*. Rows to skip. Default `0`. Negative values are rejected with code `101`.
+- `types`: `list[string]`, *Optional*. Row types for the main recall query, with the same behavior as `message_type` in [List Memory Facts](#list-memory-facts).
+- `agent_id`, `session_id`, `user_id`: `string`, *Optional*. Narrow the recall the same way the query parameters on [List Memory Facts](#list-memory-facts) do.
+- `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*. Temporal filters with the same semantics as [List Memory Facts](#list-memory-facts). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time.
+- `query_date`: `string`, *Optional*. Reserved on the public endpoint. With the internal recency boost enabled, `YYYY-MM-DD HH:MM:SS` in the server's local time supplies the reference date.
+- `profile`: `string`, *Optional*. Omit it or use `default` for the default retrieval behavior. Other non-empty names are rejected with code `101`.
+- `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. The public endpoint uses the same defaults, range, and fusion weights as [List Memory Facts](#list-memory-facts).
+- `overrides`: `object`, *Optional*. The public endpoint rejects a non-empty `overrides` object with code `101`.
 
 The response is the same row shape as [List Memory Facts](#list-memory-facts).
 
-> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `pool`, `topic_quota`, `entity_quota`, `raw_quota`, `observation_quota`, `evidence_floor`, `superseded_last`). These are experiment controls, not API: their names, defaults and effects can change without notice, and a public request that names one is rejected with code `101`.
+> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `topic_quota`, `entity_quota`, `raw_quota`, `observation_quota`, `evidence_floor`, `superseded_last`). These experiment controls can change without notice. Unknown override names are rejected with code `101` (`unknown override: <name>`).
 
 ### Answer Memory
 
@@ -6937,15 +6955,19 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `top_n`: `int`, *Optional*
 
-  How many recalled rows to consider, `1`–`50`. Defaults to `8`.
+  How many recalled rows to consider. Defaults to `8`; values above `100` are clamped to `100` and values `<= 0` fall back to the default.
 
 - `max_tokens`: `int`, *Optional*
 
   Context budget handed to the answer model. Rows are taken in ranked order until the budget is spent. Defaults to `4096`.
 
+- `raw_agent_chars`: `int`, *Optional*
+
+  Maximum characters kept per reply when rendering a row of type `raw` into the answer context. Defaults to `500`. An explicit `0` skips this compaction. This setting applies to `raw` rows only. Negative or non-integer values are rejected with HTTP 400 and code `101`.
+
 - `query_date`: `string`, *Optional*
 
-  Anchors relative dates in the question ("last March") and the temporal arm to a date instead of today.
+  Date supplied to the answer model as the question date, for interpreting phrases such as "last March". Defaults to the server's current date. The temporal recall arm follows the retriever's time-window rules.
 
 - `llm_id`: `string`, *Optional*
 
@@ -7029,7 +7051,7 @@ curl --location 'http://{address}/api/v1/messages?memory_id=6c8983badede11f083f1
 
 - `limit`: `int`, *Optional*
 
-  Control the number of messages returned. Defaults to `10`.
+  Control the number of messages returned. Defaults to `10`. Range `1`–`100`; values outside the range or non-numeric values are rejected with code `101`.
 
 #### Response
 

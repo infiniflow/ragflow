@@ -19,6 +19,7 @@ package handler
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -33,10 +34,56 @@ import (
 // high.
 const memoryRetrieveLimitMax = 100
 
+// Hybrid retrieval defaults shared by the query-string and body endpoints.
+const (
+	memorySimilarityThresholdDefault      = 0.2
+	memoryKeywordsSimilarityWeightDefault = 0.7
+)
+
+// parseMemoryRetrievalWeights parses the two hybrid retrieval knobs from query
+// parameters. An omitted value takes the shared default; explicit 0 and 1 are
+// valid. Invalid or out-of-range values are rejected with the argument code.
+func parseMemoryRetrievalWeights(c *gin.Context) (float64, float64, bool) {
+	similarityThreshold, err := strconv.ParseFloat(
+		c.DefaultQuery("similarity_threshold", strconv.FormatFloat(memorySimilarityThresholdDefault, 'f', -1, 64)), 64)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
+		return 0, 0, false
+	}
+	if err := checkUnitInterval("similarity_threshold", similarityThreshold); err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return 0, 0, false
+	}
+	keywordsWeight, err := strconv.ParseFloat(
+		c.DefaultQuery("keywords_similarity_weight", strconv.FormatFloat(memoryKeywordsSimilarityWeightDefault, 'f', -1, 64)), 64)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
+		return 0, 0, false
+	}
+	if err := checkUnitInterval("keywords_similarity_weight", keywordsWeight); err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return 0, 0, false
+	}
+	return similarityThreshold, keywordsWeight, true
+}
+
+// parseMemoryPageLimit parses a bounded page-size query parameter. A missing
+// value takes defaultLimit; a non-numeric or out-of-range value is rejected
+// with the same argument error for the key.
+func parseMemoryPageLimit(c *gin.Context, key string, defaultLimit int) (int, bool) {
+	limit, _ := strconv.Atoi(c.DefaultQuery(key, strconv.Itoa(defaultLimit)))
+	if limit <= 0 || limit > memoryRetrieveLimitMax {
+		common.RespondError(c, common.CodeArgumentError,
+			fmt.Sprintf("%s must be between 1 and %d", key, memoryRetrieveLimitMax))
+		return 0, false
+	}
+	return limit, true
+}
+
 // memoryRetrieveOverrides are the tuning knobs the internal endpoint accepts.
 //
-// They are ablations, not product parameters: arms/boosts/fusion/pool/quotas
-// exist so an offline experiment can hold one variable still, and each of them
+// They are ablations, not product parameters: arms/boosts/fusion/quotas exist
+// so an offline experiment can hold one variable still, and each of them
 // changes what the page contains. Keeping them on a separate path means the
 // public contract is the small set of parameters a caller can reason about,
 // while the experiment harness keeps the knobs it needs.
@@ -44,25 +91,30 @@ var memoryRetrieveOverrides = map[string]string{
 	"arms":              "string",
 	"boosts":            "string",
 	"fusion":            "enum:rrf,weighted_sum",
-	"pool":              "int",
 	"topic_quota":       "int",
 	"entity_quota":      "int",
 	"raw_quota":         "int",
-	"rule_quota":        "int",
 	"observation_quota": "ratio",
 	"evidence_floor":    "ratio",
 	"superseded_last":   "enum:on,off",
 }
 
-// memoryExperimentKnobs are the override names sorted, so the public endpoint
-// can name the offending one deterministically. One list feeds both the
+// memoryExperimentKnobNames returns the override names sorted, so the public
+// endpoint can name the offending one deterministically. One map feeds both the
 // rejection on GET /facts and the accepted vocabulary on the internal path;
 // TestMemoryExperimentKnobsMatchOverrides keeps them from drifting apart.
-var memoryExperimentKnobs = []string{
-	"arms", "boosts", "entity_quota", "evidence_floor", "fusion",
-	"observation_quota", "pool", "raw_quota", "rule_quota", "superseded_last",
-	"topic_quota",
+func memoryExperimentKnobNames() []string {
+	names := make([]string, 0, len(memoryRetrieveOverrides))
+	for name := range memoryRetrieveOverrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
+
+// memoryExperimentKnobs are the override names sorted, so the public endpoint
+// can name the offending one deterministically.
+var memoryExperimentKnobs = memoryExperimentKnobNames()
 
 // memoryExperimentQueryOverride returns the first experiment knob a legacy
 // request named, or "" when it named none.
@@ -170,11 +222,11 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 		common.RespondError(c, common.CodeArgumentError, "offset must be greater than or equal to 0")
 		return nil, nil, false
 	}
-	similarityThreshold := 0.2
+	similarityThreshold := memorySimilarityThresholdDefault
 	if request.SimilarityThreshold != nil {
 		similarityThreshold = *request.SimilarityThreshold
 	}
-	keywordsWeight := 0.7
+	keywordsWeight := memoryKeywordsSimilarityWeightDefault
 	if request.KeywordsSimilarityW != nil {
 		keywordsWeight = *request.KeywordsSimilarityW
 	}
