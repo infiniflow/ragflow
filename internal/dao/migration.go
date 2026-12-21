@@ -1161,27 +1161,6 @@ func renameColumnIfExists(ctx context.Context, db *gorm.DB, model interface{ Tab
 	return migrator.RenameColumn(model, oldName, newName)
 }
 
-// addColumnIfNotExists adds a column if it doesn't exist
-func addColumnIfNotExists(ctx context.Context, db *gorm.DB, tableName, columnName, columnDef string) error {
-	if !db.WithContext(ctx).Migrator().HasTable(tableName) {
-		return nil
-	}
-
-	exists, err := columnExists(ctx, db, tableName, columnName)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
-
-	common.Info("Adding column",
-		zap.String("table", tableName),
-		zap.String("column", columnName))
-	sql := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", tableName, columnName, columnDef)
-	return db.WithContext(ctx).Exec(sql).Error
-}
-
 // columnExists reports whether the current database already has the column.
 // TABLE_SCHEMA is pinned to DATABASE() so that a MySQL server hosting more than
 // one RAGFlow database never matches another schema's tables.

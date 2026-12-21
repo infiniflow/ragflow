@@ -37,10 +37,6 @@ import (
 // SeedCanvasTemplates seeds workflow templates from internal/agent/templates/*.json.
 // Built-in ingestion pipelines are served by the embedded pipeline registry.
 func SeedCanvasTemplates(ctx context.Context, db *gorm.DB) error {
-	if err := addColumnIfNotExists(ctx, db, "canvas_template", "parser_ids", "LONGTEXT NULL"); err != nil {
-		return fmt.Errorf("failed to ensure canvas_template.parser_ids column: %w", err)
-	}
-
 	dir := findAgentTemplatesDir()
 	if dir == "" {
 		common.Warn("No template directories found, skipping canvas template seeding")

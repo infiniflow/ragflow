@@ -9,6 +9,12 @@ and startup. ID 0 records completion of the historical schema and data
 migrations in `internal/dao`. The baseline runs through `legacy.go` and uses
 the existing DAO model list for AutoMigrate.
 
+Built-in agent templates and default system settings are not migrations. Every
+standalone start and every `--migrate` run replaces the templates with those in
+the build and inserts missing settings. Changing a template or adding a setting
+needs no migration ID. Existing settings are never overwritten, so changing or
+removing one does.
+
 Each numbered migration belongs in `vNNNNNN_description.go`. Use a version greater
 than every existing migration and register one step in its `init` function.
 Go compiles the migration and keeps its source filename in the binary's
