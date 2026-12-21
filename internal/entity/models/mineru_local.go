@@ -207,6 +207,30 @@ func healthURL(base *url.URL, path string) string {
 	return u.String()
 }
 
+// minerUAPIURL appends a path to a configured MinerU base URL without touching
+// its query or fragment. A raw string concatenation would place the path after
+// a query value (e.g. "?token=x/file_parse"), so every API endpoint must be
+// built through the URL's path rather than by appending to the whole string.
+func minerUAPIURL(baseURL, path string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return "", fmt.Errorf("invalid MinerU base URL: %w", err)
+	}
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	if escaped == "" || escaped == "/" {
+		escaped = "/" + strings.TrimLeft(path, "/")
+	} else {
+		escaped += "/" + strings.TrimLeft(path, "/")
+	}
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", fmt.Errorf("invalid MinerU base path: %w", err)
+	}
+	u.Path = decoded
+	u.RawPath = escaped
+	return u.String(), nil
+}
+
 func minerUGET(ctx context.Context, client *http.Client, rawURL, token string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -270,7 +294,10 @@ func (m *MinerULocalModel) ParseFile(ctx context.Context, modelName *string, con
 	if err != nil {
 		return nil, err
 	}
-	apiURL := joinURL(resolvedBaseURL, m.baseModel.URLSuffix.DocumentParse)
+	apiURL, err := minerUAPIURL(resolvedBaseURL, m.baseModel.URLSuffix.DocumentParse)
+	if err != nil {
+		return nil, err
+	}
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)

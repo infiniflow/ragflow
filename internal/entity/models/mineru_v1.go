@@ -117,6 +117,17 @@ func minerUBearerFromAPIKey(apiKey string) string {
 	return MinerUBearerTokenFromAPIKey(apiKey)
 }
 
+// minerUAPIURLOrRaw keeps the API path before the query string when a proxy
+// base URL carries query parameters. The old raw concatenation put the path
+// after the query and silently targeted the wrong endpoint.
+func minerUAPIURLOrRaw(baseURL, path string) string {
+	u, err := minerUAPIURL(baseURL, path)
+	if err != nil {
+		return strings.TrimRight(baseURL, "/") + "/" + path
+	}
+	return u
+}
+
 // MinerUV1OCRMode maps mineru_parse_method (auto, txt, ocr) onto the V1 job field ocr_mode.
 func MinerUV1OCRMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -172,7 +183,7 @@ func MinerUSupportsV1(ctx context.Context, baseURL, apiKey string) (bool, error)
 			return entry.supported, nil
 		}
 	}
-	code, body, err := minerUGET(ctx, minerUHTTPClient(), baseURL+"/v1/health", token)
+	code, body, err := minerUGET(ctx, minerUHTTPClient(), minerUAPIURLOrRaw(baseURL, "v1/health"), token)
 	if err != nil && code == 0 {
 		return false, err
 	}
@@ -369,7 +380,7 @@ func minerUV1ServerSupportsTasks(ctx context.Context, client *http.Client, baseU
 			return entry.supportsTasks, entry.decided
 		}
 	}
-	code, body, err := minerUGET(ctx, client, baseURL+"/v1/health", token)
+	code, body, err := minerUGET(ctx, client, minerUAPIURLOrRaw(baseURL, "v1/health"), token)
 	if err != nil || code < 200 || code >= 300 {
 		return false, false
 	}
@@ -433,7 +444,7 @@ func ParseMinerUV1(ctx context.Context, baseURL, apiKey, filename string, conten
 // complete → parse job → poll → download zip and/or markdown.
 func parseMinerUV1Legacy(ctx context.Context, client *http.Client, token, baseURL, name string, content []byte, sum [32]byte, backend, ocrMode string) (*MinerUV1Result, error) {
 	var created minerUV1UploadResponse
-	if err := minerUJSON(ctx, client, http.MethodPost, baseURL+"/v1/uploads", token, map[string]any{
+	if err := minerUJSON(ctx, client, http.MethodPost, minerUAPIURLOrRaw(baseURL, "v1/uploads"), token, map[string]any{
 		"filename":  name,
 		"bytes":     len(content),
 		"mime_type": minerUMimeType(name),
@@ -459,7 +470,7 @@ func parseMinerUV1Legacy(ctx context.Context, client *http.Client, token, baseUR
 			return nil, err
 		}
 		var completed minerUV1UploadResponse
-		if err := minerUJSON(ctx, client, http.MethodPost, baseURL+"/v1/uploads/"+created.ID+"/complete", token, nil, &completed); err != nil {
+		if err := minerUJSON(ctx, client, http.MethodPost, minerUAPIURLOrRaw(baseURL, "v1/uploads/"+url.PathEscape(created.ID)+"/complete"), token, nil, &completed); err != nil {
 			return nil, fmt.Errorf("complete upload: %w", err)
 		}
 		if completed.File == nil || completed.File.ID == "" {
@@ -479,7 +490,7 @@ func parseMinerUV1Legacy(ctx context.Context, client *http.Client, token, baseUR
 		"ocr_mode":       MinerUV1OCRMode(ocrMode),
 	}
 	var job minerUV1JobResponse
-	if err := minerUJSON(ctx, client, http.MethodPost, baseURL+"/v1/parse/jobs", token, jobBody, &job); err != nil {
+	if err := minerUJSON(ctx, client, http.MethodPost, minerUAPIURLOrRaw(baseURL, "v1/parse/jobs"), token, jobBody, &job); err != nil {
 		return nil, fmt.Errorf("create parse job: %w", err)
 	}
 	if job.JobID == "" {
@@ -499,7 +510,7 @@ func parseMinerUV1Legacy(ctx context.Context, client *http.Client, token, baseUR
 				pollWait = minerUV1PollMax
 			}
 		}
-		if err := minerUJSON(ctx, client, http.MethodGet, baseURL+"/v1/parse/jobs/"+job.JobID, token, nil, &job); err != nil {
+		if err := minerUJSON(ctx, client, http.MethodGet, minerUAPIURLOrRaw(baseURL, "v1/parse/jobs/"+url.PathEscape(job.JobID)), token, nil, &job); err != nil {
 			return nil, fmt.Errorf("poll parse job: %w", err)
 		}
 	}
@@ -519,7 +530,7 @@ func parseMinerUV1Legacy(ctx context.Context, client *http.Client, token, baseUR
 			continue
 		}
 		if ref, ok := file.OutputFiles["zip"]; ok && ref.artifactID() != "" && len(result.Zip) == 0 {
-			body, err := minerUDownloadFile(ctx, baseURL, token, baseURL+"/v1/files/"+ref.artifactID()+"/content")
+			body, err := minerUDownloadFile(ctx, baseURL, token, minerUAPIURLOrRaw(baseURL, "v1/files/"+url.PathEscape(ref.artifactID())+"/content"))
 			if err != nil {
 				if artifactErr == nil {
 					artifactErr = fmt.Errorf("download zip: %w", err)
@@ -529,7 +540,7 @@ func parseMinerUV1Legacy(ctx context.Context, client *http.Client, token, baseUR
 			}
 		}
 		if ref, ok := file.OutputFiles["markdown"]; ok && ref.artifactID() != "" && result.Markdown == "" {
-			body, err := minerUDownloadFile(ctx, baseURL, token, baseURL+"/v1/files/"+ref.artifactID()+"/content")
+			body, err := minerUDownloadFile(ctx, baseURL, token, minerUAPIURLOrRaw(baseURL, "v1/files/"+url.PathEscape(ref.artifactID())+"/content"))
 			if err != nil {
 				if artifactErr == nil {
 					artifactErr = fmt.Errorf("download markdown: %w", err)
@@ -714,7 +725,7 @@ type minerUTaskResponse struct {
 // legacy retry).
 func parseMinerUTasks(ctx context.Context, client *http.Client, token, baseURL, name string, content []byte, sum [32]byte, backend, ocrMode string) (*MinerUV1Result, error) {
 	var created minerUTaskResponse
-	if err := minerUJSON(ctx, client, http.MethodPost, baseURL+"/v1/tasks", token, map[string]any{
+	if err := minerUJSON(ctx, client, http.MethodPost, minerUAPIURLOrRaw(baseURL, "v1/tasks"), token, map[string]any{
 		"files": []map[string]any{{
 			"file_name": name,
 			"bytes":     len(content),
@@ -763,7 +774,7 @@ func parseMinerUTasks(ctx context.Context, client *http.Client, token, baseURL, 
 			}
 		}
 		var detail minerUTaskResponse
-		if err := minerUJSON(ctx, client, http.MethodGet, baseURL+"/v1/tasks/"+url.PathEscape(created.TaskID), token, nil, &detail); err != nil {
+		if err := minerUJSON(ctx, client, http.MethodGet, minerUAPIURLOrRaw(baseURL, "v1/tasks/"+url.PathEscape(created.TaskID)), token, nil, &detail); err != nil {
 			return nil, fmt.Errorf("poll task: %w", err)
 		}
 		task = &detail

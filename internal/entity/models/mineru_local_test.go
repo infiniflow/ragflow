@@ -350,3 +350,24 @@ func TestHealthURLPreservesPrefixAndQuery(t *testing.T) {
 		}
 	}
 }
+
+// TestMinerUAPIURLPreservesQuery verifies that API paths are appended before
+// the query string, for both the local parse endpoint and the V1 probe URL.
+func TestMinerUAPIURLPreservesQuery(t *testing.T) {
+	cases := []struct {
+		base, path, want string
+	}{
+		{"http://host/model/proxy/55?token=x", "file_parse", "http://host/model/proxy/55/file_parse?token=x"},
+		{"http://host/model/proxy/55/?token=a/b/", "v1/health", "http://host/model/proxy/55/v1/health?token=a/b/"},
+		{"http://host/proxy/a%2Fb/?token=x", "v1/tasks", "http://host/proxy/a%2Fb/v1/tasks?token=x"},
+	}
+	for _, c := range cases {
+		got, err := minerUAPIURL(c.base, c.path)
+		if err != nil {
+			t.Fatalf("minerUAPIURL(%q, %q): %v", c.base, c.path, err)
+		}
+		if got != c.want {
+			t.Errorf("minerUAPIURL(%q, %q) = %q, want %q", c.base, c.path, got, c.want)
+		}
+	}
+}
