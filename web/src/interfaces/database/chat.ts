@@ -380,6 +380,8 @@ export interface IExternalChatInfo {
 export interface IMessage extends Message {
   id: string;
   awaitingServerId?: boolean;
+  /** UI identity for a locally created message across the server ID handoff. */
+  renderKey?: string;
   conversationId?: string; // To distinguish which conversation the message belongs to
 }
 

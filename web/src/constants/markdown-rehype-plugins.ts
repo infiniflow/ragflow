@@ -15,6 +15,7 @@
  */
 
 import { defaultSchema } from 'hast-util-sanitize';
+import rehypeKatex from 'rehype-katex';
 import rehypeSanitize from 'rehype-sanitize';
 import type { PluggableList } from 'unified';
 
@@ -63,4 +64,10 @@ export const MarkdownSanitizeSchema = {
 export const RehypeSanitizeAssistantMarkdown: PluggableList[number] = [
   rehypeSanitize,
   MarkdownSanitizeSchema,
+];
+
+// rehype-katex handles parse errors internally with a non-throwing fallback.
+export const RehypeKatex: PluggableList[number] = [
+  rehypeKatex,
+  { strict: 'ignore' },
 ];

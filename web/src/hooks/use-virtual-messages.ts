@@ -44,9 +44,13 @@ export const useVirtualMessages = (
     getScrollElement: () => containerRef.current,
     getItemKey: (index) => {
       const message = messages?.[index];
-      return message ? buildMessageUuidWithRole(message) : index;
+      return message
+        ? (message.renderKey ?? buildMessageUuidWithRole(message))
+        : index;
     },
     estimateSize: () => EstimatedMessageHeight,
+    useFlushSync: false,
+    useAnimationFrameWithResizeObserver: true,
     overscan: 4,
     // A transcript is read from the bottom: keep the distance to the end
     // stable when messages are appended or resized, and follow new output
