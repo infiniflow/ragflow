@@ -78,8 +78,8 @@ type LinkToDatasetsRequest struct {
 //
 // Missing resources return sentinel errors; runtime failures retain their cause.
 func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDatasetsRequest, mode string) error {
-	if mode == "replace" && req.RemoveKbIDs == nil || mode == "add" && len(req.RemoveKbIDs) > 0 {
-		return common.NewCodedError(common.CodeArgumentError, "replace requires remove_kb_ids; add cannot remove datasets")
+	if mode == "add" && len(req.RemoveKbIDs) > 0 {
+		return common.NewCodedError(common.CodeArgumentError, "add cannot remove datasets")
 	}
 	removedKBIDs := make(map[string]bool, len(req.RemoveKbIDs))
 	for _, id := range req.RemoveKbIDs {
@@ -183,10 +183,18 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 		}
 	}
 
-	// Validate explicit removals before any conversion can mutate documents.
+	// Omitted removals preserve the public replace contract; an explicit list
+	// is a scoped delta and leaves all unmentioned links alone.
+	replaceAll := mode == "replace" && req.RemoveKbIDs == nil
+	removeKbIDs := append([]string(nil), req.RemoveKbIDs...)
+	targetKBIDs := make(map[string]bool, len(req.KbIDs))
+	for _, id := range req.KbIDs {
+		targetKBIDs[id] = true
+	}
+	// Validate every removal before any conversion can mutate documents.
 	checker := permission.NewDatabaseChecker(dao.DB)
 	for _, fileID := range allFileIDs {
-		if len(removedKBIDs) == 0 {
+		if !replaceAll && len(removedKBIDs) == 0 {
 			break
 		}
 		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
@@ -198,8 +206,15 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 				continue
 			}
 			doc, err := s.documentDAO.GetByID(ctx, dao.DB, *mapping.DocumentID)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue // Conversion cleans up historical links to deleted documents.
+			}
 			if err != nil {
 				return err
+			}
+			if replaceAll && !targetKBIDs[doc.KbID] && !removedKBIDs[doc.KbID] {
+				removedKBIDs[doc.KbID] = true
+				removeKbIDs = append(removeKbIDs, doc.KbID)
 			}
 			if removedKBIDs[doc.KbID] {
 				if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: doc.ID}, permission.OperationDeleteContent); err != nil {
@@ -209,10 +224,10 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 		}
 	}
 
-	return s.convertFiles(ctx, allFileIDs, req.KbIDs, req.RemoveKbIDs)
+	return s.convertFiles(ctx, allFileIDs, req.KbIDs, removeKbIDs)
 }
 
-// convertFiles preserves unmentioned links and removes only explicit selections.
+// convertFiles applies the additions and removals validated by LinkToDatasets.
 func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs, removeKbIDs []string) error {
 	// The settings the created documents run under are recorded under the upload
 	// version each dataset allocates at the end: the sink holds them until then.
@@ -253,6 +268,15 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs,
 				continue
 			}
 			doc, getErr := s.documentDAO.GetByID(ctx, dao.DB, *m.DocumentID)
+			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+				// Only retire this stale mapping, never a newly restored document's link.
+				missing := dao.DB.Model(&entity.Document{}).Select("1").Where("id = ?", *m.DocumentID)
+				if err := dao.DB.WithContext(ctx).Where("id = ? AND NOT EXISTS (?)", m.ID, missing).
+					Delete(&entity.File2Document{}).Error; err != nil {
+					return fmt.Errorf("remove stale document link: %w", err)
+				}
+				continue
+			}
 			if getErr != nil {
 				return fmt.Errorf("load linked document: %w", getErr)
 			}
@@ -261,11 +285,12 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs,
 			}
 			existingKBIDs[doc.KbID] = struct{}{}
 			if _, remove := removedKBIDs[doc.KbID]; remove {
-				if err = s.documentSvc.RemoveDocumentKeepFile(ctx, doc.ID); err != nil {
-					return fmt.Errorf("remove linked document %s: %w", doc.ID, err)
+				if err := permission.NewDatabaseChecker(dao.DB).CheckResource(permission.WithoutRequestCache(ctx),
+					permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: doc.ID}, permission.OperationDeleteContent); err != nil {
+					return err
 				}
-				if err = s.file2DocumentDAO.DeleteByDocumentID(ctx, dao.DB, doc.ID); err != nil {
-					return fmt.Errorf("remove document link %s: %w", doc.ID, err)
+				if err = s.documentSvc.RemoveLinkedDocument(ctx, doc.ID); err != nil {
+					return fmt.Errorf("remove linked document %s: %w", doc.ID, err)
 				}
 			}
 		}

@@ -557,6 +557,18 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate, documentOperation); err != nil {
 			return err
 		}
+		if destFileID != "" && file.Type == FileTypeFolder {
+			entries, err := s.fileDAO.ListDescendants(ctx, dao.DB, file.ID)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, *file)
+			for _, entry := range entries {
+				if entry.Type == FileTypeFolder && (entry.SourceType == string(entity.FileSourceKnowledgebase) || entry.DatasetID != nil && *entry.DatasetID != "") {
+					return errors.New("dataset-managed folders cannot be moved")
+				}
+			}
+		}
 	}
 
 	if ok, msg := s.checkSourcesDisjoint(ctx, files); !ok {

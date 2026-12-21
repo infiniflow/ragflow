@@ -56,3 +56,15 @@ being deleted without authorization. Document cleanup commits per document;
 a later storage failure retains the file for retry, but completed document
 removals are not rolled back. Object storage and the final metadata commit are
 not atomic.
+
+Review follow-up: `remove_kb_ids` remains optional. Omitted removals use the
+public replace contract; explicit removals are a scoped delta. Each unlink
+commits its document and mapping together. Conversion is synchronous and may
+make partial progress before cancellation; retries can clean legacy dangling
+links. Mirror folders require source provenance, and dataset deletion retains
+ancestor folders needed by surviving shared/local children without relocating
+blob buckets. Dataset-managed folder trees cannot be moved through File Manager.
+Migration 23 also creates `idx_file_dataset_id`. Already-applied pre-release
+migration 23 databases need explicit index verification before rollout; this
+review does not migrate a live stack. Large-tenant query-plan/load validation
+and cross-replica move races are not claimed by local package checks.

@@ -938,7 +938,7 @@ func (dao *FileDAO) PropagateMirrorLocator(ctx context.Context, db *gorm.DB, fil
 
 // ensureMirrorFolders creates the folder rows that mirror a source document's
 // directory, and returns the folder the file row belongs to. Folders are
-// matched by (parent, name, type) so re-running a scan is idempotent.
+// matched by source provenance so local folders never acquire dataset ownership.
 func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *entity.Document, rootID, tenantID, ownerUserID string) string {
 	locator := strings.Trim(*doc.SourceLocator, "/")
 	parts := strings.Split(locator, "/")
@@ -949,9 +949,11 @@ func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *e
 	for index := 0; index < len(parts)-1; index++ {
 		name := parts[index]
 		prefix := strings.Join(parts[:index+1], "/")
+		identity := "path:" + prefix
 		var existing entity.File
 		err := db.WithContext(ctx).
-			Where("tenant_id = ? AND parent_id = ? AND name = ? AND type = ?", tenantID, parentID, name, "folder").
+			Where("tenant_id = ? AND parent_id = ? AND name = ? AND type = ? AND source_type = ? AND source_identity = ? AND source_locator = ? AND (dataset_id IS NULL OR dataset_id = ?)",
+				tenantID, parentID, name, "folder", doc.SourceType, identity, prefix, doc.KbID).
 			First(&existing).Error
 		if err == nil {
 			if existing.DatasetID == nil {
@@ -965,7 +967,6 @@ func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *e
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return parentID
 		}
-		identity := "path:" + prefix
 		folderLocator := prefix
 		folder := &entity.File{
 			ID:             common.GenerateToken(),

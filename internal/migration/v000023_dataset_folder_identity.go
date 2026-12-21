@@ -44,6 +44,11 @@ func migrateDatasetFolderIdentity(ctx context.Context, db *gorm.DB) error {
 			return fmt.Errorf("add file dataset identity: %w", err)
 		}
 	}
+	if !db.Migrator().HasIndex(&entity.File{}, "DatasetID") {
+		if err := db.Migrator().CreateIndex(&entity.File{}, "DatasetID"); err != nil {
+			return fmt.Errorf("index file dataset identity: %w", err)
+		}
+	}
 	var folders []entity.File
 	if err := db.Where("type = ?", "folder").Find(&folders).Error; err != nil {
 		return err

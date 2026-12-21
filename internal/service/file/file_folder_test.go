@@ -829,3 +829,19 @@ func TestMoveFilesSingleFolderWithSubtreeStillMoves(t *testing.T) {
 	movedA := childByName(t, "D", "A")
 	childByName(t, movedA.ID, "B")
 }
+
+func TestMoveFilesRejectsDatasetManagedFolderTree(t *testing.T) {
+	seedMoveHierarchyDB(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := dao.DB.Model(&entity.File{}).Where("id = ?", "B").Updates(map[string]interface{}{"source_type": string(entity.FileSourceKnowledgebase), "user_id": "tenant-1", "dataset_id": ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testFileService().MoveFiles(ctx, []string{"A"}, "D", ""); err == nil || !strings.Contains(err.Error(), "dataset-managed") {
+		t.Fatalf("move managed subtree: %v", err)
+	}
+	requireParent(t, "A", "R")
+	requireParent(t, "B", "A")
+	if got := countChildren(t, "D"); got != 0 {
+		t.Fatalf("destination changed: %d children", got)
+	}
+}
