@@ -758,6 +758,11 @@ func packagedDeepDocModelDirs() []string {
 //   - the onnxruntime_go binding minor in go.mod.
 const DeepDocORTVersion = "1.29.0"
 
+// EnvDeepDocEEModelDir is the sole source of the standalone DeepDoc server's
+// weight directory. It is intentionally edition-scoped (no RAGFLOW prefix) so
+// the standalone deployment is configured independently of the shared config.
+const EnvDeepDocEEModelDir = "DEEPDOC_EE_MODEL_DIR"
+
 // Adaptive-K tunables for the DeepDoc inference gate. Kept here so every
 // layer shares one definition of each key rather than duplicating env names.
 const (
