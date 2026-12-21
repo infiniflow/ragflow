@@ -55,6 +55,82 @@ def test_successful_migration_still_succeeds(tmp_path):
     assert result["failed_batch_ids"] == []
 
 
+def _partial_migration(tmp_path):
+    """Run a migration where docs b/c fail, leaving a resumable progress file."""
+    batches = [[{"_id": "a"}], [{"_id": "b"}, {"_id": "c"}]]
+    migrator = _migrator(tmp_path, batches, [1, RuntimeError("insert failed")])
+    result = migrator.migrate("idx", "tbl", verify_after=False)
+    assert result["status"] == "partial"
+    assert result["failed_batch_ids"] == ["b", "c"]
+    return batches
+
+
+def test_resume_success_reconciles_saved_failures(tmp_path):
+    batches = _partial_migration(tmp_path)
+
+    # A fresh migrator instance, as in a new --resume invocation, where the
+    # previously failed batch now inserts successfully.
+    resumed = _migrator(tmp_path, batches, [1, 2])
+    result = resumed.migrate("idx", "tbl", resume=True, verify_after=False)
+
+    assert result["success"] is True
+    assert result["status"] == "completed"
+    assert result["failed_documents"] == 0
+    assert result["failed_batch_ids"] == []
+    loaded = resumed.progress_manager.load_progress("idx", "tbl")
+    assert loaded.status == "completed"
+    assert loaded.failed_documents == 0
+    assert loaded.failed_batch_ids == []
+
+
+def test_resume_reconciles_only_docs_that_now_succeed(tmp_path):
+    _partial_migration(tmp_path)
+
+    # On resume b succeeds but c fails again: only c remains failed.
+    batches = [[{"_id": "a"}], [{"_id": "b"}], [{"_id": "c"}]]
+    resumed = _migrator(tmp_path, batches, [1, 1, RuntimeError("insert failed")])
+    result = resumed.migrate("idx", "tbl", resume=True, verify_after=False)
+
+    assert result["success"] is False
+    assert result["status"] == "partial"
+    assert result["failed_documents"] == 1
+    assert result["failed_batch_ids"] == ["c"]
+    loaded = resumed.progress_manager.load_progress("idx", "tbl")
+    assert loaded.failed_documents == 1
+    assert loaded.failed_batch_ids == ["c"]
+
+
+def test_resume_refailure_does_not_double_count_failures(tmp_path):
+    batches = _partial_migration(tmp_path)
+
+    resumed = _migrator(tmp_path, batches, [1, RuntimeError("insert failed")])
+    result = resumed.migrate("idx", "tbl", resume=True, verify_after=False)
+
+    assert result["success"] is False
+    assert result["status"] == "partial"
+    assert result["failed_documents"] == 2
+    assert result["failed_batch_ids"] == ["b", "c"]
+
+
+def test_resume_success_clears_duplicate_saved_failures(tmp_path):
+    batches = _partial_migration(tmp_path)
+
+    # Progress files written before reconciliation existed could record the
+    # same failed documents once per attempt.
+    seed = _migrator(tmp_path, batches, [1, 2])
+    progress = seed.progress_manager.load_progress("idx", "tbl")
+    progress.failed_batch_ids = ["b", "c", "b", "c"]
+    progress.failed_documents = 4
+    seed.progress_manager.save_progress(progress)
+
+    result = seed.migrate("idx", "tbl", resume=True, verify_after=False)
+
+    assert result["success"] is True
+    assert result["status"] == "completed"
+    assert result["failed_documents"] == 0
+    assert result["failed_batch_ids"] == []
+
+
 def test_cli_exits_nonzero_on_partial_migration(tmp_path, monkeypatch):
     from click.testing import CliRunner
     from es_ob_migration import cli
