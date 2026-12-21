@@ -232,7 +232,7 @@ The Go provider uses `go.luxor.ai/sandbox v1.12.3`. Each execution runs in a fre
 
 For environment-based setup, set `SANDBOX_PROVIDER_TYPE=luxor` and `LUXOR_API_KEY`. Optional settings are `LUXOR_API_URL`, `LUXOR_IMAGE`, `LUXOR_TIMEOUT`, and `LUXOR_ALLOW_OUTBOUND`. An empty `LUXOR_API_URL` selects the hosted service.
 
-Existing deployments can keep `SANDBOX_PROVIDER_TYPE=tenki` and their saved Admin settings. RAGFlow reads each `TENKI_*` setting when the corresponding `LUXOR_*` variable is absent.
+`SANDBOX_PROVIDER_TYPE` accepts both `luxor` and `tenki`. Admin stores Luxor settings under `sandbox.tenki`. RAGFlow reads each `TENKI_*` setting when the corresponding `LUXOR_*` variable is absent.
 
 Keep outbound networking disabled unless executed code requires it.
 

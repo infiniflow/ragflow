@@ -21,11 +21,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	luxorsdk "go.luxor.ai/sandbox"
@@ -257,6 +260,84 @@ func TestLuxorProvider_DestroyInstance_EmptyID(t *testing.T) {
 	if err := p.DestroyInstance(t.Context(), nil); err == nil {
 		t.Errorf("DestroyInstance(nil): got nil error, want one")
 	}
+}
+
+func newLuxorCloseTestInstance(t *testing.T, endpoint string, httpClient *http.Client) (*LuxorProvider, *SandboxInstance) {
+	t.Helper()
+	client, err := luxorsdk.New(luxorsdk.WithBaseURL(endpoint), luxorsdk.WithHTTPClient(httpClient), luxorsdk.WithAuthToken("lx_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	session, err := client.Session("test-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newLuxorProviderFromConfig(nil)
+	p.initialized = true
+	p.instances[session.ID] = luxorInstance{session: session}
+	return p, &SandboxInstance{InstanceID: session.ID}
+}
+
+func TestLuxorProvider_DestroyInstanceRetriesClose(t *testing.T) {
+	for _, terminal := range []bool{false, true} {
+		name := "success"
+		if terminal {
+			name = "already gone"
+		}
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/TerminateSession") {
+					t.Errorf("unexpected call: %s", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/grpc")
+				if calls.Add(1) == 1 {
+					w.Header().Set("Grpc-Status", "14") // Unavailable
+					return
+				}
+				if terminal {
+					w.Header().Set("Grpc-Status", "5") // NotFound
+					return
+				}
+				w.Header().Set("Trailer", "Grpc-Status")
+				_, _ = w.Write(make([]byte, 5)) // Empty gRPC response.
+				w.Header().Set("Grpc-Status", "0")
+			}))
+			defer server.Close()
+			p, inst := newLuxorCloseTestInstance(t, server.URL, server.Client())
+			if err := p.DestroyInstance(t.Context(), inst); err == nil {
+				t.Fatal("expected first close to fail")
+			}
+			if _, err := p.ExecuteCode(t.Context(), inst, "pass", "python", 1, nil); err == nil || !strings.Contains(err.Error(), "unknown instance") {
+				t.Fatalf("execution after failed close: %v", err)
+			}
+			for range 2 {
+				if err := p.DestroyInstance(t.Context(), inst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if calls.Load() != 2 || len(p.instances) != 0 {
+				t.Fatalf("close calls = %d, tracked instances = %d", calls.Load(), len(p.instances))
+			}
+		})
+	}
+}
+
+func TestLuxorProvider_DestroyInstanceReclaimsFailedClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, inst := newLuxorCloseTestInstance(t, "http://127.0.0.1:1", &http.Client{})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := p.DestroyInstance(ctx, inst); err == nil || len(p.instances) != 1 {
+			t.Fatalf("failed close = %v, tracked instances = %d", err, len(p.instances))
+		}
+		time.Sleep(p.maxLifetime)
+		synctest.Wait()
+		if len(p.instances) != 0 {
+			t.Fatal("expired session still tracked")
+		}
+	})
 }
 
 // TestLuxorProvider_BuildLuxorExecutionResult unit-tests the

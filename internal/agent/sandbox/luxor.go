@@ -51,6 +51,7 @@ var luxorDefaultBaseURL = "https://api.luxor.ai"
 type luxorInstance struct {
 	session       *luxorsdk.Session
 	remoteWorkDir string
+	closeExpiry   *time.Timer
 }
 
 // LuxorProvider runs Python and JavaScript in Luxor microVMs.
@@ -267,7 +268,7 @@ func (p *LuxorProvider) ExecuteCode(
 	p.instancesMu.Lock()
 	instance, ok := p.instances[inst.InstanceID]
 	p.instancesMu.Unlock()
-	if !ok || instance.session == nil {
+	if !ok || instance.session == nil || instance.closeExpiry != nil {
 		return nil, fmt.Errorf("luxor: unknown instance %q", inst.InstanceID)
 	}
 	sess := instance.session
@@ -361,24 +362,35 @@ func (p *LuxorProvider) DestroyInstance(ctx context.Context, inst *SandboxInstan
 	if inst == nil || inst.InstanceID == "" {
 		return fmt.Errorf("luxor: instance id required")
 	}
+	id := inst.InstanceID
 	p.instancesMu.Lock()
-	instance, ok := p.instances[inst.InstanceID]
-	if ok {
-		delete(p.instances, inst.InstanceID)
-	}
-	p.instancesMu.Unlock()
-	if !ok || instance.session == nil {
+	instance := p.instances[id]
+	sess := instance.session
+	if sess == nil {
+		p.instancesMu.Unlock()
 		return nil
 	}
-	sess := instance.session
-	if err := sess.Close(ctx); err != nil {
-		if errors.Is(err, luxorsdk.ErrSessionNotFound) ||
-			errors.Is(err, luxorsdk.ErrSessionTerminated) ||
-			errors.Is(err, luxorsdk.ErrSessionExpired) {
-			return nil
+	forget := func() {
+		p.instancesMu.Lock()
+		if p.instances[id].session == sess {
+			delete(p.instances, id)
 		}
-		return fmt.Errorf("luxor: Close(%s): %w", inst.InstanceID, err)
+		p.instancesMu.Unlock()
 	}
+	// Bound retention if the caller never retries a failed close.
+	if instance.closeExpiry == nil {
+		instance.closeExpiry = time.AfterFunc(p.maxLifetime, forget)
+		p.instances[id] = instance
+	}
+	p.instancesMu.Unlock()
+
+	err := sess.Close(ctx)
+	if err != nil && !errors.Is(err, luxorsdk.ErrSessionNotFound) &&
+		!errors.Is(err, luxorsdk.ErrSessionTerminated) && !errors.Is(err, luxorsdk.ErrSessionExpired) {
+		return fmt.Errorf("luxor: Close(%s): %w", id, err)
+	}
+	instance.closeExpiry.Stop()
+	forget()
 	return nil
 }
 
