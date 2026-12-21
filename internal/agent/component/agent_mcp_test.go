@@ -282,9 +282,11 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 		}
 		return "tenant", nil
 	}, func() mcp.Connector {
-		return mcp.NewServiceConnector(nil, nil, func(_ context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
-			calls <- req
-			return &mcp.RetrievalOutput{Chunks: []map[string]any{}}, nil
+		return mcp.NewServiceConnector(mcp.ServiceCallbacks{
+			Retrieval: func(_ context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
+				calls <- req
+				return &mcp.RetrievalOutput{Chunks: []map[string]any{}}, nil
+			},
 		})
 	}, mcp.Options{StreamableHTTP: true, JSONResponse: true, SSE: true})
 	defer handler.Close()

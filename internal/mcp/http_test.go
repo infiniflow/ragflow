@@ -69,24 +69,42 @@ func TestSDKTransportsAndTools(t *testing.T) {
 	for _, mode := range []string{"json", "stream", "sse"} {
 		t.Run(mode, func(t *testing.T) {
 			var retrieval RetrievalRequest
+			var listDocs ListDocumentsRequest
+			var listChunks ListDocumentChunksRequest
 			var directoryCalls atomic.Int32
 			factory := func() Connector {
-				return NewServiceConnector(
-					func(ctx context.Context, page, size int) ([]map[string]any, int64, error) {
+				return NewServiceConnector(ServiceCallbacks{
+					ListDatasets: func(ctx context.Context, page, size int) ([]map[string]any, int64, error) {
 						directoryCalls.Add(1)
 						user := permission.UserIDFromContext(ctx)
 						if user == "empty" {
 							return nil, 0, nil
 						}
 						return []map[string]any{{"id": user, "name": "Dataset", "description": nil}}, 1, nil
-					}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
+					},
+					ListChats: func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
 						directoryCalls.Add(1)
 						return nil, 0, nil
 					},
-					func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error) {
+					Retrieval: func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error) {
 						retrieval = req
 						return &RetrievalOutput{Chunks: []map[string]any{}, QueryInfo: map[string]any{"question": req.Question}, Pagination: map[string]any{}}, nil
-					})
+					},
+					ListDocuments: func(ctx context.Context, req ListDocumentsRequest) (*ListDocumentsOutput, error) {
+						if permission.UserIDFromContext(ctx) != "alice" {
+							return nil, fmt.Errorf("unexpected document caller")
+						}
+						listDocs = req
+						return &ListDocumentsOutput{DatasetID: req.DatasetID, Documents: []map[string]any{}, Pagination: map[string]any{"page": req.Page, "page_size": req.PageSize}}, nil
+					},
+					ListDocumentChunks: func(ctx context.Context, req ListDocumentChunksRequest) (*DocumentChunksOutput, error) {
+						if permission.UserIDFromContext(ctx) != "alice" {
+							return nil, fmt.Errorf("unexpected chunk caller")
+						}
+						listChunks = req
+						return &DocumentChunksOutput{Document: map[string]any{"id": req.DocumentID, "dataset_id": req.DatasetID}, Chunks: []map[string]any{}, Pagination: map[string]any{"page": req.Page, "page_size": req.PageSize}}, nil
+					},
+				})
 			}
 			h := NewHandler(func(_ context.Context, key string) (string, error) {
 				if key == "" || key == "invalid" {
@@ -99,7 +117,7 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			defer h.Close()
 			ss := clientSession(t, hs.URL, mode, "alice")
 			tools, err := ss.ListTools(t.Context(), nil)
-			if err != nil || len(tools.Tools) != 3 {
+			if err != nil || len(tools.Tools) != 5 {
 				t.Fatalf("tools=%v err=%v", tools, err)
 			}
 			if tools.CacheScope != "private" {
@@ -201,6 +219,57 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			if err != nil || result.IsError || !retrieval.SearchAll || retrieval.Compact || retrieval.MaxChars != 0 {
 				t.Fatalf("explicit all with full output: %+v %v %v", retrieval, result, err)
 			}
+			result, err = ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_list_documents", Arguments: map[string]any{"dataset_id": "ds-1", "keywords": "contract"}})
+			if err != nil || result.IsError {
+				t.Fatalf("list documents: %v %v", result, err)
+			}
+			assertSingleJSON(result, "documents")
+			if listDocs.DatasetID != "ds-1" || listDocs.Keywords != "contract" || listDocs.Page != 1 || listDocs.PageSize != 30 {
+				t.Fatalf("list documents defaults: %+v", listDocs)
+			}
+			listDocs = ListDocumentsRequest{}
+			for _, args := range []map[string]any{
+				{}, {"dataset_id": ""}, {"dataset_id": "   "}, {"dataset_id": 123},
+				{"dataset_id": "ds-1", "page": 0}, {"dataset_id": "ds-1", "page_size": 101},
+				{"dataset_id": "ds-1", "unknown": true},
+			} {
+				res, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_list_documents", Arguments: args})
+				if err != nil || !res.IsError {
+					t.Fatalf("invalid list_documents accepted: %v result=%v err=%v", args, res, err)
+				}
+			}
+			if listDocs.DatasetID != "" {
+				t.Fatalf("invalid input reached list documents: %+v", listDocs)
+			}
+
+			result, err = ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_list_document_chunks", Arguments: map[string]any{"dataset_id": "ds-1", "document_id": "doc-1"}})
+			if err != nil || result.IsError {
+				t.Fatalf("list document chunks: %v %v", result, err)
+			}
+			assertSingleJSON(result, "chunks")
+			if listChunks.DatasetID != "ds-1" || listChunks.DocumentID != "doc-1" || listChunks.Page != 1 || listChunks.PageSize != 20 || listChunks.IncludeDisabled || listChunks.MaxChars != 0 {
+				t.Fatalf("list document chunks defaults: %+v", listChunks)
+			}
+			listChunks = ListDocumentChunksRequest{}
+			for _, args := range []map[string]any{
+				{}, {"dataset_id": "ds-1"}, {"document_id": "doc-1"},
+				{"dataset_id": " ", "document_id": "doc-1"}, {"dataset_id": "ds-1", "document_id": " "},
+				{"dataset_id": "ds-1", "document_id": "doc-1", "page": 0},
+				{"dataset_id": "ds-1", "document_id": "doc-1", "page_size": 101},
+				{"dataset_id": "ds-1", "document_id": "doc-1", "max_chars": 511},
+				{"dataset_id": "ds-1", "document_id": "doc-1", "max_chars": 100001},
+				{"dataset_id": "ds-1", "document_id": "doc-1", "include_disabled": "true"},
+				{"dataset_id": "ds-1", "document_id": "doc-1", "extra": 1},
+			} {
+				res, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_list_document_chunks", Arguments: args})
+				if err != nil || !res.IsError {
+					t.Fatalf("invalid list_document_chunks accepted: %v result=%v err=%v", args, res, err)
+				}
+			}
+			if listChunks.DocumentID != "" {
+				t.Fatalf("invalid input reached list document chunks: %+v", listChunks)
+			}
+
 			empty := clientSession(t, hs.URL, mode, "empty")
 			result, err = empty.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_list_datasets"})
 			if err != nil || result.IsError || result.Content[0].(*sdk.TextContent).Text != "" {
@@ -227,11 +296,13 @@ func TestCredential(t *testing.T) {
 }
 func TestConnectorPaginationAndNulls(t *testing.T) {
 	var pages, sizes []int
-	c := NewServiceConnector(func(_ context.Context, page, size int) ([]map[string]any, int64, error) {
-		pages = append(pages, page)
-		sizes = append(sizes, size)
-		return []map[string]any{{"id": fmt.Sprint(page)}}, 2, nil
-	}, nil, nil)
+	c := NewServiceConnector(ServiceCallbacks{
+		ListDatasets: func(_ context.Context, page, size int) ([]map[string]any, int64, error) {
+			pages = append(pages, page)
+			sizes = append(sizes, size)
+			return []map[string]any{{"id": fmt.Sprint(page)}}, 2, nil
+		},
+	})
 	text, err := c.ListDatasets(t.Context(), 1, 10)
 	if err != nil || !reflect.DeepEqual(pages, []int{1}) || !strings.Contains(text, `"description":null`) {
 		t.Fatalf("pages=%v text=%s err=%v", pages, text, err)
@@ -239,6 +310,12 @@ func TestConnectorPaginationAndNulls(t *testing.T) {
 	_, err = c.ListDatasets(t.Context(), 3, 1000)
 	if err != nil || sizes[len(sizes)-1] != 100 {
 		t.Fatalf("cap: %v %v", sizes, err)
+	}
+	if _, err := c.ListDocuments(t.Context(), ListDocumentsRequest{DatasetID: "ds-1"}); err == nil {
+		t.Fatal("expected error for nil ListDocuments callback")
+	}
+	if _, err := c.ListDocumentChunks(t.Context(), ListDocumentChunksRequest{DatasetID: "ds-1", DocumentID: "doc-1"}); err == nil {
+		t.Fatal("expected error for nil ListDocumentChunks callback")
 	}
 }
 
@@ -249,12 +326,15 @@ func TestConcurrentTenantsAndSSEOwnership(t *testing.T) {
 		}
 		return key, nil
 	}, func() Connector {
-		return NewServiceConnector(func(ctx context.Context, _, _ int) ([]map[string]any, int64, error) {
-			user := permission.UserIDFromContext(ctx)
-			return []map[string]any{{"id": user}}, 1, nil
-		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
-			return nil, 0, nil
-		}, nil)
+		return NewServiceConnector(ServiceCallbacks{
+			ListDatasets: func(ctx context.Context, _, _ int) ([]map[string]any, int64, error) {
+				user := permission.UserIDFromContext(ctx)
+				return []map[string]any{{"id": user}}, 1, nil
+			},
+			ListChats: func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
+				return nil, 0, nil
+			},
+		})
 	}, Options{true, true, true})
 	hs := httptest.NewServer(h)
 	defer hs.Close()
@@ -335,14 +415,18 @@ func TestConcurrentTenantsAndSSEOwnership(t *testing.T) {
 func TestProtocolErrorsAndCancellation(t *testing.T) {
 	started := make(chan context.Context, 1)
 	h := NewHandler(func(_ context.Context, key string) (string, error) { return key, nil }, func() Connector {
-		return NewServiceConnector(func(context.Context, int, int) ([]map[string]any, int64, error) {
-			return nil, 0, nil
-		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
-			return nil, 0, nil
-		}, func(ctx context.Context, _ RetrievalRequest) (*RetrievalOutput, error) {
-			started <- ctx
-			<-ctx.Done()
-			return nil, ctx.Err()
+		return NewServiceConnector(ServiceCallbacks{
+			ListDatasets: func(context.Context, int, int) ([]map[string]any, int64, error) {
+				return nil, 0, nil
+			},
+			ListChats: func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
+				return nil, 0, nil
+			},
+			Retrieval: func(ctx context.Context, _ RetrievalRequest) (*RetrievalOutput, error) {
+				started <- ctx
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
 		})
 	}, Options{true, true, true})
 	hs := httptest.NewServer(h)

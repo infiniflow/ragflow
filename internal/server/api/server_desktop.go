@@ -122,10 +122,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	memoryHandler := handler.NewMemoryHandler(memoryService)
 	mcpHandler := handler.NewMCPHandler(mcpService)
 
-	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools
-	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
+	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools to
 	// external AI clients via JSON-RPC over HTTP.
-	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
+	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService, documentService, chunkService)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
 

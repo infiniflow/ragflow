@@ -19,34 +19,36 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
+
+// ServiceCallbacks supplies the in-process service implementations behind
+// ServiceConnector so this package stays decoupled from the service layer.
+type ServiceCallbacks struct {
+	ListDatasets       func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
+	ListChats          func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
+	Retrieval          func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error)
+	ListDocuments      func(ctx context.Context, req ListDocumentsRequest) (*ListDocumentsOutput, error)
+	ListDocumentChunks func(ctx context.Context, req ListDocumentChunksRequest) (*DocumentChunksOutput, error)
+}
 
 // ServiceConnector implements the Connector interface using in-process
 // service layer calls, avoiding HTTP round-trips to self.
 type ServiceConnector struct {
-	listDatasets func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
-	listChats    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
-	retrieval    func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error)
+	callbacks ServiceCallbacks
 }
 
-// NewServiceConnector creates a ServiceConnector.
-// The function arguments abstract the service dependencies so this package
-// does not import the service layer directly.
-func NewServiceConnector(
-	listDatasetsFunc func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error),
-	listChatsFunc func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error),
-	retrievalFunc func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error),
-) *ServiceConnector {
-	return &ServiceConnector{
-		listDatasets: listDatasetsFunc,
-		listChats:    listChatsFunc,
-		retrieval:    retrievalFunc,
-	}
+// NewServiceConnector creates a ServiceConnector from service callbacks.
+func NewServiceConnector(callbacks ServiceCallbacks) *ServiceConnector {
+	return &ServiceConnector{callbacks: callbacks}
 }
 
 func (c *ServiceConnector) ListDatasets(ctx context.Context, page, pageSize int) (string, error) {
-	data, _, err := c.listDatasets(ctx, page, min(pageSize, 100))
+	if c.callbacks.ListDatasets == nil {
+		return "", fmt.Errorf("list datasets service is not configured")
+	}
+	data, _, err := c.callbacks.ListDatasets(ctx, page, min(pageSize, 100))
 	if err != nil {
 		return "", err
 	}
@@ -54,7 +56,10 @@ func (c *ServiceConnector) ListDatasets(ctx context.Context, page, pageSize int)
 }
 
 func (c *ServiceConnector) ListChats(ctx context.Context, page, pageSize int, orderby string, desc bool) (string, error) {
-	data, _, err := c.listChats(ctx, page, pageSize, orderby, desc)
+	if c.callbacks.ListChats == nil {
+		return "", fmt.Errorf("list chats service is not configured")
+	}
+	data, _, err := c.callbacks.ListChats(ctx, page, pageSize, orderby, desc)
 	if err != nil {
 		return "", err
 	}
@@ -79,5 +84,22 @@ func listText(data []map[string]any, chats bool) (string, error) {
 }
 
 func (c *ServiceConnector) Retrieval(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error) {
-	return c.retrieval(ctx, req)
+	if c.callbacks.Retrieval == nil {
+		return nil, fmt.Errorf("retrieval service is not configured")
+	}
+	return c.callbacks.Retrieval(ctx, req)
+}
+
+func (c *ServiceConnector) ListDocuments(ctx context.Context, req ListDocumentsRequest) (*ListDocumentsOutput, error) {
+	if c.callbacks.ListDocuments == nil {
+		return nil, fmt.Errorf("list documents service is not configured")
+	}
+	return c.callbacks.ListDocuments(ctx, req)
+}
+
+func (c *ServiceConnector) ListDocumentChunks(ctx context.Context, req ListDocumentChunksRequest) (*DocumentChunksOutput, error) {
+	if c.callbacks.ListDocumentChunks == nil {
+		return nil, fmt.Errorf("list document chunks service is not configured")
+	}
+	return c.callbacks.ListDocumentChunks(ctx, req)
 }
