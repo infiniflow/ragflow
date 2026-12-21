@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 // Package dsl — single-shape canvas normalizer.
 //
@@ -28,13 +29,11 @@
 //	  "path": [...], "retrieval": {...}, "history": [...]
 //	}
 //
-// Go server code (handler/service/Compile) reads the `components` block —
-// the Python server (agent/canvas.py) does the same. The `graph` block is
-// consumed by the React-Flow front-end to render the canvas. Either side
-// can be missing on a given row (e.g. a hand-imported v1 export from a
-// Python server has `components` but no `graph`; a v1 fixture from the
-// Go port test suite has `graph` and `components` but a slightly
-// different internal layout convention).
+// Server code (handler/service/Compile) reads the `components` block. The
+// `graph` block is consumed by the React-Flow front-end to render the canvas.
+// Either side can be missing on a given row (e.g. a hand-imported v1 export
+// with `components` but no `graph`, or a fixture with a different internal
+// layout convention).
 //
 // NormalizeForCanvas is the decoder-boundary entry point for every
 // front-end-facing Go path (handler.AgentHandler, service.AgentService
@@ -63,7 +62,10 @@ package dsl
 
 import (
 	"regexp"
+	"slices"
 	"sort"
+
+	"ragflow/internal/common"
 )
 
 // componentNameIteration / componentNameIterationItem are the legacy
@@ -299,10 +301,7 @@ func graphHasNodes(dsl map[string]any) bool {
 // map keyed the same way the input was.
 //
 // Layout strategy: simple left-to-right single row, x = 50 + i*350,
-// y = 200. Cycles are not detected — every component gets its own slot
-// in iteration order. The user is expected to re-arrange via the
-// front-end, which is consistent with how legacy data used to be
-// surfaced to the editor before the bug-fix.
+// y = 200. React Flow requires parents to appear before their children.
 func buildGraphFromComponents(components map[string]any) (nodes []any, edges []any, normalized map[string]any) {
 	nodes = make([]any, 0, len(components))
 	edges = make([]any, 0)
@@ -322,12 +321,20 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 
 	const xStep = 350.0
 	const yBase = 200.0
-	i := 0
-	for _, key := range keys {
-		raw := components[key]
-		comp, _ := raw.(map[string]any)
+	var addNode func(string)
+	addNode = func(key string) {
+		if _, seen := normalized[key]; seen {
+			return
+		}
+		comp, _ := components[key].(map[string]any)
 		if comp == nil {
-			continue
+			return
+		}
+		// Mark the node in progress so a cyclic parent reference stops here.
+		normalized[key] = nil
+		parentID, _ := comp["parent_id"].(string)
+		if parentID != "" {
+			addNode(parentID)
 		}
 		name, params, downstream := extractComponent(comp)
 		if name == "" {
@@ -336,7 +343,7 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		node := map[string]any{
 			"id":       key,
 			"type":     componentNameToNodeType(name),
-			"position": map[string]any{"x": 50.0 + float64(i)*xStep, "y": yBase},
+			"position": map[string]any{"x": 50.0 + float64(len(nodes))*xStep, "y": yBase},
 			// Always emit `data.form` (even when empty) so the React
 			// Flow node shape is byte-equal between the Python v1
 			// fallback (which reads `obj.params` and may be `{}`) and
@@ -371,8 +378,14 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 			// component shape matches the Python v1 server byte-for-byte.
 			"params": params,
 		}
+		if parentID != "" && normalized[parentID] != nil {
+			node["parentId"] = parentID
+			flat["parent_id"] = parentID
+		}
 		normalized[key] = flat
-		i++
+	}
+	for _, key := range keys {
+		addNode(key)
 	}
 	return nodes, edges, normalized
 }
@@ -409,6 +422,10 @@ func extractComponent(comp map[string]any) (name string, params map[string]any, 
 }
 
 func toStringSlice(v any) []string {
+	// Folding a freshly derived graph reads the flat components before a JSON round trip.
+	if ids, ok := v.([]string); ok {
+		return slices.Clone(ids)
+	}
 	arr, ok := v.([]any)
 	if !ok {
 		return nil
@@ -425,142 +442,14 @@ func toStringSlice(v any) []string {
 	return out
 }
 
-// deepCopyDSL returns a deep copy of the parts of `dsl` that
-// NormalizeForCanvas mutates: the top-level keys "graph" and
-// "components", and within `graph` the "nodes" and "edges" slices.
-// All other top-level keys (`globals`, `variables`, `path`,
-// `retrieval`, `history`, `*`) are shallow-copied by reference —
-// they are read-only and never modified by the normalize pipeline.
-//
-// The deep copy is required because:
-//   - enforceHandleIds rewrites graph.edges[*].sourceHandle /
-//     targetHandle in place.
-//   - foldLegacyLoopVariants deletes entries from components,
-//     rewrites components[*].obj.component_name, and rewrites
-//     graph.nodes[*].data.label / type.
-//
-// Without the deep copy, a caller that reuses the original
-// decoded DSL map (e.g. for re-validation or diffing) would
-// observe side effects that contradict the documented
-// "never mutates its input" contract.
-//
-// Primitives and non-mutable values (string, number, bool) are
-// shared by reference; only the maps and slices that the
-// normalize pipeline touches are duplicated.
+// deepCopyDSL returns a recursive copy so normalization never mutates the
+// caller's nested JSON values. Runtime alias rewrites walk every string in
+// the DSL, not only graph and component entries. It delegates to the canonical
+// common.DeepCopyMap, which deep-copies nested maps/slices and copies []byte
+// defensively (primitives are shared by reference, which is safe for the
+// JSON-native DSL values this package handles).
 func deepCopyDSL(dsl map[string]any) map[string]any {
-	out := make(map[string]any, len(dsl)+1)
-	for k, v := range dsl {
-		switch k {
-		case "graph":
-			if g, ok := v.(map[string]any); ok {
-				out["graph"] = deepCopyGraph(g)
-			} else {
-				out["graph"] = v
-			}
-		case "components":
-			if c, ok := v.(map[string]any); ok {
-				out["components"] = deepCopyComponents(c)
-			} else {
-				out["components"] = v
-			}
-		default:
-			// Shallow: globals, variables, path, retrieval,
-			// history, and any other top-level key are not
-			// mutated by the normalize pipeline. Sharing the
-			// reference is safe.
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// deepCopyAny returns a recursive deep copy of v. Maps and slices
-// are duplicated recursively; primitives and nil are passed through.
-// This ensures mutations to nested fields (e.g. data.label, data.name)
-// never alias into the caller's original input.
-func deepCopyAny(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = deepCopyAny(val)
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, val := range x {
-			out[i] = deepCopyAny(val)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
-// deepCopyGraph copies a graph block. Nodes and edges are deep-copied
-// element-by-element so that later mutations (e.g. data.label rewrite
-// in fixComponentNames) target the copy, not the caller's input.
-func deepCopyGraph(g map[string]any) map[string]any {
-	out := make(map[string]any, len(g))
-	for k, v := range g {
-		switch k {
-		case "nodes":
-			if nodes, ok := v.([]any); ok {
-				copied := make([]any, len(nodes))
-				for i, n := range nodes {
-					copied[i] = deepCopyAny(n)
-				}
-				out["nodes"] = copied
-			} else {
-				out["nodes"] = v
-			}
-		case "edges":
-			if edges, ok := v.([]any); ok {
-				copied := make([]any, len(edges))
-				for i, e := range edges {
-					copied[i] = deepCopyAny(e)
-				}
-				out["edges"] = copied
-			} else {
-				out["edges"] = v
-			}
-		default:
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// deepCopyComponents copies a components block. Each component
-// entry is a new map; the `obj` sub-map (when present) is also
-// deep-copied so rewrites to component_name / params land on
-// the copy.
-func deepCopyComponents(c map[string]any) map[string]any {
-	out := make(map[string]any, len(c))
-	for k, v := range c {
-		if cm, ok := v.(map[string]any); ok {
-			entry := deepCopyAny(cm).(map[string]any)
-			if obj, ok := cm["obj"].(map[string]any); ok {
-				entry["obj"] = deepCopyAny(obj)
-			}
-			out[k] = entry
-		} else {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// copyMapStringAny returns a shallow copy of m. The new map
-// aliases the original values; callers that need a deeper copy
-// recurse on their own (e.g. deepCopyGraph / deepCopyComponents
-// recurse on `obj` and on each node / edge).
-func copyMapStringAny(m map[string]any) map[string]any {
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
+	return common.DeepCopyMap(dsl)
 }
 
 // stringsToAny is the inverse of toStringSlice: it packs a []string
@@ -591,6 +480,7 @@ var componentNameToNodeTypeMap = map[string]string{
 	"Begin":              "beginNode",
 	"Retrieval":          "ragNode",
 	"Categorize":         "categorizeNode",
+	"ScoredSwitch":       "scoredSwitchNode",
 	"Message":            "messageNode",
 	"Answer":             "messageNode",
 	"RewriteQuestion":    "rewriteNode",
@@ -599,8 +489,10 @@ var componentNameToNodeTypeMap = map[string]string{
 	"Agent":              "agentNode",
 	"Tool":               "toolNode",
 	"File":               "fileNode",
+	"MemoryMessage":      "messageNode",
 	"Parser":             "parserNode",
 	"Tokenizer":          "tokenizerNode",
+	"GeneralChunker":     "chunkerNode",
 	"TokenChunker":       "chunkerNode",
 	"TitleChunker":       "chunkerNode",
 	"OneChunker":         "chunkerNode",

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -42,10 +58,13 @@ func TestBoxToCropSpace(t *testing.T) {
 }
 
 func TestCopyBoxAnnotations(t *testing.T) {
-	src := &pdf.TextBox{R: 1, C: 2, RTop: 10, RBott: 20, H: 3, HTop: 30, HBott: 40,
+	src := &pdf.TextBox{HasTableAnnotations: true, R: 1, C: 2, RTop: 10, RBott: 20, H: 3, HTop: 30, HBott: 40,
 		HLeft: 50, HRight: 60, CLeft: 70, CRight: 80, SP: 4}
 	dst := &pdf.TextBox{}
 	CopyBoxAnnotations(dst, src)
+	if !dst.HasTableAnnotations {
+		t.Error("annotation flag not copied")
+	}
 	if dst.R != 1 || dst.C != 2 || dst.RTop != 10 || dst.RBott != 20 {
 		t.Error("R/C fields not copied")
 	}

@@ -18,15 +18,12 @@
 //
 // ExeSQL lets an Agent component execute a SQL statement on a
 // user-configured external database and return the rows as
-// column→value maps. It mirrors the Python `agent/tools/exesql.py`
-// semantics: per-invocation open/close of a fresh `database/sql` connection
+// column→value maps via a per-invocation `database/sql` connection
 // scoped to the tool's params (host/port/database/username/password),
-// no ORM, no GORM — those layers are for RAGFlow's own metadata DB
+// without ORM or GORM — those layers are for RAGFlow's own metadata DB
 // (`internal/dao`) and would be the wrong abstraction here.
 //
 // Why `database/sql` (not GORM, not sqlx):
-//   - The Python equivalent uses `pymysql.connect()` / `psycopg2.connect()`
-//     directly with no ORM in the path.
 //   - ExeSQL returns `[]map[string]any` (dynamic schema, LLM-supplied
 //     SQL), so there is nothing to struct-scan — sqlx's headline
 //     feature would be unused.
@@ -61,6 +58,7 @@ import (
 	_ "github.com/lib/pq"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/utility/sqllex"
 )
 
 // ExeSQL-specific errors. ErrExeSQLDAOMissing is surfaced when
@@ -96,18 +94,18 @@ const (
 	exesqlDefaultTimeout    = 60 * time.Second
 )
 
-// exesqlConnParams mirrors Python's ExeSQLParam fields. SQL is the only
-// model-emitted runtime input; the remaining fields are Canvas node
-// configuration and are not exposed from Info.
+// exesqlConnParams holds the ExeSQL connection and query configuration. SQL
+// is the only model-emitted runtime input; the remaining fields are Canvas
+// node configuration and are not exposed from Info.
 type exesqlConnParams struct {
-	SQL        string `json:"sql"`
-	DBType     string `json:"db_type"` // mysql | postgres | mariadb | mssql | oceanbase
-	Database   string `json:"database"`
-	Username   string `json:"username"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	Password   string `json:"password"`
-	MaxRecords int    `json:"max_records"`
+	SQL        string `json:"sql" doc:"The SQL statement to execute. Must be a SELECT (read-only)." required:"true"`
+	DBType     string `json:"db_type" schema:"-"` // mysql | postgres | mariadb | mssql | oceanbase
+	Database   string `json:"database" schema:"-"`
+	Username   string `json:"username" schema:"-"`
+	Host       string `json:"host" schema:"-"`
+	Port       int    `json:"port" schema:"-"`
+	Password   string `json:"password" schema:"-"`
+	MaxRecords int    `json:"max_records" schema:"-"`
 }
 
 func defaultExeSQLConnParams() exesqlConnParams {
@@ -126,7 +124,7 @@ func defaultExeSQLConnParams() exesqlConnParams {
 type ExeSQLConnParams = exesqlConnParams
 
 // NewExeSQLConnParams decodes a canvas-node params map into an
-// ExeSQLConnParams. Python defaults are applied before node values;
+// ExeSQLConnParams. Defaults are applied before node values;
 // host, database, and username remain required configuration.
 //
 // Callers (e.g. the Universe A exesqlComponent wrapper) build the
@@ -161,21 +159,19 @@ func NewExeSQLConnParams(params map[string]any) (ExeSQLConnParams, error) {
 		conn.MaxRecords = v
 	}
 	if conn.DBType == "" || conn.Host == "" || conn.Username == "" || conn.Database == "" {
-		return conn, fmt.Errorf("ExeSQL: missing required connection params (db_type/host/database/username)")
+		return conn, fmt.Errorf("%w: missing required connection params (db_type/host/database/username)", ErrExeSQLNoCredentials)
 	}
 	return conn, nil
 }
 
-// exesqlArgs is the JSON shape the model sends in. It matches Python's
-// ExeSQLParam ToolMeta: SQL is the only runtime parameter.
+// exesqlArgs is the JSON shape the model sends in; SQL is the only runtime
+// parameter.
 type exesqlArgs struct {
 	SQL string `json:"sql"`
 }
 
-// exesqlResult is the JSON envelope returned to the model. The shape
-// matches the Python tool's `rows` / `_ERROR` output convention so
-// downstream nodes can pattern-match unchanged. `Columns` lets the
-// caller preserve order even when `Rows` is empty.
+// exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
+// `Columns` lets the caller preserve order even when `Rows` is empty.
 type exesqlResult struct {
 	Columns []string         `json:"columns,omitempty"`
 	Rows    []map[string]any `json:"rows,omitempty"`
@@ -188,8 +184,7 @@ type exesqlResult struct {
 // required.
 //
 // Returning a *sql.DB (not a Tx) means each statement gets its own
-// fresh conn from the pool, matching the Python tool's
-// open → execute → close lifecycle.
+// fresh conn from the pool for an open → execute → close lifecycle.
 type exesqlDialer func(driver, dsn string) (*sql.DB, error)
 
 func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
@@ -197,10 +192,9 @@ func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The Python tool does not pool — every call is a fresh connect.
-	// Match that: set MaxOpenConns=1 and Close() in InvokableRun so
-	// we never leak a connection. Timeouts are honoured by the caller's
-	// context.
+	// Do not pool across tool calls — every invocation uses a fresh connect:
+	// set MaxOpenConns=1 and Close() in InvokableRun so we never leak a
+	// connection. Timeouts are honoured by the caller's context.
 	db.SetMaxOpenConns(1)
 	return db, nil
 }
@@ -247,24 +241,11 @@ func (e *ExeSQLTool) WithExeSQLDialer(d exesqlDialer) *ExeSQLTool {
 	return e
 }
 
-// Info returns the tool's metadata for the chat model. Mirrors the
-// Python ExeSQLParam ToolMeta: only `sql` is visible to the LLM.
-// Connection params are not exposed here —
-// they're set on the tool instance, matching the Python convention
-// where ExeSQLParam fields like `db_type` / `host` are tool
+// Info returns the tool's metadata for the chat model. Only `sql` is
+// visible to the LLM; connection params are set on the tool instance as
 // configuration, not function-call arguments.
 func (e *ExeSQLTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{
-		Name: exesqlToolName,
-		Desc: exesqlToolDescription,
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"sql": {
-				Type:     schema.String,
-				Desc:     "The SQL statement to execute. Must be a SELECT (read-only).",
-				Required: true,
-			},
-		}),
-	}, nil
+	return BuildToolInfo(exesqlToolName, exesqlToolDescription, exesqlConnParams{})
 }
 
 func (e *ExeSQLTool) ComponentSpec() ComponentSpec {
@@ -285,8 +266,7 @@ func (e *ExeSQLTool) ComponentSpec() ComponentSpec {
 // InvokableRun validates the SQL, opens a fresh connection scoped to
 // the tool's params, executes each semicolon-separated statement, and
 // returns the rows. Per-statement errors do not abort the node: they
-// are accumulated in the `Errors` slice of the response (the Python
-// tool does the same — `sql_res.append({"content": msg})`).
+// are accumulated in the response.
 func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	if argumentsInJSON == "" {
 		return exesqlErrorResult(errors.New("exesql: empty arguments")), errors.New("exesql: empty arguments")
@@ -296,7 +276,7 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 		return exesqlErrorResult(fmt.Errorf("exesql: parse arguments: %w", err)),
 			fmt.Errorf("exesql: parse arguments: %w", err)
 	}
-	if state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx); stateErr == nil && state != nil {
+	if state, stateErr := runtime.GetStateFromContext(ctx); stateErr == nil && state != nil {
 		resolved, resolveErr := runtime.ResolveTemplate(args.SQL, state)
 		if resolveErr != nil {
 			return exesqlErrorResult(resolveErr), resolveErr
@@ -317,10 +297,9 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 
 	// The DB host/port are node-author-controlled and are connected to
 	// server-side, so guard against SSRF (internal hosts, loopback, cloud
-	// metadata) before any driver dispatch — mirroring the
-	// `test_db_connection` endpoint guard. Connect to the validated,
+	// metadata) before any driver dispatch. Connect to the validated,
 	// resolved public IP so a later DNS change cannot rebind the host
-	// to an internal address (mirrors agent/tools/exesql.py PR #15609).
+	// to an internal address.
 	safeHost, ssrfErr := ValidateDBHost(conn.Host)
 	if ssrfErr != nil {
 		return exesqlErrorResult(ssrfErr), ssrfErr
@@ -545,7 +524,7 @@ func isBadFloat(f float64) bool {
 // database, so the scanner enables backslash escapes, dollar quotes, bracketed
 // identifiers, and # comments only for dialects that support them.
 func splitSQLStatements(s, dbType string) []string {
-	masked, _ := maskSQLLiteralsAndComments(s, dbType)
+	masked, _ := sqllex.MaskLiteralsAndComments(s, dbType)
 	statements := make([]string, 0, strings.Count(masked, ";")+1)
 	start := 0
 	for i := range masked {
@@ -562,7 +541,7 @@ func splitSQLStatements(s, dbType string) []string {
 // Each executable fragment is checked independently so a read-only first
 // statement cannot hide a later write statement.
 func validateExeSQLStatements(sqlText, dbType string) error {
-	if _, executableComment := maskSQLLiteralsAndComments(sqlText, dbType); executableComment {
+	if _, executableComment := sqllex.MaskLiteralsAndComments(sqlText, dbType); executableComment {
 		return ErrExeSQLNotSelect
 	}
 	hasStatement := false
@@ -608,12 +587,12 @@ func exesqlMarshalResult(r *exesqlResult) (string, error) {
 // utf8mb4 charset — same trick the Python tool pulls in
 // `pymysql.connect(..., charset='utf8mb4')`.
 //
-// IPv6 safety: `ValidateDBHost` (PR #15609) can return a public IPv6
+// IPv6 safety: `ValidateDBHost` can return a public IPv6
 // literal (e.g. "2001:db8::1"). The MySQL driver requires bracketed
 // host:port for IPv6 — we route the MySQL/OceanBase paths through
 // net.JoinHostPort so an IPv6 host produces `tcp([2001:db8::1]:3306)`.
 //
-// Driver-specific format rules (PR review round 6, Major #4):
+// Driver-specific format rules:
 //   - mysql / oceanbase: `tcp(<host:port>)` URL form — host:port is
 //     a single bracketed value (JoinHostPort handles IPv6).
 //   - lib/pq: keyword=value DSN — `host=` and `port=` are DISTINCT
@@ -708,7 +687,7 @@ var writeCapableSQLKeywords = map[string]struct{}{
 // leading keyword. Quoted text and comments are masked first, so write verbs
 // in data values do not cause false rejections.
 func isReadOnlySQLStatement(sql, dbType string) bool {
-	masked, executableComment := maskSQLLiteralsAndComments(sql, dbType)
+	masked, executableComment := sqllex.MaskLiteralsAndComments(sql, dbType)
 	if executableComment {
 		return false
 	}
@@ -739,157 +718,3 @@ func isReadOnlySQLStatement(sql, dbType string) bool {
 }
 
 var sqlKeywordRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_$]*`)
-
-// maskSQLLiteralsAndComments replaces non-executable SQL regions with spaces
-// without changing byte offsets. The returned flag identifies MySQL/MariaDB
-// executable comments, which are rejected rather than mistaken for comments.
-func maskSQLLiteralsAndComments(s, dbType string) (string, bool) {
-	masked := []byte(s)
-	dialect := strings.ToLower(dbType)
-	isMySQL := dialect == "mysql" || dialect == "mariadb" || dialect == "oceanbase"
-	isPostgres := dialect == "postgres" || dialect == "postgresql"
-	isMSSQL := dialect == "mssql" || dialect == "sqlserver"
-	executableComment := false
-
-	mask := func(start, end int) {
-		for i := start; i < end; i++ {
-			masked[i] = ' '
-		}
-	}
-
-	for i := 0; i < len(s); {
-		if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' &&
-			(!isMySQL || i+2 == len(s) || s[i+2] <= ' ') {
-			end := i + 2
-			for end < len(s) && s[end] != '\n' && s[end] != '\r' {
-				end++
-			}
-			mask(i, end)
-			i = end
-			continue
-		}
-		if isMySQL && s[i] == '#' {
-			end := i + 1
-			for end < len(s) && s[end] != '\n' && s[end] != '\r' {
-				end++
-			}
-			mask(i, end)
-			i = end
-			continue
-		}
-		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
-			if isMySQL && (i+2 < len(s) && s[i+2] == '!' ||
-				i+3 < len(s) && s[i+2] == 'M' && s[i+3] == '!') {
-				executableComment = true
-			}
-			end := scanSQLBlockComment(s, i, isPostgres)
-			mask(i, end)
-			i = end
-			continue
-		}
-		if s[i] == '\'' || s[i] == '"' || s[i] == '`' {
-			backslashEscapes := isMySQL || isPostgres && s[i] == '\'' && isPostgresEscapeString(s, i)
-			end := scanSQLQuotedText(s, i, s[i], backslashEscapes)
-			mask(i, end)
-			i = end
-			continue
-		}
-		if isMSSQL && s[i] == '[' {
-			end := scanSQLQuotedText(s, i, ']', false)
-			mask(i, end)
-			i = end
-			continue
-		}
-		if isPostgres && s[i] == '$' {
-			if delimiter := postgresDollarQuoteDelimiter(s, i); delimiter != "" {
-				end := i + len(delimiter)
-				if closeAt := strings.Index(s[end:], delimiter); closeAt >= 0 {
-					end += closeAt + len(delimiter)
-				} else {
-					end = len(s)
-				}
-				mask(i, end)
-				i = end
-				continue
-			}
-		}
-		i++
-	}
-	return string(masked), executableComment
-}
-
-func scanSQLBlockComment(s string, start int, nested bool) int {
-	depth := 1
-	for i := start + 2; i < len(s); {
-		if nested && i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
-			depth++
-			i += 2
-			continue
-		}
-		if i+1 < len(s) && s[i] == '*' && s[i+1] == '/' {
-			depth--
-			i += 2
-			if depth == 0 {
-				return i
-			}
-			continue
-		}
-		i++
-	}
-	return len(s)
-}
-
-func scanSQLQuotedText(s string, start int, quote byte, backslashEscapes bool) int {
-	for i := start + 1; i < len(s); {
-		if backslashEscapes && s[i] == '\\' && i+1 < len(s) {
-			i += 2
-			continue
-		}
-		if s[i] != quote {
-			i++
-			continue
-		}
-		if i+1 < len(s) && s[i+1] == quote {
-			i += 2
-			continue
-		}
-		return i + 1
-	}
-	return len(s)
-}
-
-func isPostgresEscapeString(s string, quoteAt int) bool {
-	if quoteAt == 0 || s[quoteAt-1] != 'E' && s[quoteAt-1] != 'e' {
-		return false
-	}
-	return quoteAt == 1 || !isSQLIdentifierByte(s[quoteAt-2])
-}
-
-func postgresDollarQuoteDelimiter(s string, start int) string {
-	if start > 0 && isSQLIdentifierByte(s[start-1]) {
-		return ""
-	}
-	for i := start + 1; i < len(s); i++ {
-		if s[i] == '$' {
-			return s[start : i+1]
-		}
-		if i == start+1 {
-			if !isSQLIdentifierStartByte(s[i]) {
-				return ""
-			}
-			continue
-		}
-		if !isSQLIdentifierByte(s[i]) {
-			return ""
-		}
-	}
-	return ""
-}
-
-func isSQLIdentifierStartByte(b byte) bool {
-	return b == '_' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
-}
-
-func isSQLIdentifierByte(b byte) bool {
-	return isSQLIdentifierStartByte(b) || b >= '0' && b <= '9' || b == '$'
-}

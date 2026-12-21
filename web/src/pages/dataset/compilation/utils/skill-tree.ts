@@ -1,24 +1,35 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import type { TreeDataItem } from '@/components/ui/tree-view';
 import type { DatasetSkillTreeNode } from '@/interfaces/database/dataset-skill';
-import type { ReactNode } from 'react';
-
-export type SkillTreeActionsFactory = (skillKwd: string) => ReactNode;
 
 export function buildSkillTreeData(
   nodes: DatasetSkillTreeNode[] = [],
-  getActions?: SkillTreeActionsFactory,
 ): TreeDataItem[] {
   return nodes.map((node) => {
     const item: TreeDataItem = {
       id: node.skill_kwd,
       name: node.skill_kwd,
-      actions: getActions?.(node.skill_kwd),
     };
     // Only set children when non-empty: TreeView branches on
     // `item.children ? TreeNode : TreeLeaf` and [] is truthy, so an empty
     // array would render a leaf as a branch with a chevron and no children.
     if (node.children_kwd?.length) {
-      item.children = buildSkillTreeData(node.children_kwd, getActions);
+      item.children = buildSkillTreeData(node.children_kwd);
     }
     return item;
   });

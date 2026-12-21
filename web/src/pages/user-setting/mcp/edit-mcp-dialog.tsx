@@ -16,8 +16,11 @@
 
 import { Collapse } from '@/components/collapse';
 import { Button, ButtonLoading } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { useMcpReadOnly } from '@/ee/pages/user-setting/mcp/use-mcp-read-only';
 import { DialogFooter } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import { SelectWithSearch } from '@/components/originui/select-with-search';
+import SvgIcon from '@/components/svg-icon';
 import { Modal } from '@/components/ui/modal/modal';
 import { useGetMcpServer, useTestMcpServer } from '@/hooks/use-mcp-request';
 import { IModalProps } from '@/interfaces/common';
@@ -25,7 +28,7 @@ import { IMCPTool, IMCPToolObject } from '@/interfaces/database/mcp';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { isEmpty, omit, pick } from 'lodash';
-import { RefreshCw } from 'lucide-react';
+import { ExternalLink, RefreshCw } from 'lucide-react';
 import {
   MouseEventHandler,
   useCallback,
@@ -43,6 +46,8 @@ import {
   useBuildFormSchema,
 } from './edit-mcp-form';
 import { McpToolCard } from './tool-card';
+import { connectionFields, TokenMask } from './mcp-connection';
+import { getMcpServerPreset, McpServerPresets } from './mcp-presets';
 
 function transferToolToArray(tools: IMCPToolObject) {
   return Object.entries(tools).reduce<IMCPTool[]>((pre, [name, tool]) => {
@@ -58,16 +63,13 @@ const DefaultValues = {
   authorization_token: '',
 };
 
-// Mask shown in the token field when editing an existing server that already
-// has a token, so the user knows a secret is stored without exposing it.
-const TokenMask = '********';
-
 export function EditMcpDialog({
   hideModal,
   loading,
   onOk,
   id,
-}: IModalProps<any> & { id: string }) {
+  operatorPermission,
+}: IModalProps<any> & { id: string; operatorPermission?: number }) {
   const { t } = useTranslation();
   const {
     testMcpServer,
@@ -79,6 +81,22 @@ export function EditMcpDialog({
   const [collapseOpen, setCollapseOpen] = useState(true);
   const { data } = useGetMcpServer(id);
   const [fieldChanged, setFieldChanged] = useState(false);
+  const [presetId, setPresetId] = useState('');
+  const preset = getMcpServerPreset(presetId);
+  const presetOptions = useMemo(
+    () =>
+      McpServerPresets.map((x) => ({
+        value: x.id,
+        keywords: [x.label],
+        label: (
+          <span className="flex items-center gap-2">
+            {x.icon && <SvgIcon name={x.icon} width={16} height={16} />}
+            {x.label}
+          </span>
+        ),
+      })),
+    [],
+  );
 
   const tools = useMemo<IMCPTool[]>(() => {
     const tested = testData?.data;
@@ -102,22 +120,33 @@ export function EditMcpDialog({
     setIsTriggeredBySaving(true);
   }, []);
 
+  const handlePresetChange = useCallback(
+    (value: string) => {
+      setPresetId(value);
+      const next = getMcpServerPreset(value);
+      if (next) {
+        // The token is left as is: the user enters their own.
+        form.setValue('name', next.name, { shouldValidate: true });
+        form.setValue('url', next.url, { shouldValidate: true });
+        form.setValue('server_type', next.server_type, {
+          shouldValidate: true,
+        });
+        setFieldChanged(true);
+      }
+    },
+    [form],
+  );
+
   const handleOk = async (values: z.infer<typeof FormSchema>) => {
-    // When the field still holds the mask, the user did not change the token;
-    // send the previously stored token so it is not overwritten with empty.
-    const token =
-      values.authorization_token === TokenMask
-        ? data.variables?.authorization_token
-        : values.authorization_token;
+    // A masked token is preserved by the backend when editing a saved server.
     const nextValues = {
       ...omit(values, 'authorization_token'),
-      variables: { authorization_token: token },
-      headers: { Authorization: 'Bearer ${authorization_token}' },
+      ...connectionFields(values.authorization_token, data),
     };
     if (isTriggeredBySaving) {
       onOk?.(nextValues);
     } else {
-      const ret = await testMcpServer(nextValues);
+      const ret = await testMcpServer({ ...nextValues, mcp_id: id });
       if (ret.code === 0) {
         setFieldChanged(false);
       }
@@ -136,10 +165,19 @@ export function EditMcpDialog({
   }, [data, form]);
 
   const disabled = !tools?.length || testLoading || fieldChanged;
+  const isReadOnly = useMcpReadOnly(
+    operatorPermission ?? data.operator_permission,
+  );
 
   return (
     <Modal
-      title={id ? t('mcp.editMCP') : t('mcp.addMCP')}
+      title={
+        id
+          ? isReadOnly
+            ? t('common.view')
+            : t('mcp.editMCP')
+          : t('mcp.addMCP')
+      }
       open={true}
       onCancel={hideModal}
       cancelText={t('common.cancel')}
@@ -162,22 +200,49 @@ export function EditMcpDialog({
         </DialogFooter>
       }
     >
+      {!id && !isReadOnly && (
+        <div className="space-y-2 mb-6">
+          <Label htmlFor="mcp-preset">{t('mcp.preset')}</Label>
+          <SelectWithSearch
+            triggerId="mcp-preset"
+            options={presetOptions}
+            value={presetId}
+            onChange={handlePresetChange}
+            placeholder={t('mcp.presetPlaceholder')}
+          />
+          {preset?.apiKeyUrl && (
+            <p className="text-sm text-text-secondary">
+              {t('mcp.presetTokenTip')}{' '}
+              <a
+                href={preset.apiKeyUrl}
+                className="inline-flex items-center gap-1 underline hover:text-text-primary"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t('mcp.getApiKey')}
+                <ExternalLink className="size-3" />
+              </a>
+            </p>
+          )}
+        </div>
+      )}
       <EditMcpForm
         onOk={handleOk}
         form={form}
         setFieldChanged={setFieldChanged}
+        readOnly={isReadOnly}
       ></EditMcpForm>
-      <Card className="bg-transparent mt-4">
-        <CardContent className="p-3">
-          <Collapse
-            title={
-              <div>
-                {tools?.length || 0} {t('mcp.toolsAvailable')}
-              </div>
-            }
-            open={collapseOpen}
-            onOpenChange={setCollapseOpen}
-            rightContent={
+      <div className="mt-4">
+        <Collapse
+          title={
+            <div>
+              {tools?.length || 0} {t('mcp.toolsAvailable')}
+            </div>
+          }
+          open={collapseOpen}
+          onOpenChange={setCollapseOpen}
+          rightContent={
+            isReadOnly ? undefined : (
               <Button
                 variant={'transparent'}
                 form={FormId}
@@ -191,16 +256,16 @@ export function EditMcpDialog({
                   })}
                 />
               </Button>
-            }
-          >
-            <div className="overflow-auto max-h-80 divide-y-[0.5px] divide-border-button bg-bg-card rounded-md px-2.5 scrollbar-auto">
-              {tools?.map((x) => (
-                <McpToolCard key={x.name} data={x}></McpToolCard>
-              ))}
-            </div>
-          </Collapse>
-        </CardContent>
-      </Card>
+            )
+          }
+        >
+          <div className="overflow-auto max-h-80 divide-y-[0.5px] divide-border-button bg-bg-card rounded-md px-2.5 scrollbar-auto">
+            {tools?.map((x) => (
+              <McpToolCard key={x.name} data={x}></McpToolCard>
+            ))}
+          </div>
+        </Collapse>
+      </div>
     </Modal>
   );
 }

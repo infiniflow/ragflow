@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -14,16 +30,16 @@ import (
 
 func withMoodleTestHooks(t *testing.T) {
 	t.Helper()
-	origLoopback := restAPISSRFAllowLoopback
+	origLoopback := connectorAllowLoopbackForTest
 	origTries := moodleRetryTries
 	origBaseDelay := moodleRetryBaseDelay
 	origBackoff := moodleRetryBackoff
-	restAPISSRFAllowLoopback = true
+	connectorAllowLoopbackForTest = true
 	moodleRetryTries = 2
 	moodleRetryBaseDelay = time.Millisecond
 	moodleRetryBackoff = 2
 	t.Cleanup(func() {
-		restAPISSRFAllowLoopback = origLoopback
+		connectorAllowLoopbackForTest = origLoopback
 		moodleRetryTries = origTries
 		moodleRetryBaseDelay = origBaseDelay
 		moodleRetryBackoff = origBackoff
@@ -525,9 +541,9 @@ func TestAddMoodleToken(t *testing.T) {
 
 func TestValidateMoodleURLForSSRF(t *testing.T) {
 	withMoodleTestHooks(t)
-	origLoopback := restAPISSRFAllowLoopback
-	restAPISSRFAllowLoopback = false
-	defer func() { restAPISSRFAllowLoopback = origLoopback }()
+	origLoopback := connectorAllowLoopbackForTest
+	connectorAllowLoopbackForTest = false
+	defer func() { connectorAllowLoopbackForTest = origLoopback }()
 
 	if err := validateMoodleURLForSSRF("ftp://example.com"); err == nil {
 		t.Fatalf("expected scheme rejection")
@@ -640,9 +656,9 @@ func TestMoodleConnectorMetadataRedactsFileURL(t *testing.T) {
 }
 
 func TestMoodleAssertURLSafeRejectsCrossOrigin(t *testing.T) {
-	origLoopback := restAPISSRFAllowLoopback
-	restAPISSRFAllowLoopback = false
-	defer func() { restAPISSRFAllowLoopback = origLoopback }()
+	origLoopback := connectorAllowLoopbackForTest
+	connectorAllowLoopbackForTest = false
+	defer func() { connectorAllowLoopbackForTest = origLoopback }()
 
 	_, _, err := moodleAssertURLSafe(context.Background(), "https://evil.com/api", "https://example.com")
 	if err == nil {
@@ -651,9 +667,9 @@ func TestMoodleAssertURLSafeRejectsCrossOrigin(t *testing.T) {
 }
 
 func TestMoodleAssertURLSafeLoopbackAllAddresses(t *testing.T) {
-	origLoopback := restAPISSRFAllowLoopback
-	restAPISSRFAllowLoopback = true
-	defer func() { restAPISSRFAllowLoopback = origLoopback }()
+	origLoopback := connectorAllowLoopbackForTest
+	connectorAllowLoopbackForTest = true
+	defer func() { connectorAllowLoopbackForTest = origLoopback }()
 
 	// All loopback → allowed.
 	_, _, err := moodleAssertURLSafe(context.Background(), "http://127.0.0.1/path", "http://127.0.0.1")

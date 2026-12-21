@@ -23,16 +23,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"ragflow/internal/utility"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"ragflow/internal/common"
-	"ragflow/internal/engine"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 
@@ -136,16 +134,9 @@ type multiQueriesResult struct {
 // sub-queries → recurse. Accumulates chunks into a shared chunkInfo map.
 type DeepResearcher struct {
 	ChatModel       *modelModule.ChatModel
-	PromptConfig    map[string]interface{}
 	KBRetrieve      KBRetrieveFunc
 	InternetEnabled bool
 	WebSearch       *webSearchProviderConfig
-
-	// Fields needed for KG retrieval (mirrors async_chat.go usage).
-	DocEngine engine.DocEngine
-	KbIDs     []string
-	TenantIDs []string
-	EmbModel  *modelModule.EmbeddingModel
 
 	maxDepth  int // default 3
 	mu        sync.Mutex
@@ -158,21 +149,12 @@ func NewDeepResearcher(
 	promptConfig map[string]interface{},
 	kbRetrieve KBRetrieveFunc,
 	internetEnabled bool,
-	docEngine engine.DocEngine,
-	kbIDs []string,
-	tenantIDs []string,
-	embModel *modelModule.EmbeddingModel,
 ) *DeepResearcher {
 	return &DeepResearcher{
 		ChatModel:       chatModel,
-		PromptConfig:    promptConfig,
 		KBRetrieve:      kbRetrieve,
 		InternetEnabled: internetEnabled,
 		WebSearch:       resolveWebSearchProvider(promptConfig),
-		DocEngine:       docEngine,
-		KbIDs:           kbIDs,
-		TenantIDs:       tenantIDs,
-		EmbModel:        embModel,
 		maxDepth:        3,
 		tavilyURL:       "https://api.tavily.com/search",
 	}
@@ -389,28 +371,6 @@ func (dr *DeepResearcher) retrieveInformation(ctx context.Context, query string)
 		}
 	}
 
-	// 3. Knowledge graph retrieval
-	if useKG, _ := dr.PromptConfig["use_kg"].(bool); useKG && dr.ChatModel != nil && len(dr.KbIDs) > 0 {
-		kgPipeline := graph.NewPipeline(dr.DocEngine, dr.KbIDs, dr.TenantIDs, query)
-		kgPipeline.SetChatModel(dr.ChatModel)
-		if dr.EmbModel != nil {
-			kgPipeline.SetEmbModel(dr.EmbModel)
-		}
-		kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-		if kgErr != nil {
-			common.Warn("DeepResearcher: KG retrieval failed", zap.Error(kgErr))
-		} else if kgChunk != nil {
-			if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-				if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-					newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-					newChunks = append(newChunks, kgChunk)
-					newChunks = append(newChunks, existingChunks...)
-					kbinfos["chunks"] = newChunks
-				}
-			}
-		}
-	}
-
 	return kbinfos, nil
 }
 
@@ -433,7 +393,7 @@ func (dr *DeepResearcher) tavilyRetrieve(ctx context.Context, apiKey, query stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := tavilyDeepResearchHTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("tavily call: %w", err)
@@ -464,7 +424,7 @@ func (dr *DeepResearcher) tavilyRetrieve(ctx context.Context, apiKey, query stri
 	chunks := make([]map[string]interface{}, 0, len(apiResp.Results))
 	aggs := make([]interface{}, 0, len(apiResp.Results))
 	for _, r := range apiResp.Results {
-		id := utility.GenerateToken()
+		id := common.GenerateToken()
 		chunks = append(chunks, map[string]interface{}{
 			"chunk_id":            id,
 			"content_ltks":        tokenizeText(r.Content),
@@ -668,17 +628,11 @@ func (dr *DeepResearcher) chatOnce(
 	if dr.ChatModel == nil || dr.ChatModel.ModelDriver == nil {
 		return "", fmt.Errorf("DeepResearcher: no chat model configured")
 	}
-	modelName := ""
-	if dr.ChatModel.ModelName != nil {
-		modelName = *dr.ChatModel.ModelName
-	}
 	msgs := []modelModule.Message{
 		modelModule.Message{Role: "system", Content: systemPrompt},
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
-	resp, err := dr.ChatModel.ModelDriver.ChatWithMessages(
-		ctx, modelName, msgs, dr.ChatModel.APIConfig, cfg, nil,
-	)
+	resp, err := dr.ChatModel.ChatWithMessages(ctx, msgs, cfg, nil)
 	if err != nil {
 		return "", err
 	}
@@ -767,8 +721,13 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 		cnt += drawNode("URL", getMapString(m, "url"))
 
 		if meta, ok := m["document_metadata"].(map[string]interface{}); ok {
-			for k, v := range meta {
-				cnt += drawNode(k, v)
+			keys := make([]string, 0, len(meta))
+			for k := range meta {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				cnt += drawNode(k, meta[k])
 			}
 		}
 

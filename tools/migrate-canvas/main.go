@@ -7,6 +7,12 @@
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // migrate-canvas applies Go's dsl.NormalizeForCanvas to one or more
 // JSON files and emits the normalized form. It is the "Go-side" of
@@ -65,7 +71,7 @@ func main() {
 	flag.Parse()
 
 	if *goldenFlag != "" && *writeGolden {
-		fmt.Fprintln(os.Stderr, "migrate-canvas: -golden and -write-golden are mutually exclusive")
+		fmt.Fprintln(os.Stderr, "migrate-agent: -golden and -write-golden are mutually exclusive")
 		os.Exit(2)
 	}
 
@@ -77,7 +83,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "migrate-canvas: expected <file.json> (or -walk <dir>)")
+		fmt.Fprintln(os.Stderr, "migrate-agent: expected <file.json> (or -walk <dir>)")
 		flag.CommandLine.Usage()
 		os.Exit(2)
 	}
@@ -144,7 +150,7 @@ func runOne(path, goldenPath string, writeGolden bool) error {
 func runWalk(dir, goldenDir string, writeGolden bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "migrate-canvas: walk: %v\n", err)
+		fmt.Fprintf(os.Stderr, "migrate-agent: walk: %v\n", err)
 		os.Exit(1)
 	}
 	var files []string

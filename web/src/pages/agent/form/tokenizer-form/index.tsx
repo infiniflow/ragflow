@@ -1,9 +1,25 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { SliderInputFormField } from '@/components/slider-input-form-field';
+import { Badge } from '@/components/ui/badge';
 import { Form } from '@/components/ui/form';
-import { MultiSelect } from '@/components/ui/multi-select';
 import { buildOptions } from '@/utils/form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { memo } from 'react';
@@ -73,12 +89,15 @@ const TokenizerForm = ({
           tooltip={t('flow.searchMethodTip')}
         >
           {(field) => (
-            <MultiSelect
-              options={SearchMethodOptions}
-              onValueChange={field.onChange}
-              defaultValue={field.value}
-              variant="inverted"
-            />
+            <div className="flex flex-wrap gap-1.5">
+              {SearchMethodOptions.filter((option) =>
+                field.value?.includes(option.value),
+              ).map((option) => (
+                <Badge key={option.value} variant="secondary">
+                  {option.label}
+                </Badge>
+              ))}
+            </div>
           )}
         </RAGFlowFormItem>
         <SliderInputFormField

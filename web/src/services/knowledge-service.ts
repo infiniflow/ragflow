@@ -16,6 +16,7 @@
 
 import { ProcessingType } from '@/constants/knowledge';
 import { IRenameTag } from '@/interfaces/database/dataset';
+import { IngestionProgressResponse } from '@/interfaces/database/ingestion';
 import {
   IFetchArtifactGraphRequestParams,
   IFetchArtifactListRequestParams,
@@ -37,9 +38,8 @@ const {
   documentIngest,
   listTagByKnowledgeIds,
   listPipelines,
-  setMeta,
   getMeta,
-  getMetaKeys,
+  getMetaFieldTypes,
   retrievalTestShare,
 } = api;
 
@@ -64,10 +64,6 @@ const methods = {
     url: documentThumbnails,
     method: 'get',
   },
-  setMeta: {
-    url: setMeta,
-    method: 'post',
-  },
   listTagByKnowledgeIds: {
     url: listTagByKnowledgeIds,
     method: 'get',
@@ -76,8 +72,8 @@ const methods = {
     url: getMeta,
     method: 'get',
   },
-  getMetaKeys: {
-    url: getMetaKeys,
+  getMetaFieldTypes: {
+    url: getMetaFieldTypes,
     method: 'get',
   },
   retrievalTestShare: {
@@ -87,10 +83,6 @@ const methods = {
   listPipelines: {
     url: listPipelines,
     method: 'get',
-  },
-  pipelineRerun: {
-    url: api.pipelineRerun,
-    method: 'post',
   },
 };
 
@@ -171,6 +163,7 @@ const mapChunkPayloadToRest = (payload: Record<string, any>) => ({
       ? undefined
       : payload.available_int === 1),
   image_base64: payload.image_base64,
+  image_update_mode: payload.image_update_mode,
 });
 
 const getAvailableParam = (available?: number) => {
@@ -200,7 +193,7 @@ const chunkService = {
       page: rest.page,
       page_size: rest.page_size ?? rest.size,
       similarity_threshold: rest.similarity_threshold,
-      vector_similarity_weight: rest.vector_similarity_weight,
+      keywords_similarity_weight: rest.keywords_similarity_weight,
       top_k: rest.top_k,
       knn_top_k: rest.knn_top_k,
       knn_num_candidates: rest.knn_num_candidates,
@@ -212,10 +205,7 @@ const chunkService = {
       cross_languages: rest.cross_languages,
       meta_data_filter: rest.meta_data_filter,
       chat_id: rest.chat_id,
-      use_kg: rest.use_kg,
-      toc_enhance: rest.toc_enhance,
       include_knowledge_compilation: rest.include_knowledge_compilation,
-      reference_metadata: rest.reference_metadata,
     };
     const response = await request.post(api.retrievalTest, {
       data,
@@ -242,7 +232,16 @@ const chunkService = {
         page_size: params.page_size || params.size,
         keywords: params.keywords,
         available: getAvailableParam(params.available_int),
-        chunk_ids: params.chunk_ids,
+        // axios serialises an array as `chunk_ids[]=a&chunk_ids[]=b`, which the
+        // server never sees: it reads the bare `chunk_ids` name and splits the
+        // value on commas, so one string carries the whole id list. An empty
+        // list is left off entirely, because an empty value would read as "no
+        // filter" on the wire, which is a different thing.
+        chunk_ids: Array.isArray(params.chunk_ids)
+          ? params.chunk_ids.join(',') || undefined
+          : params.chunk_ids,
+        // One prefix; an empty value sends no filter at all.
+        chunk_id_prefix: params.chunk_id_prefix || undefined,
       },
     });
 
@@ -273,8 +272,17 @@ const chunkService = {
     const datasetId = getDatasetId(payload);
     const documentId = getDocumentId(payload);
     const chunkId = payload.chunk_id || payload.id;
+    // Editing a chunk image replaces the picture the chunk already holds.
+    // The API defaults to append, which would stack the new image below the
+    // old one, so an upload without an explicit mode must ask for replace.
+    const imageUpdateMode =
+      payload.image_update_mode ??
+      (payload.image_base64 ? 'replace' : undefined);
     return request.patch(api.chunkDetail(datasetId, documentId, chunkId), {
-      data: mapChunkPayloadToRest(payload),
+      data: {
+        ...mapChunkPayloadToRest(payload),
+        image_update_mode: imageUpdateMode,
+      },
     });
   },
   getChunk: async (params: Record<string, any>) => {
@@ -321,8 +329,7 @@ const kbService = {
 export const getKbDetail = async (datasetId: string) => {
   const response = await request.get(api.getKbDetail(datasetId));
   // The /api/v1/datasets/<id> endpoint returns chunk_count/document_count,
-  // but legacy consumers (e.g. the GraphRAG/Raptor "magic wand" enable check
-  // in dataset/index.tsx) read chunk_num/doc_num. Normalize both shapes.
+  // but legacy consumers read chunk_num/doc_num. Normalize both shapes.
   if (response.data?.code === 0 && response.data.data) {
     const d = response.data.data;
     response.data.data = {
@@ -363,9 +370,13 @@ export const listDataset = (params?: IFetchKnowledgeListRequestParams) =>
 // Fetch datasets by a set of IDs via the `ids` query param (comma-joined).
 // Used to echo back already-selected datasets whose names are not present
 // in the first page of the paginated list.
-export const listDatasetByIds = (ids: string[]) =>
+export const listDatasetByIds = (ids: string[], accessUserID?: string) =>
   request.get(api.kbList, {
-    params: { ids: ids.join(','), page_size: ids.length },
+    params: {
+      ids: ids.join(','),
+      page_size: ids.length,
+      ...(accessUserID ? { access_user_id: accessUserID } : {}),
+    },
   });
 
 export const datasetFilter = () => request.get(api.datasetFilter);
@@ -381,17 +392,76 @@ export const traceIndex = (datasetId: string, indexType: string) =>
 
 // getDatasetCompilationStatus reads the Go scheduler compile-status contract
 // (GET /datasets/:id/compilation/status), used on the Go backend to
-// replace the legacy traceIndex task-progress endpoint. Route it through the
+// replace the legacy traceIndex task-progress endpoint. The `kind` query param
+// scopes the status to one compile type, mirroring the per-type scoping the
+// Python branch gets from traceIndex's `type=` param. Route it through the
 // service-layer proxy (registerNextServer -> next-request) like the rest of the
 // *-service.ts HTTP proxies.
 const compilationStatusProxy = registerNextServer({
   getDatasetCompilationStatus: {
-    url: (datasetId: string) => api.compilationStatus(datasetId),
+    url: ({ datasetId }: { datasetId: string }) =>
+      api.compilationStatus(datasetId),
     method: 'get',
   },
 } as const);
-export const getDatasetCompilationStatus = (datasetId: string) =>
-  compilationStatusProxy.getDatasetCompilationStatus(datasetId);
+export const getDatasetCompilationStatus = (datasetId: string, kind: string) =>
+  compilationStatusProxy.getDatasetCompilationStatus(
+    { datasetId, params: { kind } },
+    true,
+  );
+
+// getCompilationPresence reports which artifacts views have readable compiled
+// data. It is a cosmetic probe for the view-mode dots, so a failed read must
+// leave the dots hidden instead of surfacing an error.
+const compilationPresenceProxy = registerNextServer({
+  getCompilationPresence: {
+    url: ({ datasetId }: { datasetId: string }) =>
+      api.compilationPresence(datasetId),
+    method: 'get',
+  },
+} as const);
+export const getCompilationPresence = (datasetId: string) =>
+  compilationPresenceProxy.getCompilationPresence(
+    { datasetId, skipGlobalErrorNotification: true },
+    true,
+  );
+
+const datasetParserConfigProxy = registerNextServer({
+  applyDatasetParserConfig: {
+    url: ({ datasetId }: { datasetId: string }) =>
+      `/api/v1/datasets/${datasetId}/documents/apply-parser-config`,
+    method: 'post',
+  },
+});
+
+export const applyDatasetParserConfig = (
+  datasetId: string,
+  parserConfigDefaults?: Record<string, any>,
+) =>
+  datasetParserConfigProxy.applyDatasetParserConfig(
+    {
+      datasetId,
+      data: parserConfigDefaults
+        ? { parser_config_defaults: parserConfigDefaults }
+        : undefined,
+      skipGlobalErrorNotification: true,
+    },
+    true,
+  );
+
+const stopAllDocumentsProxy = registerNextServer({
+  stopAllDocuments: {
+    url: ({ datasetId }: { datasetId: string }) =>
+      api.stopAllDocuments(datasetId),
+    method: 'post',
+  },
+});
+
+export const stopAllDocuments = (datasetId: string, runStatuses: string[]) =>
+  stopAllDocumentsProxy.stopAllDocuments(
+    { datasetId, data: { cancel_all: true, run_statuses: runStatuses } },
+    true,
+  );
 
 // Using RESTful API: GET /api/v1/datasets/{dataset_id}/documents
 export const listDocument = (
@@ -457,6 +527,8 @@ export const updateDocumentsMetadata = ({
   selector,
   updates,
   deletes,
+  // The modal shows a refused save inline, so skip the interceptor's toast.
+  skipGlobalErrorNotification = false,
 }: {
   dataset_id: string;
   selector?: {
@@ -465,9 +537,11 @@ export const updateDocumentsMetadata = ({
   };
   updates?: any[];
   deletes?: any[];
+  skipGlobalErrorNotification?: boolean;
 }) =>
   request.patch(api.updateDocumentsMetadata(dataset_id), {
     data: { selector, updates, deletes },
+    noToast: skipGlobalErrorNotification,
   });
 
 export const updateDocumentMetaDataConfig = ({
@@ -506,6 +580,19 @@ export const listPipelineDatasetLogs = (
 
 export const getPipelineDetail = (datasetId: string, logId: string) =>
   request.get(api.getPipelineDetail(datasetId, logId));
+
+export const getIngestionProgress = (
+  datasetId: string,
+  logId: string,
+): Promise<{
+  data: { code: number; message?: string; data: IngestionProgressResponse };
+}> => request.get(api.getIngestionProgress(datasetId, logId));
+
+export const listIngestionMessages = (
+  datasetId: string,
+  logId: string,
+  params?: Record<string, any>,
+) => request.get(api.listIngestionMessages(datasetId, logId), { params });
 
 export const getKnowledgeBasicInfo = (datasetId: string) =>
   request.get(api.getKnowledgeBasicInfo(datasetId));
@@ -552,22 +639,6 @@ export const updateArtifactPage = (
   slug: string,
   data: IUpdateArtifactPageRequestBody,
 ) => request.put(api.getArtifactPage(datasetId, pageType, slug), { data });
-
-export const listWikiCommits = (
-  datasetId: string,
-  pageType: string,
-  slug: string,
-  params?: { page?: number; page_size?: number },
-) =>
-  request.get(api.listWikiCommits(datasetId), {
-    params: {
-      ...params,
-      slug: slug.startsWith(`${pageType}/`) ? slug : `${pageType}/${slug}`,
-    },
-  });
-
-export const getWikiCommit = (datasetId: string, commitId: string) =>
-  request.get(api.getWikiCommit(datasetId, commitId));
 
 export const clearWiki = (datasetId: string) =>
   nextRequest.delete(api.clearWiki(datasetId), {});

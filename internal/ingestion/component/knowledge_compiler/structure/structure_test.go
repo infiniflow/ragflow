@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package structure
 
 import (
@@ -5,12 +21,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/cespare/xxhash/v2"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/progress"
 )
 
 // ---- mocks ----
@@ -363,14 +382,14 @@ func TestHypergraphPromptsSetUniquenessAndNoRelations(t *testing.T) {
 			t.Errorf("InferType(kind=%q) = %q, want hypergraph", alias, got)
 		}
 	}
-	// Arbitrary kinds (timeline, page_index) are returned verbatim — Python
+	// Template kinds (page_index, memory_facts) are returned verbatim — Python
 	// stamps them as the autotype/compile_kwd.
-	if got := InferType(map[string]any{"kind": "timeline"}); got != Type("timeline") {
-		t.Errorf("InferType(kind=timeline) = %q, want verbatim timeline", got)
+	if got := InferType(map[string]any{"kind": "page_index"}); got != Type("page_index") {
+		t.Errorf("InferType(kind=page_index) = %q, want verbatim page_index", got)
 	}
 	// An unknown compile_type is NOT a compile kind and falls through to kind.
-	if got := InferType(map[string]any{"compile_type": "timeline"}); got != TypeList {
-		t.Errorf("InferType(compile_type=timeline) = %q, want list (falls through)", got)
+	if got := InferType(map[string]any{"compile_type": "page_index"}); got != TypeList {
+		t.Errorf("InferType(compile_type=page_index) = %q, want list (falls through)", got)
 	}
 	if got := InferType(map[string]any{}); got != TypeList {
 		t.Errorf("InferType(empty) = %q, want list", got)
@@ -385,6 +404,20 @@ func TestFillKnownNodes(t *testing.T) {
 	got := fillKnownNodes(tmpl, []string{"Alpha", "Beta"})
 	if !strings.Contains(got, "- Alpha\n- Beta") {
 		t.Fatalf("known list not rendered: %q", got)
+	}
+}
+
+func TestExtractHypergraphSkipsEdgesWithoutEntities(t *testing.T) {
+	chat := &graphChat{}
+	nodes, edges, err := extractHypergraph(context.Background(), common.Deps{Chat: chat}, CompileConfig{LLMID: "llm", ParserConfig: map[string]any{"entity": map[string]any{"id": "name"}}}, "node", "## Known Entities: {known_nodes}", "unrelated text")
+	if err != nil {
+		t.Fatalf("extractHypergraph: %v", err)
+	}
+	if len(nodes) != 0 || len(edges) != 0 {
+		t.Fatalf("empty entity batch returned nodes=%v edges=%v", nodes, edges)
+	}
+	if chat.nodeCalls != 1 || chat.edgeCalls != 0 {
+		t.Fatalf("LLM calls = node:%d edge:%d, want node:1 edge:0", chat.nodeCalls, chat.edgeCalls)
 	}
 }
 
@@ -414,12 +447,16 @@ func TestPayloadDescriptionSortedAndFlattened(t *testing.T) {
 	payload := map[string]any{
 		"name":             "Beta",
 		"type":             "letter",
+		"mention_count":    1,
 		"source_chunk_ids": []any{"c1", "c2"},
 	}
 	got := payloadDescription(payload)
-	// Keys are sorted for determinism: name < source_chunk_ids < type.
-	if got != "Beta c1 c2 letter" {
-		t.Fatalf("payloadDescription = %q, want %q", got, "Beta c1 c2 letter")
+	// Keys are sorted for determinism, and the bookkeeping keys are excluded:
+	// source_chunk_ids are opaque hex that would tokenize into garbage terms
+	// and mention_count is a number every row shares (mirrors Python's
+	// _STRUCT_INDEX_EXCLUDED_KEYS).
+	if got != "Beta letter" {
+		t.Fatalf("payloadDescription = %q, want %q", got, "Beta letter")
 	}
 }
 
@@ -442,7 +479,7 @@ func TestStructureRunGraphKind(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	var entities, relations, graphs int
+	var entities, relations int
 	var betaProduct *common.Product
 	for i, p := range out.Products {
 		switch p.Meta["kind"] {
@@ -460,11 +497,11 @@ func TestStructureRunGraphKind(t *testing.T) {
 		case "relation":
 			relations++
 		case "graph":
-			graphs++
+			t.Errorf("unexpected graph blob product: no compact graph row is written anymore")
 		}
 	}
-	if entities != 3 || relations != 2 || graphs != 1 {
-		t.Fatalf("products = %d entities + %d relations + %d graph, want 3+2+1", entities, relations, graphs)
+	if entities != 3 || relations != 2 {
+		t.Fatalf("products = %d entities + %d relations, want 3+2 (no graph blob)", entities, relations)
 	}
 	if out.DuplicatesDropped != 1 {
 		t.Fatalf("DuplicatesDropped = %d, want 1 (the cross-chunk Beta)", out.DuplicatesDropped)
@@ -472,24 +509,13 @@ func TestStructureRunGraphKind(t *testing.T) {
 	if betaProduct == nil {
 		t.Fatal("no Beta entity product")
 	}
-	ids := metaStrings(betaProduct.Meta, "source_chunk_ids")
+	ids := common.MetaStringSlice(betaProduct.Meta, "source_chunk_ids")
 	if len(ids) != 2 {
 		t.Fatalf("Beta provenance = %v, want {c1,c2} unioned through the merge", ids)
 	}
 	// The merged entity keeps the LLM-merged payload content (parseable JSON).
 	if parsePayload(betaProduct.Content) == nil {
 		t.Fatalf("entity content is not payload JSON: %q", betaProduct.Content)
-	}
-
-	// Graph summary mirrors Python's {entities, relations} shape.
-	g := parsePayload(graphContentOf(out))
-	if g == nil {
-		t.Fatal("graph product missing/unparseable")
-	}
-	gEnts, _ := g["entities"].([]any)
-	gRels, _ := g["relations"].([]any)
-	if len(gEnts) != 3 || len(gRels) != 2 {
-		t.Fatalf("graph = %d entities + %d relations, want 3+2", len(gEnts), len(gRels))
 	}
 }
 
@@ -564,6 +590,34 @@ func TestStructureAliasRewrite(t *testing.T) {
 	}
 }
 
+func TestStructureSkipsSelfLoopRelations(t *testing.T) {
+	deps := common.Deps{Embed: hashEmbedder{dim: 4}}
+	cfg := CompileConfig{
+		TenantID:     "t1",
+		DocID:        "d1",
+		Type:         TypeHypergraph,
+		ParserConfig: graphParserConfig(),
+	}
+	rows, err := buildRows(context.Background(), deps, cfg, nil, []map[string]any{
+		{"type": "linked", "source": "Root", "target": "Root"},
+		{"type": "linked", "source": "Root", "target": "Child"},
+	}, []string{"c1"})
+	if err != nil {
+		t.Fatalf("buildRows: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want only the non-self relation", len(rows))
+	}
+
+	filtered := filterSelfLoopRelations(append(rows, common.Product{
+		Content: payloadJSON(map[string]any{"source": "Child", "target": "Child", "type": "linked"}),
+		Meta:    map[string]any{"kind": "relation", "from": "Child", "to": "Child"},
+	}))
+	if len(filtered) != 1 {
+		t.Fatalf("filtered rows = %d, want self-loop removed", len(filtered))
+	}
+}
+
 // ---- merge unit tests ----
 
 func TestLLMMergeDeciderContracts(t *testing.T) {
@@ -600,7 +654,7 @@ func TestLLMMergeDeciderContracts(t *testing.T) {
 	if got := entityName(parsePayload(merged.Content)); got != "Alpha" {
 		t.Errorf("merged canonical name = %q, want Alpha", got)
 	}
-	if ids := metaStrings(merged.Meta, "source_chunk_ids"); len(ids) != 2 {
+	if ids := common.MetaStringSlice(merged.Meta, "source_chunk_ids"); len(ids) != 2 {
 		t.Errorf("merged provenance = %v, want {c1,c2}", ids)
 	}
 	if aliases := d.Aliases(); aliases["Al"] != "Alpha" {
@@ -653,6 +707,28 @@ func TestLLMMergeDeciderDecideBatch(t *testing.T) {
 	}
 	if results[0].Index != 0 || results[1].Index != 1 {
 		t.Errorf("results must preserve input index order")
+	}
+}
+
+// TestMergePromptKeepsSpecificsAndClaimsApart locks the two rules a merge can
+// silently lose information by breaking: dropping a number or a date while
+// shortening a field, and folding two different claims that share a subject into
+// one item. A merged row is the only copy the reader ever sees, so a loss here is
+// unrecoverable.
+func TestMergePromptKeepsSpecificsAndClaimsApart(t *testing.T) {
+	for _, want := range []string{
+		"never lose a specific",
+		"keep both values in the merged field",
+		"Only merge items that state the same claim or describe the same entity",
+	} {
+		if !strings.Contains(mergeSystemPrompt, want) {
+			t.Fatalf("merge prompt is missing %q", want)
+		}
+	}
+	// The batched judge renders the same strategy section, so the single-pair
+	// path and the batched path cannot drift apart.
+	if !strings.Contains(batchMergeDecisionInstruction, "pairs") {
+		t.Fatal("batched judge instruction lost its pairs contract")
 	}
 }
 
@@ -780,13 +856,288 @@ func TestCosineDecider(t *testing.T) {
 	}
 }
 
-// ---- helpers ----
+func TestMergeEntitiesByNameIgnoresType(t *testing.T) {
+	existing := common.Product{
+		Content: `{"name":"Engine","type":"component","description":"mechanical part"}`,
+		Meta:    map[string]any{"kind": "entity", "name": "Engine", "entity_type": "component"},
+	}
+	incoming := common.Product{
+		Content: `{"name":"engine","type":"system","description":"controls the vehicle"}`,
+		Meta:    map[string]any{"kind": "entity", "name": "engine", "entity_type": "system"},
+	}
+	if !sameEntityName(existing, incoming) {
+		t.Fatal("entities with the same name should share one identity regardless of type")
+	}
+	merged := mergeEntitiesByName(existing, incoming)
+	if merged["name"] != "Engine" || merged["type"] != "component" {
+		t.Fatalf("merge should preserve the first entity identity: %v", merged)
+	}
+	if !strings.Contains(stringOf(merged["description"]), "controls the vehicle") {
+		t.Fatalf("merge should retain both descriptions: %v", merged)
+	}
+}
 
-func graphContentOf(out common.Outputs) string {
-	for _, p := range out.Products {
-		if p.Meta["kind"] == "graph" {
-			return p.Content
+func TestGroupedDeduperMergesSameNameBeforeVectorSimilarity(t *testing.T) {
+	chat := &graphChat{}
+	deduper := NewGroupedDeduper(NewLLMMergeDecider(chat, "llm", constEmbedder{dim: 2}, 0.99))
+	rows := []common.Product{
+		{ID: "first", Content: `{"name":"Engine","type":"other","description":"first"}`, Vector: []float32{1, 0}, Meta: map[string]any{"kind": "entity", "name": "Engine", "entity_type": "other", "source_chunk_ids": []string{"c1"}}},
+		{ID: "second", Content: `{"name":" engine ","type":"component","description":"second"}`, Vector: []float32{0, 1}, Meta: map[string]any{"kind": "entity", "name": " engine ", "entity_type": "component", "source_chunk_ids": []string{"c2"}}},
+	}
+	for _, row := range rows {
+		if err := deduper.Add(context.Background(), row); err != nil {
+			t.Fatal(err)
 		}
 	}
-	return ""
+	got := deduper.Rows()
+	if len(got) != 1 {
+		t.Fatalf("same-name entities must merge despite dissimilar vectors: %+v", got)
+	}
+	payload := parsePayload(got[0].Content)
+	if payload["type"] != "component" {
+		t.Fatalf("specific type should replace other: %v", payload)
+	}
+	if ids := common.MetaStringSlice(got[0].Meta, "source_chunk_ids"); len(ids) != 2 {
+		t.Fatalf("source chunks were not merged: %v", ids)
+	}
+	if chat.mergeCalls != 0 {
+		t.Fatalf("exact-name merge should not call the LLM, got %d calls", chat.mergeCalls)
+	}
+}
+
+func TestMergeGraphEntitiesNormalizesName(t *testing.T) {
+	got := mergeGraphEntities([]map[string]any{
+		{"name": "Engine", "type": "other", "description": "first", "mention_count": 1},
+		{"name": " engine ", "type": "component", "description": "second", "mention_count": 1},
+	})
+	if len(got) != 1 {
+		t.Fatalf("case and surrounding whitespace must not split graph nodes: %+v", got)
+	}
+	if got[0]["type"] != "component" || mentionOf(got[0]) != 2 {
+		t.Fatalf("merged graph entity = %+v", got[0])
+	}
+}
+
+type similarityMergeDecider struct{}
+
+func (similarityMergeDecider) Decide(_ context.Context, existing, incoming common.Product, score float64) (MergeDecision, common.Product, error) {
+	if existing.ID == "" || score < 0.9 {
+		return DecisionKeepBoth, common.Product{}, nil
+	}
+	replacement := existing
+	replacement.Meta = make(map[string]any, len(existing.Meta))
+	for key, value := range existing.Meta {
+		replacement.Meta[key] = value
+	}
+	replacement.Meta["source_chunk_ids"] = unionOrdered(common.MetaStringSlice(existing.Meta, "source_chunk_ids"), common.MetaStringSlice(incoming.Meta, "source_chunk_ids"))
+	return DecisionMerge, replacement, nil
+}
+
+func TestGroupedDeduperTracksNameAfterSemanticMerge(t *testing.T) {
+	deduper := NewGroupedDeduper(similarityMergeDecider{})
+	rows := []common.Product{
+		{ID: "canonical", Content: `{"name":"Alpha","type":"letter"}`, Vector: []float32{1, 0}, Meta: map[string]any{"kind": "entity", "name": "Alpha", "source_chunk_ids": []string{"c1"}}},
+		{ID: "alias-1", Content: `{"name":"Al","type":"letter"}`, Vector: []float32{1, 0}, Meta: map[string]any{"kind": "entity", "name": "Al", "source_chunk_ids": []string{"c2"}}},
+		{ID: "alias-2", Content: `{"name":"Al","type":"letter"}`, Vector: []float32{0, 1}, Meta: map[string]any{"kind": "entity", "name": "Al", "source_chunk_ids": []string{"c3"}}},
+	}
+	for _, row := range rows {
+		if err := deduper.Add(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := deduper.Rows()
+	if len(got) != 1 {
+		t.Fatalf("semantic alias must remain addressable by its own name: %+v", got)
+	}
+	if ids := common.MetaStringSlice(got[0].Meta, "source_chunk_ids"); len(ids) != 3 {
+		t.Fatalf("semantic and exact-name merges lost provenance: %v", ids)
+	}
+}
+
+// paddedBatchTokens forces the two sentinel chunks into their own batches:
+// budget is 1999 tokens (0.5 * 4000 - 1 prompt overhead) and each sentinel
+// counts as 2000. The empty chunk counts 1 and lands in a batch of its own.
+type paddedBatchTokens struct{}
+
+func (paddedBatchTokens) NumTokens(text string) int {
+	if strings.Contains(text, "PAD_A") || strings.Contains(text, "PAD_C") {
+		return 2000
+	}
+	return 1
+}
+
+func structureEmbedDetails(t *testing.T, chunks []common.Chunk) ([]runtime.ProgressDetail, []string) {
+	t.Helper()
+	var details []runtime.ProgressDetail
+	var messages []string
+	base := runtime.WithProgressDetailCallback(t.Context(), func(_ string, d runtime.ProgressDetail) {
+		if d.Unit == "batch:embed" {
+			details = append(details, d)
+		}
+	})
+	base = runtime.WithProgressMessageCallback(base, func(_, message string) {
+		messages = append(messages, message)
+	})
+	ctx := runtime.BindComponentDetail(base, "Compiler")
+	deps := common.Deps{
+		Chat:            &graphChat{},
+		Embed:           hashEmbedder{dim: 16},
+		TenantID:        "t1",
+		DatasetID:       "d1",
+		ModelContextLen: 4000,
+		Tokenizer:       paddedBatchTokens{},
+		Progress:        progress.Window{Span: 1},
+	}
+	_, err := Run(ctx, deps, testParam(), common.Inputs{
+		DocID:           "doc1",
+		Chunks:          chunks,
+		VariantSpecific: map[string]any{"parser_config": graphParserConfig()},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return details, messages
+}
+
+func TestStructureEmbedPositionCountsOnlyEmbeddableBatches(t *testing.T) {
+	// Three packs, the middle one empty: positions must count only the two
+	// batches that actually embed, not the raw pack index.
+	details, _ := structureEmbedDetails(t, []common.Chunk{
+		{ID: "c1", Text: "Alpha is a Beta. PAD_A"},
+		{ID: "c2", Text: ""},
+		{ID: "c3", Text: "Beta related to Gamma. PAD_C"},
+	})
+	if len(details) != 2 {
+		t.Fatalf("embed details = %+v, want 2 positions", details)
+	}
+	if details[0].Current != 1 || details[0].Total != 2 {
+		t.Errorf("first position = %d/%d, want 1/2", details[0].Current, details[0].Total)
+	}
+	if details[1].Current != 2 || details[1].Total != 2 {
+		t.Errorf("final position = %d/%d, want 2/2", details[1].Current, details[1].Total)
+	}
+}
+
+func TestStructureEmbedPositionReachesTotalWhenLastBatchEmpty(t *testing.T) {
+	// Adversarial: the last pack is empty, so the raw index would stop at 2/3
+	// and the phase would never report a complete position.
+	details, _ := structureEmbedDetails(t, []common.Chunk{
+		{ID: "c1", Text: "Alpha is a Beta. PAD_A"},
+		{ID: "c2", Text: "Beta related to Gamma. PAD_C"},
+		{ID: "c3", Text: ""},
+	})
+	if len(details) != 2 {
+		t.Fatalf("embed details = %+v, want 2 positions", details)
+	}
+	if details[len(details)-1].Current != 2 || details[len(details)-1].Total != 2 {
+		t.Errorf("final position = %d/%d, want 2/2", details[len(details)-1].Current, details[len(details)-1].Total)
+	}
+}
+
+// TestStructureBatchCap locks the STRUCT_MAX_CHUNKS_PER_BATCH env override:
+// invalid or non-positive values disable the cap (return 0), and a positive
+// value sets the cap.
+func TestStructureEmbedMessageUsesEmbeddableTotal(t *testing.T) {
+	_, messages := structureEmbedDetails(t, []common.Chunk{
+		{ID: "c1", Text: "Alpha is a Beta. PAD_A"},
+		{ID: "c2", Text: ""},
+		{ID: "c3", Text: "Beta related to Gamma. PAD_C"},
+	})
+	var embeds []string
+	for _, m := range messages {
+		if strings.Contains(m, "embedded batch") {
+			embeds = append(embeds, m)
+		}
+	}
+	if len(embeds) != 2 {
+		t.Fatalf("embed messages = %v, want 2", embeds)
+	}
+	// Must agree with the detail channel: 2 embeddable batches, not 3 packs.
+	if !strings.Contains(embeds[0], "embedded batch 1/2") {
+		t.Errorf("first embed message = %q, want 1/2", embeds[0])
+	}
+	if !strings.Contains(embeds[len(embeds)-1], "embedded batch 2/2") {
+		t.Errorf("final embed message = %q, want 2/2", embeds[len(embeds)-1])
+	}
+}
+
+// TestStructureBatchCap locks the STRUCT_MAX_CHUNKS_PER_BATCH env override:
+// invalid or non-positive values disable the cap (return 0), and a positive
+// value sets the cap.
+func TestStructureBatchCap(t *testing.T) {
+	const key = "STRUCT_MAX_CHUNKS_PER_BATCH"
+	cases := []struct {
+		name string
+		set  string // "" means unset
+		want int
+	}{
+		{"unset", "", 0},
+		{"zero", "0", 0},
+		{"negative", "-3", 0},
+		{"non-numeric", "abc", 0},
+		{"positive", "5", 5},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			orig, had := os.LookupEnv(key)
+			if c.set == "" {
+				os.Unsetenv(key)
+			} else {
+				os.Setenv(key, c.set)
+			}
+			t.Cleanup(func() {
+				if had {
+					os.Setenv(key, orig)
+				} else {
+					os.Unsetenv(key)
+				}
+			})
+			if got := structureBatchCap(); got != c.want {
+				t.Fatalf("structureBatchCap() = %d, want %d (env=%q)", got, c.want, c.set)
+			}
+		})
+	}
+}
+
+// TestStructureChunksPerBatchWinsOverTheWindow locks the per-run cap a caller
+// sets on the Param: memory facts feeds one window per chunk and needs one
+// extraction call per chunk, because a window-packed batch makes the model
+// summarise the conversation instead of extracting each claim. A zero value
+// keeps the historic window packing.
+func TestStructureChunksPerBatchWinsOverTheWindow(t *testing.T) {
+	chunks := []common.Chunk{
+		{ID: "c1", Text: "Alpha is a Beta."},
+		{ID: "c2", Text: "Beta related to Gamma."},
+		{ID: "c3", Text: "Alpha also links Gamma."},
+	}
+	nodeCalls := func(perBatch int) int {
+		chat := &graphChat{}
+		deps := common.Deps{Chat: chat, Embed: hashEmbedder{dim: 16}, TenantID: "t1", DatasetID: "d1"}
+		param := testParam()
+		param.ChunksPerBatch = perBatch
+		inputs := common.Inputs{
+			DocID:           "doc1",
+			Chunks:          chunks,
+			VariantSpecific: map[string]any{"parser_config": graphParserConfig()},
+		}
+		if _, err := Run(context.Background(), deps, param, inputs); err != nil {
+			t.Fatalf("Run(ChunksPerBatch=%d): %v", perBatch, err)
+		}
+		return chat.nodeCalls
+	}
+
+	orig, had := os.LookupEnv("STRUCT_MAX_CHUNKS_PER_BATCH")
+	os.Unsetenv("STRUCT_MAX_CHUNKS_PER_BATCH")
+	t.Cleanup(func() {
+		if had {
+			os.Setenv("STRUCT_MAX_CHUNKS_PER_BATCH", orig)
+		}
+	})
+
+	if got := nodeCalls(0); got != 1 {
+		t.Fatalf("node extraction calls with ChunksPerBatch=0 = %d, want 1 (window packing)", got)
+	}
+	if got := nodeCalls(1); got != len(chunks) {
+		t.Fatalf("node extraction calls with ChunksPerBatch=1 = %d, want %d (one call per chunk)", got, len(chunks))
+	}
 }

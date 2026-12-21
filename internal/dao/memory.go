@@ -16,7 +16,6 @@
 
 // Package dao implements the data access layer
 // This file implements Memory-related database operations
-// Consistent with Python memory_service.py
 package dao
 
 import (
@@ -28,21 +27,33 @@ import (
 	"gorm.io/gorm"
 )
 
-// Memory type bit flag constants, consistent with Python MemoryType enum
+// Memory type bit flags.
+//
+// Two types, and one pipeline: raw stores the conversation as it arrived, and
+// memory_facts compiles it into the hindsight-style fact graph. The former
+// semantic/episodic/procedural shapes were one pipeline with three prompt
+// sections and no reader that separated them, so they are gone.
 const (
-	MemoryTypeRaw        = 0b0001 // Raw memory (binary: 0001)
-	MemoryTypeSemantic   = 0b0010 // Semantic memory (binary: 0010)
-	MemoryTypeEpisodic   = 0b0100 // Episodic memory (binary: 0100)
-	MemoryTypeProcedural = 0b1000 // Procedural memory (binary: 1000)
+	MemoryTypeRaw   = 0b00001 // raw conversation, always stored
+	MemoryTypeFacts = 0b10000 // hindsight-style fact graph
 )
 
-// MemoryTypeMap maps memory type names to bit flags
-// Exported for use by service package
+// MemoryTypeLegacyNotes are the semantic/episodic/procedural bits rows carried
+// before the pipelines were collapsed into memory_facts. They are decoded only
+// to recognise a row that still needs the backfill; no new row should set them.
+const MemoryTypeLegacyNotes = 0b00010 | 0b00100 | 0b01000
+
+// MemoryTypeNeedsFactsBackfill reports a row written under the old pipeline
+// bits: it selected a notes pipeline and has no facts bit. Extraction would
+// decode it to no compile kind and store nothing.
+func MemoryTypeNeedsFactsBackfill(configured int64) bool {
+	return configured&int64(MemoryTypeFacts) == 0 && configured&int64(MemoryTypeLegacyNotes) != 0
+}
+
+// MemoryTypeMap maps memory type names to bit flags.
 var MemoryTypeMap = map[string]int{
-	"raw":        MemoryTypeRaw,
-	"semantic":   MemoryTypeSemantic,
-	"episodic":   MemoryTypeEpisodic,
-	"procedural": MemoryTypeProcedural,
+	"raw":          MemoryTypeRaw,
+	"memory_facts": MemoryTypeFacts,
 }
 
 // CalculateMemoryType converts memory type names array to bit flags integer
@@ -55,7 +66,7 @@ var MemoryTypeMap = map[string]int{
 //
 // Example:
 //
-//	CalculateMemoryType([]string{"raw", "semantic"}) returns 3 (0b0011)
+//	CalculateMemoryType([]string{"raw", "memory_facts"}) returns 17 (0b10001)
 func CalculateMemoryType(memoryTypeNames []string) int64 {
 	memoryType := 0
 	for _, name := range memoryTypeNames {
@@ -77,22 +88,21 @@ func CalculateMemoryType(memoryTypeNames []string) int64 {
 //
 // Example:
 //
-//	GetMemoryTypeHuman(3) returns ["raw", "semantic"]
+//	GetMemoryTypeHuman(17) returns ["raw", "memory_facts"]
 func GetMemoryTypeHuman(memoryType int64) []string {
 	var result []string
 	if memoryType&int64(MemoryTypeRaw) != 0 {
 		result = append(result, "raw")
 	}
-	if memoryType&int64(MemoryTypeSemantic) != 0 {
-		result = append(result, "semantic")
-	}
-	if memoryType&int64(MemoryTypeEpisodic) != 0 {
-		result = append(result, "episodic")
-	}
-	if memoryType&int64(MemoryTypeProcedural) != 0 {
-		result = append(result, "procedural")
+	if memoryType&int64(MemoryTypeFacts) != 0 {
+		result = append(result, "memory_facts")
 	}
 	return result
+}
+
+// MemoryTypeNames returns every memory type name in canonical bit-flag order.
+func MemoryTypeNames() []string {
+	return GetMemoryTypeHuman(MemoryTypeRaw | MemoryTypeFacts)
 }
 
 // MemoryDAO handles all Memory-related database operations
@@ -132,7 +142,7 @@ func (dao *MemoryDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*ent
 // GetByIDWithContext retrieves a memory record by ID from database with context.
 func (dao *MemoryDAO) GetByIDWithContext(ctx context.Context, db *gorm.DB, id string) (*entity.Memory, error) {
 	var memory entity.Memory
-	err := db.WithContext(ctx).Where("id = ?", id).First(&memory).Error
+	err := db.WithContext(ctx).Take(&memory, "id = ?", id).Error
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +175,7 @@ func (dao *MemoryDAO) GetByTenantID(ctx context.Context, db *gorm.DB, tenantID s
 //   - error: Database operation error
 func (dao *MemoryDAO) GetByNameAndTenant(ctx context.Context, db *gorm.DB, name string, tenantID string) ([]*entity.Memory, error) {
 	var memories []*entity.Memory
-	err := db.WithContext(ctx).Where("name = ? AND tenant_id = ?", name, tenantID).Find(&memories).Error
+	err := db.WithContext(ctx).Where("LOWER(name) = LOWER(?) AND tenant_id = ?", name, tenantID).Find(&memories).Error
 	return memories, err
 }
 
@@ -202,7 +212,7 @@ func (dao *MemoryDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) (
 //
 // Example:
 //
-//	updates := map[string]interface{}{"name": "NewName", "memory_type": []string{"semantic"}}
+//	updates := map[string]interface{}{"name": "NewName", "memory_type": []string{"memory_facts"}}
 //	err := dao.UpdateByID("memory123", updates)
 func (dao *MemoryDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	if updates == nil || len(updates) == 0 {
@@ -257,14 +267,15 @@ func (dao *MemoryDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string) er
 //	memory, err := dao.GetWithOwnerNameByID("memory123")
 func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, db *gorm.DB, id string) (*entity.MemoryListItem, error) {
 	querySQL := `
-		SELECT m.id, m.name, m.avatar, m.tenant_id, m.memory_type,
+		SELECT m.id, m.name, m.avatar, m.user_id, m.tenant_id, m.memory_type,
 			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
+			m.decision_id, m.tenant_decision_id, m.rerank_id, m.tenant_rerank_id,
 			m.permissions, m.description, m.memory_size, m.forgetting_policy,
 			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
 			m.update_time, m.update_date,
 			u.nickname as owner_name
 		FROM memory m
-		LEFT JOIN user u ON m.tenant_id = u.id
+		LEFT JOIN user u ON COALESCE(NULLIF(m.user_id, ''), m.tenant_id) = u.id
 		WHERE m.id = ?
 	`
 
@@ -273,8 +284,12 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, db *gorm.DB, id 
 		OwnerName *string `gorm:"column:owner_name"`
 	}
 
-	if err := db.WithContext(ctx).Raw(querySQL, id).Scan(&rawResult).Error; err != nil {
-		return nil, err
+	result := db.WithContext(ctx).Raw(querySQL, id).Scan(&rawResult)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
 	}
 
 	return &entity.MemoryListItem{
@@ -283,129 +298,40 @@ func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, db *gorm.DB, id 
 	}, nil
 }
 
-// GetByFilter retrieves memories with optional filters
-// Supports filtering by tenant_id, memory_type, storage_type, and keywords
-// Returns paginated results with owner_name from user table JOIN
-//
-// Parameters:
-//   - tenantIDs: Array of tenant IDs to filter by (empty means all tenants)
-//   - memoryTypes: Array of memory type names to filter by (empty means all types)
-//   - storageType: Storage type to filter by (empty means all types)
-//   - keywords: Keywords to search in memory names (empty means no keyword filter)
-//   - page: Page number (1-based)
-//   - pageSize: Number of items per page
-//
-// Returns:
-//   - []*model.MemoryListItem: Memory list items with owner name populated
-//   - int64: Total count of matching memories
-//   - error: Database operation error
-//
-// Example:
-//
-//	memories, total, err := dao.GetByFilter([]string{"tenant1"}, []string{"semantic"}, "table", "test", 1, 10)
-func (dao *MemoryDAO) GetByFilter(ctx context.Context, db *gorm.DB, userID string, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
-	var conditions []string
-	var args []interface{}
-
-	if len(tenantIDs) > 0 {
-		conditions = append(conditions, "m.tenant_id IN ?")
-		args = append(args, tenantIDs)
+// ListByQuery applies memory filters before counting and paginating.
+func (dao *MemoryDAO) ListByQuery(query *gorm.DB, ownerIDs, memoryTypes []string, storageType, keywords string, page, pageSize int) ([]*entity.MemoryListItem, int64, error) {
+	if len(ownerIDs) > 0 {
+		query = query.Where("(memory.user_id IN ? OR (memory.user_id = '' AND memory.tenant_id IN ?))", ownerIDs, ownerIDs)
 	}
-
-	if userID != "" {
-		conditions = append(conditions, "(m.tenant_id = ? OR m.permissions = ?)")
-		args = append(args, userID, "team")
-	}
-
 	if len(memoryTypes) > 0 {
-		memoryTypeInt := CalculateMemoryType(memoryTypes)
-		conditions = append(conditions, "m.memory_type & ? > 0")
-		args = append(args, memoryTypeInt)
+		query = query.Where("(memory.memory_type & ?) > 0", CalculateMemoryType(memoryTypes))
 	}
-
 	if storageType != "" {
-		conditions = append(conditions, "m.storage_type = ?")
-		args = append(args, storageType)
+		query = query.Where("memory.storage_type = ?", storageType)
 	}
-
 	if keywords != "" {
-		conditions = append(conditions, "m.name LIKE ?")
-		args = append(args, "%"+keywords+"%")
+		query = query.Where("memory.name LIKE ?", "%"+keywords+"%")
 	}
 
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = "WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM memory m %s", whereClause)
 	var total int64
-	if err := db.WithContext(ctx).Raw(countSQL, args...).Scan(&total).Error; err != nil {
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-
-	offset := (page - 1) * pageSize
-	querySQL := fmt.Sprintf(`
-		SELECT m.id, m.name, m.avatar, m.tenant_id, m.memory_type,
-			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
-			m.permissions, m.description, m.memory_size, m.forgetting_policy,
-			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
-			m.update_time, m.update_date,
-			u.nickname as owner_name
-		FROM memory m
-		LEFT JOIN user u ON m.tenant_id = u.id
-		%s
-		ORDER BY m.create_time DESC
-		LIMIT ? OFFSET ?
-	`, whereClause)
-
-	queryArgs := append(args, pageSize, offset)
-
-	var rawResults []struct {
-		entity.Memory
-		OwnerName *string `gorm:"column:owner_name"`
+	query = query.Select(`memory.id, memory.name, memory.avatar, memory.user_id, memory.tenant_id, memory.memory_type,
+			memory.storage_type, memory.embd_id, memory.tenant_embd_id, memory.llm_id, memory.tenant_llm_id,
+			memory.decision_id, memory.tenant_decision_id, memory.rerank_id, memory.tenant_rerank_id,
+			memory.permissions, memory.description, memory.memory_size, memory.forgetting_policy,
+			memory.temperature, memory.system_prompt, memory.user_prompt, memory.create_time, memory.create_date,
+			memory.update_time, memory.update_date, owner.nickname AS owner_name`).
+		Joins("LEFT JOIN user AS owner ON memory.user_id = owner.id").
+		Order("memory.create_time DESC")
+	if pageSize > 0 {
+		query = query.Limit(pageSize).Offset((page - 1) * pageSize)
 	}
 
-	if err := db.WithContext(ctx).Raw(querySQL, queryArgs...).Scan(&rawResults).Error; err != nil {
+	memories := make([]*entity.MemoryListItem, 0)
+	if err := query.Scan(&memories).Error; err != nil {
 		return nil, 0, err
 	}
-
-	memories := make([]*entity.MemoryListItem, len(rawResults))
-	for i, r := range rawResults {
-		memories[i] = &entity.MemoryListItem{
-			Memory:    r.Memory,
-			OwnerName: r.OwnerName,
-		}
-	}
-
 	return memories, total, nil
-}
-
-// Accessible check if it is possible for user to access the memory
-func (dao *MemoryDAO) Accessible(ctx context.Context, db *gorm.DB, userID, memoryID string) (bool, error) {
-	memory, err := dao.GetByID(ctx, db, memoryID)
-	if err != nil {
-		return false, err
-	}
-
-	if memory.TenantID == userID {
-		return true, nil
-	}
-
-	if memory.Permissions != string(entity.TenantPermissionTeam) {
-		return false, fmt.Errorf("user %s have no access to this memory", userID)
-	}
-
-	var count int64
-	err = db.WithContext(ctx).Table("user_tenant").
-		Where("tenant_id = ? AND user_id = ? AND status = ?", memory.TenantID, userID, "1").
-		Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	if count > 0 {
-		return true, nil
-	}
-
-	return false, fmt.Errorf("user %s have no access to this memory", userID)
 }

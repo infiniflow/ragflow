@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -5,16 +21,81 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xuri/excelize/v2"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
+	"ragflow/internal/utility"
 )
+
+func TestExtractorTagsShareExtractionConcurrency(t *testing.T) {
+	pushExtractorTagChatStub(t, map[string]string{"__static__": `{"finance": 8}`})
+	pushExtractorTagTargetResolverStub(t)
+
+	previous := extractorPool
+	pool := utility.NewWorkerPool[extractorJob, struct{}](1, 4,
+		func(_ context.Context, job extractorJob) (struct{}, error) { return struct{}{}, job() })
+	extractorPool = pool
+	t.Cleanup(func() { pool.StopWait(); extractorPool = previous })
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{})
+	if _, err := pool.Submit(t.Context(), func() error { close(started); <-release; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	c := &ExtractorComponent{Param: schema.ExtractorParam{}.Defaults()}
+	c.Param.Tags.TopN = 1
+	chunks := []map[string]any{{"text": "unrelated astronomy observations"}, {"text": "unrelated mountain geology"}}
+	indexed := &MemoryTagIndex{allTags: map[string]float64{"finance": 1}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- c.runLLMTags(ctx, nil, extractorInputs{llmID: "test@test", modelID: "test@test"}, chunks, indexed, nil, progress.Window{})
+	}()
+
+	// The occupied shared slot must hold up tags, rather than letting their
+	// own pool bypass extraction work already in flight.
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for pool.Stats().SubmittedTotal < 3 {
+		select {
+		case err := <-done:
+			t.Fatalf("tagging bypassed the occupied extraction pool: %v", err)
+		case <-ctx.Done():
+			t.Fatal("tagging did not queue in the shared extraction pool")
+		case <-ticker.C:
+		}
+	}
+	release <- struct{}{}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("tagging did not finish after the extraction slot was released")
+	}
+	for i, chunk := range chunks {
+		weights, ok := chunk[common.TAG_FLD].(OrderedTagWeights)
+		if !ok || weights["finance"] != 8 {
+			t.Fatalf("chunk %d tags = %v, want finance=8", i, chunk[common.TAG_FLD])
+		}
+	}
+}
 
 type stubExtractorTagChat struct {
 	responses map[string]string
@@ -49,13 +130,13 @@ func TestExtractorTags_NoTagFileID(t *testing.T) {
 	comp, _ := NewExtractorComponent(map[string]any{"tags": map[string]any{"top_n": 3}})
 	out, err := comp.Invoke(t.Context(), nil, map[string]any{
 		"chunks": []map[string]any{
-			{"content_with_weight": "test"},
+			{"text": "test"},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("expected 1 chunk, got %d", len(chunks))
 	}
@@ -72,13 +153,13 @@ func TestExtractorTags_NoLLMID(t *testing.T) {
 	comp, _ := NewExtractorComponent(map[string]any{"tags": map[string]any{"top_n": 3}})
 	out, err := comp.Invoke(t.Context(), nil, map[string]any{
 		"chunks": []map[string]any{
-			{"content_with_weight": "some unrelated text"},
+			{"text": "some unrelated text"},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if _, ok := chunks[0][common.TAG_FLD]; ok {
 		t.Fatal("tag_feas should not be set without tag_file_id")
 	}
@@ -102,18 +183,142 @@ func TestExtractorTags_WithKeywords(t *testing.T) {
 	})
 	out, err := comp.Invoke(t.Context(), nil, map[string]any{
 		"chunks": []map[string]any{
-			{"content_with_weight": "some unrelated textxyz"},
+			{"text": "some unrelated textxyz"},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if chunks[0][common.TAG_FLD] != nil {
 		t.Fatal("tag_feas should not be set without tag_file_id")
 	}
 	if chunks[0]["tag_kwd"] != nil {
 		t.Fatal("tag_kwd should not be set without tag_file_id")
+	}
+}
+
+func TestTagVocabularyFromBytes(t *testing.T) {
+	// Each line is [content, tags]; the tags column may hold a comma-separated
+	// list, which requires quoting (or a tab delimiter) to survive CSV parsing.
+	csv := []byte("\"some content\",\"finance,urgent\"\n\"other content\",\"finance\"\n\"just a line\",\"legal\"")
+	vocab, err := TagVocabularyFromBytes(csv, "tags.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"finance": 2, "urgent": 1, "legal": 1}
+	if len(vocab) != len(want) {
+		t.Fatalf("vocab=%v want=%v", vocab, want)
+	}
+	for tag, c := range want {
+		if vocab[tag] != c {
+			t.Fatalf("tag %q count=%d want=%d", tag, vocab[tag], c)
+		}
+	}
+
+	// Dots in tags are normalized to underscores, matching the extractor.
+	csv2 := []byte("\"x\",\"Alpha.Beta\"\n\"y\",\"Alpha.Beta\"")
+	vocab2, err := TagVocabularyFromBytes(csv2, "tags.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vocab2["Alpha_Beta"] != 2 {
+		t.Fatalf("expected Alpha_Beta=2, got %v", vocab2)
+	}
+
+	// A tag repeated inside one source example counts once: the count is the
+	// number of source examples mentioning the tag, consistent with
+	// buildMemoryTagIndex's per-sample deduplication.
+	csv3 := []byte("\"dup content\",\"finance,finance,urgent\"\n\"other content\",\"finance\"")
+	vocab3, err := TagVocabularyFromBytes(csv3, "tags.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vocab3["finance"] != 2 { // two examples, not three occurrences
+		t.Fatalf("expected finance=2 (per source example), got %v", vocab3)
+	}
+	if vocab3["urgent"] != 1 {
+		t.Fatalf("expected urgent=1, got %v", vocab3)
+	}
+	if len(vocab3) != 2 {
+		t.Fatalf("expected 2 distinct tags, got %v", vocab3)
+	}
+
+	// Unsupported extension is rejected.
+	if _, err := TagVocabularyFromBytes([]byte("x"), "tags.pdf"); err == nil {
+		t.Fatal("expected error for unsupported extension")
+	}
+}
+
+// TestTagVocabularyFromTagFileID_RejectsForeignTenantFile pins the IDOR guard.
+// parser_config.tags.tag_file_id is user-controlled (the dataset update API
+// accepts parser_config), so the file it names must belong to the caller's
+// tenant before its bytes are read. The tag source bytes are deliberately
+// seeded in storage: without the ownership check the loader would happily
+// return them to the other tenant.
+func TestTagVocabularyFromTagFileID_RejectsForeignTenantFile(t *testing.T) {
+	db := withFileComponentTestDB(t)
+	ms := withMemoryStorage(t)
+
+	const (
+		ownerTenant    = "tenant-owner"
+		attackerTenant = "tenant-attacker"
+		fileID         = "tag-file-foreign"
+		bucket         = "kb-bucket-1"
+		location       = "tags/tags.csv"
+	)
+
+	csv := []byte("\"some content\",\"finance,urgent\"\n\"other content\",\"finance\"")
+	loc := location
+	if err := db.Create(&entity.File{
+		ID:        fileID,
+		ParentID:  bucket,
+		TenantID:  ownerTenant,
+		CreatedBy: ownerTenant,
+		Name:      "tags.csv",
+		Type:      "doc",
+		Location:  &loc,
+	}).Error; err != nil {
+		t.Fatalf("seed file row: %v", err)
+	}
+	if err := ms.Put(t.Context(), bucket, location, csv); err != nil {
+		t.Fatalf("seed storage: %v", err)
+	}
+
+	// A dataset whose tenant does not own the file must be denied, and must not
+	// get the bytes.
+	vocab, err := TagVocabularyFromTagFileID(t.Context(), dao.DB, fileID, attackerTenant)
+	if err == nil {
+		t.Fatalf("IDOR: foreign tenant read the tag source file, vocab=%v", vocab)
+	}
+	if vocab != nil {
+		t.Fatalf("IDOR: expected no vocabulary for foreign tenant, got %v", vocab)
+	}
+
+	// An empty owner tenant fails closed as well.
+	if _, err := TagVocabularyFromTagFileID(t.Context(), dao.DB, fileID, ""); err == nil {
+		t.Fatal("empty owner tenant must fail closed")
+	}
+
+	// The owning tenant still gets the vocabulary.
+	vocab, err = TagVocabularyFromTagFileID(t.Context(), dao.DB, fileID, ownerTenant)
+	if err != nil {
+		t.Fatalf("owner tenant load failed: %v", err)
+	}
+	if vocab["finance"] != 2 || vocab["urgent"] != 1 {
+		t.Fatalf("owner vocab = %v, want finance=2 urgent=1", vocab)
+	}
+
+	// Sharing is intentional: the guard is tenant-scoped, not dataset-scoped (the
+	// file's ParentID is never compared against the referencing dataset), so any
+	// number of datasets in ownerTenant can point at this same tag source file —
+	// each passes its own dataset tenant (kb.TenantID) here.
+	shared, err := TagVocabularyFromTagFileID(t.Context(), dao.DB, fileID, ownerTenant)
+	if err != nil {
+		t.Fatalf("a second dataset in the same tenant must resolve the shared file: %v", err)
+	}
+	if shared["finance"] != 2 {
+		t.Fatalf("shared vocab = %v, want finance=2", shared)
 	}
 }
 
@@ -139,7 +344,7 @@ func TestParseTaggerResponse(t *testing.T) {
 		t.Fatalf("expected 2 (top-2), got %d: %v", len(result), result)
 	}
 	if result["RAG"] != 8 {
-		t.Fatalf("expected RAG=8, got %d", result["RAG"])
+		t.Fatalf("expected RAG=8, got %v", result["RAG"])
 	}
 	if _, ok := result["open"]; ok {
 		t.Fatal("open should be trimmed (not top-2)")
@@ -275,11 +480,11 @@ func TestLlmtagChunk_MessageFit(t *testing.T) {
 	capt := pushCapturingTagChat(t)
 
 	longText := longChunkText()
-	chunk := map[string]any{"content_with_weight": longText}
+	chunk := map[string]any{"text": longText}
 	allTags := map[string]float64{"RAG": 1, "database": 1, "AI": 1}
-	examples := []schema.TaggedChunk{{Content: "example one", TagWeights: map[string]int{"AI": 5}}}
+	examples := []schema.TaggedChunk{{Content: "example one", TagWeights: map[string]float64{"AI": 5}}}
 
-	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, "test@test", "test_driver", "test_model", "test_key", "", 3, nil)
+	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
 	if len(capt.req.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(capt.req.Messages))
@@ -298,11 +503,11 @@ func TestLlmtagChunk_NoContextLength_SkipsFit(t *testing.T) {
 	capt := pushCapturingTagChat(t)
 
 	longText := longChunkText()
-	chunk := map[string]any{"content_with_weight": longText}
+	chunk := map[string]any{"text": longText}
 	allTags := map[string]float64{"RAG": 1}
-	examples := []schema.TaggedChunk{{Content: "example", TagWeights: map[string]int{"AI": 5}}}
+	examples := []schema.TaggedChunk{{Content: "example", TagWeights: map[string]float64{"AI": 5}}}
 
-	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, "test@test", "test_driver", "test_model", "test_key", "", 3, nil)
+	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
 	if len(capt.req.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(capt.req.Messages))
@@ -323,8 +528,8 @@ func TestLlmtagChunk_ColdStartFallback(t *testing.T) {
 		allTags: map[string]float64{"NLP": 0.33, "AI": 0.33, "Search": 0.33},
 	}
 
-	chunk := map[string]any{"content_with_weight": "some content"}
-	llmTagChunk(t.Context(), nil, capt, chunk, idx.allTags, nil, "test@test", "test_driver", "test_model", "test_key", "", 3, idx)
+	chunk := map[string]any{"text": "some content"}
+	llmTagChunk(t.Context(), nil, capt, chunk, idx.allTags, nil, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, idx)
 
 	if len(capt.req.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(capt.req.Messages))
@@ -342,7 +547,7 @@ func TestLlmtagChunk_ColdStartFallback(t *testing.T) {
 
 func TestParseCSVQuoteAwareReader(t *testing.T) {
 	text := "\"RAGFlow, the guide\",RAG\nplain line,LLM"
-	result := parseCSVQuoteAwareReader(strings.NewReader(text))
+	result := parseCSVQuoteAwareReader(strings.NewReader(text), ',')
 	if len(result) != 2 {
 		t.Fatalf("expected 2 examples, got %d", len(result))
 	}
@@ -357,6 +562,54 @@ func TestParseCSVQuoteAwareReader(t *testing.T) {
 	}
 	if len(result[1].Tags) != 1 || result[1].Tags[0] != "LLM" {
 		t.Errorf("tags[1] = %v", result[1].Tags)
+	}
+}
+
+// A quoted field may span physical lines; Python's single csv.reader keeps it
+// in one record (infiniflow/ragflow#16881 fixes the same for qa.csv).
+func TestParseCSVQuoteAwareReaderMultilineField(t *testing.T) {
+	text := "\"who is\nRAGFlow?\",RAG\nplain line,LLM"
+	result := parseCSVQuoteAwareReader(strings.NewReader(text), ',')
+	if len(result) != 2 {
+		t.Fatalf("expected 2 examples, got %d (%+v)", len(result), result)
+	}
+	if result[0].Content != "who is\nRAGFlow?" {
+		t.Errorf("content[0] = %q", result[0].Content)
+	}
+	if len(result[0].Tags) != 1 || result[0].Tags[0] != "RAG" {
+		t.Errorf("tags[0] = %v", result[0].Tags)
+	}
+	if result[1].Content != "plain line" {
+		t.Errorf("content[1] = %q", result[1].Content)
+	}
+}
+
+// When a multi-line record is not a (content, tags) pair, the raw span - quotes
+// and embedded newline included - becomes body text, like Python's raw join.
+func TestParseCSVQuoteAwareReaderMultilineBody(t *testing.T) {
+	text := "\"body start\nbody end\"\nquestion,RAG"
+	result := parseCSVQuoteAwareReader(strings.NewReader(text), ',')
+	if len(result) != 1 {
+		t.Fatalf("expected 1 example, got %d (%+v)", len(result), result)
+	}
+	if result[0].Content != "\"body start\nbody end\"\nquestion" {
+		t.Errorf("content[0] = %q", result[0].Content)
+	}
+	if len(result[0].Tags) != 1 || result[0].Tags[0] != "RAG" {
+		t.Errorf("tags[0] = %v", result[0].Tags)
+	}
+}
+
+// Blank lines are not reported by encoding/csv, but Python feeds them to the
+// reader as empty records; they must still separate accumulated body text.
+func TestParseCSVQuoteAwareReaderBlankLine(t *testing.T) {
+	text := "first,RAG\n\nsecond,LLM"
+	result := parseCSVQuoteAwareReader(strings.NewReader(text), ',')
+	if len(result) != 2 {
+		t.Fatalf("expected 2 examples, got %d (%+v)", len(result), result)
+	}
+	if result[0].Content != "first" || result[1].Content != "second" {
+		t.Errorf("contents = %q, %q", result[0].Content, result[1].Content)
 	}
 }
 
@@ -420,6 +673,94 @@ func TestParseTagSourceByFilename(t *testing.T) {
 	}
 }
 
+// A TAB separated .csv reads with TAB,
+// while the tags column stays comma-separated.
+func TestParseTagSourceByFilename_TabSeparatedCSV(t *testing.T) {
+	data := []byte("Document Title\tTag1,Tag2\nAnother Document\tTag3\n")
+	got, err := parseTagSourceByFilename(data, "tags.csv")
+	if err != nil {
+		t.Fatalf("csv: unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("csv: expected 2 examples, got %d (%+v)", len(got), got)
+	}
+	if got[0].Content != "Document Title" || len(got[0].Tags) != 2 || got[0].Tags[0] != "Tag1" || got[0].Tags[1] != "Tag2" {
+		t.Errorf("csv[0] = %+v", got[0])
+	}
+	if got[1].Content != "Another Document" || len(got[1].Tags) != 1 || got[1].Tags[0] != "Tag3" {
+		t.Errorf("csv[1] = %+v", got[1])
+	}
+}
+
+// A comma separated .csv stays comma separated when one field holds a TAB,
+// quoted, not quoted, or with a trailing empty column.
+func TestParseTagSourceByFilename_CommaCSVWithTabInField(t *testing.T) {
+	want := []schema.TagLabel{
+		{Content: "first line", Tags: []string{"alpha"}},
+		{Content: "press\tTab", Tags: []string{"keys"}},
+		{Content: "last line", Tags: []string{"omega"}},
+	}
+	for _, data := range []string{
+		"first line,alpha\n\"press\tTab\",keys\nlast line,omega",
+		"first line,alpha\npress\tTab,keys\nlast line,omega",
+		"first line,alpha,\n\"press\tTab\",keys,\nlast line,omega,",
+	} {
+		got, err := parseTagSourceByFilename([]byte(data), "tags.csv")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: got %+v (err=%v), want %+v", data, got, err, want)
+		}
+	}
+}
+
+// Pin the delimiter rule's known limitations.
+func TestParseTagSourceByFilename_KnownDelimiterLimits(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want []schema.TagLabel
+	}{
+		// A TAB file with two comma lines before the first record reads with comma.
+		{"Animal tags, part one\nMore tags, part two\ncontent\ttag1,tag2", []schema.TagLabel{
+			{Content: "Animal tags", Tags: []string{"part one"}},
+			{Content: "More tags", Tags: []string{"part two"}},
+			{Content: "content\ttag1", Tags: []string{"tag2"}},
+		}},
+		// One comma pair cannot outnumber the TAB row, so the file reads with TAB.
+		{"first line,alpha\npress\tTab,keys", []schema.TagLabel{
+			{Content: "first line,alpha\npress", Tags: []string{"Tab", "keys"}},
+		}},
+		// A TAB in the first row selects TAB, and the comma row is dropped.
+		{"press\tTab,keys\nlast,omega", []schema.TagLabel{
+			{Content: "press", Tags: []string{"Tab", "keys"}},
+		}},
+	} {
+		got, err := parseTagSourceByFilename([]byte(tc.data), "tags.csv")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: got %+v (err=%v), want %+v", tc.data, got, err, tc.want)
+		}
+	}
+}
+
+func TestCSVTagSourceDelimiter(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want rune
+	}{
+		{"RAGFlow guide\nfor beginners\nRAGFlow intro,RAG", ','},
+		{"first line,alpha\n,\n\"press\tTab\",keys\n,\nlast line,omega", ','},
+		{"the quick, brown fox\tanimal,fox", '\t'},
+		{"hello world\tgreeting,demo", '\t'},
+		{"hello world\tgreeting,demo\t", '\t'},
+		{"Animal tags\ncat on a mat\tanimal,cat\ndog in a park\tanimal,dog", '\t'},
+		{"Animal tags, part one\ncat on a mat\tanimal,cat", '\t'},
+		{"Animal tags, part one\nMore tags, part two\nthe quick, brown fox\tanimal,fox", '\t'},
+		{"the quick, brown fox\tanimal\nlazy, sleepy dog\nin the park, at noon\nunder a tree, in shade\nthe cat, the mat\tpet", '\t'},
+	} {
+		if got := csvTagSourceDelimiter([]byte(tc.data)); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.data, got, tc.want)
+		}
+	}
+}
+
 func TestParseTaggerResponse_DotSanitization(t *testing.T) {
 	raw := `{"model.v1.0": 8, "rag_tech": 6, "rag.db.v2": 4}`
 	result := parseTaggerResponse(raw, 5)
@@ -427,13 +768,13 @@ func TestParseTaggerResponse_DotSanitization(t *testing.T) {
 		t.Fatal("expected non-nil result")
 	}
 	if result["model_v1_0"] != 8 {
-		t.Fatalf("expected model_v1_0=8, got %d", result["model_v1_0"])
+		t.Fatalf("expected model_v1_0=8, got %v", result["model_v1_0"])
 	}
 	if result["rag_tech"] != 6 {
-		t.Fatalf("expected rag_tech=6, got %d", result["rag_tech"])
+		t.Fatalf("expected rag_tech=6, got %v", result["rag_tech"])
 	}
 	if result["rag_db_v2"] != 4 {
-		t.Fatalf("expected rag_db_v2=4, got %d", result["rag_db_v2"])
+		t.Fatalf("expected rag_db_v2=4, got %v", result["rag_db_v2"])
 	}
 	for k := range result {
 		if strings.Contains(k, ".") {
@@ -445,10 +786,10 @@ func TestParseTaggerResponse_DotSanitization(t *testing.T) {
 	collisionRaw := `{"model.v1.0": 3, "model_v1_0": 9, "tag.a": 8, "tag_a": 4}`
 	collisionResult := parseTaggerResponse(collisionRaw, 5)
 	if collisionResult["model_v1_0"] != 9 {
-		t.Fatalf("expected highest score 9 for model_v1_0 collision, got %d", collisionResult["model_v1_0"])
+		t.Fatalf("expected highest score 9 for model_v1_0 collision, got %v", collisionResult["model_v1_0"])
 	}
 	if collisionResult["tag_a"] != 8 {
-		t.Fatalf("expected highest score 8 for tag_a collision, got %d", collisionResult["tag_a"])
+		t.Fatalf("expected highest score 8 for tag_a collision, got %v", collisionResult["tag_a"])
 	}
 }
 
@@ -543,7 +884,7 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 		},
 		{
 			name:  "content only",
-			chunk: map[string]any{"content_with_weight": "simple body text"},
+			chunk: map[string]any{"text": "simple body text"},
 			want:  "simple body text",
 		},
 		{
@@ -554,8 +895,8 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 		{
 			name: "content present ignores docnm_kwd",
 			chunk: map[string]any{
-				"docnm_kwd":           "2026_Engineering_Bidding_Doc.pdf",
-				"content_with_weight": "contract guidelines",
+				"docnm_kwd": "2026_Engineering_Bidding_Doc.pdf",
+				"text":      "contract guidelines",
 			},
 			want: "contract guidelines",
 		},
@@ -575,35 +916,27 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 			want: "parsed_title",
 		},
 		{
-			name: "important_kwd string slice",
+			name: "keywords string slice",
 			chunk: map[string]any{
-				"important_kwd":       []string{"Bidding", "Tender"},
-				"content_with_weight": "body",
+				"keywords": []string{"Bidding", "Tender"},
+				"text":     "body",
 			},
 			want: "body Bidding Tender",
 		},
 		{
-			name: "important_kwd any slice",
+			name: "keywords any slice",
 			chunk: map[string]any{
-				"important_kwd":       []any{"Alpha", "Beta"},
-				"content_with_weight": "body",
+				"keywords": []any{"Alpha", "Beta"},
+				"text":     "body",
 			},
 			want: "body Alpha Beta",
 		},
 		{
-			name: "important_kwd string",
-			chunk: map[string]any{
-				"important_kwd":       "SingleKey",
-				"content_with_weight": "body",
-			},
-			want: "body SingleKey",
-		},
-		{
 			name: "all sources combined ignores title when content present",
 			chunk: map[string]any{
-				"docnm_kwd":           "Project_Tender_Specification.pdf",
-				"important_kwd":       []string{"Procurement", "Compliance"},
-				"content_with_weight": "All bidders must follow instructions.",
+				"docnm_kwd": "Project_Tender_Specification.pdf",
+				"keywords":  []string{"Procurement", "Compliance"},
+				"text":      "All bidders must follow instructions.",
 			},
 			want: "All bidders must follow instructions. Procurement Compliance",
 		},
@@ -617,9 +950,9 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 		{
 			name: "all fields empty or whitespace",
 			chunk: map[string]any{
-				"docnm_kwd":           "   ",
-				"important_kwd":       []string{"  ", ""},
-				"content_with_weight": "   ",
+				"docnm_kwd": "   ",
+				"keywords":  []string{"  ", ""},
+				"text":      "   ",
 			},
 			want: "",
 		},
@@ -666,93 +999,24 @@ func TestOrderedTagWeights_MarshalJSON(t *testing.T) {
 	}
 }
 
-func TestContainsCJK(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{"Hello world", false},
-		{"Hello 世界", true},
-		{"这是一段中文", true},
-		{"12345!@#$", false},
-		{"\u3400\u3401", true}, // CJK Extension A
-	}
-	for _, tt := range tests {
-		if got := containsCJK(tt.input); got != tt.want {
-			t.Errorf("containsCJK(%q) = %v, want %v", tt.input, got, tt.want)
-		}
-	}
-}
-
-func TestContainsCJK_LanguageAutoDetection(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  bool
-	}{
-		{"pure english text", "This is pure English text without any Asian characters.", false},
-		{"pure ascii numbers and symbols", "1234567890 !@#$%^&*()_+=-~`[]{}\\|;':\",.<>/?", false},
-		{"simplified chinese characters", "这是简体中文字符串", true},
-		{"traditional chinese characters", "這是繁體中文詞彙", true},
-		{"mixed english and chinese", "RAGFlow 智能知识库问答系统 version 2.0", true},
-		{"single CJK character boundary low", "\u4e00", true},  // U+4E00: '一'
-		{"single CJK character boundary high", "\u9fa5", true}, // U+9FA5
-		{"CJK Extension A boundary low", "\u3400", true},       // U+3400
-		{"CJK Extension A boundary high", "\u4dbf", true},      // U+4DBF
-		{"non-CJK unicode characters (latin accents)", "Café, résumé, naïve, señor", false},
-		{"greek unicode characters", "αβγδε", false},
-		{"cyrillic unicode characters", "Привет мир", false},
-		{"empty string", "", false},
-		{"whitespace only", "   \t\r\n   ", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := containsCJK(tt.input)
-			if got != tt.want {
-				t.Errorf("containsCJK(%q) = %v, want %v", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPopulateTagKwd_LLMTagChunk(t *testing.T) {
+func TestLLMTagChunkWritesOnlyTagFeas(t *testing.T) {
 	capt := pushCapturingTagChat(t)
-	chunk := map[string]any{"content_with_weight": "some content"}
+	chunk := map[string]any{"text": "some content"}
 	allTags := map[string]float64{"RAG": 0.5, "vector database": 0.5}
 
-	llmTagChunk(t.Context(), nil, capt, chunk, allTags, nil, "test@test", "test_driver", "test_model", "test_key", "", 3, nil)
+	llmTagChunk(t.Context(), nil, capt, chunk, allTags, nil, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
-	tagKwd, ok := chunk["tag_kwd"].([]string)
-	if !ok {
-		t.Fatalf("expected chunk['tag_kwd'] to be []string, got %T (%v)", chunk["tag_kwd"], chunk["tag_kwd"])
+	feas, ok := chunk[common.TAG_FLD].(OrderedTagWeights)
+	if !ok || len(feas) != 2 {
+		t.Fatalf("expected 2 tag_feas weights, got %T (%v)", chunk[common.TAG_FLD], chunk[common.TAG_FLD])
 	}
-	if len(tagKwd) != 2 {
-		t.Fatalf("expected 2 tags in tag_kwd, got %d: %v", len(tagKwd), tagKwd)
+	if _, ok := feas["RAG"]; !ok {
+		t.Fatalf("expected tag_feas to contain RAG, got %v", feas)
 	}
-	// Verify strict score-descending order: RAG (8) > vector database (6)
-	if tagKwd[0] != "RAG" || tagKwd[1] != "vector database" {
-		t.Fatalf("expected tag_kwd to be ordered descending by score ['RAG', 'vector database'], got: %v", tagKwd)
-	}
-	if chunk[common.TAG_FLD] == nil {
-		t.Fatal("expected tag_feas to be populated")
-	}
-}
-
-func TestSortedTagWeightsKeys(t *testing.T) {
-	weights := map[string]int{
-		"Low":     3,
-		"Highest": 9,
-		"Medium":  6,
-		"Another": 6,
-	}
-	got := sortedTagWeightsKeys(weights)
-	expected := []string{"Highest", "Another", "Medium", "Low"}
-	if len(got) != len(expected) {
-		t.Fatalf("length mismatch: got %d, want %d", len(got), len(expected))
-	}
-	if got[0] != "Highest" || got[3] != "Low" {
-		t.Fatalf("sortedTagWeightsKeys order mismatch: %v", got)
+	// The tagged dataset writes only tag_feas; tag_kwd belongs to the tag
+	// source, so it must not be written onto the chunk (Python apply_tags).
+	if _, ok := chunk["tag_kwd"]; ok {
+		t.Fatalf("tag_kwd must not be written onto the tagged chunk, got %v", chunk["tag_kwd"])
 	}
 }
 
@@ -775,7 +1039,7 @@ func TestCleanTitle_PreservesVersionNumbers(t *testing.T) {
 	}
 }
 
-func TestMatchAndTagChunk_TagKwdPopulated(t *testing.T) {
+func TestMatchAndTagChunkWritesOnlyTagFeas(t *testing.T) {
 	tokenizer.SetEngineType("infinity")
 	t.Cleanup(func() { tokenizer.SetEngineType("") })
 	tok := tokenizer.New("English")
@@ -789,7 +1053,7 @@ func TestMatchAndTagChunk_TagKwdPopulated(t *testing.T) {
 	}
 
 	chunk := map[string]any{
-		"content_with_weight": "retrieval augmented generation system with vector search database",
+		"text": "retrieval augmented generation system with vector search database",
 	}
 
 	res := matchAndTagChunk(chunk, idx, tok, 5)
@@ -803,31 +1067,20 @@ func TestMatchAndTagChunk_TagKwdPopulated(t *testing.T) {
 		t.Fatalf("expected chunk[%q] to be non-empty OrderedTagWeights, got %T (%v)", common.TAG_FLD, chunk[common.TAG_FLD], chunk[common.TAG_FLD])
 	}
 
-	// Verify chunk["tag_kwd"] is populated as []string
-	kwds, ok := chunk["tag_kwd"].([]string)
-	if !ok || len(kwds) == 0 {
-		t.Fatalf("expected chunk['tag_kwd'] to be non-empty []string, got %T (%v)", chunk["tag_kwd"], chunk["tag_kwd"])
+	// The tagged dataset writes only tag_feas; tag_kwd belongs to the tag
+	// source, so it must not be written onto the chunk (Python apply_tags).
+	if _, ok := chunk["tag_kwd"]; ok {
+		t.Fatalf("tag_kwd must not be written onto the tagged chunk, got %v", chunk["tag_kwd"])
 	}
 
-	// Verify lengths match
-	if len(kwds) != len(feas) {
-		t.Fatalf("tag_kwd length (%d) != tag_feas length (%d)", len(kwds), len(feas))
+	// The returned TaggedChunk still carries the tag list for LLM cold-start
+	// examples, and every returned tag must have a matching weight.
+	if len(res.Tags) == 0 {
+		t.Fatal("expected res.Tags to be non-empty")
 	}
-
-	// Verify every tag in tag_kwd is present in tag_feas
-	for _, k := range kwds {
-		if _, exists := feas[k]; !exists {
-			t.Errorf("tag %q in tag_kwd not found in tag_feas %v", k, feas)
-		}
-	}
-
-	// Verify res.Tags matches chunk["tag_kwd"]
-	if len(res.Tags) != len(kwds) {
-		t.Fatalf("res.Tags length (%d) != chunk['tag_kwd'] length (%d)", len(res.Tags), len(kwds))
-	}
-	for i, tag := range res.Tags {
-		if tag != kwds[i] {
-			t.Errorf("res.Tags[%d] = %q, want %q", i, tag, kwds[i])
+	for _, tag := range res.Tags {
+		if _, exists := feas[tag]; !exists {
+			t.Errorf("tag %q in res.Tags not found in tag_feas %v", tag, feas)
 		}
 	}
 }
@@ -875,7 +1128,7 @@ func TestMatchAndTagChunk_ChunkTFSaliencyGradient(t *testing.T) {
 	}, " ")
 
 	chunk := map[string]any{
-		"content_with_weight": chunkText,
+		"text": chunkText,
 	}
 
 	res := matchAndTagChunk(chunk, idx, tok, 5)
@@ -894,18 +1147,18 @@ func TestMatchAndTagChunk_ChunkTFSaliencyGradient(t *testing.T) {
 		t.Fatalf("expected both TopicA and TopicB in tag results, got: %v", feas)
 	}
 
-	t.Logf("Chunk TF Saliency Gradient Results: TopicA=%d, TopicB=%d (all tags: %v)", scoreA, scoreB, feas)
+	t.Logf("Chunk TF Saliency Gradient Results: TopicA=%v, TopicB=%v (all tags: %v)", scoreA, scoreB, feas)
 
 	// Topic A should receive a substantially higher score (7~9) than Topic B (4~5),
 	// confirming that chunk-side TF salience / multi-hit accumulation breaks score ties.
 	if scoreA < 7 || scoreA > 9 {
-		t.Errorf("expected TopicA score in range [7, 9], got %d", scoreA)
+		t.Errorf("expected TopicA score in range [7, 9], got %v", scoreA)
 	}
 	if scoreB < 4 || scoreB > 5 {
-		t.Errorf("expected TopicB score in range [4, 5], got %d", scoreB)
+		t.Errorf("expected TopicB score in range [4, 5], got %v", scoreB)
 	}
 	if scoreA <= scoreB {
-		t.Errorf("expected TopicA score (%d) to be substantially higher than TopicB score (%d)", scoreA, scoreB)
+		t.Errorf("expected TopicA score (%v) to be substantially higher than TopicB score (%v)", scoreA, scoreB)
 	}
 }
 
@@ -955,7 +1208,7 @@ func TestMatchAndTagChunk_RankDecayScoreDistribution(t *testing.T) {
 
 	// Chunk containing repeated terms that match specific/rare tag (dominant topic) and 1 mention of medium tag
 	chunk := map[string]any{
-		"content_with_weight": strings.Join([]string{
+		"text": strings.Join([]string{
 			"retrieval augmented generation vector search algorithm indexing",
 			"retrieval augmented generation embedding chunk retrieval ranker",
 			"retrieval augmented generation vector search algorithm indexing",
@@ -973,45 +1226,43 @@ func TestMatchAndTagChunk_RankDecayScoreDistribution(t *testing.T) {
 		t.Fatalf("expected at least 1 scored tag, got %d (%v)", len(feas), chunk[common.TAG_FLD])
 	}
 
-	// Verify all scores are within [1, 10]
-	scores := make(map[string]int)
+	// Verify all scores are within (0, 10]
 	for tag, score := range feas {
-		if score < 1 || score > 10 {
-			t.Errorf("tag %q score %d out of bounds [1, 10]", tag, score)
+		if score <= 0 || score > 10 {
+			t.Errorf("tag %q score %v out of bounds (0, 10]", tag, score)
 		}
-		scores[tag] = score
 	}
 
 	t.Logf("RankDecayScoreDistribution Scored Tags: %v", feas)
 
 	// Rare tag with high lift and high coverage should reach top band (>= 8)
-	rareScore, hasRare := scores["RareRAG"]
+	rareScore, hasRare := feas["RareRAG"]
 	if !hasRare {
 		t.Fatal("expected RareRAG in scored tags")
 	}
 	if rareScore < 8 || rareScore > 10 {
-		t.Errorf("expected RareRAG score in top band [8, 10], got %d", rareScore)
+		t.Errorf("expected RareRAG score in top band [8, 10], got %v", rareScore)
 	}
 
-	// Verify active score gradients across [1, 10]:
+	// Verify active score gradients across (0, 10]:
 	// Medium-frequency tag should receive a lower score than RareRAG
-	if dbScore, hasDB := scores["Database"]; hasDB {
+	if dbScore, hasDB := feas["Database"]; hasDB {
 		if dbScore >= rareScore {
-			t.Errorf("expected Database score (%d) to be lower than RareRAG (%d)", dbScore, rareScore)
+			t.Errorf("expected Database score (%v) to be lower than RareRAG (%v)", dbScore, rareScore)
 		}
 	}
 }
 
 func TestGetChunkText_NoTitlePollution(t *testing.T) {
-	// Case 1: When content_with_weight is present, docnm_kwd should NOT be prepended
+	// Case 1: When canonical text is present, docnm_kwd should NOT be prepended
 	chunkWithContent := map[string]any{
-		"docnm_kwd":           "Financial_Report_2026.pdf",
-		"content_with_weight": "Quarterly revenue increased by 15 percent.",
+		"docnm_kwd": "Financial_Report_2026.pdf",
+		"text":      "Quarterly revenue increased by 15 percent.",
 	}
 	got := getChunkText(chunkWithContent)
 	want := "Quarterly revenue increased by 15 percent."
 	if got != want {
-		t.Errorf("getChunkText with content_with_weight = %q, want %q", got, want)
+		t.Errorf("getChunkText with text = %q, want %q", got, want)
 	}
 
 	// Case 2: When text is present (fallback), docnm_kwd should NOT be prepended
@@ -1025,11 +1276,11 @@ func TestGetChunkText_NoTitlePollution(t *testing.T) {
 		t.Errorf("getChunkText with text = %q, want %q", gotText, wantText)
 	}
 
-	// Case 3: When important_kwd is present alongside content, keywords are appended but title is ignored
+	// Case 3: When keywords are present alongside content, keywords are appended but title is ignored
 	chunkWithKwds := map[string]any{
-		"docnm_kwd":           "Internal_Guidelines.pdf",
-		"important_kwd":       []string{"Security", "Compliance"},
-		"content_with_weight": "All employees must follow access protocols.",
+		"docnm_kwd": "Internal_Guidelines.pdf",
+		"keywords":  []string{"Security", "Compliance"},
+		"text":      "All employees must follow access protocols.",
 	}
 	gotKwds := getChunkText(chunkWithKwds)
 	wantKwds := "All employees must follow access protocols. Security Compliance"
@@ -1076,7 +1327,7 @@ func TestProbabilityMassConservation_MultiTag(t *testing.T) {
 
 	// Match a chunk that matches Example 1 with 100% coverage
 	chunk := map[string]any{
-		"content_with_weight": "quantum computing quantum algorithms superposition",
+		"text": "quantum computing quantum algorithms superposition",
 	}
 
 	res := matchAndTagChunk(chunk, idx, tok, 10)
@@ -1094,7 +1345,7 @@ func TestProbabilityMassConservation_MultiTag(t *testing.T) {
 		t.Fatalf("expected TagA, TagB, TagC to be present in %v", feas)
 	}
 	if scoreA != scoreB || scoreB != scoreC {
-		t.Errorf("expected equal scores across multi-tag example: TagA=%d, TagB=%d, TagC=%d", scoreA, scoreB, scoreC)
+		t.Errorf("expected equal scores across multi-tag example: TagA=%v, TagB=%v, TagC=%v", scoreA, scoreB, scoreC)
 	}
 }
 
@@ -1157,19 +1408,19 @@ func TestSampleWithoutReplacement(t *testing.T) {
 func TestTaggerCacheKey_IncludesFewShot(t *testing.T) {
 	allTags := map[string]float64{"TagA": 0.5, "TagB": 0.5}
 	ex1 := []schema.TaggedChunk{
-		{Content: "sample one", TagWeights: map[string]int{"TagA": 8}},
+		{Content: "sample one", TagWeights: map[string]float64{"TagA": 8}},
 	}
 	ex2 := []schema.TaggedChunk{
-		{Content: "sample two", TagWeights: map[string]int{"TagB": 7}},
+		{Content: "sample two", TagWeights: map[string]float64{"TagB": 7}},
 	}
 	ex3 := []schema.TaggedChunk{
-		{Content: "sample one", TagWeights: map[string]int{"TagA": 5}},
+		{Content: "sample one", TagWeights: map[string]float64{"TagA": 5}},
 	}
 
-	k1 := taggerCacheKey("llm-1", "test text", allTags, ex1, 3)
-	k2 := taggerCacheKey("llm-1", "test text", allTags, ex2, 3)
-	k3 := taggerCacheKey("llm-1", "test text", allTags, ex3, 3)
-	kEmpty := taggerCacheKey("llm-1", "test text", allTags, nil, 3)
+	k1 := taggerCacheKey("llm-1", "test text", "body", allTags, ex1, 3)
+	k2 := taggerCacheKey("llm-1", "test text", "body", allTags, ex2, 3)
+	k3 := taggerCacheKey("llm-1", "test text", "body", allTags, ex3, 3)
+	kEmpty := taggerCacheKey("llm-1", "test text", "body", allTags, nil, 3)
 
 	if k1 == k2 {
 		t.Fatalf("expected different cache keys for different few-shot examples: %s vs %s", k1, k2)
@@ -1182,7 +1433,7 @@ func TestTaggerCacheKey_IncludesFewShot(t *testing.T) {
 	}
 
 	// Identical few-shot examples produce identical key
-	k1Dup := taggerCacheKey("llm-1", "test text", allTags, ex1, 3)
+	k1Dup := taggerCacheKey("llm-1", "test text", "body", allTags, ex1, 3)
 	if k1 != k1Dup {
 		t.Fatalf("expected identical cache keys for same few-shot examples: %s vs %s", k1, k1Dup)
 	}
@@ -1209,7 +1460,7 @@ func TestMatchAndTagChunk_ShortExampleMultiTokenRequirement(t *testing.T) {
 	// Chunk 1: Matches only 1 token ("machine") of the 2-token example "machine learning"
 	// Should NOT match on only 1 token
 	chunkSingleMatch := map[string]any{
-		"content_with_weight": "the coffee machine is broken today",
+		"text": "the coffee machine is broken today",
 	}
 	res1 := matchAndTagChunk(chunkSingleMatch, idx, tok, 5)
 	if res1 != nil {
@@ -1221,7 +1472,7 @@ func TestMatchAndTagChunk_ShortExampleMultiTokenRequirement(t *testing.T) {
 	// Chunk 2: Matches both tokens ("machine learning")
 	// Should match
 	chunkFullMatch := map[string]any{
-		"content_with_weight": "practical machine learning models and training",
+		"text": "practical machine learning models and training",
 	}
 	res2 := matchAndTagChunk(chunkFullMatch, idx, tok, 5)
 	if res2 == nil {
@@ -1281,18 +1532,18 @@ func TestDetectCSVDelimiterBytes_QuoteAware(t *testing.T) {
 func TestIsHighConfidenceMatch_Phase1Isolation(t *testing.T) {
 	lowConf := &schema.TaggedChunk{
 		Content:    "low confidence sample",
-		TagWeights: OrderedTagWeights{"tag1": 3, "tag2": 5},
+		TagWeights: OrderedTagWeights{"tag1": 3, "tag2": 5.49},
 	}
 	if isHighConfidenceMatch(lowConf) {
-		t.Fatal("expected isHighConfidenceMatch to be false for scores < 6")
+		t.Fatal("expected isHighConfidenceMatch to be false for scores < 5.5")
 	}
 
 	highConf := &schema.TaggedChunk{
 		Content:    "high confidence sample",
-		TagWeights: OrderedTagWeights{"tag1": 4, "tag2": 6},
+		TagWeights: OrderedTagWeights{"tag1": 4, "tag2": 5.5},
 	}
 	if !isHighConfidenceMatch(highConf) {
-		t.Fatal("expected isHighConfidenceMatch to be true for score >= 6")
+		t.Fatal("expected isHighConfidenceMatch to be true for score >= 5.5")
 	}
 
 	if isHighConfidenceMatch(nil) {
@@ -1341,7 +1592,7 @@ func TestDetectTextLanguage_CJK_Kana_Hangul(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			chunks := []map[string]any{
-				{"content_with_weight": tt.text},
+				{"text": tt.text},
 			}
 			got := detectTextLanguage(chunks)
 			if got != tt.want {
@@ -1367,7 +1618,7 @@ func TestMatchAndTagChunk_RankDecaySalienceBoost(t *testing.T) {
 
 	// Chunk has "indexing" repeated 5 times
 	chunk := map[string]any{
-		"content_with_weight": "vector database indexing indexing indexing indexing indexing",
+		"text": "vector database indexing indexing indexing indexing indexing",
 	}
 
 	res := matchAndTagChunk(chunk, idx, tok, 5)
@@ -1377,7 +1628,7 @@ func TestMatchAndTagChunk_RankDecaySalienceBoost(t *testing.T) {
 
 	weights := chunk[common.TAG_FLD].(OrderedTagWeights)
 	if weights["Indexing"] <= weights["Storage"] {
-		t.Fatalf("expected Indexing score (%d) > Storage score (%d) due to TF boost", weights["Indexing"], weights["Storage"])
+		t.Fatalf("expected Indexing score (%v) > Storage score (%v) due to TF boost", weights["Indexing"], weights["Storage"])
 	}
 }
 
@@ -1439,7 +1690,7 @@ func TestMatchAndTagChunk_RankDecayGradientScores(t *testing.T) {
 
 	// Chunk has high prominence with repeated terms for DeepLearning, secondary support for Database, minor mention of CloudInfra
 	chunk := map[string]any{
-		"content_with_weight": "neural network deep learning transformer model training deep learning transformer attention mechanism architecture deep learning transformer neural network deep learning transformer deep learning transformer database storage query index optimization postgresql cloud deployment devops kubernetes",
+		"text": "neural network deep learning transformer model training deep learning transformer attention mechanism architecture deep learning transformer neural network deep learning transformer deep learning transformer database storage query index optimization postgresql cloud deployment devops kubernetes",
 	}
 
 	res := matchAndTagChunk(chunk, idx, tok, 10)
@@ -1452,21 +1703,134 @@ func TestMatchAndTagChunk_RankDecayGradientScores(t *testing.T) {
 	dbScore := weights["Database"]
 	cloudScore := weights["CloudInfra"]
 
-	t.Logf("Scores: DeepLearning=%d, Database=%d, CloudInfra=%d, All=%v", dlScore, dbScore, cloudScore, weights)
+	t.Logf("Scores: DeepLearning=%v, Database=%v, CloudInfra=%v, All=%v", dlScore, dbScore, cloudScore, weights)
 
 	if dlScore < 8 {
-		t.Errorf("expected high-prominence DeepLearning score >= 8, got %d", dlScore)
+		t.Errorf("expected high-prominence DeepLearning score >= 8, got %v", dlScore)
 	}
-	if dbScore < 5 || dbScore > 7 {
-		t.Errorf("expected secondary Database score in 5~7 range, got %d", dbScore)
+	if dbScore < 4.5 || dbScore >= 5 {
+		t.Errorf("expected unrounded secondary Database score in [4.5, 5), got %v", dbScore)
 	}
 	if cloudScore < 3 || cloudScore > 5 {
-		t.Errorf("expected peripheral CloudInfra score in 3~5 range, got %d", cloudScore)
+		t.Errorf("expected peripheral CloudInfra score in 3~5 range, got %v", cloudScore)
 	}
 	if dlScore <= dbScore {
-		t.Errorf("expected primary DeepLearning (%d) > secondary Database (%d)", dlScore, dbScore)
+		t.Errorf("expected primary DeepLearning (%v) > secondary Database (%v)", dlScore, dbScore)
 	}
 	if dbScore <= cloudScore {
-		t.Errorf("expected secondary Database (%d) > peripheral CloudInfra (%d)", dbScore, cloudScore)
+		t.Errorf("expected secondary Database (%v) > peripheral CloudInfra (%v)", dbScore, cloudScore)
+	}
+}
+
+func TestTagSourceFileRowCacheExpiresAndCopies(t *testing.T) {
+	c := &tagSourceFileRowCache{items: make(map[string]tagSourceFileRow, 4)}
+	now := time.Now()
+	loc := "bucket/key.xlsx"
+	in := &entity.File{ID: "f1", Name: "tags.xlsx", Location: &loc}
+
+	stored := c.store("k", in, now)
+	if stored == in {
+		t.Fatal("store must hand back a copy, not the caller's row")
+	}
+	stored.Name = "mutated.xlsx" // mutating the returned row must not poison the cache
+	if got, ok := c.load("k", now.Add(time.Second)); !ok || got.Name != "tags.xlsx" {
+		t.Fatalf("cache hit lost the original row: got %+v ok=%v", got, ok)
+	}
+	if _, ok := c.load("k", now.Add(tagSourceFileRowTTL+time.Second)); ok {
+		t.Fatal("row must expire after tagSourceFileRowTTL")
+	}
+	if _, ok := c.load("missing", now); ok {
+		t.Fatal("unknown key must miss")
+	}
+}
+
+func TestTagSourceFileRowCacheEvictsOldest(t *testing.T) {
+	c := &tagSourceFileRowCache{items: make(map[string]tagSourceFileRow, tagSourceFileRowCacheMax)}
+	now := time.Now()
+	for i := 0; i < tagSourceFileRowCacheMax; i++ {
+		c.store(fmt.Sprintf("k%03d", i), &entity.File{ID: fmt.Sprintf("k%03d", i)}, now)
+	}
+	if len(c.items) != tagSourceFileRowCacheMax {
+		t.Fatalf("expected a full cache, got %d entries", len(c.items))
+	}
+	// One more insert must drop the oldest key instead of growing unbounded.
+	c.store("newest", &entity.File{ID: "newest"}, now)
+	if len(c.items) != tagSourceFileRowCacheMax {
+		t.Fatalf("expected the cache to stay bounded, got %d entries", len(c.items))
+	}
+	if _, ok := c.load("k000", now); ok {
+		t.Fatal("the oldest row should have been evicted")
+	}
+	if got, ok := c.load("newest", now); !ok || got.ID != "newest" {
+		t.Fatalf("the newest row should survive, got %+v ok=%v", got, ok)
+	}
+}
+
+func TestValidTagScoreRejectsNonFiniteValues(t *testing.T) {
+	for _, score := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if validTagScore(score) {
+			t.Errorf("accepted non-finite score %v", score)
+		}
+	}
+}
+
+func TestParseTaggerResponseKeepsIndexableScores(t *testing.T) {
+	got := parseTaggerResponse(`{"underflow":1e-50,"subnormal":1e-40,"minimum":1.1754943508222875e-38,"weak":0.25,"strong":8.5}`, 5)
+	want := OrderedTagWeights{"minimum": 0x1p-126, "weak": 0.25, "strong": 8.5}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tag weights = %v, want %v", got, want)
+	}
+}
+
+func TestParseTaggerResponseValidatesScale(t *testing.T) {
+	got := parseTaggerResponse(`{"a":0.25,"b":10.1,"c":0,"d":-1,"e":"3","f":1,"g":10}`, 5)
+	if !reflect.DeepEqual(got, OrderedTagWeights{"a": 0.25, "f": 1, "g": 10}) {
+		t.Fatalf("unexpected tag weights %v", got)
+	}
+}
+
+func TestParseTaggerResponsePreservesFractionalRanking(t *testing.T) {
+	got := parseTaggerResponse(`{"a":8.1,"z":8.9,"a.b":8.25,"a_b":8.5}`, 2)
+	data, err := json.Marshal(got)
+	if err != nil || string(data) != `{"z":8.9,"a_b":8.5}` {
+		t.Fatalf("unexpected tag weights %s, err = %v", data, err)
+	}
+}
+
+func TestMatchAndTagChunkPreservesWeightsBelowOne(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	t.Cleanup(func() { tokenizer.SetEngineType("") })
+	tok := tokenizer.New("English")
+	// Four full matches split their weights over progressively more tags.
+	// The last tier has rank base 3 and relative weight 1/32.
+	const content = "finance insurance"
+	var labels []schema.TagLabel
+	for _, size := range []int{1, 2, 4, 32} {
+		tags := make([]string, size)
+		for i := range tags {
+			tags[i] = fmt.Sprintf("group%d_tag%d", size, i)
+		}
+		labels = append(labels, schema.TagLabel{Content: content, Tags: tags})
+	}
+	idx := buildMemoryTagIndex(labels, tok)
+	chunk := map[string]any{"text": content}
+	match := matchAndTagChunk(chunk, idx, tok, 8)
+	if match == nil || len(match.Tags) != 8 {
+		t.Fatalf("expected eight tags, got %+v", match)
+	}
+	// 3 * (1/32)^0.4 = 0.75.
+	const weakTag = "group32_tag0"
+	weights, ok := chunk[common.TAG_FLD].(OrderedTagWeights)
+	if !ok || match.Tags[7] != weakTag || math.Abs(weights[weakTag]-0.75) > 1e-12 {
+		t.Fatalf("expected %s with weight 0.75 in last place, got %v", weakTag, weights)
+	}
+}
+
+func TestMatchAndTagChunkPreservesFractionalWeight(t *testing.T) {
+	idx := newTagQueryTestIndex(t)
+	chunk := map[string]any{"text": "kubernetes cluster container orchestration pod scheduling"}
+	match := matchAndTagChunk(chunk, idx, idx.tok, 2)
+	if match == nil || match.TagWeights["K8s"] != 8.5 {
+		t.Fatalf("expected a full match to score 8.5, got %+v", match)
 	}
 }

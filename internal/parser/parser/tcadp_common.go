@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -7,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"ragflow/internal/common"
 	"strings"
 
 	models "ragflow/internal/entity/models"
@@ -47,7 +65,6 @@ func parseWithTCADP(
 	fileType string,
 	tcadpAPIServer, tcadpAPIKey string,
 	tableResultType, markdownImageResponseType string,
-	outputFormat string,
 ) ParseResult {
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
@@ -70,7 +87,7 @@ func parseWithTCADP(
 			"MarkdownImageResponseType": markdownImageResponseType,
 		},
 	}
-	resp, err := models.PostJSONRequest(ctx, models.NewDriverHTTPClient(false),
+	resp, err := models.PostJSONRequest(ctx, common.GetSSRFHTTPClient(),
 		strings.TrimRight(baseURL, "/")+"/reconstruct_document", bearer(apiKey), requestBody)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP submit: %w", err)}
@@ -86,7 +103,7 @@ func parseWithTCADP(
 	var payload struct {
 		DocumentRecognizeResultURL string `json:"DocumentRecognizeResultUrl"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err = json.Unmarshal(raw, &payload); err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP decode submit: %w", err)}
 	}
 	if payload.DocumentRecognizeResultURL == "" {
@@ -97,10 +114,10 @@ func parseWithTCADP(
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP download request: %w", err)}
 	}
-	if auth := bearer(apiKey); auth != "" {
+	if auth := authHeaderForDownload(baseURL, payload.DocumentRecognizeResultURL, apiKey); auth != "" {
 		downloadReq.Header.Set("Authorization", auth)
 	}
-	downloadResp, err := models.NewDriverHTTPClient(false).Do(downloadReq)
+	downloadResp, err := common.GetSSRFHTTPClient().Do(downloadReq)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP download: %w", err)}
 	}
@@ -116,5 +133,41 @@ func parseWithTCADP(
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	return pdfItemsToResult(filename, items, outputFormat, pageCount)
+	return pdfItemsToResult(filename, items, pageCount)
+}
+
+// authHeaderForDownload returns the bearer Authorization header value to
+// send with a TCADP result-download request — but only when the download
+// URL's scheme and host (case-insensitive) both match the configured API
+// server's, and neither is empty.
+//
+// TCADP result URLs are typically presigned object-storage links
+// (S3/CDN) that don't require auth; sending the key to a non-matching
+// host (or downgrading from https to http) would leak the credential
+// outside our trust boundary if the URL is ever attacker-influenced.
+// Returns "" when either URL fails to parse, either Host is empty,
+// the schemes differ, or the hosts differ case-insensitively — so a
+// parse failure defaults to the safer behaviour.
+func authHeaderForDownload(apiBaseURL, downloadURL, apiKey string) string {
+	du, err := url.Parse(downloadURL)
+	if err != nil {
+		return ""
+	}
+	au, err := url.Parse(apiBaseURL)
+	if err != nil {
+		return ""
+	}
+	if du.Scheme == "" || au.Scheme == "" {
+		return ""
+	}
+	if !strings.EqualFold(du.Scheme, au.Scheme) {
+		return ""
+	}
+	if du.Host == "" || au.Host == "" {
+		return ""
+	}
+	if !strings.EqualFold(du.Host, au.Host) {
+		return ""
+	}
+	return bearer(apiKey)
 }

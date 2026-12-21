@@ -17,16 +17,81 @@
 package oceanbase
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
+
+	"ragflow/internal/engine/types"
 )
 
-func buildFilter(condition map[string]interface{}, kind string) (string, []interface{}, error) {
+// chunkFilterUsesExtra takes a nil schema when the caller is deciding whether
+// to look it up. In that case every optional field is potentially in extra.
+func chunkFilterUsesExtra(condition map[string]interface{}, tableColumns map[string]bool) bool {
+	for key, value := range condition {
+		if isEmptyFilterValue(value) {
+			continue
+		}
+		switch key {
+		case "exists":
+			key, _ = value.(string)
+		case "must_not":
+			object, _ := value.(map[string]interface{})
+			key, _ = object["exists"].(string)
+		}
+		key = mapChunkField(key)
+		if isOptionalChunkColumn(key) && !tableColumns[key] {
+			return true
+		}
+	}
+	return false
+}
+
+func chunkFieldInExtra(column string, tableColumns map[string]bool) bool {
+	return tableColumns != nil && isOptionalChunkColumn(column) && !tableColumns[column]
+}
+
+func chunkExtraPath(column string) string {
+	// The caller has already checked that column is a declared optional field.
+	return "$." + column
+}
+
+func chunkExtraExtract(column string) string {
+	return "JSON_EXTRACT(`extra`, '" + chunkExtraPath(column) + "')"
+}
+
+// filterColumn renders a column reference for a predicate or sort. Value
+// comparisons decode JSON scalars. Existence checks only need SQL NULL.
+func (schema chunkTableSchema) filterColumn(kind, column string, valueComparison bool) string {
+	if kind != "chunk" || !chunkFieldInExtra(column, schema.columns) {
+		return quoteIdentifier(column)
+	}
+	extracted := chunkExtraExtract(column)
+	jsonType := "JSON_TYPE(" + extracted + ")"
+	value := extracted
+	if valueComparison && !jsonColumns[column] {
+		value = "JSON_UNQUOTE(" + extracted + ")"
+		if strings.HasPrefix(optionalChunkColumnTypes[column], "INTEGER ") {
+			// SQL comparisons coerce text like "invalid" to zero. A numeric
+			// condition must not match such rows in an update or delete.
+			return "CASE WHEN " + jsonType + " IN ('INTEGER', 'DOUBLE', 'DECIMAL') THEN CAST(" + value + " AS DOUBLE) END"
+		}
+		return "(CASE WHEN " + jsonType + " <> 'NULL' THEN " + value + " END) COLLATE " + schema.collation
+	}
+	return "CASE WHEN " + jsonType + " <> 'NULL' THEN " + value + " END"
+}
+
+func buildFilter(condition map[string]interface{}, kind string, schema chunkTableSchema) (string, []interface{}, error) {
 	valid := validColumns(kind)
 	parts := make([]string, 0, len(condition))
 	args := make([]interface{}, 0, len(condition))
-	for rawKey, value := range condition {
+	// Sorted keys: the map carries no order, and an operator's parentheses read
+	// differently run to run without this. The sibling engines (vastbase) sort
+	// the same way, which is also what pins the SQL in the tests.
+	for _, rawKey := range slices.Sorted(maps.Keys(condition)) {
+		value := condition[rawKey]
 		key := rawKey
 		if kind == "memory" {
 			key = mapMemoryField(key)
@@ -40,6 +105,11 @@ func buildFilter(condition map[string]interface{}, kind string) (string, []inter
 		if isEmptyFilterValue(value) {
 			continue
 		}
+		if kind == "memory" && key == "session_id_contains" {
+			parts = append(parts, "INSTR(`session_id`, ?) > 0")
+			args = append(args, value)
+			continue
+		}
 		switch key {
 		case "exists":
 			column, ok := value.(string)
@@ -48,24 +118,37 @@ func buildFilter(condition map[string]interface{}, kind string) (string, []inter
 			}
 			if kind == "memory" {
 				column = mapMemoryField(column)
+			} else if kind == "chunk" {
+				column = mapChunkField(column)
 			}
 			if valid[column] {
-				parts = append(parts, quoteIdentifier(column)+" IS NOT NULL")
+				parts = append(parts, schema.filterColumn(kind, column, false)+" IS NOT NULL")
 			}
 		case "must_not":
-			object, ok := value.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			column, ok := object["exists"].(string)
-			if !ok {
-				continue
-			}
-			if kind == "memory" {
-				column = mapMemoryField(column)
-			}
-			if valid[column] {
-				parts = append(parts, quoteIdentifier(column)+" IS NULL")
+			// Each exclusion is negated on its own: the list form carries
+			// independent exclusions, and negating their conjunction would let
+			// a row that satisfies only one of them through.
+			for _, exclusion := range types.FilterExclusions(value) {
+				if column, ok := types.LoneExistsField(exclusion); ok {
+					if kind == "memory" {
+						column = mapMemoryField(column)
+					} else if kind == "chunk" {
+						column = mapChunkField(column)
+					}
+					if valid[column] {
+						parts = append(parts, schema.filterColumn(kind, column, false)+" IS NULL")
+					}
+					continue
+				}
+				part, partArgs, err := buildFilter(exclusion, kind, schema)
+				if err != nil {
+					return "", nil, err
+				}
+				if part == "" || part == "1=1" {
+					continue
+				}
+				parts = append(parts, "NOT ("+part+")")
+				args = append(args, partArgs...)
 			}
 		case "metadata_filtering_conditions":
 			part, partArgs, err := buildMetadataFilter(value)
@@ -76,6 +159,29 @@ func buildFilter(condition map[string]interface{}, kind string) (string, []inter
 				parts = append(parts, part)
 				args = append(args, partArgs...)
 			}
+		case "knowledge_graph_kwd":
+			if kind != "chunk" {
+				continue
+			}
+			values, isSlice := interfaceSlice(value)
+			if !isSlice {
+				values = []interface{}{value}
+			}
+			if len(values) == 0 {
+				continue
+			}
+			placeholders := make([]string, len(values))
+			for i := range values {
+				placeholders[i] = "?"
+			}
+			predicate := "= ?"
+			if len(values) > 1 {
+				predicate = "IN (" + strings.Join(placeholders, ", ") + ")"
+			}
+			parts = append(parts, fmt.Sprintf("(%s %s OR %s %s)",
+				quoteIdentifier("type_kwd"), predicate, quoteIdentifier("knowledge_graph_kwd"), predicate))
+			args = append(args, values...)
+			args = append(args, values...)
 		default:
 			if !valid[key] {
 				continue
@@ -83,20 +189,32 @@ func buildFilter(condition map[string]interface{}, kind string) (string, []inter
 			if kind == "chunk" && arrayColumns[key] {
 				values, isSlice := interfaceSlice(value)
 				if !isSlice {
-					parts = append(parts, fmt.Sprintf("ARRAY_CONTAINS(%s, ?)", quoteIdentifier(key)))
-					args = append(args, value)
-					continue
+					values = []interface{}{value}
 				}
 				arrayParts := make([]string, 0, len(values))
 				for _, item := range values {
-					arrayParts = append(arrayParts, fmt.Sprintf("ARRAY_CONTAINS(%s, ?)", quoteIdentifier(key)))
+					if chunkFieldInExtra(key, schema.columns) {
+						text, ok := item.(string)
+						if !ok {
+							return "", nil, fmt.Errorf("filter %s requires string array elements", key)
+						}
+						encoded, _ := json.Marshal(text)
+						extracted := chunkExtraExtract(key)
+						arrayParts = append(arrayParts, "(JSON_TYPE("+extracted+") = 'ARRAY' AND JSON_CONTAINS("+extracted+", ?))")
+						item = string(encoded)
+					} else {
+						arrayParts = append(arrayParts, fmt.Sprintf("ARRAY_CONTAINS(%s, ?)", quoteIdentifier(key)))
+					}
 					args = append(args, item)
 				}
-				if len(arrayParts) > 0 {
+				if len(arrayParts) == 1 {
+					parts = append(parts, arrayParts[0])
+				} else if len(arrayParts) > 1 {
 					parts = append(parts, "("+strings.Join(arrayParts, " OR ")+")")
 				}
 				continue
 			}
+			expression := schema.filterColumn(kind, key, true)
 			values, isSlice := interfaceSlice(value)
 			if isSlice {
 				if len(values) == 0 {
@@ -107,9 +225,9 @@ func buildFilter(condition map[string]interface{}, kind string) (string, []inter
 					placeholders[i] = "?"
 					args = append(args, item)
 				}
-				parts = append(parts, fmt.Sprintf("%s IN (%s)", quoteIdentifier(key), strings.Join(placeholders, ", ")))
+				parts = append(parts, fmt.Sprintf("%s IN (%s)", expression, strings.Join(placeholders, ", ")))
 			} else {
-				parts = append(parts, quoteIdentifier(key)+" = ?")
+				parts = append(parts, expression+" = ?")
 				args = append(args, value)
 			}
 		}

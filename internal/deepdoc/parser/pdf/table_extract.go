@@ -1,25 +1,38 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
 	"context"
 	"image"
-	"log/slog"
 	"math"
 	"strings"
 
-	lyt "ragflow/internal/deepdoc/parser/pdf/layout"
 	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 	util "ragflow/internal/deepdoc/parser/pdf/util"
 )
 
-// pageNumCtxKey / tableIdxCtxKey let a DocAnalyzer that replays
-// pre-computed Python intermediates (the pipeline-parity harness) recover
-// which page, and which per-page table, a DLA/TSR call refers to. The
-// production DeepDoc analyzer ignores them; they matter only for replay
-// tests, where the DocAnalyzer interface cannot otherwise carry page
-// context (pages are processed concurrently and TSR receives a cropped
-// image with no page identifier).
+// pageNumCtxKey / tableIdxCtxKey let a replay DocAnalyzer recover which page
+// and which per-page table a DLA/TSR call refers to. The production DeepDoc
+// analyzer ignores them; they matter only for replay tests, where the
+// DocAnalyzer interface cannot otherwise carry page context (pages are
+// processed concurrently and TSR receives a cropped image with no page
+// identifier).
 type replayCtxKey int
 
 const (
@@ -27,14 +40,14 @@ const (
 	tableIdxCtxKey
 	// cropOffXKey / cropOffYKey carry the crop origin (image pixels) of the
 	// table region that processOneTable hands to TSR. A replay TableBuilder
-	// reads them to map Python's page-space TSR cells into the exact crop
-	// space Go uses, so cells and boxInCrop share one coordinate frame.
+	// reads them to map page-space TSR cells into the exact crop space Go
+	// uses, so cells and boxInCrop share one coordinate frame.
 	cropOffXKey
 	cropOffYKey
 	// ocrBoxIdxCtxKey carries the index of the OCR detect box that a
 	// per-crop OCRRecognize call belongs to (stamped by ocrDetectAndRecognize
 	// before recognition). The Phase 3 replay analyzer reads it to return the
-	// Python-dumped recognized text for that box instead of running OCR.
+	// pre-dumped recognized text for that box instead of running OCR.
 	ocrBoxIdxCtxKey
 )
 
@@ -63,7 +76,7 @@ const (
 //
 // Returns:
 //   - annotated: page boxes after DLA/TSR annotation write-back (LayoutType,
-//     LayoutNo, R/C/H/SP fields) — same length as input pageBoxes.
+//     LayoutNo, R/C/H/SP fields), plus image geometry.
 //   - tables:    table candidates detected on this page.
 //   - dlaRegions: page-local DLA regions payload.
 func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
@@ -76,11 +89,11 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 		return pageBoxes, nil, nil
 	}
 	// Stamp the page number before DLA so a replay analyzer can map the call
-	// back to the correct Python DLA page. The production analyzer ignores it.
+	// back to the correct DLA page. The production analyzer ignores it.
 	ctx = context.WithValue(ctx, pageNumCtxKey, pg)
 	regions, err := p.inferDLA(ctx, docAnalyzer, pageImg)
 	if err != nil {
-		slog.Warn("DLA failed", "page", pg, "err", err)
+		reportPageInferenceFailure(ctx, "DLA failed", pg, err)
 		return pageBoxes, nil, nil
 	}
 	dlaRegions = []pdf.DLAPageRegions{{Page: pg, Regions: regions}}
@@ -90,15 +103,19 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 	// caller should use downstream for layout/text-merge.
 	annotated = append([]pdf.TextBox(nil), pageBoxes...)
 	annotated = tbl.AnnotateBoxLayouts(annotated, regions, scale, float64(pageImg.Bounds().Dy()))
+	for i := range annotated {
+		annotated[i].PageNumber = pg
+		annotated[i].HasPageNumber = true
+	}
 
 	tableMatches := tbl.MatchTableRegions(annotated, regions, scale)
 	var items []pdf.TableItem
 	for i, tm := range tableMatches {
 		// Stamp the per-page table index so a replay analyzer can map a
-		// TSR call back to the correct Python intermediate table.
+		// TSR call back to the correct intermediate table.
 		tctx := context.WithValue(ctx, tableIdxCtxKey, i)
 		item := p.processOneTable(tctx, pageImg, annotated, pg, docAnalyzer, tb, tm, scale)
-		if item.ImageB64 != "" || len(item.Cells) > 0 || len(item.Positions) > 0 {
+		if len(item.Cells) > 0 || len(item.Positions) > 0 {
 			items = append(items, item)
 		}
 	}
@@ -124,18 +141,14 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		bestAngle = angle
 		tsrImg = rotated
 	}
-	imgB64, encErr := util.EncodeImageToBase64PNG(cropped)
-	if encErr != nil {
-		slog.Warn("table PNG encode failed", "page", pageNum, "err", encErr)
-	}
-	// Hand the crop origin to TSR so a replay TableBuilder can map Python
-	// page-space TSR cells into this exact crop frame. Production callers
+	// Hand the crop origin to TSR so a replay TableBuilder can map page-space
+	// TSR cells into this exact crop frame. Production callers
 	// (DeepDocTableBuilder) ignore the value and use the cropped image pixels.
 	tsrCtx := context.WithValue(ctx, cropOffXKey, cropOffX)
 	tsrCtx = context.WithValue(tsrCtx, cropOffYKey, cropOffY)
 	cells, tsrErr := p.inferTSR(tsrCtx, tb, tsrImg)
 	if tsrErr != nil {
-		slog.Warn("TSR failed", "page", pageNum, "err", tsrErr)
+		reportPageInferenceFailure(tsrCtx, "TSR failed", pageNum, tsrErr)
 	}
 	var boxInCrop []pdf.TextBox
 	if tsrErr == nil && len(cells) > 0 {
@@ -154,14 +167,9 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		if firstCellTop == 1e9 {
 			firstCellTop = cells[0].Y0
 		}
-		// Collapse overlapping/adjacent OCR boxes before cell-fill, mirroring
-		// Python's pipeline order — _naive_vertical_merge runs before
-		// construct_table, so overlapping boxes are merged before they reach
-		// cell assignment. Go runs table cell-fill per-page (here), before the
-		// document-wide vertical merge in buildLayout, so it must run its own
-		// collapse on this table's box subset first or overlapping OCR boxes
-		// duplicate text across cells (e.g. 13_crosspage_table page 2:
-		// '2024-43 2024-44' y=(1014,1045) + nested '2024-44' y=(1032,1045)).
+		// Preserve each text box until its cell has been assigned. Paragraph
+		// merging here would join adjacent table rows before their R/C labels
+		// exist. GroupBoxesByRC joins text within the assigned cell below.
 		tableBoxes := make([]pdf.TextBox, 0, len(tm.BoxIdx))
 		for _, idx := range tm.BoxIdx {
 			b := boxes[idx]
@@ -170,17 +178,12 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			}
 			tableBoxes = append(tableBoxes, b)
 		}
-		// Drop OCR boxes that are strictly nested inside another box whose
-		// text contains theirs (e.g. a re-detected "Hardware" box fully
-		// inside "Software Hardware"). Without this, NaiveVerticalMerge
-		// concatenates the two into "Software Hardware Hardware" while
-		// Python's construct_table keeps the longer box only. Mirrors
-		// Python's effective behavior: the nested duplicate is not merged.
-		tableBoxes = dedupNestedBoxes(tableBoxes)
-		tableBoxes = lyt.NaiveVerticalMerge(tableBoxes, nil, nil, nil)
+		tableBoxes = dedupTableBoxes(tableBoxes)
 		boxInCrop = make([]pdf.TextBox, 0, len(tableBoxes))
 		for _, b := range tableBoxes {
-			boxInCrop = append(boxInCrop, tbl.BoxToCropSpace(b, scale, cropOffX, cropOffY))
+			cropBox := tbl.BoxToCropSpace(b, scale, cropOffX, cropOffY)
+			cropBox.IsOCR = b.IsOCR
+			boxInCrop = append(boxInCrop, cropBox)
 		}
 	}
 	var positions []pdf.Position
@@ -192,48 +195,70 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		})
 	}
 	var grid [][]pdf.TSRCell
-	if len(cells) > 0 && len(boxInCrop) > 0 {
-		// Cross-product grid (structure lines, de-duplicated like Python's
-		// gather) is used ONLY to derive per-box R/C annotations.
+	// A builder that renders its own HTML from assembled cells (the EE V/H
+	// builder) needs no OSS cross-product grid or R/C annotation. Skip the
+	// grid path for it so item.Grid stays nil and its grid-free cell stream
+	// is preserved. OSS builders do not implement RendersOwnHTML, so their
+	// behavior is unchanged.
+	type htmlRenderingBuilder interface{ RendersOwnHTML() bool }
+	renderOwn := false
+	if vh, ok := tb.(htmlRenderingBuilder); ok {
+		renderOwn = vh.RendersOwnHTML()
+	}
+	if len(cells) > 0 && len(boxInCrop) > 0 && !renderOwn {
+		// Cross-product grid (de-duplicated structure lines) is used ONLY to
+		// derive per-box R/C annotations.
 		annotGrid := tb.GroupCells(cells)
 		if len(annotGrid) > 0 {
-			// Derive R/C/H/SP with Python's _table_transformer_job semantics
-			// (whole-row/whole-column line matching), in crop space.
-			tbl.AnnotateBoxesWithGrid(boxInCrop, annotGrid)
-			// Rebuild the grid from the derived per-char R/C, exactly like
-			// Python's construct_table groups boxes by their R/C labels —
-			// rows are produced only for R values that carry boxes. Fall back
-			// to the cross-product grid when no box carries annotations.
-			if rcGrid := tbl.GroupBoxesByRC(boxInCrop); len(rcGrid) > 0 {
+			// Derive R/C/H/SP in crop space. R uses the raw TSR row bands,
+			// not the span-extended grid rows, so a rowspan header does not
+			// pull the next physical row into its origin row.
+			tbl.AnnotateBoxesWithGridAndRows(boxInCrop, annotGrid, tbl.AnnotationRowBands(cells))
+			boxInCrop = dedupSameCellOCRBoxes(boxInCrop)
+			// Rebuild the grid from the derived per-char R/C labels — rows
+			// are produced only for R values that carry boxes. Fall back to
+			// the cross-product grid when no box carries annotations.
+			if bestAngle != 0 {
+				cropped = nil // Rotated text has a different reading direction.
+			}
+			if rcGrid := tbl.GroupCropBoxesByRC(boxInCrop, cropped); len(rcGrid) > 0 {
 				grid = rcGrid
 			} else {
 				grid = annotGrid
 			}
 		}
 	}
+	// Let the active builder finalize the grid (e.g. fold in a deferred OCR
+	// overlay). The DeepDoc builder is the identity function, so OSS keeps its
+	// current behavior unchanged.
+	grid = tb.FinalizeGrid(grid, boxInCrop)
+	// An empty leading row must not hide the real header row from the merge
+	// guard. ConstructTable applies the same cleanup before rendering, so
+	// normalizing here also keeps HeaderRows aligned with the rendered grid.
+	grid = tbl.DropAllEmptyRows(grid)
+	headerRows := 0
+	if len(grid) > 0 {
+		headerRows = leadingHeaderRows(tbl.HeaderSetWithBlockType(grid, boxInCrop))
+	}
 	item := pdf.TableItem{
-		ImageB64: imgB64, Cells: cells, Grid: grid, Positions: positions,
+		Cells: cells, Grid: grid, Positions: positions,
 		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
 		RegionLeft: tm.Region.X0 / scale, RegionRight: tm.Region.X1 / scale,
 		RegionTop: tm.Region.Y0 / scale, RegionBottom: tm.Region.Y1 / scale,
-		Page: pageNum,
+		HeaderRows: headerRows,
+		Page:       pageNum,
 	}
 	tbl.WriteTableAnnotations(boxes, tm.BoxIdx, cells, scale, cropOffX, cropOffY, tb)
+	// Let the active builder attach builder-specific span geometry onto the
+	// assembled item. The DeepDoc builder is a no-op, so OSS keeps its current
+	// behavior unchanged.
+	tb.AttachSpanInfo(&item)
 	return item
 }
 
-// dedupNestedBoxes drops OCR boxes that are strictly nested inside another
-// box whose trimmed text contains the nested box's trimmed text. This removes
-// re-detected duplicate boxes (e.g. a "Hardware" detection fully inside a
-// "Software Hardware" box) so the subsequent NaiveVerticalMerge does not
-// concatenate them into "Software Hardware Hardware". Python's
-// construct_table keeps the longer box only, so this matches Python's output.
-//
-// Containment requires the nested box's bbox to lie entirely within the other
-// box's bbox (same or narrower X, same or shorter Y). Side-by-side or
-// half-overlapping boxes are never nested, so they are preserved and merged
-// normally.
-func dedupNestedBoxes(boxes []pdf.TextBox) []pdf.TextBox {
+// dedupTableBoxes drops fully contained text fragments. Partial overlaps are
+// preserved because the boxes may belong to different cells.
+func dedupTableBoxes(boxes []pdf.TextBox) []pdf.TextBox {
 	keep := make([]bool, len(boxes))
 	for i := range boxes {
 		keep[i] = strings.TrimSpace(boxes[i].Text) != ""
@@ -251,10 +276,11 @@ func dedupNestedBoxes(boxes []pdf.TextBox) []pdf.TextBox {
 			if bt == "" || !strings.Contains(at, bt) {
 				continue
 			}
-			// Drop the nested (shorter) box when it sits fully inside the
-			// outer box's bbox.
-			if boxes[j].X0 >= boxes[i].X0 && boxes[j].X1 <= boxes[i].X1 &&
-				boxes[j].Top >= boxes[i].Top && boxes[j].Bottom <= boxes[i].Bottom {
+			outer, inner := boxes[i], boxes[j]
+			if inner.X0 < outer.X0 || inner.X1 > outer.X1 {
+				continue
+			}
+			if inner.Top >= outer.Top && inner.Bottom <= outer.Bottom {
 				keep[j] = false
 			}
 		}
@@ -266,4 +292,44 @@ func dedupNestedBoxes(boxes []pdf.TextBox) []pdf.TextBox {
 		}
 	}
 	return out
+}
+
+// dedupSameCellOCRBoxes removes overlapping copies of the same OCR text after
+// cell assignment, comparing original boxes rather than accumulated cell text.
+func dedupSameCellOCRBoxes(boxes []pdf.TextBox) []pdf.TextBox {
+	out := boxes[:0]
+	for _, b := range boxes {
+		duplicate := false
+		if b.IsOCR && b.RBott > b.RTop {
+			for _, kept := range out {
+				if !kept.IsOCR || kept.RBott <= kept.RTop || b.R != kept.R || b.C != kept.C ||
+					strings.TrimSpace(b.Text) != strings.TrimSpace(kept.Text) {
+					continue
+				}
+				width := math.Min(b.X1-b.X0, kept.X1-kept.X0)
+				height := math.Min(b.Bottom-b.Top, kept.Bottom-kept.Top)
+				overlapX := math.Min(b.X1, kept.X1) - math.Max(b.X0, kept.X0)
+				overlapY := math.Min(b.Bottom, kept.Bottom) - math.Max(b.Top, kept.Top)
+				if width > 0 && height > 0 && overlapX >= width*0.6 && overlapY >= height*0.6 {
+					duplicate = true
+					break
+				}
+			}
+		}
+		if !duplicate {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// leadingHeaderRows counts the leading consecutive rows flagged as headers.
+// HeaderSetWithBlockType may flag a non-leading row; only the leading run is
+// the table's header block, matching ToTableData's semantics.
+func leadingHeaderRows(headers map[int]bool) int {
+	rows := 0
+	for headers[rows] {
+		rows++
+	}
+	return rows
 }

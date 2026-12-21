@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package canvas
 
@@ -21,6 +23,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"ragflow/internal/agent/runtime"
 )
 
 func TestRunnerRedactsInternalRunError(t *testing.T) {
@@ -67,5 +71,31 @@ func TestRunErrorEventPreservesPublicMessage(t *testing.T) {
 	}
 	if payload.Kind != "" {
 		t.Errorf("kind = %q, want empty for public runtime error", payload.Kind)
+	}
+}
+
+func TestRunErrorEventPreservesUserFacingMessage(t *testing.T) {
+	payload := runErrorEvent(runtime.NewUserFacingError("Image input is not supported by the selected model \"glm-4.7\". Please select a vision-capable model."))
+	if payload.Message != "Image input is not supported by the selected model \"glm-4.7\". Please select a vision-capable model." {
+		t.Errorf("message = %q, want clean user-facing message", payload.Message)
+	}
+	if payload.Kind != "user" {
+		t.Errorf("kind = %q, want user", payload.Kind)
+	}
+}
+
+func TestRunErrorEventNeutralizesEinoNodePathSeparator(t *testing.T) {
+	// eino's internalError.Error() decorates node failures with a dash-only
+	// line, which Markdown clients parse as a setext heading underline.
+	einoText := "[NodeRunError] agent: component \"Retrieval:SweetDogsAct\" invoke: aliyun rerank API error: 404 Not Found" +
+		"\n------------------------\nnode path: [Retrieval:SweetDogsAct]"
+	payload := runErrorEvent(fmt.Errorf("agent invoke: %w", errors.New(einoText)))
+	if strings.Contains(payload.Message, "------------------------") {
+		t.Fatalf("message still carries the setext heading separator: %q", payload.Message)
+	}
+	want := "agent invoke: [NodeRunError] agent: component \"Retrieval:SweetDogsAct\" invoke: aliyun rerank API error: 404 Not Found" +
+		"\n\nnode path: [Retrieval:SweetDogsAct]"
+	if payload.Message != want {
+		t.Errorf("message = %q, want %q", payload.Message, want)
 	}
 }

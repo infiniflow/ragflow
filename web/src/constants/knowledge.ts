@@ -14,6 +14,14 @@
  *  limitations under the License.
  */
 
+import {
+  ProcessingType as PrivateProcessingType,
+  GenerateType as PrivateGenerateType,
+  TraceType as PrivateTraceType,
+  ProcessingTypeMap as PrivateProcessingTypeMap,
+  GenerateTypeMap as PrivateGenerateTypeMap,
+} from '@/ee/constants/knowledge';
+
 export enum KnowledgeRouteKey {
   Dataset = 'dataset',
   Testing = 'testing',
@@ -45,6 +53,8 @@ export enum RunningStatusOld {
 }
 
 export enum IngestionTaskStatus {
+  // Go backend only: no ingestion task exists yet (e.g. freshly uploaded).
+  UNSTART = 'UNSTART',
   CREATED = 'CREATED',
   SCHEDULED = 'SCHEDULED',
   RUNNING = 'RUNNING',
@@ -55,20 +65,20 @@ export enum IngestionTaskStatus {
 }
 
 export const RunningStatusMap = {
-  [RunningStatus.UNSTART]: 'Pending',
+  [RunningStatus.UNSTART]: 'Unstarted',
   [RunningStatus.RUNNING]: 'Running',
-  [RunningStatus.CANCEL]: 'Cancel',
+  [RunningStatus.CANCEL]: 'Canceled',
   [RunningStatus.DONE]: 'Success',
   [RunningStatus.FAIL]: 'Failed',
-  [RunningStatus.SCHEDULE]: 'Schedule',
+  [RunningStatus.SCHEDULE]: 'Scheduled',
   [RunningStatus.QUEUED]: 'Queued',
 
-  [RunningStatusOld.UNSTART]: 'Pending',
+  [RunningStatusOld.UNSTART]: 'Unstarted',
   [RunningStatusOld.RUNNING]: 'Running',
-  [RunningStatusOld.CANCEL]: 'Cancel',
+  [RunningStatusOld.CANCEL]: 'Canceled',
   [RunningStatusOld.DONE]: 'Success',
   [RunningStatusOld.FAIL]: 'Failed',
-  [RunningStatusOld.SCHEDULE]: 'Schedule',
+  [RunningStatusOld.SCHEDULE]: 'Queued',
 };
 
 export enum ModelVariableType {
@@ -104,6 +114,7 @@ export const settledModelVariableMap = {
 export enum LlmModelType {
   Embedding = 'embedding',
   Chat = 'chat',
+  Scoring = 'scoring',
   Image2text = 'image2text',
   Speech2text = 'speech2text',
   Rerank = 'rerank',
@@ -147,16 +158,27 @@ export enum ParseType {
   Pipeline = 2,
 }
 
-export enum ProcessingType {
+enum BaseProcessingType {
   knowledgeGraph = 'Graph',
   raptor = 'RAPTOR',
   artifact = 'wiki',
   skill = 'Skill',
   mindmap = 'Mindmap',
-  timeline = 'Timeline',
   sessionEssence = 'Session_Essence',
   sessionGraph = 'Session_Graph',
+  // Task types written by the Go knowledge-compile pipeline
+  // (kccommon.TaskType*); they intentionally match the frontend categories.
+  wiki = 'Wiki',
+  tree = 'Tree',
+  pageIndex = 'PageIndex',
 }
+
+export const ProcessingType = {
+  ...BaseProcessingType,
+  ...PrivateProcessingType,
+};
+export type ProcessingType =
+  (typeof ProcessingType)[keyof typeof ProcessingType];
 
 export const ProcessingTypeMap = {
   [ProcessingType.knowledgeGraph]: 'Knowledge Graph',
@@ -164,7 +186,7 @@ export const ProcessingTypeMap = {
   [ProcessingType.artifact]: 'Artifact',
   [ProcessingType.skill]: 'Skill',
   [ProcessingType.mindmap]: 'Mind Map',
-  [ProcessingType.timeline]: 'Timeline',
+  ...PrivateProcessingTypeMap,
   [ProcessingType.sessionEssence]: 'Session Essence',
   [ProcessingType.sessionGraph]: 'Session Graph',
   GraphRAG: 'Knowledge Graph',
@@ -177,27 +199,31 @@ export enum GenerateStatus {
   Failed = 'failed',
 }
 
-export enum GenerateType {
+enum BaseGenerateType {
   KnowledgeGraph = 'KnowledgeGraph',
   Raptor = 'Raptor',
   Artifact = 'Artifact',
   ToSkills = 'ToSkills',
   MindMap = 'MindMap',
-  Timeline = 'Timeline',
-  SessionEssence = 'SessionEssence',
-  SessionGraph = 'SessionGraph',
+  MemoryNotes = 'MemoryNotes',
+  MemoryFacts = 'MemoryFacts',
 }
 
-export enum TraceType {
+export const GenerateType = { ...BaseGenerateType, ...PrivateGenerateType };
+export type GenerateType = (typeof GenerateType)[keyof typeof GenerateType];
+
+enum BaseTraceType {
   Graph = 'graph',
   Raptor = 'raptor',
   Artifact = 'wiki',
   Skill = 'skill',
   MindMap = 'mindmap',
-  Timeline = 'timeline',
-  SessionEssence = 'session_essence',
-  SessionGraph = 'session_graph',
+  MemoryNotes = 'memory_notes',
+  MemoryFacts = 'memory_facts',
 }
+
+export const TraceType = { ...BaseTraceType, ...PrivateTraceType };
+export type TraceType = (typeof TraceType)[keyof typeof TraceType];
 
 export const GenerateTypeMap = {
   [GenerateType.KnowledgeGraph]: ProcessingType.knowledgeGraph,
@@ -205,7 +231,7 @@ export const GenerateTypeMap = {
   [GenerateType.Artifact]: ProcessingType.artifact,
   [GenerateType.ToSkills]: ProcessingType.skill,
   [GenerateType.MindMap]: ProcessingType.mindmap,
-  [GenerateType.Timeline]: ProcessingType.timeline,
-  [GenerateType.SessionEssence]: ProcessingType.sessionEssence,
-  [GenerateType.SessionGraph]: ProcessingType.sessionGraph,
+  ...PrivateGenerateTypeMap,
+  [GenerateType.MemoryNotes]: ProcessingType.sessionEssence,
+  [GenerateType.MemoryFacts]: ProcessingType.sessionGraph,
 };

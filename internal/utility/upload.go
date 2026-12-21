@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strings"
 	"time"
@@ -39,17 +40,18 @@ var (
 // timeouts, and a hard size cap that rejects (rather than truncates) oversized
 // bodies.
 func FetchRemoteFileSafely(ctx context.Context, rawURL string, maxSize int64) ([]byte, http.Header, string, error) {
-	return FetchRemoteFileSafelyWithTimeout(ctx, rawURL, maxSize, 10*time.Second)
+	return FetchRemoteFileSafelyWithTimeout(ctx, rawURL, maxSize, 0)
 }
 
 // FetchRemoteFileSafelyWithTimeout downloads rawURL with a caller-selected timeout.
+// A non-positive timeout uses the configured default.
 func FetchRemoteFileSafelyWithTimeout(ctx context.Context, rawURL string, maxSize int64, timeout time.Duration) ([]byte, http.Header, string, error) {
 	if timeout <= 0 {
-		timeout = 10 * time.Second
+		timeout = common.GetRemoteFileDownloadTimeout()
 	}
 	currentURL := rawURL
 	for redirects := 0; redirects < 10; redirects++ {
-		hostname, resolvedIP, err := AssertURLSafe(currentURL)
+		hostname, resolvedIP, err := common.AssertURLSafeWithContext(ctx, currentURL)
 		if err != nil {
 			return nil, nil, "", err
 		}

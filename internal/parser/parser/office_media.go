@@ -1,0 +1,111 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package parser
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+
+	"ragflow/internal/entity"
+	"ragflow/internal/parser/media"
+)
+
+// Office media formats recorded on cache writes. DOC and PPT share the DOCX
+// and PPTX parser families, so the family name is the format.
+const (
+	officeMediaFormatDOCX = "docx"
+	officeMediaFormatPPTX = "pptx"
+	officeMediaFormatXLSX = "xlsx"
+)
+
+// officeMediaSink hands Office image bytes to the run media cache and tracks
+// per-document budget omissions. A nil sink means a text-only parse: image
+// bytes are skipped without error because no run media cache exists. The
+// normal DOCX/PPTX/XLSX parsers always construct a sink, so a missing cache
+// fails the parse instead of silently dropping images.
+type officeMediaSink struct {
+	cellContext   bool
+	sink          *media.Sink
+	format        string
+	err           error
+	invalidImages int
+}
+
+func newOfficeMediaSink(ctx context.Context, format string) *officeMediaSink {
+	return &officeMediaSink{sink: media.NewSink(ctx, format, media.NewBudget()), format: format}
+}
+
+// put keeps Office payload identification local and delegates source admission,
+// deduplication and cache failures to the shared media sink.
+func (s *officeMediaSink) put(data []byte, mime string) (*entity.MediaRef, bool) {
+	if s == nil || s.err != nil {
+		return nil, false
+	}
+	// The IR supplies bytes rather than source paths. Memoize every digest,
+	// including rejected sources, so repeated omissions are counted once.
+	source := officeMediaSource(data)
+	if ref, seen := s.sink.Lookup(source); seen && ref == nil {
+		return nil, false
+	}
+	if len(data) == 0 {
+		s.sink.Skip(source)
+		s.invalidImages++
+		return nil, false
+	}
+	if mime == "" {
+		mime = officeImageMIME(data)
+	}
+	if mime == "" {
+		s.sink.Skip(source)
+		s.invalidImages++
+		return nil, false
+	}
+	ref, err := s.sink.Resolve(source, media.Size(len(data)), func() (string, []byte, bool) {
+		return mime, data, true
+	})
+	s.err = err
+	return ref, ref != nil
+}
+
+func (s *officeMediaSink) warnings() []string {
+	if s == nil {
+		return nil
+	}
+	warnings := s.sink.Warnings()
+	if s.invalidImages > 0 {
+		warnings = append(warnings, fmt.Sprintf("%s parser skipped %d invalid or unsupported embedded image(s)", s.format, s.invalidImages))
+	}
+	return warnings
+}
+
+func officeMediaSource(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// officeImageMIME identifies an embedded Office image from its bytes. The IR
+// carries no filename or media type, so the payload itself must supply the
+// real image MIME the cache stores. Returns "" when the bytes are not a
+// recognised image; the parser skips that source with a warning.
+func officeImageMIME(data []byte) string {
+	if mime := media.MetafileMIME(data); mime != "" {
+		return mime
+	}
+	return media.DetectImageMIME(data)
+}

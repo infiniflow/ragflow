@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -22,7 +38,6 @@ type wikiPageResult struct {
 	RelatedKBPages []string
 	ContentRaw     string
 	Content        string
-	Summary        string
 	Outlinks       []string
 	SourceChunkIDs []string
 	SourceDocIDs   []string
@@ -31,7 +46,7 @@ type wikiPageResult struct {
 
 // Section is one heading block parsed out of a wiki page's Markdown body. The
 // page itself is a separate product; sections live as children linked via
-// parent_id so the retrieval-side can scope queries to a section (e.g. user
+// parent_kwd so the retrieval-side can scope queries to a section (e.g. user
 // asks "what does the page say about X?" and the SIDE picks the page + the X
 // section).
 type Section struct {
@@ -101,7 +116,7 @@ func stripMarkdownEmphasis(s string) string {
 // buildPageProducts turns the final wiki page into one "page" product plus one
 // "section" product per heading in the page body. Sections carry their title,
 // level, and content; vector embedding is applied by the caller in a single
-// batched Encode. Sections are linked to the page via parent_id.
+// batched Encode. Sections are linked to the page via parent_kwd.
 func buildPageProducts(tenantID, docID, page string, sourceChunkIDs []string) []common.Product {
 	return buildWikiPageProducts(tenantID, docID, []wikiPageResult{{
 		Slug:           slugify(firstHeading(page)),
@@ -111,7 +126,6 @@ func buildPageProducts(tenantID, docID, page string, sourceChunkIDs []string) []
 		Action:         "CREATE",
 		ContentRaw:     page,
 		Content:        page,
-		Summary:        firstParagraph(page),
 		SourceChunkIDs: sourceChunkIDs,
 		SourceDocIDs:   []string{docID},
 	}})
@@ -167,12 +181,9 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 		if strings.TrimSpace(content) == "" {
 			content = page.ContentRaw
 		}
-		summary := strings.TrimSpace(page.Summary)
-		if summary == "" {
-			summary = firstParagraph(content)
-		}
-		sourceChunkIDs := uniqueStrings(page.SourceChunkIDs)
-		sourceDocIDs := uniqueStrings(page.SourceDocIDs)
+		summary := summarizeMarkdown(content, title)
+		sourceChunkIDs := appcommon.DeduplicateTrimmed(page.SourceChunkIDs)
+		sourceDocIDs := appcommon.DeduplicateTrimmed(page.SourceDocIDs)
 		if len(sourceDocIDs) == 0 && docID != "" {
 			sourceDocIDs = []string{docID}
 		}
@@ -191,9 +202,9 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 				"page_type":        pageType,
 				"topic":            common.NormalizeWikiTopicPath(page.Topic),
 				"summary":          summary,
-				"entity_names":     uniqueStrings(page.EntityNames),
-				"related_kb_pages": uniqueStrings(page.RelatedKBPages),
-				"outlinks":         uniqueStrings(page.Outlinks),
+				"entity_names":     appcommon.DeduplicateTrimmed(page.EntityNames),
+				"related_kb_pages": appcommon.DeduplicateTrimmed(page.RelatedKBPages),
+				"outlinks":         appcommon.DeduplicateTrimmed(page.Outlinks),
 				"source_chunk_ids": sourceChunkIDs,
 				"source_doc_ids":   sourceDocIDs,
 				"content_md_raw":   page.ContentRaw,

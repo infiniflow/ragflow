@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -67,8 +83,8 @@ func TestNvidiaRerankHappyPath(t *testing.T) {
 			t.Errorf("expected 3 passages, got %v", body["passages"])
 			return
 		}
-		if body["truncate"] != "END" {
-			t.Errorf("expected truncate=END, got %v", body["truncate"])
+		if _, ok := body["truncate"]; ok {
+			t.Errorf("expected provider-side truncation to be disabled, got %v", body["truncate"])
 		}
 		if body["top_n"] != float64(3) {
 			t.Errorf("expected top_n=3 (matching len(documents)), got %v", body["top_n"])

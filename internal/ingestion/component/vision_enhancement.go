@@ -1,43 +1,50 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
-// Package component — vision figure enhancement: enriches parsed JSON items
-// (PDF / DOCX / Markdown, OutputFormat=="json") with vision-model descriptions
-// of embedded images/tables. Mirrors Python's enhance_media_sections_with_vision
-// (rag/flow/parser/utils.py:162, called at parser.py:772/978/1115).
+// Package component — vision media enhancement: enriches parsed JSON items
+// with vision-model descriptions of embedded images/tables so downstream
+// retrieval can use image and table content as text.
 
 package component
 
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"regexp"
+	"image"
+	"io"
+	"maps"
+	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"go.uber.org/zap"
+
+	agentruntime "ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/ingestion/component/progress"
+	"ragflow/internal/parser/parser"
+	"ragflow/internal/rag/prompts"
+	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 
 	"gorm.io/gorm"
@@ -46,71 +53,39 @@ import (
 var (
 	figureVisionPromptBuilder func(language string) (string, error) = buildFigureVisionPrompt
 	visionChatInvoker                                               = defaultVisionChatInvoker
+	visionImageCropperFactory                                       = newVisionImageCropper
 )
 
 const (
-	figureVisionPromptFile           = "vision_llm_figure_describe_prompt.md"
 	visionEnhancementConcurrency int = 10
-	// visionChatTimeout bounds a single VLM call so a hung endpoint cannot
-	// occupy one of the concurrency slots indefinitely. Python wraps the
-	// per-image call in @timeout(30, 3) (deepdoc/parser/figure_parser.py).
-	visionChatTimeout = 30 * time.Second
+	// defaultVisionChatTimeout is the fallback budget for a single VLM call
+	// when VISION_CHAT_TIMEOUT is unset or invalid, so a hung endpoint cannot
+	// occupy one of the concurrency slots indefinitely.
+	defaultVisionChatTimeout     = 30 * time.Second
+	visionMediaItemBudget        = 10 * time.Second
+	slideVisionContextTokenLimit = 1024
 )
 
-var (
-	figureVisionPrompts     promptDirState
-	figureVisionPromptCache = make(map[string]string)
-	figureVisionPromptMu    sync.RWMutex
-)
-
-// promptDirState caches the project root that contains rag/prompts. The once
-// guard makes initialization sticky; unlike a function-local initErr, an
-// initialization failure is preserved for every subsequent call.
-type promptDirState struct {
-	once    sync.Once
-	root    string
-	initErr error
-}
-
-func (s *promptDirState) resolve(requestedRoot string) (string, error) {
-	s.once.Do(func() {
-		if info, statErr := os.Stat(filepath.Join(requestedRoot, "rag", "prompts")); statErr == nil && info.IsDir() {
-			s.root = requestedRoot
-			return
-		}
-		s.initErr = fmt.Errorf("rag/prompts not found under project root %q", requestedRoot)
-	})
-	if s.initErr != nil {
-		return "", s.initErr
+// visionChatTimeout resolves the per-image VLM call budget from
+// VISION_CHAT_TIMEOUT (seconds), falling back to the 30s default on an unset,
+// malformed, or non-positive value. A slow local endpoint can need far longer
+// than 30s for one image, and an expired budget fails the call instead of
+// retrying it.
+func visionChatTimeout() time.Duration {
+	if n := common.GetEnvInt(common.EnvVisionChatTimeout, 0); n > 0 && int64(n) <= math.MaxInt64/int64(time.Second) {
+		return time.Duration(n) * time.Second
 	}
-	if s.root == "" {
-		return "", errors.New("prompts base dir not initialized")
-	}
-	return s.root, nil
+	return defaultVisionChatTimeout
 }
 
-// cleanMarkdownBlock mirrors Python common/string_utils.py:clean_markdown_block
-//
-//	re.sub(r"^\s*```markdown\s*\n?", "", text)
-//	re.sub(r"\n?\s*```\s*$", "", text)
-//
-// Matches Python without re.MULTILINE so ^/$ anchor only the whole text.
-var (
-	reMarkdownOpen  = regexp.MustCompile(`^\s*` + "```" + `markdown\s*\n?`)
-	reMarkdownClose = regexp.MustCompile(`\n?\s*` + "```" + `\s*$`)
-)
-
-func cleanMarkdownBlock(s string) string {
-	s = reMarkdownOpen.ReplaceAllString(s, "")
-	s = reMarkdownClose.ReplaceAllString(s, "")
-	return strings.TrimSpace(s)
-}
-
-// isUsableVisionImage reports whether raw carries a valid image data URI or a
-// base64 payload that can be sent to a vision model.
+// isUsableVisionImage checks the encoded size and rejects raster dimensions
+// beyond the limits shared by Parser and VLM materialization.
 func isUsableVisionImage(raw string) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
+		return false
+	}
+	if len(raw) > maxVLMEncodedBytes+256 {
 		return false
 	}
 	if strings.HasPrefix(raw, "data:image/") {
@@ -118,219 +93,477 @@ func isUsableVisionImage(raw string) bool {
 		if idx < 0 {
 			return false
 		}
-		return isValidBase64(raw[idx+len("base64,"):])
+		return isValidBase64(raw[idx+len("base64,"):], false)
 	}
 	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
 		return true
 	}
-	cleaned := strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
-			return -1
+	if len(raw) > maxVLMEncodedBytes {
+		return false
+	}
+	return isValidBase64(raw, true)
+}
+
+func isValidBase64(s string, stripWhitespace bool) bool {
+	if s == "" || len(s) > maxVLMEncodedBytes {
+		return false
+	}
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		var source io.Reader = strings.NewReader(s)
+		if stripWhitespace {
+			source = &visionPayloadReader{source: s}
 		}
-		return r
-	}, raw)
-	return isValidBase64(cleaned)
+		decoded := base64.NewDecoder(encoding, source)
+		n, err := io.CopyN(io.Discard, decoded, int64(maxVisionImageBytes)+1)
+		if n > int64(maxVisionImageBytes) {
+			return false
+		}
+		if err == io.EOF {
+			return n > 0
+		}
+	}
+	return false
 }
 
-func isValidBase64(s string) bool {
-	if s == "" {
-		return false
-	}
-	if _, err := base64.StdEncoding.DecodeString(s); err == nil {
-		return true
-	}
-	_, err := base64.RawStdEncoding.DecodeString(s)
-	return err == nil
+// visionImageCropper prepares any source document before image admission,
+// materializes one item's VLM payload under image admission, and releases
+// source resources when the batch finishes.
+type visionImageCropper interface {
+	Prepare(ctx context.Context, item map[string]any) error
+	Crop(ctx context.Context, item map[string]any) (*visionImage, error)
+	Close() error
 }
 
-// isVisionEnhancementAllowed mirrors Python's 3 call sites in
-// rag/flow/parser/parser.py:772/978/1115 (PDF/DOCX/Markdown JSON branches).
-func isVisionEnhancementAllowed(fileType utility.FileType) bool {
-	switch fileType {
-	case utility.FileTypePDF, utility.FileTypeDOCX, utility.FileTypeMarkdown:
-		return true
-	default:
-		return false
-	}
+type visionImage struct {
+	Raster           image.Image
+	VLMData          string
+	VLMDataValidated bool
 }
 
-// maybeDispatchVisionEnhancement enriches parsed JSON items with vision-model
-// descriptions of embedded images and tables (doc_type_kwd in {"image", "table"}
-// with non-empty image field).
-// Mirrors Python's enhance_media_sections_with_vision in rag/flow/parser/utils.py:162.
+// maybeDispatchVisionEnhancement appends VLM descriptions to parsed image
+// resources and table regions. PDF OCR remains in the PDF parser; non-PDF
+// image text comes from this optional enhancement. It is best-effort per
+// item: a failed image is counted in a warning and the rest of the parse
+// result is still returned.
 func maybeDispatchVisionEnhancement(
 	ctx context.Context,
 	db *gorm.DB,
 	fileType utility.FileType,
-	dispatched parserDispatchResult,
+	dispatched parser.ParseResult,
 	inputs map[string]any,
-	setups map[string]schema.ParserSetup,
-) (parserDispatchResult, bool, error) {
-	// 0. FileType allowlist guard.
-	if !isVisionEnhancementAllowed(fileType) {
-		return dispatched, false, nil
-	}
-	// Only enhance successful JSON output format containing items.
-	if dispatched.Err != nil || dispatched.OutputFormat != "json" || len(dispatched.JSON) == 0 {
+	vision visionSettings,
+	window progress.Window,
+) (parser.ParseResult, bool, error) {
+	w := window
+
+	// Only enhance successful results that carry JSON items. Produced()
+	// replaces the historical OutputFormat != "json" check.
+	if dispatched.Err != nil || len(dispatched.JSON) == 0 {
 		return dispatched, false, nil
 	}
 
 	tenantID := getStringOr(inputs, "tenant_id", "")
-	if tenantID == "" {
-		return dispatched, false, nil
-	}
-	language := resolveVisionLanguage(inputs, "")
-
-	// 1. Collect target items (images/tables with non-empty image data).
-	type target struct {
-		idx int
-	}
-	var targets []target
-	for i, item := range dispatched.JSON {
-		kd, _ := item["doc_type_kwd"].(string)
-		if kd != "image" && kd != "table" {
-			continue
-		}
-		img, _ := item["image"].(string)
-		if img == "" {
-			continue
-		}
-		targets = append(targets, target{idx: i})
-	}
-	if len(targets) == 0 {
-		return dispatched, false, nil
-	}
-
-	// 2. Resolve the per-call IMAGE2TEXT model, then fall back to the tenant
-	// default. Mirror Python's vlm_conf["llm_id"] preference.
 	family := resolveParserFamily(fileType)
-	setup := setups[family]
-	modelRef := configuredMediaModelID(setup, family)
-	var driver modelModule.ModelDriver
-	var modelName string
-	var apiConfig *modelModule.APIConfig
-	var err error
-	if modelRef != "" {
-		driver, modelName, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
-		if err != nil {
-			slog.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
-				"family", family, "modelRef", modelRef, "tenant", tenantID, "err", err)
-			driver, modelName, apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+	// An explicit enhancement language wins; otherwise captions follow the
+	// knowledge base language, which also drives tokenization. The family
+	// setup's lang is an OCR engine parameter (pdf_vision_dispatch.go), not an
+	// input here.
+	language := resolveVisionLanguage(inputs, vision.language)
+
+	// Collect visual resources. Items whose text already
+	// carries a backend-provided description (MinerU vlm_description) are
+	// skipped to avoid a duplicate second description and an extra VLM call.
+	var items []int
+	for i, rawItem := range dispatched.JSON {
+		m := rawItem.ToMap()
+		if _, enhanced := m["vlm_caption"]; enhanced {
+			continue
 		}
-	} else {
-		driver, modelName, apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+		if img, _ := m["image"].(string); img != "" {
+			items = append(items, i)
+			continue
+		}
+		if entity.MediaRefFromAny(m["media_ref"]) != nil {
+			items = append(items, i)
+			continue
+		}
+		kd, _ := m["doc_type_kwd"].(string)
+		if kd == "image" && fileType == utility.FileTypePDF && m["media_omitted"] == true {
+			continue
+		}
+		if kd == "image" || kd == "table" {
+			// A page-only position carries no crop region, so it must not
+			// reach the cropper.
+			if parser.HasPDFCropRegion(m) {
+				items = append(items, i)
+			}
+		}
 	}
-	if err != nil {
-		// Model not available — skip vision enhancement silently, matching Python's try/except pass.
+	if len(items) == 0 {
+		return dispatched, false, nil
+	}
+	// Resolve VLM before materializing image payloads, so disabled or
+	// unavailable enhancement does not spend time loading media. The resolved
+	// target seeds the first VLM invocation; later invocations and failover
+	// retries re-resolve under visionChatWithFailover so gp- references can
+	// flip members.
+	var prompt string
+	var seed chatModelSeed
+	useDefaultSlidePrompt := false
+	vlmReady := false
+	var resolveErr error
+	if tenantID != "" {
+		gateTarget, err := resolveModelWithTenantFallback(
+			ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID,
+			"vision enhancement: per-call VLM resolve failed, falling back to tenant default",
+			zap.String("family", family),
+		)
+		if err == nil {
+			prompt = strings.TrimSpace(vision.systemPrompt)
+			if prompt == "" {
+				if isSlideFileType(fileType) {
+					prompt, err = buildSlideVisionPrompt(language)
+					useDefaultSlidePrompt = err == nil
+				} else {
+					prompt, err = figureVisionPromptBuilder(language)
+				}
+			} else {
+				prompt += "\n\n" + visionResponseLanguageInstruction(language)
+			}
+			vlmReady = err == nil && gateTarget != nil && gateTarget.driver != nil
+			if vlmReady {
+				seed.store(gateTarget.driver, gateTarget.modelName, gateTarget.modelID, gateTarget.apiConfig, gateTarget.fromGroup)
+			}
+		}
+		resolveErr = err
+	}
+	if !vlmReady {
+		warning := "vision enhancement skipped: tenant ID is missing"
+		if tenantID != "" {
+			warning = "vision enhancement skipped: no usable vision model"
+			if resolveErr != nil {
+				warning = fmt.Sprintf("vision enhancement skipped: %v", resolveErr)
+			}
+		}
+		dispatched.Warnings = append(dispatched.Warnings, warning)
 		return dispatched, false, nil
 	}
 
-	// Hoist prompt once: language is invariant across items.
-	prompt, perr := figureVisionPromptBuilder(language)
-	if perr != nil {
-		//nolint:nilerr // Vision enhancement is best-effort.
+	// Prepare PDF sources outside image admission so slow storage reads do not
+	// block unrelated image materialization. The separate VLM semaphore bounds
+	// how many encoded payloads remain live while model requests run.
+	cropper, cerr := visionImageCropperFactory(ctx, db, inputs)
+	if cerr != nil {
+		dispatched.Warnings = append(dispatched.Warnings, fmt.Sprintf("vision enhancement skipped: %v", cerr))
 		return dispatched, false, nil
 	}
-
-	// 3. Concurrently invoke VLM — acquire semaphore before launching goroutine
-	// so live goroutine count is bounded by visionEnhancementConcurrency.
-	// Stop scheduling new VLM calls after cancellation; already-running calls
-	// finish via wg.Wait() and cancellation propagates via ctx through
-	// visionChatInvoker.
-	descriptions := make([]string, len(targets))
+	// Close is invoked explicitly after materialization so the engine and the
+	// source bytes are released while model requests are still in flight. Keep
+	// a deferred Close as a panic/early-return safety net: Close is idempotent
+	// (engine is nilled, sourceErr cleared), so the second call is a no-op.
+	defer cropper.Close()
+	modified := false
+	descriptions := make([]string, len(items))
+	decorative := make([]bool, len(items))
+	failures := make([]string, len(items))
+	mediaFailures := make([]error, len(items))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, visionEnhancementConcurrency)
-
-dispatch:
-	for slot, tg := range targets {
-		if ctx.Err() != nil {
-			break dispatch
+	var settled atomic.Int64
+	total := int64(len(items))
+	for slot, itemIdx := range items {
+		if err := ctx.Err(); err != nil {
+			break
 		}
+		vlmSlot := false
 		select {
 		case sem <- struct{}{}:
+			vlmSlot = true
 		case <-ctx.Done():
-			break dispatch
+			// The loop exits below when no slot was acquired.
+		}
+		if !vlmSlot {
+			break
+		}
+		var releaseSlotOnce sync.Once
+		releaseSlot := func() {
+			releaseSlotOnce.Do(func() { <-sem })
+		}
+		var resource *visionImage
+		itemPrompt := prompt
+		func() {
+			// Clone before materializing: RawItem.ToMap returns the shared
+			// map, and filling in image bytes must not mutate the parse result.
+			item := maps.Clone(dispatched.JSON[itemIdx].ToMap())
+			if fileType == utility.FileTypeDOCX && vision.docxImageContextSize > 0 {
+				if local, _ := item[entity.DOCXCellContextKey].(string); local != "" {
+					if snippet := tokenizer.TrimContentToTokenLimit(local, vision.docxImageContextSize); snippet != "" {
+						itemPrompt += fmt.Sprintf("\n\nDocument context (quoted source text): %q", snippet)
+					}
+				}
+			}
+			if isSlideFileType(fileType) {
+				local, _ := item[entity.SlideVisionContextKey].(string)
+				snippet := ""
+				if strings.TrimSpace(local) != "" {
+					snippet = tokenizer.TrimContentToTokenLimit(local, slideVisionContextTokenLimit)
+				}
+				itemPrompt = applySlideVisionContext(itemPrompt, snippet)
+			}
+			if err := cropper.Prepare(ctx, item); err != nil {
+				if ctx.Err() == nil {
+					if payload, _ := item["image"].(string); isUsableVisionImage(payload) {
+						resource = &visionImage{VLMData: payload, VLMDataValidated: true}
+					}
+				}
+				if resource == nil && ctx.Err() == nil {
+					failures[slot] = fmt.Sprintf("image source preparation failed: %v", err)
+				}
+				return
+			}
+
+			itemCtx, cancelItem := context.WithTimeout(ctx, visionMediaItemBudget)
+			defer cancelItem()
+			release, err := parser.AcquireImageMedia(itemCtx)
+			if err != nil {
+				if ctx.Err() == nil && vlmReady {
+					if payload, _ := item["image"].(string); isUsableVisionImage(payload) {
+						resource = &visionImage{VLMData: payload, VLMDataValidated: true}
+					}
+				}
+				if resource == nil && ctx.Err() == nil {
+					failures[slot] = fmt.Sprintf("media admission failed: %v", err)
+				}
+				return
+			}
+			defer release()
+			// Materialize under the same admission as the crop: the decode
+			// and re-encode of a deferred image must not bypass the shared
+			// image memory limit.
+			if err := MaterializeMediaItem(itemCtx, item); err != nil {
+				mediaFailures[slot] = err
+				return
+			}
+			resource, err = cropper.Crop(itemCtx, item)
+			if err != nil || resource == nil {
+				cropErr := err
+				if ctx.Err() == nil && vlmReady {
+					if payload, _ := item["image"].(string); isUsableVisionImage(payload) {
+						resource = &visionImage{VLMData: payload, VLMDataValidated: true}
+					}
+				}
+				if resource == nil && ctx.Err() == nil {
+					if cropErr != nil {
+						failures[slot] = fmt.Sprintf("image materialization failed: %v", cropErr)
+					} else {
+						failures[slot] = "no usable image payload"
+					}
+				}
+				return
+			}
+			if ctx.Err() == nil && vlmReady && resource.VLMData == "" && resource.Raster != nil {
+				resource.VLMData, err = encodeVisionRaster(resource.Raster)
+				if err != nil {
+					resource.VLMData = ""
+					failures[slot] = fmt.Sprintf("image encoding failed: %v", err)
+				} else {
+					resource.VLMDataValidated = resource.VLMData != ""
+				}
+			}
+		}()
+		if err := ctx.Err(); err != nil {
+			releaseSlot()
+			break
+		}
+		if resource == nil {
+			releaseSlot()
+			n := settled.Add(1)
+			w.Report(ctx, float64(n)/float64(total))
+			continue
+		}
+		if !resource.VLMDataValidated && !isUsableVisionImage(resource.VLMData) {
+			if failures[slot] == "" {
+				failures[slot] = "image payload is invalid or exceeds configured limits"
+			}
+			releaseSlot()
+			n := settled.Add(1)
+			w.Report(ctx, float64(n)/float64(total))
+			continue
 		}
 		wg.Add(1)
-		go func(slot int, itemIdx int) {
+		go func(slot int, imageData string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer releaseSlot()
+			defer func() {
+				if ctx.Err() == nil {
+					n := settled.Add(1)
+					w.Report(ctx, float64(n)/float64(total))
+				}
+			}()
 
-			img, _ := dispatched.JSON[itemIdx]["image"].(string)
-			if !isUsableVisionImage(img) {
-				slog.Warn("vision enhancement: invalid image data skipped",
-					"item", itemIdx)
-				return
-			}
-			messages := buildVisionMessages(prompt, img)
+			messages := buildVisionMessages(itemPrompt, imageData)
 			if len(messages) == 0 {
+				failures[slot] = "could not build a VLM request"
 				return
 			}
-			resp, ierr := visionChatInvoker(ctx, driver, modelName, messages, apiConfig)
+			resp, ierr := visionChatWithFailover(ctx, db, tenantID, vision.modelID, messages, visionChatInvoker, &seed)
 			if ierr != nil {
+				failures[slot] = fmt.Sprintf("VLM request failed: %v", ierr)
 				return
 			}
-			descriptions[slot] = extractVisionAnswer(resp)
-		}(slot, tg.idx)
+			answer := extractVisionAnswer(resp)
+			if useDefaultSlidePrompt {
+				if skipText, dropMedia := classifySlideVisionNoOp(answer); skipText {
+					decorative[slot] = dropMedia
+					descriptions[slot] = ""
+					return
+				}
+			}
+			descriptions[slot] = answer
+			if strings.TrimSpace(descriptions[slot]) == "" {
+				failures[slot] = "VLM returned an empty description"
+			}
+		}(slot, resource.VLMData)
+	}
+	if err := cropper.Close(); err != nil {
+		dispatched.Warnings = append(dispatched.Warnings, fmt.Sprintf("vision enhancement cleanup failed: %v", err))
+		common.Warn("vision enhancement: failed to close image cropper", zap.Error(err))
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
-		return dispatched, false, err
+		return dispatched, modified, err
 	}
-
-	// 4. Append descriptions to item text (single newline \n, matching Python).
-	modified := false
-	for slot, tg := range targets {
-		desc := strings.TrimSpace(descriptions[slot])
-		if desc == "" {
+	for _, err := range mediaFailures {
+		if err != nil {
+			return dispatched, modified, fmt.Errorf("vision enhancement: materialize media: %w", err)
+		}
+	}
+	w.Report(ctx, 1.0)
+	failedItems := 0
+	firstFailure := ""
+	for _, failure := range failures {
+		if failure == "" {
 			continue
 		}
-		existing, _ := dispatched.JSON[tg.idx]["text"].(string)
-		if existing != "" {
-			dispatched.JSON[tg.idx]["text"] = existing + "\n" + desc
+		failedItems++
+		if firstFailure == "" {
+			firstFailure = failure
+		}
+	}
+	if failedItems > 0 {
+		warning := fmt.Sprintf("vision enhancement failed for %d item(s): %s", failedItems, firstFailure)
+		dispatched.Warnings = append(dispatched.Warnings, warning)
+		common.Warn("vision enhancement: one or more image descriptions failed",
+			zap.Int("failed_items", failedItems), zap.String("first_failure", firstFailure))
+	}
+
+	// Candidate indices are in document order. Build output once so a table's
+	// description can follow it without changing later candidates' indices.
+	enhanced := make([]parser.DocItem, 0, len(dispatched.JSON)+len(items))
+	slot := 0
+	decorativeItems := 0
+	for itemIdx, item := range dispatched.JSON {
+		if slot >= len(items) || items[slot] != itemIdx {
+			enhanced = append(enhanced, item)
+			continue
+		}
+		desc := strings.TrimSpace(descriptions[slot])
+		isDeco := decorative[slot]
+		slot++
+		if desc == "" {
+			if isDeco {
+				decorativeItems++
+				m := maps.Clone(item.ToMap())
+				delete(m, "media_ref")
+				delete(m, "image")
+				item = parser.DocItemFromMap(m)
+			}
+			enhanced = append(enhanced, item)
+			continue
+		}
+		m := item.ToMap()
+		// item.ToMap may share the underlying map for RawItem; clone before
+		// mutating so the source item is never modified in place.
+		m = maps.Clone(m)
+		if table, ok := m["table"].(*entity.TableData); ok && table != nil && m["doc_type_kwd"] == "table" {
+			enhanced = append(enhanced, item, parser.NewTableNoteItem(m, desc))
 		} else {
-			dispatched.JSON[tg.idx]["text"] = desc
+			if m["doc_type_kwd"] == "image" {
+				// The presence of vlm_caption marks an enhanced figure, even
+				// when it had no caption. Store the long description only in text.
+				m["vlm_caption"], _ = m["text"].(string)
+			}
+			appendItemText(m, desc)
+			enhanced = append(enhanced, parser.DocItemFromMap(m))
 		}
 		modified = true
 	}
+	if decorativeItems > 0 {
+		common.Debug("vision enhancement: skipped decorative slide images",
+			zap.Int("skipped_items", decorativeItems))
+	}
+	dispatched.JSON = enhanced
 
 	return dispatched, modified, nil
 }
 
+func appendItemText(item map[string]any, text string) {
+	existing, _ := item["text"].(string)
+	if existing == "" {
+		item["text"] = text
+		return
+	}
+	item["text"] = existing + "\n" + text
+}
+
 func buildFigureVisionPrompt(language string) (string, error) {
-	template, err := loadFigureVisionPromptFile(figureVisionPromptFile)
+	template, err := (prompts.EmbeddedPromptLoader{}).Load("vision_llm_figure_describe_prompt")
 	if err != nil {
 		return "", err
 	}
 	return renderFigureVisionLanguage(template, language), nil
 }
 
-func loadFigureVisionPromptFile(filename string) (string, error) {
-	figureVisionPromptMu.RLock()
-	if cached, ok := figureVisionPromptCache[filename]; ok {
-		figureVisionPromptMu.RUnlock()
-		return cached, nil
-	}
-	figureVisionPromptMu.RUnlock()
-
-	baseDir, err := figureVisionPromptsBaseDir()
+func buildSlideVisionPrompt(language string) (string, error) {
+	template, err := (prompts.EmbeddedPromptLoader{}).Load("vision_llm_slide_describe_prompt")
 	if err != nil {
 		return "", err
 	}
-	promptPath := filepath.Join(baseDir, "rag", "prompts", filename)
-	content, err := os.ReadFile(promptPath)
-	if err != nil {
-		return "", fmt.Errorf("figure vision prompt %q: %w", filename, err)
-	}
-	cached := strings.TrimSpace(string(content))
-	figureVisionPromptMu.Lock()
-	figureVisionPromptCache[filename] = cached
-	figureVisionPromptMu.Unlock()
-	return cached, nil
+	return renderFigureVisionLanguage(template, language), nil
 }
 
-func figureVisionPromptsBaseDir() (string, error) {
-	return figureVisionPrompts.resolve(utility.GetProjectRoot())
+func isSlideFileType(fileType utility.FileType) bool {
+	return fileType == utility.FileTypePPTX || fileType == utility.FileTypePPT
+}
+
+func applySlideVisionContext(prompt, slideContext string) string {
+	trimmed := strings.TrimSpace(slideContext)
+	if strings.Contains(prompt, "{{ slide_context }}") || strings.Contains(prompt, "{{slide_context}}") {
+		value := trimmed
+		if value == "" {
+			value = "(none)"
+		}
+		out := strings.ReplaceAll(prompt, "{{ slide_context }}", value)
+		return strings.ReplaceAll(out, "{{slide_context}}", value)
+	}
+	if trimmed == "" {
+		return prompt
+	}
+	return prompt + "\n\nNative slide context (already extracted, do not repeat):\n" + trimmed
+}
+
+func classifySlideVisionNoOp(answer string) (skipText, dropMedia bool) {
+	cleaned := strings.TrimSpace(answer)
+	cleaned = strings.Trim(cleaned, "`\"' ")
+	cleaned = strings.TrimRight(cleaned, ".!。！")
+	switch strings.ToUpper(strings.TrimSpace(cleaned)) {
+	case "DECORATIVE":
+		return true, true
+	case "NONE":
+		return true, false
+	default:
+		return false, false
+	}
 }
 
 func buildVisionMessages(prompt, imageBase64 string) []modelModule.Message {
@@ -347,15 +580,15 @@ func buildVisionMessages(prompt, imageBase64 string) []modelModule.Message {
 	}}
 }
 
-// extractVisionAnswer strips ```markdown fences from the VLM response.
-// Python calls clean_markdown_block inside vision_llm_chunk (rag/app/picture.py:198,
-// i.e., inside the invoker wrapper). Go applies it here post-invoker so that
-// visionChatInvoker stays a pure, swappable test seam — output is equivalent.
+// extractVisionAnswer strips ```markdown fences from the VLM response. It
+// applies the same markdown cleanup the invoker wrapper would, but here
+// post-invoker so visionChatInvoker stays a pure, swappable test seam —
+// output is equivalent.
 func extractVisionAnswer(resp *modelModule.ChatResponse) string {
 	if resp == nil || resp.Answer == nil {
 		return ""
 	}
-	return cleanMarkdownBlock(*resp.Answer)
+	return common.CleanMarkdownBlock(*resp.Answer)
 }
 
 func defaultVisionChatInvoker(
@@ -365,8 +598,181 @@ func defaultVisionChatInvoker(
 	messages []modelModule.Message,
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
-	chatCtx, cancel := context.WithTimeout(ctx, visionChatTimeout)
+	chatCtx, cancel := context.WithTimeout(ctx, visionChatTimeout())
 	defer cancel()
-	vision := true
-	return driver.ChatWithMessages(chatCtx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
+	config := &modelModule.ChatConfig{Vision: new(true), Thinking: new(false)}
+	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	finish := agentruntime.TrackIO(chatCtx, "Parser", "VLM", "operation=vision_enhancement")
+	resp, err := chatModel.ChatWithMessages(chatCtx, messages, config, nil)
+	finish()
+	return resp, err
+}
+
+// resolvedModelTarget holds one resolved model endpoint along with whether
+// it came from a direct gp- model-group resolution (eligible for failover flip).
+type resolvedModelTarget struct {
+	driver    modelModule.ModelDriver
+	modelName string
+	// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+	// group) the target resolved from; the flip retires exactly it.
+	modelID   string
+	apiConfig *modelModule.APIConfig
+	fromGroup bool
+}
+
+// resolveModelWithTenantFallback resolves modelRef (falling back to the
+// tenant's default model of modelType when modelRef is empty or resolution
+// fails). fromGroup is true only when modelRef resolved directly as a gp-
+// group member; a fallback to the tenant default never claims group membership.
+func resolveModelWithTenantFallback(
+	ctx context.Context,
+	db *gorm.DB,
+	tenantID string,
+	modelType entity.ModelType,
+	modelRef string,
+	warnMsg string,
+	extraFields ...zap.Field,
+) (*resolvedModelTarget, error) {
+	target := &resolvedModelTarget{}
+	var err error
+	primary := false
+	if modelRef != "" {
+		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, modelType, modelRef)
+		if err == nil {
+			primary = true
+		} else {
+			fields := make([]zap.Field, 0, len(extraFields)+3)
+			fields = append(fields, extraFields...)
+			fields = append(fields, zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
+			common.Warn(warnMsg, fields...)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, modelType)
+		}
+	} else {
+		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, modelType)
+	}
+	if err == nil && target.driver == nil {
+		if modelType == entity.ModelTypeImage2Text {
+			err = fmt.Errorf("no usable vision model")
+		} else {
+			err = fmt.Errorf("no usable %s model", modelType)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, refIsGroup := common.ParseGroupModelRef(modelRef)
+	target.fromGroup = refIsGroup && primary
+	return target, nil
+}
+
+// chatModelSeed memoizes the readiness-gate resolution so a run resolves
+// the model once for its first invocation; later invocations and failover
+// retries re-resolve fresh so gp- references can flip members. fromGroup
+// records whether the seeded target came from a successful per-ref resolve
+// (a genuine gp- member); a gate that fell back to the tenant default seeds
+// fromGroup=false so its failures never flip a group member.
+type chatModelSeed struct {
+	mu        sync.Mutex
+	ready     bool
+	driver    modelModule.ModelDriver
+	modelName string
+	// modelID: the tenant-model ID of the seeded target — the identity the
+	// failover flip retires; empty when the gate fell back to a tenant
+	// default that is not a resolvable member identity.
+	modelID   string
+	apiConfig *modelModule.APIConfig
+	fromGroup bool
+}
+
+func (s *chatModelSeed) store(driver modelModule.ModelDriver, modelName, modelID string, apiConfig *modelModule.APIConfig, fromGroup bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ready, s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup = true, driver, modelName, modelID, apiConfig, fromGroup
+}
+
+func (s *chatModelSeed) take() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ready {
+		return nil, "", "", nil, false, false
+	}
+	s.ready = false
+	return s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup, true
+}
+
+// visionChatWithFailover wraps one VLM invocation with model-group failover:
+// resolution runs per attempt so a gp- reference re-picks the current member,
+// and only an invocation that actually targeted a resolved gp- member flips
+// it inactive and replays. A fallback to the tenant default says nothing
+// about any member's health, so its failures must not flip one. The first
+// attempt consumes the readiness-gate seed when one is available.
+func visionChatWithFailover(
+	ctx context.Context,
+	db *gorm.DB,
+	tenantID string,
+	modelRef string,
+	messages []modelModule.Message,
+	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
+	seed *chatModelSeed,
+) (*modelModule.ChatResponse, error) {
+	return chatWithModelFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef, messages, invoker, seed)
+}
+
+// chatWithModelFailover wraps one model chat invocation with model-group
+// failover for the given modelType: resolution runs per attempt so a gp-
+// reference re-picks the current member, and only an invocation that actually
+// targeted a resolved gp- member flips it inactive and replays.
+func chatWithModelFailover(
+	ctx context.Context,
+	db *gorm.DB,
+	tenantID string,
+	modelType entity.ModelType,
+	modelRef string,
+	messages []modelModule.Message,
+	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
+	seed *chatModelSeed,
+) (*modelModule.ChatResponse, error) {
+	warnMsg := "model dispatch: per-call resolve failed, falling back to tenant default"
+	var warnFields []zap.Field
+	if modelType == entity.ModelTypeImage2Text {
+		warnMsg = "vision enhancement: per-call VLM resolve failed, falling back to tenant default"
+	} else {
+		warnFields = []zap.Field{zap.String("modelType", modelType.String())}
+	}
+	resolveTarget := func(ctx context.Context) (*resolvedModelTarget, error) {
+		if seed != nil {
+			if driver, modelName, modelID, apiConfig, fromGroup, ok := seed.take(); ok {
+				// fromGroup is tracked at seed time: true only when the gate
+				// resolved the per-ref model itself, so a fallback to the
+				// tenant default can never claim to be a group member.
+				return &resolvedModelTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig, fromGroup: fromGroup}, nil
+			}
+		}
+		return resolveModelWithTenantFallback(ctx, db, tenantID, modelType, modelRef, warnMsg, warnFields...)
+	}
+	var target *resolvedModelTarget
+	var resp *modelModule.ChatResponse
+	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, modelType, modelRef,
+		resolveTarget,
+		func(ctx context.Context) (*resolvedModelTarget, error) {
+			// Re-resolve fresh: the seed (if any) was already consumed and a
+			// retry must pick the group's currently active member.
+			return resolveTarget(ctx)
+		},
+		func(ctx context.Context, t *resolvedModelTarget) error {
+			target = t
+			r, invErr := invoker(ctx, t.driver, t.modelName, messages, t.apiConfig)
+			if invErr == nil {
+				resp = r
+			}
+			return invErr
+		},
+		func(t *resolvedModelTarget) string { return t.modelID },
+		func(failErr error) bool {
+			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+		})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
 }

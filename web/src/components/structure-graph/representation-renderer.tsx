@@ -17,11 +17,13 @@
 import ArtifactForceGraph from '@/components/artifact-force-graph';
 import { TreeView, type TreeDataItem } from '@/components/ui/tree-view';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { renderRepresentation } from '@/ee/components/structure-graph/representation-renderer';
 import {
   type IArtifactGraph,
   type IArtifactGraphEntity,
 } from '@/interfaces/database/dataset';
 import {
+  type IClaimEvidence,
   type IStructureGraphTemplate,
   type StructureTemplateKind,
 } from '@/interfaces/database/document-structure';
@@ -30,21 +32,30 @@ import { useTranslation } from 'react-i18next';
 import {
   adaptKnowledgeGraphToForceGraph,
   adaptPageIndexToTreeData,
-  adaptTimelineToX6Data,
   adaptTreeToTreeData,
 } from './adapters';
 import MindMapG6Graph from './mindmap-g6-graph';
-import TimelineX6Graph from './timeline-x6-graph';
+import {
+  getKnowledgeGraphNodeLabel,
+  useKnowledgeGraphNodeColor,
+} from './use-knowledge-graph-node-style';
 
 export interface ClickableNode {
   id: string;
   name?: string;
   source_chunk_ids?: string[];
+  /** Tree leaves only: whether this node has child clusters. */
+  hasChildren?: boolean;
+  /** Leaf claim badge (tree slot). 0/undefined ⇒ nothing for the claims panel. */
+  badge?: React.ReactNode;
+  /** page_index fact/conclusion: gate-verified quotes for the detail panel. */
+  description?: string;
+  evidence?: IClaimEvidence[];
 }
 
 const EmptyForceGraphData: IArtifactGraph = { entities: [], relations: [] };
 
-interface RepresentationRendererProps {
+export interface RepresentationRendererProps {
   template?: IStructureGraphTemplate;
   onNodeClick?: (node: ClickableNode) => void;
   highlightNodeId?: string | null;
@@ -65,6 +76,11 @@ function UnsupportedPlaceholder({ kind }: { kind: StructureTemplateKind }) {
   );
 }
 
+/**
+ * Renders a structure template and forwards supported node selections.
+ * Knowledge graphs receive entity-type colors and labels; other graph views
+ * retain the shared defaults.
+ */
 export function RepresentationRenderer({
   template,
   onNodeClick,
@@ -72,6 +88,7 @@ export function RepresentationRenderer({
   totalEntities,
   returnedEntities,
 }: RepresentationRendererProps) {
+  const getKnowledgeGraphNodeColor = useKnowledgeGraphNodeColor();
   const handleTreeItemClick = useCallback(
     (item: TreeDataItem | undefined) => {
       if (item?.source_chunk_ids?.length) {
@@ -79,6 +96,12 @@ export function RepresentationRenderer({
           id: item.id,
           name: item.name,
           source_chunk_ids: item.source_chunk_ids,
+          // Tree leaves are where the claims UI attaches; branches are pure
+          // structure and clicking them keeps the old behaviour.
+          hasChildren: !!item.children?.length,
+          badge: item.badge,
+          description: item.description,
+          evidence: item.evidence,
         });
       }
     },
@@ -93,15 +116,6 @@ export function RepresentationRenderer({
           name: node.name,
           source_chunk_ids: node.source_chunk_ids,
         });
-      }
-    },
-    [onNodeClick],
-  );
-
-  const handleTimelineNodeClick = useCallback(
-    (node: { id: string; name: string; source_chunk_ids?: string[] }) => {
-      if (node.source_chunk_ids?.length) {
-        onNodeClick?.(node);
       }
     },
     [onNodeClick],
@@ -174,20 +188,12 @@ export function RepresentationRenderer({
             data={forceGraphData}
             show
             getNodeId={getArtifactNodeName}
+            getNodeColor={getKnowledgeGraphNodeColor}
+            getNodeLabel={getKnowledgeGraphNodeLabel}
             onNodeClick={handleArtifactNodeClick}
             highlightNodeId={highlightNodeId}
             totalEntities={totalEntities}
             returnedEntities={returnedEntities}
-          />
-        </div>
-      );
-    case CompilationTemplateKind.Timeline:
-      return (
-        <div className="mt-6 flex-1 min-h-0">
-          <TimelineX6Graph
-            data={adaptTimelineToX6Data(template)}
-            show
-            onNodeClick={handleTimelineNodeClick}
           />
         </div>
       );
@@ -201,7 +207,7 @@ export function RepresentationRenderer({
           />
         </div>
       );
-    case CompilationTemplateKind.SessionGraph:
+    case CompilationTemplateKind.MemoryFacts:
       return (
         <div className="mt-6 flex-1 min-h-0">
           <ArtifactForceGraph
@@ -214,7 +220,7 @@ export function RepresentationRenderer({
           />
         </div>
       );
-    case CompilationTemplateKind.SessionEssence:
+    case CompilationTemplateKind.MemoryNotes:
       return (
         <div className="mt-6 flex-1 min-h-0">
           <MindMapG6Graph
@@ -238,6 +244,10 @@ export function RepresentationRenderer({
         </div>
       );
     default:
-      return <UnsupportedPlaceholder kind={template.kind} />;
+      return (
+        renderRepresentation({ template, onNodeClick }) ?? (
+          <UnsupportedPlaceholder kind={template.kind} />
+        )
+      );
   }
 }

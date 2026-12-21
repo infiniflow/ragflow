@@ -1,17 +1,27 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { PipelinePreview } from '@/ee/pages/agent/pipeline-preview';
 import EmbedDialog, {
   defaultWidgetSettings,
   type WidgetSettings,
 } from '@/components/embed-dialog';
 import { useShowEmbedModal } from '@/components/embed-dialog/use-show-embed-dialog';
+import { PageFrame } from '@/components/page-frame';
 import { PageHeader } from '@/components/page-header';
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb';
 import { Button, ButtonLoading } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -20,23 +30,23 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import message from '@/components/ui/message';
 import { SharedFrom } from '@/constants/chat';
 import { useSetModalState } from '@/hooks/common-hooks';
-import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
-import { useSetAgent } from '@/hooks/use-agent-request';
-import { useIsGoBackend } from '@/utils/backend-variant';
+import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
+import {
+  ModelResourceAccessUserIdContext,
+  ModelResourceTenantIdContext,
+} from '@/hooks/use-llm-request';
+import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
+import { AgentEditGuard } from '@/ee/pages/agent/agent-edit-guard';
+import { hasReadPermission } from '@/ee/utils/permission-util';
 import { ReactFlowProvider } from '@xyflow/react';
 import {
-  ChevronDown,
   CirclePlay,
-  Compass,
-  History,
+  Ellipsis,
   LaptopMinimalCheck,
-  Logs,
   MessageSquareCode,
   ScreenShare,
-  Settings,
   Upload,
 } from 'lucide-react';
 import { ComponentPropsWithoutRef, useCallback, useMemo } from 'react';
@@ -44,37 +54,23 @@ import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import AgentCanvas from './canvas';
 import { DropdownProvider } from './canvas/context';
+import { CanvasChecklist } from './components/canvas-checklist';
 import { PublishConfirmDialog } from './components/publish-confirm-dialog';
-import { Operator } from './constant';
-import { OwnerTenantIdContext } from './context';
+import { ResourceTenantIdContext } from './context';
 import { GlobalParamSheet } from './gobal-variable-sheet';
 import { useBuildDslData } from './hooks/use-build-dsl';
-import { useCancelCurrentDataflow } from './hooks/use-cancel-dataflow';
+import { useCanvasChecklist } from './hooks/use-canvas-checklist';
 import { useHandleExportJsonFile } from './hooks/use-export-json';
-import { useFetchDataOnMount } from './hooks/use-fetch-data';
-import { useFetchPipelineLog } from './hooks/use-fetch-pipeline-log';
-import { useGetBeginNodeDataInputs } from './hooks/use-get-begin-query';
 import { useIsPipeline } from './hooks/use-is-pipeline';
-import {
-  useIsConversationMode,
-  useIsWebhookMode,
-} from './hooks/use-is-webhook';
-import { useRunDataflow } from './hooks/use-run-dataflow';
+import { useIsWebhookMode } from './hooks/use-is-webhook';
 import {
   useSaveGraph,
   useSaveGraphBeforeOpeningDebugDrawer,
-  useValidateNodeForms,
   useWatchAgentChange,
 } from './hooks/use-save-graph';
-import { PipelineLogSheet } from './pipeline-log-sheet';
-import PipelineRunSheet from './pipeline-run-sheet';
-import { SettingDialog } from './setting-dialog';
-import useGraphStore from './store';
+import { OnlineUsers } from '@/ee/pages/agent/online-users';
 import { useAgentHistoryManager } from './use-agent-history-manager';
-import { VersionDialog } from './version-dialog';
 import WebhookSheet from './webhook-sheet';
-import { RunTooltip } from './flow-tooltip';
-import { debugRunLimitsTooltipKey } from './utils/debug-run-limits';
 
 /**
  * Standardizes dropdown menu item styling for agent management actions.
@@ -98,7 +94,6 @@ const AgentWidgetSettingsGlobalKey = 'sys.widget_settings';
 export default function Agent() {
   const { id } = useParams();
   const isPipeline = useIsPipeline();
-  const { navigateToAgents } = useNavigatePage();
   const {
     visible: chatDrawerVisible,
     hideModal: hideChatDrawer,
@@ -106,60 +101,33 @@ export default function Agent() {
   } = useSetModalState();
   const { t } = useTranslation();
   useAgentHistoryManager();
-  const isGoBackend = useIsGoBackend();
-  // Resolves the i18n key for the canvas "Run" tooltip describing the Go-side
-  // debug preview limits. It is shown ONLY for a dataflow (ingestion pipeline)
-  // canvas on the golang backend — an agent canvas runs the agent, not an
-  // ingestion debug preview, so it must never show this tooltip.
-  const runTooltipKey = debugRunLimitsTooltipKey(isGoBackend, isPipeline);
 
   const { handleExportJson } = useHandleExportJsonFile();
-  const { saveGraph, loading } = useSaveGraph();
-  const { notifyIfInvalid } = useValidateNodeForms();
-  const handleSave = useCallback(() => {
-    if (notifyIfInvalid()) {
-      saveGraph();
-    }
-  }, [notifyIfInvalid, saveGraph]);
-  const { flowDetail: agentDetail } = useFetchDataOnMount();
+  const { saveGraph, loading, canEdit } = useSaveGraph();
+  // Manual Save is a draft save, same as auto-save: it refreshes the live
+  // canvas without minting a user_canvas_version row. Publishing does that.
+  const handleSave = useCallback(async () => {
+    await saveGraph(undefined, undefined, undefined, true);
+  }, [saveGraph]);
+  const handlePublish = useCallback(
+    async (alias?: string) => {
+      await saveGraph(undefined, undefined, true, undefined, alias);
+    },
+    [saveGraph],
+  );
+  const { data: agentDetail } = useFetchAgent();
+  // The checklist displays all issues; Run separately checks blocking rules.
+  const { issues } = useCanvasChecklist({
+    resourceTenantId: agentDetail?.tenant_id,
+    ownerUserId: agentDetail?.user_id || null,
+  });
   const { buildDslData } = useBuildDslData();
-  const { setAgent, loading: savingWidgetSettings } = useSetAgent(false);
-  const inputs = useGetBeginNodeDataInputs();
+  const { saveAgent, loading: savingWidgetSettings } = useSaveAgent(false);
   const { handleRun } = useSaveGraphBeforeOpeningDebugDrawer(showChatDrawer);
-  const handleRunAgent = useCallback(() => {
-    if (inputs.length > 0) {
-      showChatDrawer();
-    } else {
-      handleRun();
-    }
-  }, [handleRun, inputs, showChatDrawer]);
-  const {
-    visible: versionDialogVisible,
-    hideModal: hideVersionDialog,
-    showModal: showVersionDialog,
-  } = useSetModalState();
-
-  const {
-    visible: settingDialogVisible,
-    hideModal: hideSettingDialog,
-    showModal: showSettingDialog,
-  } = useSetModalState();
-
   const { showEmbedModal, hideEmbedModal, embedVisible, beta } =
     useShowEmbedModal();
-  const { navigateToAgentLogs, navigateToAgentExplore } = useNavigatePage();
   const time = useWatchAgentChange(chatDrawerVisible);
   const isWebhookMode = useIsWebhookMode();
-
-  const isConversationMode = useIsConversationMode();
-
-  // pipeline
-
-  const {
-    visible: pipelineRunSheetVisible,
-    hideModal: hidePipelineRunSheet,
-    showModal: showPipelineRunSheet,
-  } = useSetModalState();
 
   const {
     visible: webhookTestSheetVisible,
@@ -168,74 +136,26 @@ export default function Agent() {
   } = useSetModalState();
 
   const {
-    visible: pipelineLogSheetVisible,
-    showModal: showPipelineLogSheet,
-    hideModal: hidePipelineLogSheet,
-  } = useSetModalState();
-
-  const {
     visible: globalParamSheetVisible,
     showModal: showGlobalParamSheet,
     hideModal: hideGlobalParamSheet,
   } = useSetModalState();
 
-  const {
-    isParsing,
-    logs,
-    messageId,
-    setMessageId,
-    isCompleted,
-    stopFetchTrace,
-    isLogEmpty,
-  } = useFetchPipelineLog(pipelineLogSheetVisible);
-
-  const findNodeByName = useGraphStore((state) => state.findNodeByName);
-
-  const handleRunPipeline = useCallback(() => {
-    if (!findNodeByName(Operator.Tokenizer)) {
-      message.warning(t('flow.tokenizerRequired'));
-      return;
-    }
-
-    if (isParsing) {
-      // show log sheet
-      showPipelineLogSheet();
-    } else {
-      hidePipelineLogSheet();
-      // handleRun();
-      showPipelineRunSheet();
-    }
-  }, [
-    findNodeByName,
-    hidePipelineLogSheet,
-    isParsing,
-    showPipelineLogSheet,
-    showPipelineRunSheet,
-    t,
-  ]);
-
-  const { handleCancel } = useCancelCurrentDataflow({
-    messageId,
-    stopFetchTrace,
-  });
-
-  const handleButtonRunClick = useCallback(() => {
+  const handleButtonRunClick = useCallback(async () => {
     if (isWebhookMode) {
-      saveGraph();
-      showWebhookTestSheet();
-    } else if (isPipeline) {
-      handleRunPipeline();
+      if (!canEdit) {
+        showWebhookTestSheet();
+        return;
+      }
+      if ((await saveGraph())?.code === 0) showWebhookTestSheet();
     } else {
-      handleRunAgent();
+      handleRun();
     }
-  }, [
-    handleRunAgent,
-    handleRunPipeline,
-    isPipeline,
-    isWebhookMode,
-    saveGraph,
-    showWebhookTestSheet,
-  ]);
+  }, [canEdit, handleRun, isWebhookMode, saveGraph, showWebhookTestSheet]);
+
+  const handleEmbedClick = useCallback(() => {
+    showEmbedModal();
+  }, [showEmbedModal]);
 
   // Single source for the Run button so the tooltip gating in the JSX below
   // doesn't duplicate it.
@@ -250,12 +170,8 @@ export default function Agent() {
     </Button>
   );
 
-  const {
-    run: runPipeline,
-    loading: pipelineRunning,
-    uploadedFileData,
-  } = useRunDataflow({ showLogSheet: showPipelineLogSheet, setMessageId });
-
+  const { data: presence } = useFetchCanvasPresence();
+  const operatorPermission = presence.operator_permission ?? 0;
   const initialWidgetSettings = useMemo<WidgetSettings>(() => {
     const widgetSettings =
       agentDetail?.dsl?.globals?.[AgentWidgetSettingsGlobalKey];
@@ -270,9 +186,11 @@ export default function Agent() {
 
   const handleSaveWidgetSettings = useCallback(
     async (widgetSettings: WidgetSettings) => {
+      if (!canEdit) return;
+
       const dsl = buildDslData();
 
-      return setAgent({
+      return saveAgent({
         id: id!,
         title: agentDetail.title,
         dsl: {
@@ -284,116 +202,103 @@ export default function Agent() {
         },
       });
     },
-    [agentDetail.title, buildDslData, id, setAgent],
+    [agentDetail.title, buildDslData, canEdit, id, saveAgent],
   );
 
   return (
     <section className="h-full" data-testid="agent-detail">
-      <PageHeader>
-        <section>
-          <Breadcrumb>
-            <BreadcrumbList>
-              <BreadcrumbItem>
-                <BreadcrumbLink onClick={navigateToAgents}>
-                  {t('header.flow')}
-                </BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem>
-                <BreadcrumbPage>{agentDetail.title}</BreadcrumbPage>
-              </BreadcrumbItem>
-            </BreadcrumbList>
-          </Breadcrumb>
-          <div className="text-xs text-text-secondary translate-y-3">
-            {t('flow.autosaved')} {time}
-          </div>
-        </section>
-        <div className="flex items-center gap-5">
-          <ButtonLoading
-            variant={'secondary'}
-            onClick={handleSave}
-            loading={loading}
-          >
-            <LaptopMinimalCheck /> {t('flow.save')}
-          </ButtonLoading>
-          {runTooltipKey ? (
-            <RunTooltip tooltip={runTooltipKey}>{runButton}</RunTooltip>
-          ) : (
-            runButton
-          )}
-          {isConversationMode && (
-            <Button
-              variant={'secondary'}
-              onClick={navigateToAgentExplore(id as string)}
-            >
-              <Compass />
-              {t('explore.title')}
-            </Button>
-          )}
-          <PublishConfirmDialog
-            agentDetail={agentDetail}
-            loading={loading}
-            onPublish={() => saveGraph(undefined, undefined, true)}
-          />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant={'secondary'}>
-                <ChevronDown /> {t('flow.management')}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <AgentDropdownMenuItem onClick={() => showGlobalParamSheet()}>
-                <MessageSquareCode />
-                {t('flow.conversationVariable')}
-              </AgentDropdownMenuItem>
-              <DropdownMenuSeparator />
-              <AgentDropdownMenuItem onClick={showVersionDialog}>
-                <History />
-                {t('flow.historyVersion')}
-              </AgentDropdownMenuItem>
-              <DropdownMenuSeparator />
-              {isPipeline || (
-                <AgentDropdownMenuItem
-                  onClick={() => navigateToAgentLogs(id as string)()}
-                >
-                  <Logs />
-                  {t('flow.log')}
-                </AgentDropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              <AgentDropdownMenuItem onClick={handleExportJson}>
+      <PageFrame className="relative">
+        <PageHeader className="absolute inset-x-0 top-0 z-10 bg-transparent pl-0">
+          <section>
+            <div className="text-xs text-text-secondary pl-2.5">
+              {t('flow.autosaved')} {time}
+            </div>
+          </section>
+          <div className="flex items-center gap-5">
+            <OnlineUsers></OnlineUsers>
+            <AgentEditGuard canEdit={canEdit}>
+              <ButtonLoading
+                variant={'secondary'}
+                onClick={handleSave}
+                loading={loading}
+              >
+                <LaptopMinimalCheck /> {t('flow.saveDraft')}
+              </ButtonLoading>
+
+              {/* <PublishConfirmDialog
+              agentDetail={agentDetail}
+              loading={loading}
+              onPublish={() => saveGraph(undefined, undefined, true)}
+              onBeforeOpen={hasBlockingIssues}
+            /> */}
+              <PublishConfirmDialog
+                agentDetail={agentDetail}
+                loading={loading}
+                onPublish={handlePublish}
+              />
+            </AgentEditGuard>
+            {isPipeline ? <PipelinePreview /> : runButton}
+            <CanvasChecklist issues={issues} />
+            {isPipeline ? (
+              <Button variant="secondary" onClick={handleExportJson}>
                 <Upload />
                 {t('flow.export')}
-              </AgentDropdownMenuItem>
-              <DropdownMenuSeparator />
-              <AgentDropdownMenuItem onClick={showSettingDialog}>
-                <Settings />
-                {t('flow.setting')}
-              </AgentDropdownMenuItem>
-              {isPipeline ||
-                (location.hostname !== 'cloud.ragflow.io' && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <AgentDropdownMenuItem onClick={showEmbedModal}>
-                      <ScreenShare />
-                      {t('common.embedIntoSite')}
+              </Button>
+            ) : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="secondary"
+                    size="icon"
+                    aria-label={t('flow.management')}
+                  >
+                    <Ellipsis />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  {hasReadPermission(operatorPermission) && (
+                    <AgentDropdownMenuItem onClick={showGlobalParamSheet}>
+                      <MessageSquareCode />
+                      {t('flow.conversationVariable')}
                     </AgentDropdownMenuItem>
-                  </>
-                ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </PageHeader>
-      <OwnerTenantIdContext.Provider value={agentDetail?.user_id}>
-        <ReactFlowProvider>
-          <DropdownProvider>
-            <AgentCanvas
-              drawerVisible={chatDrawerVisible}
-              hideDrawer={hideChatDrawer}
-            ></AgentCanvas>
-          </DropdownProvider>
-        </ReactFlowProvider>
-      </OwnerTenantIdContext.Provider>
+                  )}
+                  <AgentDropdownMenuItem onClick={handleExportJson}>
+                    <Upload />
+                    {t('flow.export')}
+                  </AgentDropdownMenuItem>
+                  {location.hostname !== 'cloud.ragflow.io' && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <AgentDropdownMenuItem onClick={handleEmbedClick}>
+                        <ScreenShare />
+                        {t('common.embedIntoSite')}
+                      </AgentDropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        </PageHeader>
+        <ModelResourceTenantIdContext.Provider value={agentDetail?.tenant_id}>
+          <ModelResourceAccessUserIdContext.Provider
+            value={agentDetail?.user_id || null}
+          >
+            <ResourceTenantIdContext.Provider value={agentDetail?.tenant_id}>
+              <ReactFlowProvider>
+                <DropdownProvider>
+                  <AgentCanvas
+                    className="h-full"
+                    drawerVisible={chatDrawerVisible}
+                    hideDrawer={hideChatDrawer}
+                    readOnly={!canEdit}
+                  ></AgentCanvas>
+                </DropdownProvider>
+              </ReactFlowProvider>
+            </ResourceTenantIdContext.Provider>
+          </ModelResourceAccessUserIdContext.Provider>
+        </ModelResourceTenantIdContext.Provider>
+      </PageFrame>
       {embedVisible && (
         <EmbedDialog
           visible={embedVisible}
@@ -407,38 +312,11 @@ export default function Agent() {
           savingWidgetSettings={savingWidgetSettings}
         ></EmbedDialog>
       )}
-      {versionDialogVisible && (
-        <DropdownProvider>
-          <VersionDialog hideModal={hideVersionDialog}></VersionDialog>
-        </DropdownProvider>
-      )}
-      {settingDialogVisible && (
-        <SettingDialog hideModal={hideSettingDialog}></SettingDialog>
-      )}
-
-      {pipelineLogSheetVisible && (
-        <PipelineLogSheet
-          hideModal={hidePipelineLogSheet}
-          isParsing={isParsing}
-          isCompleted={isCompleted}
-          isLogEmpty={isLogEmpty}
-          logs={logs}
-          handleCancel={handleCancel}
-          messageId={messageId}
-          uploadedFileData={uploadedFileData}
-        ></PipelineLogSheet>
-      )}
-      {pipelineRunSheetVisible && (
-        <PipelineRunSheet
-          hideModal={hidePipelineRunSheet}
-          run={runPipeline}
-          loading={pipelineRunning}
-        ></PipelineRunSheet>
-      )}
       {globalParamSheetVisible && (
         <GlobalParamSheet
           data={{}}
           hideModal={hideGlobalParamSheet}
+          readOnly={!canEdit}
         ></GlobalParamSheet>
       )}
       {webhookTestSheetVisible && (

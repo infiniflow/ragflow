@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package parser
@@ -24,8 +40,8 @@ func TestPDFParser_ParseWithResult_CGOEmpty(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("empty input: want nil err, got %v", res.Err)
 	}
-	if res.OutputFormat != "json" {
-		t.Fatalf("OutputFormat = %q, want json", res.OutputFormat)
+	if !res.Produced() {
+		t.Fatalf("produced = %t, want true", res.Produced())
 	}
 	if got, want := res.File["name"], "empty.pdf"; got != want {
 		t.Fatalf("File.name = %v, want %v", got, want)
@@ -43,7 +59,7 @@ func TestPDFParser_ParseWithResult_CGOEmpty(t *testing.T) {
 	if len(res.JSON) != 1 {
 		t.Fatalf("JSON len = %d, want 1", len(res.JSON))
 	}
-	if text, _ := res.JSON[0]["text"].(string); strings.TrimSpace(text) != "" {
+	if text, _ := res.JSON[0].ToMap()["text"].(string); strings.TrimSpace(text) != "" {
 		t.Fatalf("JSON[0].text = %q, want empty", text)
 	}
 }

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   Pagination,
   PaginationContent,
@@ -7,7 +23,10 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from '@/components/ui/pagination';
-import { RAGFlowSelect, RAGFlowSelectOptionType } from '@/components/ui/select';
+import {
+  SelectWithSearch,
+  SelectWithSearchOptionType,
+} from '../originui/select-with-search';
 import { cn } from '@/lib/utils';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +51,7 @@ export function RAGFlowPagination({
   const [currentPage, setCurrentPage] = useState(1);
   const [currentPageSize, setCurrentPageSize] = useState('10');
 
-  const sizeChangerOptions: RAGFlowSelectOptionType[] = useMemo(() => {
+  const sizeChangerOptions: SelectWithSearchOptionType[] = useMemo(() => {
     return [10, 20, 50, 100].map((x) => ({
       label: <span>{t('pagination.page', { page: x })}</span>,
       value: x.toString(),
@@ -135,7 +154,7 @@ export function RAGFlowPagination({
   }, [pages, currentPage]);
 
   return (
-    <div className="flex items-center justify-end text-text-sub-title-invert">
+    <div className="flex items-center justify-end text-text-secondary">
       <span className="mr-4 text-text-primary">
         {t('pagination.total', { total: total })}
       </span>
@@ -154,7 +173,7 @@ export function RAGFlowPagination({
               <PaginationItem
                 key={page}
                 className={cn('text-text-disabled', {
-                  ['bg-bg-card rounded-md text-text-primary']:
+                  ['bg-bg-card rounded-xl text-text-primary']:
                     currentPage === page,
                 })}
               >
@@ -175,11 +194,11 @@ export function RAGFlowPagination({
       </Pagination>
 
       {showSizeChanger && (
-        <RAGFlowSelect
+        <SelectWithSearch
           options={sizeChangerOptions}
           value={currentPageSize}
           onChange={handlePageSizeChange}
-          triggerClassName="bg-bg-card border-transparent"
+          triggerClassName="w-fit bg-bg-card border-transparent"
         />
       )}
     </div>

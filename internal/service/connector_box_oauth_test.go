@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package service
 
 import (
@@ -8,7 +26,7 @@ import (
 	"testing"
 
 	"ragflow/internal/common"
-	redisengine "ragflow/internal/engine/redis"
+	"ragflow/internal/engine/kvrocks"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -20,7 +38,7 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 func forceNilConnectorRedis(t *testing.T) {
 	t.Helper()
 	previous := connectorRedisGet
-	connectorRedisGet = func() *redisengine.Client { return nil }
+	connectorRedisGet = func() *kvrocks.Client { return nil }
 	t.Cleanup(func() {
 		connectorRedisGet = previous
 	})
@@ -140,9 +158,9 @@ func TestExchangeBoxAuthorizationCodeRequestBody(t *testing.T) {
 
 func TestStartBoxWebOAuthRequiresClientCredentials(t *testing.T) {
 	svc := NewConnectorService()
-	ctx := t.Context()
+	ctx := serviceTestContext(t, "user-1", "user-1")
 
-	_, code, err := svc.StartBoxWebOAuth(ctx, "user-1", &StartBoxWebOAuthRequest{ClientID: "client-1"})
+	_, code, err := svc.StartBoxWebOAuth(ctx, &StartBoxWebOAuthRequest{ClientID: "client-1"})
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -158,9 +176,9 @@ func TestPollBoxWebOAuthResultPendingWithoutRedis(t *testing.T) {
 	forceNilConnectorRedis(t)
 
 	svc := NewConnectorService()
-	ctx := t.Context()
+	ctx := serviceTestContext(t, "user-1", "user-1")
 
-	_, code, err := svc.PollBoxWebOAuthResult(ctx, "user-1", &PollBoxWebOAuthResultRequest{FlowID: "flow-1"})
+	_, code, err := svc.PollBoxWebOAuthResult(ctx, &PollBoxWebOAuthResultRequest{FlowID: "flow-1"})
 	if err == nil {
 		t.Fatal("expected pending error")
 	}

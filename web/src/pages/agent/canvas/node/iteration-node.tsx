@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   IIterationNode,
   IIterationStartNode,
@@ -6,6 +22,7 @@ import { cn } from '@/lib/utils';
 import { NodeProps, NodeResizeControl, Position } from '@xyflow/react';
 import { memo } from 'react';
 import { NodeHandleId, Operator } from '../../constant';
+import { useCanvasReadonly } from '../../context';
 import OperatorIcon from '@/components/operator-icon';
 import { CommonHandle, LeftEndHandle } from './handle';
 import NodeHeader from './node-header';
@@ -19,23 +36,27 @@ export function InnerIterationNode({
   isConnectable = true,
   selected,
 }: NodeProps<IIterationNode>) {
+  const readOnly = useCanvasReadonly();
+
   return (
     <ToolBar selected={selected} id={id} label={data.label} showRun={false}>
       <section
         className={cn(
-          'h-full bg-transparent rounded-b-md group border border-border-button border-t-0',
+          'h-full bg-transparent rounded-b-4xl group border border-border-button border-t-0',
           {
             ['border-x border-accent-primary']: selected,
           },
         )}
       >
-        <NodeResizeControl
-          style={{ ...controlStyle, pointerEvents: 'auto' }}
-          minWidth={100}
-          minHeight={50}
-        >
-          <ResizeIcon />
-        </NodeResizeControl>
+        {!readOnly && (
+          <NodeResizeControl
+            style={{ ...controlStyle, pointerEvents: 'auto' }}
+            minWidth={100}
+            minHeight={50}
+          >
+            <ResizeIcon />
+          </NodeResizeControl>
+        )}
         <LeftEndHandle className="!pointer-events-auto"></LeftEndHandle>
         <CommonHandle
           id={NodeHandleId.Start}
@@ -50,7 +71,7 @@ export function InnerIterationNode({
           name={data.name}
           label={data.label}
           wrapperClassName={cn(
-            'pointer-events-auto bg-background-header-bar p-2 rounded-t-[10px] absolute w-full top-[-38px] left-[-0.3px] border-x border-t border-border-button',
+            'pointer-events-auto bg-background-header-bar p-2 rounded-t-4xl absolute w-full top-[-38px] left-[-0.3px] border-x border-t border-border-button',
             {
               ['border-x border-t border-accent-primary']: selected,
             },

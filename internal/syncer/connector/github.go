@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -29,8 +29,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"ragflow/internal/utility"
 )
 
 const (
@@ -51,7 +49,7 @@ type GitHubConnector struct {
 	doJSON        func(ctx context.Context, apiURL string, out any) (http.Header, error)
 }
 
-// NewGitHubConnector creates a GitHub connector from Python-compatible config.
+// NewGitHubConnector creates a GitHub connector from connector config.
 func NewGitHubConnector(config map[string]any) (*GitHubConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	token, _ := credentials["github_access_token"].(string)
@@ -245,20 +243,27 @@ func (c *GitHubConnector) listRepos(ctx context.Context) ([]githubRepo, error) {
 		return repos, nil
 	}
 
-	repos, err := c.listRepoEndpoint(ctx, "/orgs/"+url.PathEscape(c.owner)+"/repos")
-	if err == nil {
-		return repos, nil
-	}
-	return c.listRepoEndpoint(ctx, "/users/"+url.PathEscape(c.owner)+"/repos")
+	return c.listOwnerRepos(ctx)
 }
 
-// listRepoEndpoint returns all repos from an org or user endpoint.
-func (c *GitHubConnector) listRepoEndpoint(ctx context.Context, path string) ([]githubRepo, error) {
+// listOwnerRepos enumerates one owner without changing endpoints mid-listing.
+func (c *GitHubConnector) listOwnerRepos(ctx context.Context) ([]githubRepo, error) {
+	owner := url.PathEscape(c.owner)
+	path := "/orgs/" + owner + "/repos"
 	repos := []githubRepo{}
 	for page := 1; ; page++ {
 		query := url.Values{"per_page": {strconv.Itoa(githubItemsPerPage)}, "page": {strconv.Itoa(page)}}
 		var batch []githubRepo
 		headers, err := c.getJSON(ctx, c.apiURL(path, query), &batch)
+		if page == 1 {
+			// A missing organization may be a personal account. A later failure
+			// must not substitute a different list for an incomplete org scan.
+			var apiErr *githubAPIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+				path = "/users/" + owner + "/repos"
+				headers, err = c.getJSON(ctx, c.apiURL(path, query), &batch)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -385,20 +390,22 @@ func (c *GitHubConnector) getJSON(ctx context.Context, apiURL string, out any) (
 	if c.doJSON != nil {
 		return c.doJSON(ctx, apiURL, out)
 	}
-	hostname, resolvedIP, err := utility.AssertURLSafe(apiURL)
+	resp, err := connectorRequest(ctx, connectorRequestOptions{
+		Method:   http.MethodGet,
+		RawURL:   apiURL,
+		Validate: assertConnectorURLSafeHTTPS,
+		Headers: map[string]string{
+			"Accept":               "application/vnd.github+json",
+			"X-GitHub-Api-Version": "2022-11-28",
+			"Authorization":        "Bearer " + c.token,
+		},
+		Timeout: githubRequestTimeout,
+	})
 	if err != nil {
-		return nil, err
-	}
-	client := utility.PinnedHTTPClient(hostname, resolvedIP, githubRequestTimeout)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := client.Do(req)
-	if err != nil {
+		var unsafe *connectorUnsafeURLError
+		if errors.As(err, &unsafe) {
+			return nil, unsafe.Err
+		}
 		return nil, fmt.Errorf("failed to fetch GitHub API: %w", err)
 	}
 	defer resp.Body.Close()
@@ -880,7 +887,7 @@ type githubUser struct {
 	Email string `json:"email"`
 }
 
-// metadata returns Python-like user metadata.
+// metadata returns non-empty login, name, and email fields for the GitHub user.
 func (u *githubUser) metadata() map[string]string {
 	if u == nil {
 		return nil
@@ -952,7 +959,7 @@ func afterWindowEnd(updatedAt time.Time, windowEnd time.Time) bool {
 	return !windowEnd.IsZero() && updatedAt.After(windowEnd)
 }
 
-// splitGitHubRepos parses Python's comma-separated repository_name config.
+// splitGitHubRepos parses a comma-separated repository_name config value.
 func splitGitHubRepos(value string) []string {
 	parts := strings.Split(value, ",")
 	repos := make([]string, 0, len(parts))
@@ -973,7 +980,7 @@ func stringConfig(value any) string {
 	return fmt.Sprint(value)
 }
 
-// configBoolDefault reads a Python JSON bool/string flag with a default.
+// configBoolDefault reads a JSON bool or string flag with a default.
 func configBoolDefault(value any, fallback bool) bool {
 	if value == nil {
 		return fallback
@@ -992,7 +999,8 @@ func configBoolDefault(value any, fallback bool) bool {
 	return fallback
 }
 
-// sanitizeGitHubName mirrors Python's sanitized Markdown filename intent.
+// sanitizeGitHubName replaces filename-unsafe characters with underscores and
+// ensures the extension suffix.
 func sanitizeGitHubName(name, extension string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {

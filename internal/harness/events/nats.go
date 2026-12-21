@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package events
 
 import (
@@ -48,20 +64,30 @@ func NewNATSEventStore(conn *nats.Conn, stream string) (*NATSEventStore, error) 
 		return nil, fmt.Errorf("jetstream init: %w", err)
 	}
 
+	streamCfg := jetstream.StreamConfig{
+		Name:      stream,
+		Subjects:  []string{fmt.Sprintf("%s.>", defaultNATSPrefix)},
+		MaxAge:    7 * 24 * time.Hour, // 7 days retention
+		Storage:   jetstream.FileStorage,
+		Retention: jetstream.LimitsPolicy,
+		Discard:   jetstream.DiscardNew,
+		MaxMsgs:   1024 * 1024,
+		MaxBytes:  1024 * 1024 * 1024,
+	}
 	// Ensure the stream exists.
 	_, err = js.Stream(ctxForInit(), stream)
 	if err != nil {
 		// Create the stream if it doesn't exist.
-		_, err = js.CreateStream(ctxForInit(), jetstream.StreamConfig{
-			Name:      stream,
-			Subjects:  []string{fmt.Sprintf("%s.>", defaultNATSPrefix)},
-			MaxAge:    7 * 24 * time.Hour, // 7 days retention
-			Storage:   jetstream.FileStorage,
-			Retention: jetstream.LimitsPolicy,
-			Discard:   jetstream.DiscardNew,
-		})
+		_, err = js.CreateStream(ctxForInit(), streamCfg)
 		if err != nil {
 			return nil, fmt.Errorf("create jetstream stream: %w", err)
+		}
+	} else {
+		// Reconcile an existing stream created under older settings with the
+		// current config (DiscardNew + larger MaxMsgs/MaxBytes). CreateStream
+		// never touches an already-existing stream, so UpdateStream is required.
+		if _, err = js.UpdateStream(ctxForInit(), streamCfg); err != nil {
+			return nil, fmt.Errorf("update jetstream stream: %w", err)
 		}
 	}
 

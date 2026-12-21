@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   Popover,
   PopoverContent,
@@ -6,10 +22,18 @@ import {
 import { cn } from '@/lib/utils';
 import { isEmpty } from 'lodash';
 import { ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
-import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './button';
 import { SearchInput } from './input';
+import { Separator } from './separator';
 
 type TreeId = number | string;
 
@@ -28,6 +52,7 @@ type AsyncTreeSelectProps = {
   onChange?(value: TreeId): void;
   loadData?(node: TreeNodeType): Promise<any>;
   canSelect?(node: TreeNodeType): boolean;
+  defaultExpandRoot?: boolean;
   // When false, hides the clear button and disables re-click deselection.
   allowClear?: boolean;
 };
@@ -45,6 +70,7 @@ export function AsyncTreeSelect({
   loadData,
   onChange,
   canSelect,
+  defaultExpandRoot = false,
   allowClear = true,
 }: AsyncTreeSelectProps) {
   const [open, setOpen] = useState(false);
@@ -52,6 +78,7 @@ export function AsyncTreeSelect({
   const { t } = useTranslation();
 
   const [expandedKeys, setExpandedKeys] = useState<TreeId[]>([]);
+  const rootExpansionInitialized = useRef(false);
   const [loadingId, setLoadingId] = useState<TreeId>('');
 
   const selectedTitle = useMemo(() => {
@@ -158,7 +185,7 @@ export function AsyncTreeSelect({
   );
 
   const handleClear = useCallback(
-    (e: React.MouseEvent<HTMLButtonElement>) => {
+    (e: React.MouseEvent<SVGElement>) => {
       e.stopPropagation();
       onChange?.('');
     },
@@ -204,7 +231,7 @@ export function AsyncTreeSelect({
             >
               <div
                 className={cn(
-                  'flex justify-between items-center hover:bg-accent py-0.5 px-1 rounded-md',
+                  'flex justify-between items-center hover:bg-card-soft py-0.5 px-1 rounded-xl',
                   { 'bg-bg-card': value === x.id },
                 )}
               >
@@ -246,30 +273,56 @@ export function AsyncTreeSelect({
   useEffect(() => {
     if (isEmpty(treeData)) {
       loadData?.({ id: '', parentId: '', title: '' });
+    } else if (defaultExpandRoot && !rootExpansionInitialized.current) {
+      rootExpansionInitialized.current = true;
+      setExpandedKeys(
+        treeData
+          .filter((node) =>
+            treeData.every((parent) => node.parentId !== parent.id),
+          )
+          .map((node) => node.id),
+      );
     }
-  }, [treeData, loadData]);
+  }, [treeData, loadData, defaultExpandRoot]);
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <div className="flex justify-between border px-2 py-1.5 rounded-md gap-2 items-center w-full">
-          {selectedTitle || (
-            <span className="text-slate-400">{t('common.pleaseSelect')}</span>
+        <Button
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          className="rounded-2xl !bg-bg-input hover:bg-background border-border-button w-full justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px] [&_svg]:pointer-events-auto group"
+        >
+          {selectedTitle ? (
+            <span className="flex min-w-0 items-center gap-2 truncate text-text-primary">
+              {selectedTitle}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-left text-text-disabled">
+              {t('common.pleaseSelect')}
+            </span>
           )}
-          <span className="flex items-center gap-1">
+          <div className="flex items-center justify-between">
             {allowClear && hasSelection && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="size-5"
-                onClick={handleClear}
-              >
-                <X />
-              </Button>
+              <>
+                <X
+                  className="mx-2 h-4 cursor-pointer text-text-disabled hidden group-hover:block"
+                  onClick={handleClear}
+                />
+                <Separator
+                  orientation="vertical"
+                  className="min-h-6 h-full hidden group-hover:flex"
+                />
+              </>
             )}
-            <ChevronDown className="size-5" />
-          </span>
-        </div>
+            <ChevronDown
+              size={16}
+              className="shrink-0 ml-2 text-text-disabled"
+              aria-hidden="true"
+            />
+          </div>
+        </Button>
       </PopoverTrigger>
       <PopoverContent className="p-1 min-w-[var(--radix-popover-trigger-width)]">
         <SearchInput

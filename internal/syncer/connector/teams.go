@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -28,8 +28,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"ragflow/internal/utility"
 )
 
 const (
@@ -330,27 +328,22 @@ func (c *TeamsConnector) getJSON(ctx context.Context, apiURL string, out any) er
 	if err != nil {
 		return err
 	}
-	hostname, resolvedIP, err := utility.AssertURLSafe(apiURL)
-	if err != nil {
-		return err
-	}
-
 	var lastErr error
 	retriedUnauthorized := false
 	for attempt := 1; attempt <= teamsRetryCount; attempt++ {
 		requestCtx, cancel := context.WithTimeout(ctx, teamsRequestTimeout)
-		req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, apiURL, nil)
+		resp, err := connectorRequest(requestCtx, connectorRequestOptions{
+			Method:  http.MethodGet,
+			RawURL:  apiURL,
+			Headers: map[string]string{"Authorization": "Bearer " + token, "Accept": "application/json"},
+			Timeout: teamsRequestTimeout,
+		})
 		if err != nil {
 			cancel()
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/json")
-
-		client := utility.PinnedHTTPClient(hostname, resolvedIP, teamsRequestTimeout)
-		resp, err := client.Do(req)
-		if err != nil {
-			cancel()
+			var unsafe *connectorUnsafeURLError
+			if errors.As(err, &unsafe) {
+				return unsafe.Err
+			}
 			lastErr = err
 		} else {
 			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
@@ -802,8 +795,8 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	blob := []byte(joined)
 
 	snippet := strings.TrimSpace(strings.ReplaceAll(joined, "\n", " "))
-	if len(snippet) > 50 {
-		snippet = strings.TrimRight(snippet[:50], " ") + "..."
+	if cut := truncateRunes(snippet, 50); cut != snippet {
+		snippet = strings.TrimRight(cut, " ") + "..."
 	}
 	semanticIdentifier := fmt.Sprintf("%s: %s", channel.DisplayName, snippet)
 	if snippet == "" {

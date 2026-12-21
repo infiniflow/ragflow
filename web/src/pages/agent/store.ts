@@ -1,3 +1,20 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import type { IAgentForm } from '@/interfaces/database/agent';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import type {} from '@redux-devtools/extension';
@@ -152,6 +169,21 @@ export type RFState = {
   collapsedBottomHandles: CollapsedBottomHandles;
   clickedNodeId: string; // currently selected node
   clickedToolId: string; // currently selected tool id
+  // Set by the canvas checklist to focus a node from outside the canvas
+  // (select + center, and open its form unless the issue is an orphan step);
+  // consumed and cleared by AgentCanvas. The nonce retriggers the effect when
+  // the same node is focused twice in a row.
+  nodeFocusRequest: {
+    nodeId: string;
+    toolId?: string;
+    openForm: boolean;
+    nonce: number;
+  } | null;
+  requestNodeFocus: (
+    nodeId: string,
+    options?: { toolId?: string; openForm?: boolean },
+  ) => void;
+  clearNodeFocusRequest: () => void;
   onNodesChange: OnNodesChange<RAGFlowNodeType>;
   onEdgesChange: OnEdgesChange;
   onEdgeMouseEnter?: EdgeMouseHandler<Edge>;
@@ -247,14 +279,14 @@ const useGraphStore = create<RFState>()(
           edges: applyEdgeChanges(changes, get().edges),
         });
       },
-      onEdgeMouseEnter: (event, edge) => {
+      onEdgeMouseEnter: (_event, edge) => {
         const { edges, setEdges } = get();
         const edgeId = edge.id;
 
         // Updates edge
         setEdges(mapEdgeMouseEvent(edges, edgeId, true));
       },
-      onEdgeMouseLeave: (event, edge) => {
+      onEdgeMouseLeave: (_event, edge) => {
         const { edges, setEdges } = get();
         const edgeId = edge.id;
 
@@ -561,6 +593,20 @@ const useGraphStore = create<RFState>()(
           } else {
             lodashSet(form, path, cloneDeep(values));
           }
+          // Merge updates cannot remove an option hidden by a parser change.
+          const targets =
+            node.data.label === Operator.Parser ? state.nodes : [node];
+          for (const target of targets) {
+            if (target.data.form?.image_strategy === undefined) continue;
+            const next = withChunkerImageDefaults(
+              target,
+              state.nodes,
+              state.edges,
+            );
+            if (next?.data.form?.image_strategy === undefined) {
+              delete target.data.form.image_strategy;
+            }
+          }
         });
 
         return get().nodes;
@@ -634,6 +680,20 @@ const useGraphStore = create<RFState>()(
       },
       setClickedNodeId: (id?: string) => {
         set({ clickedNodeId: id });
+      },
+      nodeFocusRequest: null,
+      requestNodeFocus: (nodeId, options) => {
+        set({
+          nodeFocusRequest: {
+            nodeId,
+            toolId: options?.toolId,
+            openForm: options?.openForm ?? true,
+            nonce: Date.now(),
+          },
+        });
+      },
+      clearNodeFocusRequest: () => {
+        set({ nodeFocusRequest: null });
       },
       generateNodeName: (name: string) => {
         const { nodes } = get();

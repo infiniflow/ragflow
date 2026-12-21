@@ -1,16 +1,35 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   FilterCollection,
   FilterType,
 } from '@/components/list-filter-bar/interface';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useGetDocumentFilter } from '@/hooks/use-document-request';
+import { formatDate } from '@/utils/date';
+import { RunningStatus } from '@/constants/knowledge';
 import { useMemo } from 'react';
 
 export const EMPTY_METADATA_FIELD = 'empty_metadata';
 
+/** Expose catalog readiness alongside options so empty results remain distinguishable from loading. */
 export function useSelectDatasetFilters() {
   const { t } = useTranslate('knowledgeDetails');
-  const { filter, onOpenChange } = useGetDocumentFilter();
+  const { filter, filterLoaded, onOpenChange } = useGetDocumentFilter();
 
   const fileTypes = useMemo(() => {
     if (filter.suffix) {
@@ -26,8 +45,12 @@ export function useSelectDatasetFilters() {
     if (filter.run_status) {
       list = Object.keys(filter.run_status).map((x) => ({
         id: x,
-        label: t(`runningStatus${x}`),
-        count: filter.run_status[x as unknown as number],
+        label: t(
+          x === RunningStatus.QUEUED
+            ? 'runningStatusQueued'
+            : `runningStatus${x}`,
+        ),
+        count: filter.run_status[x],
       }));
     }
     if (filter.metadata) {
@@ -54,7 +77,9 @@ export function useSelectDatasetFilters() {
             list: Object.keys(filter.metadata[x]).map((y) => ({
               id: y.toString(),
               field: y.toString(),
-              label: y.toString(),
+              label: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(y)
+                ? formatDate(y)
+                : y.toString(),
               value: [y],
               count: filter.metadata[x][y],
             })),
@@ -85,5 +110,11 @@ export function useSelectDatasetFilters() {
     [t('systemAttribute')]: ['type', 'run'],
     // [t('metadataField')]: ['metadata'],
   };
-  return { filters, onOpenChange, filterGroup };
+  return { filters, filterLoaded, onOpenChange, filterGroup };
 }
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Format ISO metadata datetime labels for display in this dataset-only hook;
+ *   the shared filter component has no enterprise overlay for value formatting.
+ */

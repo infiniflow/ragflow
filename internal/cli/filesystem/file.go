@@ -20,16 +20,19 @@ import (
 	stdctx "context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"ragflow/internal/cli/utils"
+	"strconv"
 	"strings"
 )
 
-// FileProvider handles file operations using Python backend /files API
+// FileProvider handles file operations via the /files API
 // Path structure:
 //   - files/                             -> List root folder contents
 //   - files/{folder_name}/               -> List folder contents
 //   - files/{folder_name}/{file_name}    -> Get file info/content
 //
-// Note: Uses Python backend API (useAPIBase=true):
+// Note: Uses the /files API (useAPIBase=true):
 //   - GET /files?parent_id={id}         -> List files/folders in parent
 //   - GET /files/{file_id}              -> Get file info
 //   - POST /files                       -> Create folder or upload file
@@ -49,7 +52,7 @@ func NewFileProvider(httpClient HTTPClientInterface) *FileProvider {
 	return &FileProvider{
 		BaseProvider: BaseProvider{
 			name:        "files",
-			description: "File manager provider (Python server)",
+			description: "File manager provider",
 			rootPath:    "files",
 		},
 		httpClient:  httpClient,
@@ -100,52 +103,47 @@ func (p *FileProvider) listPathRecursive(ctx stdctx.Context, parts []string, opt
 	for i := 1; i < len(parts); i++ {
 		partName := parts[i]
 
-		// List contents of current folder to find the next part
-		result, err := p.listFilesByParentID(ctx, currentFolderID, currentPath, nil)
+		// Scan this folder page by page and stop at the first match, so a later
+		// page that fails cannot hide a component an earlier page returned.
+		entry, err := p.scanFolderPages(ctx, currentFolderID, func(entry map[string]interface{}) bool {
+			return getString(entry["name"]) == partName
+		})
 		if err != nil {
 			return nil, err
 		}
+		if entry == nil {
+			return nil, fmt.Errorf("%s: '%s' in '%s'", ErrNotFound, partName, currentPath)
+		}
+		node := p.fileToNode(entry, currentPath)
 
-		// Find the next component
-		found := false
-		for _, node := range result.Nodes {
-			if node.Name == partName {
-				if i == len(parts)-1 {
-					// This is the last component - if it's a directory, list its contents
-					if node.Type == NodeTypeDirectory {
-						childID := getString(node.Metadata["id"])
-						if childID == "" {
-							return nil, fmt.Errorf("folder ID not found for '%s'", partName)
-						}
-						newPath := currentPath + "/" + partName
-						p.folderCache[newPath] = childID
-						return p.listFilesByParentID(ctx, childID, newPath, opts)
-					}
-					// It's a file - return the file node
-					return &Result{
-						Nodes: []*Node{node},
-						Total: 1,
-					}, nil
-				}
-				// Not the last component - must be a directory
-				if node.Type != NodeTypeDirectory {
-					return nil, fmt.Errorf("'%s' is not a directory", partName)
-				}
+		if i == len(parts)-1 {
+			// This is the last component - if it's a directory, list its contents
+			if node.Type == NodeTypeDirectory {
 				childID := getString(node.Metadata["id"])
 				if childID == "" {
 					return nil, fmt.Errorf("folder ID not found for '%s'", partName)
 				}
-				currentFolderID = childID
-				currentPath = currentPath + "/" + partName
-				p.folderCache[currentPath] = currentFolderID
-				found = true
-				break
+				newPath := currentPath + "/" + partName
+				p.folderCache[newPath] = childID
+				return p.listFilesByParentID(ctx, childID, newPath, opts)
 			}
+			// It's a file - return the file node
+			return &Result{
+				Nodes: []*Node{node},
+				Total: 1,
+			}, nil
 		}
-
-		if !found {
-			return nil, fmt.Errorf("%s: '%s' in '%s'", ErrNotFound, partName, currentPath)
+		// Not the last component - must be a directory
+		if node.Type != NodeTypeDirectory {
+			return nil, fmt.Errorf("'%s' is not a directory", partName)
 		}
+		childID := getString(node.Metadata["id"])
+		if childID == "" {
+			return nil, fmt.Errorf("folder ID not found for '%s'", partName)
+		}
+		currentFolderID = childID
+		currentPath = currentPath + "/" + partName
+		p.folderCache[currentPath] = currentFolderID
 	}
 
 	// Should have returned in the loop, but just in case
@@ -232,45 +230,40 @@ func (p *FileProvider) findNodeByPath(ctx stdctx.Context, parts []string) (*Node
 	for i := 1; i < len(parts); i++ {
 		partName := parts[i]
 
-		// List contents of current folder to find the next part
-		result, err := p.listFilesByParentID(ctx, currentFolderID, currentPath, nil)
+		// Scan this folder page by page and stop at the first match, so a later
+		// page that fails cannot hide a component an earlier page returned.
+		entry, err := p.scanFolderPages(ctx, currentFolderID, func(entry map[string]interface{}) bool {
+			return getString(entry["name"]) == partName
+		})
 		if err != nil {
 			return nil, err
 		}
-
-		// Find the next component
-		found := false
-		for _, node := range result.Nodes {
-			if node.Name == partName {
-				if i == len(parts)-1 {
-					// This is the last component - return it
-					return node, nil
-				}
-				// Not the last component - must be a directory
-				if node.Type != NodeTypeDirectory {
-					return nil, fmt.Errorf("'%s' is not a directory", partName)
-				}
-				childID := getString(node.Metadata["id"])
-				if childID == "" {
-					return nil, fmt.Errorf("folder ID not found for '%s'", partName)
-				}
-				currentFolderID = childID
-				currentPath = currentPath + "/" + partName
-				p.folderCache[currentPath] = currentFolderID
-				found = true
-				break
-			}
-		}
-
-		if !found {
+		if entry == nil {
 			return nil, fmt.Errorf("%s: '%s' in '%s'", ErrNotFound, partName, currentPath)
 		}
+		node := p.fileToNode(entry, currentPath)
+
+		if i == len(parts)-1 {
+			// This is the last component - return it
+			return node, nil
+		}
+		// Not the last component - must be a directory
+		if node.Type != NodeTypeDirectory {
+			return nil, fmt.Errorf("'%s' is not a directory", partName)
+		}
+		childID := getString(node.Metadata["id"])
+		if childID == "" {
+			return nil, fmt.Errorf("folder ID not found for '%s'", partName)
+		}
+		currentFolderID = childID
+		currentPath = currentPath + "/" + partName
+		p.folderCache[currentPath] = currentFolderID
 	}
 
 	return nil, fmt.Errorf("%s: '%s'", ErrNotFound, strings.Join(parts, "/"))
 }
 
-// ==================== Python Server API Methods ====================
+// ==================== Files API Methods ====================
 
 // getRootID gets or caches the root folder ID
 func (p *FileProvider) getRootID(ctx stdctx.Context) (string, error) {
@@ -298,13 +291,22 @@ func (p *FileProvider) getRootID(ctx stdctx.Context) (string, error) {
 		return "", fmt.Errorf("API error: %s", apiResp.Message)
 	}
 
-	// Try to find root folder ID from response
+	// Try to find the root folder ID from the response. The Go API identifies
+	// the listing's parent as parent_folder, and on a root listing that is the
+	// root itself. Sending an empty parent_id instead would make every page
+	// redo the tenant-wide dataset initialization.
+	if parent, ok := apiResp.Data["parent_folder"].(map[string]interface{}); ok {
+		if rootID, ok := parent["id"].(string); ok && rootID != "" {
+			p.rootID = rootID
+			return rootID, nil
+		}
+	}
 	if rootID, ok := apiResp.Data["root_id"].(string); ok && rootID != "" {
 		p.rootID = rootID
 		return rootID, nil
 	}
 
-	// If no explicit root_id, use empty parent_id for root listing
+	// If neither shape is present, use empty parent_id for root listing
 	return "", nil
 }
 
@@ -319,64 +321,94 @@ func (p *FileProvider) listRootFolder(ctx stdctx.Context, opts *ListOptions) (*R
 	return p.listFilesByParentID(ctx, rootID, "", opts)
 }
 
+// hiddenFileEntryName is the folder the files API exposes for dataset storage
+// but that the virtual filesystem never lists.
+const hiddenFileEntryName = ".knowledgebase"
+
+func isHiddenFileEntry(entry map[string]interface{}) bool {
+	return strings.TrimSpace(getString(entry["name"])) == hiddenFileEntryName
+}
+
+// scanFolderPages walks one folder page by page and returns the first visible
+// entry that match accepts. Pages the scan does not need are never requested,
+// so a failing later page cannot hide a match an earlier page already returned.
+func (p *FileProvider) scanFolderPages(ctx stdctx.Context, parentID string, match func(map[string]interface{}) bool) (map[string]interface{}, error) {
+	pageSize := 100
+	for page := 1; ; page++ {
+		entries, total, err := p.requestFilesPage(ctx, parentID, pageSize, page)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if isHiddenFileEntry(entry) {
+				continue
+			}
+			if match(entry) {
+				return entry, nil
+			}
+		}
+		if len(entries) == 0 || page*pageSize >= total {
+			return nil, nil
+		}
+	}
+}
+
 // listFilesByParentID lists files/folders by parent ID
 func (p *FileProvider) listFilesByParentID(ctx stdctx.Context, parentID string, parentPath string, opts *ListOptions) (*Result, error) {
-	// Build query parameters
-	queryParams := make([]string, 0)
-	if parentID != "" {
-		queryParams = append(queryParams, fmt.Sprintf("parent_id=%s", parentID))
-	}
-	// Always set page=1 and page_size to ensure we get results
 	pageSize := 100
-	if opts != nil && opts.Limit > 0 {
-		pageSize = opts.Limit
-	}
-	queryParams = append(queryParams, fmt.Sprintf("page_size=%d", pageSize))
-	queryParams = append(queryParams, "page=1")
-
-	// Build URL with query string
-	path := "/files"
-	if len(queryParams) > 0 {
-		path = path + "?" + strings.Join(queryParams, "&")
+	start, limit := 0, 0
+	if opts != nil {
+		start = max(opts.Offset, 0)
+		limit = max(opts.Limit, 0)
 	}
 
-	resp, err := p.httpClient.Request("GET", path, "auto", nil, nil)
+	// Hidden entries are dropped before the window is applied. The server counts
+	// them, so its offset would start every page that many entries too early and
+	// its total would overstate the listing; only a scan of the visible entries
+	// puts the window and the total on the rows a caller can actually see.
+	//
+	// The first response's total bounds the scan, so a folder of any size is
+	// listable and the traversal ends where the server says the listing ends.
+	// Only the requested window is retained, so a one-row request over a large
+	// folder costs the pages, not the rows.
+	entries, apiTotal, err := p.requestFilesPage(ctx, parentID, pageSize, 1)
 	if err != nil {
 		return nil, err
 	}
-
-	var apiResp struct {
-		Code    int                    `json:"code"`
-		Data    map[string]interface{} `json:"data"`
-		Message string                 `json:"message"`
+	pages := 1
+	if apiTotal > pageSize {
+		pages = (apiTotal + pageSize - 1) / pageSize
 	}
-
-	if err := json.Unmarshal(resp.Body, &apiResp); err != nil {
-		return nil, err
-	}
-
-	if apiResp.Code != 0 {
-		return nil, fmt.Errorf("API error: %s", apiResp.Message)
-	}
-
-	// Extract files list from data - API returns {"total": N, "files": [...], "parent_folder": {...}}
-	var files []map[string]interface{}
-	if fileList, ok := apiResp.Data["files"].([]interface{}); ok {
-		for _, f := range fileList {
-			if fileMap, ok := f.(map[string]interface{}); ok {
-				files = append(files, fileMap)
+	visibleTotal := 0
+	window := make([]map[string]interface{}, 0, pageSize)
+	for page := 1; page <= pages; page++ {
+		if page > 1 {
+			if entries, _, err = p.requestFilesPage(ctx, parentID, pageSize, page); err != nil {
+				return nil, err
 			}
 		}
+		for _, entry := range entries {
+			if isHiddenFileEntry(entry) {
+				continue
+			}
+			visibleTotal++
+			if visibleTotal <= start {
+				continue
+			}
+			if limit > 0 && len(window) >= limit {
+				continue
+			}
+			window = append(window, entry)
+		}
+		if len(entries) == 0 {
+			// The listing shrank while it was being read; the pages the first
+			// response promised no longer exist.
+			break
+		}
 	}
 
-	nodes := make([]*Node, 0, len(files))
-	for _, f := range files {
-		name := getString(f["name"])
-		// Skip hidden .knowledgebase folder
-		if strings.TrimSpace(name) == ".knowledgebase" {
-			continue
-		}
-
+	nodes := make([]*Node, 0, len(window))
+	for _, f := range window {
 		node := p.fileToNode(f, parentPath)
 		nodes = append(nodes, node)
 
@@ -392,10 +424,56 @@ func (p *FileProvider) listFilesByParentID(ctx stdctx.Context, parentID string, 
 		}
 	}
 
+	// Total describes the same entries the window does: the visible ones, counted
+	// across every page the first response promised.
 	return &Result{
 		Nodes: nodes,
-		Total: len(nodes),
+		Total: visibleTotal,
 	}, nil
+}
+
+// filesPageSort is the order every page of a listing asks for. create_time
+// alone is not unique, so a tie across a page boundary can repeat or skip an
+// entry between the separate offset queries; id breaks the tie the same way on
+// every page.
+const filesPageSort = "create_time:desc,id:asc"
+
+// requestFilesPage fetches one page of entries for a parent folder.
+func (p *FileProvider) requestFilesPage(ctx stdctx.Context, parentID string, pageSize, page int) ([]map[string]interface{}, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	query := url.Values{
+		"parent_id": {parentID},
+		"page_size": {strconv.Itoa(pageSize)},
+		"page":      {strconv.Itoa(page)},
+		"sort":      {filesPageSort},
+	}
+	resp, err := p.httpClient.Request("GET", "/files?"+query.Encode(), "auto", nil, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	// A non-2xx response still carries a body, and that body may omit the
+	// RAGFlow code, so the status is what separates a failed page from an empty
+	// one.
+	if resp.StatusCode >= 400 {
+		return nil, 0, fmt.Errorf("list files page %d failed with HTTP status %d", page, resp.StatusCode)
+	}
+	var apiResp struct {
+		Code int `json:"code"`
+		Data struct {
+			Total int                      `json:"total"`
+			Files []map[string]interface{} `json:"files"`
+		} `json:"data"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(resp.Body, &apiResp); err != nil {
+		return nil, 0, err
+	}
+	if apiResp.Code != 0 {
+		return nil, 0, fmt.Errorf("API error: %s", apiResp.Message)
+	}
+	return apiResp.Data.Files, apiResp.Data.Total, nil
 }
 
 // listFolderByName lists contents of a folder by its name
@@ -416,60 +494,18 @@ func (p *FileProvider) getFolderIDByName(ctx stdctx.Context, folderName string) 
 		return id, nil
 	}
 
-	// List root folder to find the folder
-	rootID, _ := p.getRootID(ctx)
-	queryParams := make([]string, 0)
-	if rootID != "" {
-		queryParams = append(queryParams, fmt.Sprintf("parent_id=%s", rootID))
-	}
-	queryParams = append(queryParams, "page_size=100", "page=1")
-
-	path := "/files"
-	if len(queryParams) > 0 {
-		path = path + "?" + strings.Join(queryParams, "&")
-	}
-
-	resp, err := p.httpClient.Request("GET", path, "auto", nil, nil)
+	rootID, err := p.getRootID(ctx)
 	if err != nil {
 		return "", err
 	}
-
-	var apiResp struct {
-		Code    int                    `json:"code"`
-		Data    map[string]interface{} `json:"data"`
-		Message string                 `json:"message"`
-	}
-
-	if err := json.Unmarshal(resp.Body, &apiResp); err != nil {
+	entry, err := p.scanFolderPages(ctx, rootID, func(entry map[string]interface{}) bool {
+		return getString(entry["name"]) == folderName && getString(entry["type"]) == "folder"
+	})
+	if err != nil {
 		return "", err
 	}
-
-	if apiResp.Code != 0 {
-		return "", fmt.Errorf("API error: %s", apiResp.Message)
-	}
-
-	// Search for folder by name
-	var files []map[string]interface{}
-	if fileList, ok := apiResp.Data["files"].([]interface{}); ok {
-		for _, f := range fileList {
-			if fileMap, ok := f.(map[string]interface{}); ok {
-				files = append(files, fileMap)
-			}
-		}
-	} else if fileList, ok := apiResp.Data["docs"].([]interface{}); ok {
-		for _, f := range fileList {
-			if fileMap, ok := f.(map[string]interface{}); ok {
-				files = append(files, fileMap)
-			}
-		}
-	}
-
-	for _, f := range files {
-		name := getString(f["name"])
-		fileType := getString(f["type"])
-		id := getString(f["id"])
-		// Match by name and ensure it's a folder
-		if name == folderName && fileType == "folder" && id != "" {
+	if entry != nil {
+		if id := getString(entry["id"]); id != "" {
 			p.folderCache[folderName] = id
 			return id, nil
 		}
@@ -520,7 +556,7 @@ func (p *FileProvider) getFileNode(ctx stdctx.Context, folderName, fileName stri
 
 // downloadFile downloads file content
 func (p *FileProvider) downloadFile(ctx stdctx.Context, fileID string) ([]byte, error) {
-	path := fmt.Sprintf("/files/%s", fileID)
+	path := utils.APIPath("/files", fileID)
 	resp, err := p.httpClient.Request("GET", path, "auto", nil, nil)
 	if err != nil {
 		return nil, err
@@ -544,7 +580,7 @@ func (p *FileProvider) downloadFile(ctx stdctx.Context, fileID string) ([]byte, 
 
 // DeleteFile deletes a file or folder by its ID
 func (p *FileProvider) DeleteFile(ctx stdctx.Context, fileID string) error {
-	// Use JSON body format expected by Python backend: {"ids": ["file_id"]}
+	// Use JSON body format expected by the /files API: {"ids": ["file_id"]}
 	payload := map[string]interface{}{
 		"ids": []string{fileID},
 	}

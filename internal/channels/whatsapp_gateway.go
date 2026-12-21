@@ -14,14 +14,17 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +33,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ragflow/internal/common"
 )
 
 const (
@@ -63,12 +68,7 @@ func syncWhatsAppGateway(ctx context.Context, enabled bool) error {
 
 // gatewayEnabled reads the environment switch controlling gateway process management.
 func gatewayEnabled() bool {
-	raw := strings.TrimSpace(os.Getenv("WHATSAPP_GATEWAY_ENABLED"))
-	if raw == "" {
-		return false
-	}
-	v, err := strconv.ParseBool(raw)
-	return err == nil && v
+	return common.GetEnvBool("WHATSAPP_GATEWAY_ENABLED", false)
 }
 
 // gatewayCommand resolves the command and working directory used to start the gateway.
@@ -93,7 +93,7 @@ func gatewayWorkdir() string {
 	if !ok {
 		return "."
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "../../api/channels/whatsapp/gateway-node"))
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "whatsapp-gateway"))
 }
 
 // start launches the gateway process if it is not already running.
@@ -149,7 +149,7 @@ func (r *gatewayRuntime) start(ctx context.Context) error {
 		}
 		r.mu.Unlock()
 		if err != nil && owned {
-			log.Printf("whatsapp gateway exited: %v", err)
+			common.Error("whatsapp gateway exited", err)
 		}
 	}()
 	if err := waitForGateway(ctx, gatewayStartTimeout); err != nil {
@@ -211,11 +211,28 @@ func gatewayReachable(ctx context.Context) bool {
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, gatewayHealthURL(), nil)
+	healthURL := gatewayHealthURL()
+	if healthURL == "" {
+		return false
+	}
+	parsedURL, err := url.Parse(healthURL)
 	if err != nil {
 		return false
 	}
-	resp, err := http.DefaultClient.Do(req)
+	baseURL := *parsedURL
+	baseURL.Path = ""
+	baseURL.RawPath = ""
+	baseURL.RawQuery = ""
+	baseURL.Fragment = ""
+	client := newSafeChannelHTTPClient(2*time.Second, channelURLPolicy{
+		localBaseURL:    baseURL.String(),
+		localPathPrefix: "/health",
+	})
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, healthURL, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
@@ -225,20 +242,20 @@ func gatewayReachable(ctx context.Context) bool {
 
 // waitForGateway blocks until the gateway health endpoint is ready or times out.
 func waitForGateway(ctx context.Context, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		if gatewayReachable(ctx) {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for waitCtx.Err() == nil {
+		if gatewayReachable(waitCtx) {
 			return nil
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("WhatsApp gateway did not become ready at %s within %s", gatewayHealthURL(), timeout)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(gatewayProbeEvery):
+		if !waitForContext(waitCtx, gatewayProbeEvery) {
+			break
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("WhatsApp gateway did not become ready at %s within %s: %w", gatewayHealthURL(), timeout, waitCtx.Err())
 }
 
 // gatewayHealthURL returns the health endpoint for the default managed gateway address.
@@ -247,9 +264,27 @@ func gatewayHealthURL() string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsUnspecified() {
+			if ip.To4() != nil {
+				host = "127.0.0.1"
+			} else {
+				host = "::1"
+			}
+		} else if !ip.IsLoopback() {
+			return ""
+		}
+	} else if !strings.EqualFold(host, "localhost") {
+		return ""
+	}
 	port := strings.TrimSpace(os.Getenv("WHATSAPP_GATEWAY_PORT"))
 	if port == "" {
 		port = "3005"
 	}
-	return fmt.Sprintf("http://%s:%s/health", host, port)
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(portNumber)) + "/health"
 }

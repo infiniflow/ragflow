@@ -31,6 +31,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useTranslate } from '@/hooks/common-hooks';
+import { useSystemConfig } from '@/hooks/use-system-request';
 import { IModalProps } from '@/interfaces/common';
 import { formatDate } from '@/utils/date';
 import { Trash2 } from 'lucide-react';
@@ -44,19 +45,20 @@ const ChatApiKeyModal = ({
   const { createToken, removeToken, tokenList, listLoading, creatingLoading } =
     useOperateApiKey(idKey, dialogId);
   const { t } = useTranslate('chat');
+  const { config } = useSystemConfig();
 
   return (
     <>
       <Dialog open onOpenChange={hideModal}>
-        <DialogContent className="max-w-[50vw]">
+        <DialogContent className="max-w-[50vw] max-h-[calc(100vh-8rem)] flex flex-col">
           <DialogHeader>
             <DialogTitle>{t('apiKey')}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="space-y-4 flex flex-col min-h-0">
             {listLoading ? (
               <div className="flex justify-center py-8">Loading...</div>
             ) : (
-              <Table>
+              <Table rootClassName="min-h-0 shrink">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Token</TableHead>
@@ -68,14 +70,14 @@ const ChatApiKeyModal = ({
                   {tokenList?.map((tokenItem) => (
                     <TableRow key={tokenItem.token}>
                       <TableCell className="font-medium break-all">
-                        {tokenItem.token}
+                        {`${tokenItem.token.slice(0, 12)}*******${tokenItem.token.slice(-4)}`}
                       </TableCell>
-                      <TableCell>{formatDate(tokenItem.create_date)}</TableCell>
+                      <TableCell>{formatDate(tokenItem.create_time)}</TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2">
                           <CopyToClipboard text={tokenItem.token} />
                           <Button
-                            variant="ghost"
+                            variant="delete"
                             size="icon"
                             onClick={() => removeToken(tokenItem.token)}
                           >
@@ -89,9 +91,10 @@ const ChatApiKeyModal = ({
               </Table>
             )}
             <Button
+              className="w-fit shrink-0"
               onClick={createToken}
               loading={creatingLoading}
-              disabled={tokenList?.length > 0}
+              disabled={tokenList?.length >= (config?.apiKeyMaxCount ?? 16)}
             >
               {t('createNewKey')}
             </Button>

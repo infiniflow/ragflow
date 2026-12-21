@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -5,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"ragflow/internal/common"
 	"strings"
 	"testing"
 )
@@ -240,6 +257,7 @@ func TestS3CompatibleConnectorOpenPruneReturnsSlimSnapshot(t *testing.T) {
 }
 
 func TestS3CompatibleConnectorOpenPruneStreamsAcrossPages(t *testing.T) {
+	stubS3EndpointResolver(t)
 	connector, err := NewS3CompatibleConnector(map[string]any{
 		"bucket_name": "bucket",
 		"batch_size":  2,
@@ -301,6 +319,7 @@ func TestS3CompatibleConnectorOpenPruneStreamsAcrossPages(t *testing.T) {
 
 func TestS3CompatibleConnectorValidate(t *testing.T) {
 	ctx := context.Background()
+	stubS3EndpointResolver(t)
 	missingBucket := &S3CompatibleConnector{endpointURL: "https://s3.example.com", accessKeyID: "access", secretKey: "secret", addressingStyle: "virtual", batchSize: 2}
 	if err := missingBucket.Validate(ctx); err == nil {
 		t.Fatalf("expected bucket name validation error")
@@ -328,6 +347,7 @@ func TestS3CompatibleConnectorRejectsInvalidEndpointBeforeClientCreation(t *test
 		"https://evil.example#",
 		"evil.example#",
 		"ftp://evil.example",
+		"http://8.8.8.8",
 		"https://user:pass@evil.example",
 		"https://evil.example#fragment",
 		"https://",
@@ -416,8 +436,25 @@ func TestS3CompatibleHelpers(t *testing.T) {
 	}
 }
 
+// stubS3EndpointResolver makes the shared SSRF guard resolve the
+// s3.example.com test endpoint to a stable public IP without touching the
+// network. The production guard resolves real endpoints; unit tests must not
+// depend on DNS.
+func stubS3EndpointResolver(t *testing.T) {
+	t.Helper()
+	orig := common.LookupHost
+	common.LookupHost = func(host string) ([]string, error) {
+		if host == "s3.example.com" {
+			return []string{"93.184.216.34"}, nil
+		}
+		return orig(host)
+	}
+	t.Cleanup(func() { common.LookupHost = orig })
+}
+
 func newTestS3CompatibleConnector(t *testing.T, objects []s3Object) *S3CompatibleConnector {
 	t.Helper()
+	stubS3EndpointResolver(t)
 	connector, err := NewS3CompatibleConnector(map[string]any{
 		"bucket_name": "bucket",
 		"prefix":      "docs",

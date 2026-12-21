@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo && manual
 
 package pdf
@@ -220,6 +236,15 @@ func (b *PythonIntermediateTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf
 	// the passed cells), so a zero builder delegates to production logic.
 	return (&table.DeepDocTableBuilder{}).GroupCells(cells)
 }
+
+// FinalizeGrid returns annotGrid unchanged (identity). The fake carries no
+// deferred OCR-overlay behavior, matching the production DeepDoc builder.
+func (b *PythonIntermediateTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return annotGrid
+}
+
+// AttachSpanInfo is a no-op for the fake builder.
+func (b *PythonIntermediateTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
 
 func (b *PythonIntermediateTableBuilder) Name() string { return "py-intermediate" }
 

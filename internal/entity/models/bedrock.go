@@ -65,9 +65,8 @@ const (
 	bedrockControlHostTmpl = "bedrock.%s.amazonaws.com"
 )
 
-// Bedrock authentication modes mirror the Python LiteLLMBase
-// dispatch in rag/llm/chat_model.py. The API key is stored as a
-// JSON blob containing one of these modes plus its required fields.
+// Bedrock authentication modes. The API key is stored as a JSON blob
+// containing one of these modes plus its required fields.
 const (
 	bedrockAuthAccessKey  = "access_key_secret"
 	bedrockAuthIAMRole    = "iam_role"
@@ -86,8 +85,8 @@ func ValidateBedrockRegion(region string) error {
 }
 
 // bedrockAssumeRoleSession identifies temporary sessions in CloudTrail
-// when iam_role mode triggers STS AssumeRole. Matches the Python
-// implementation's RoleSessionName so audit logs stay consistent.
+// when iam_role mode triggers STS AssumeRole, keeping the RoleSessionName
+// consistent across audit logs.
 const bedrockAssumeRoleSession = "BedrockSession"
 
 // BedrockModel implements ModelDriver for AWS Bedrock.
@@ -98,8 +97,7 @@ const bedrockAssumeRoleSession = "BedrockSession"
 //     API key sent as a request-scoped Bearer token.
 //   - The "api key" is a JSON blob carrying auth_mode, region, and the
 //     mode-specific credential material (access_key_secret /
-//     iam_role / assume_role / bedrock_api_key). This mirrors the
-//     Python implementation at rag/llm/chat_model.py.
+//     iam_role / assume_role / bedrock_api_key).
 //   - The streaming response uses the AWS event-stream binary framing
 //     (vnd.amazon.eventstream), not Server-Sent Events. Each frame is
 //     decoded with the aws-sdk-go-v2 eventstream package.
@@ -117,7 +115,7 @@ func NewBedrockModel(baseURL map[string]string, urlSuffix URLSuffix) *BedrockMod
 		baseModel: BaseModel{
 			BaseURL:    baseURL,
 			URLSuffix:  urlSuffix,
-			httpClient: NewDriverHTTPClient(false),
+			httpClient: common.GetSSRFHTTPClient(),
 		},
 	}
 }
@@ -209,11 +207,9 @@ func resolveBedrockRegion(apiConfig *APIConfig, key *bedrockKey) (string, error)
 
 // resolveBedrockCredentials returns AWS credentials for the chosen
 // auth mode. For static keys this is a one-liner; for iam_role we
-// load the default credential chain and ask STS to assume the role,
-// matching boto3 sts_client.assume_role in rag/llm/chat_model.py.
-// For assume_role we simply expose the default chain (IRSA, instance
-// profile, etc.) — same semantics as the Python "default credential
-// chain" comment.
+// load the default credential chain and ask STS to assume the role.
+// For assume_role we expose the default credential chain (IRSA,
+// instance profile, etc.).
 func resolveBedrockCredentials(ctx context.Context, key *bedrockKey, region string) (awssdk.Credentials, error) {
 	switch key.AuthMode {
 	case bedrockAuthAccessKey:
@@ -539,9 +535,9 @@ func mapChatConfigToInference(cfg *ChatConfig) *bedrockInferenceConfig {
 }
 
 // stringContent normalises Message.Content (interface{}) into a single
-// string. Multimodal content arrays are rejected here because this PR
-// only ships the text-only chat path; image/document blocks will be
-// added in a follow-on along with vision Bedrock model routing.
+// string. Multimodal content arrays are rejected here because only the
+// text-only chat path is implemented; image/document blocks require vision
+// Bedrock model routing.
 func stringContent(content interface{}) (string, error) {
 	switch v := content.(type) {
 	case nil:
@@ -623,7 +619,7 @@ func (b *BedrockModel) ChatWithMessages(ctx context.Context, modelName string, m
 		return nil, err
 	}
 
-	body, err := buildConverseRequest(messages, chatModelConfig)
+	body, err := buildConverseRequest(messages, withClaudeSamplingPolicy(modelName, chatModelConfig))
 	if err != nil {
 		return nil, err
 	}
@@ -711,7 +707,7 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		return err
 	}
 
-	body, err := buildConverseRequest(messages, chatModelConfig)
+	body, err := buildConverseRequest(messages, withClaudeSamplingPolicy(modelName, chatModelConfig))
 	if err != nil {
 		return err
 	}
@@ -860,8 +856,8 @@ func lookupBedrockEventHeader(headers eventstream.Headers, name string) string {
 //
 //	{"delta": {"text": "..."}, "contentBlockIndex": 0}
 //
-// Other delta variants (toolUse, etc.) are ignored because text is
-// the only content type this PR ships.
+// Other delta variants (toolUse, etc.) are ignored because only text
+// deltas are handled.
 type bedrockDeltaEnvelope struct {
 	Delta struct {
 		Text string `json:"text"`
@@ -1033,7 +1029,7 @@ func (b *BedrockModel) Embed(ctx context.Context, modelName *string, request Emb
 		return b.embedTitan(ctx, modelID, request.Texts, region, key, embeddingConfig, modelUsage)
 	}
 	if strings.HasPrefix(modelID, "cohere.embed-") {
-		return b.embedCohere(ctx, modelID, request.Texts, region, key, embeddingConfig, modelUsage)
+		return b.embedCohere(ctx, modelID, request.Texts, request.Query, region, key, embeddingConfig, modelUsage)
 	}
 	return nil, fmt.Errorf("bedrock: unsupported embedding model %q", modelID)
 }
@@ -1101,10 +1097,17 @@ func (b *BedrockModel) embedTitan(ctx context.Context, modelID string, texts []s
 	return embeddings, nil
 }
 
-func (b *BedrockModel) embedCohere(ctx context.Context, modelID string, texts []string, region string, key *bedrockKey, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (b *BedrockModel) embedCohere(ctx context.Context, modelID string, texts []string, query bool, region string, key *bedrockKey, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	// Python BedrockEmbed.encode uses input_type="search_document" and
+	// encode_queries uses "search_query" for the Cohere models; Titan has no
+	// query/document distinction (see embedTitan).
+	inputType := "search_document"
+	if query {
+		inputType = "search_query"
+	}
 	req := bedrockCohereEmbeddingRequest{
 		Texts:     texts,
-		InputType: "search_document",
+		InputType: inputType,
 	}
 	if embeddingConfig != nil && embeddingConfig.Dimension > 0 && strings.HasPrefix(modelID, "cohere.embed-v4") {
 		req.OutputDimension = &embeddingConfig.Dimension
@@ -1162,51 +1165,55 @@ func decodeCohereEmbeddingVectors(raw json.RawMessage) ([][]float64, error) {
 
 // Rerank is not exposed by Bedrock.
 func (b *BedrockModel) Rerank(ctx context.Context, modelName *string, request RerankRequest, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: Rerank", b.Name())
 }
 
 // Balance is not exposed by Bedrock.
 func (b *BedrockModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: Balance", b.Name())
 }
 
 // TranscribeAudio is not exposed by Bedrock. Speech-to-text on AWS
 // lives in Amazon Transcribe, a separate service.
 func (b *BedrockModel) TranscribeAudio(ctx context.Context, modelName *string, file *string, apiConfig *APIConfig, asrConfig *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: TranscribeAudio", b.Name())
 }
 
 func (b *BedrockModel) TranscribeAudioWithSender(ctx context.Context, modelName *string, file *string, apiConfig *APIConfig, asrConfig *ASRConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return fmt.Errorf("%s, no such method", b.Name())
+	return fmt.Errorf("%s: no such method: TranscribeAudioWithSender", b.Name())
 }
 
 // AudioSpeech is not exposed by Bedrock. Text-to-speech on AWS lives
 // in Amazon Polly, a separate service.
 func (b *BedrockModel) AudioSpeech(ctx context.Context, modelName *string, audioContent *string, apiConfig *APIConfig, ttsConfig *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: AudioSpeech", b.Name())
 }
 
 func (b *BedrockModel) AudioSpeechWithSender(ctx context.Context, modelName *string, audioContent *string, apiConfig *APIConfig, ttsConfig *TTSConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return fmt.Errorf("%s, no such method", b.Name())
+	return fmt.Errorf("%s: no such method: AudioSpeechWithSender", b.Name())
 }
 
 // OCRFile is not exposed by Bedrock. OCR on AWS lives in Amazon
 // Textract, a separate service.
 func (b *BedrockModel) OCRFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: OCRFile", b.Name())
 }
 
 // ParseFile is not exposed by Bedrock.
 func (b *BedrockModel) ParseFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, parseFileConfig *ParseFileConfig, modelUsage *common.ModelUsage) (*ParseFileResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: ParseFile", b.Name())
 }
 
 // ListTasks is not exposed by Bedrock through the Converse API.
 func (b *BedrockModel) ListTasks(ctx context.Context, apiConfig *APIConfig) ([]ListTaskStatus, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: ListTasks", b.Name())
 }
 
 // ShowTask is not exposed by Bedrock through the Converse API.
 func (b *BedrockModel) ShowTask(ctx context.Context, taskID string, apiConfig *APIConfig) (*TaskResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", b.Name())
+	return nil, fmt.Errorf("%s: no such method: ShowTask", b.Name())
+}
+
+func (b *BedrockModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
+	return nil, fmt.Errorf("%s: no such method: Decide", b.Name())
 }

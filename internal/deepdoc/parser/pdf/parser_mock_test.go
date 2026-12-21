@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -94,10 +110,6 @@ func TestEnrichOnePageWithDeepDoc_Mock(t *testing.T) {
 	if len(tbl.Cells) != 4 {
 		t.Errorf("expected 4 cells, got %d", len(tbl.Cells))
 	}
-	// Rows populated later by constructTable via extractTableAndReplace.
-	if tbl.ImageB64 == "" {
-		t.Error("ImageB64 empty")
-	}
 	if len(tbl.Positions) != 2 {
 		t.Errorf("expected 2 Positions, got %d", len(tbl.Positions))
 	}
@@ -162,10 +174,7 @@ func TestEnrichOnePageWithDeepDoc_TSRError(t *testing.T) {
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
 	if len(tables) != 1 {
-		t.Fatalf("TSR failure: expected 1 pdf.TableItem with image+positions, got %d", len(tables))
-	}
-	if tables[0].ImageB64 == "" {
-		t.Error("should have image despite TSR failure")
+		t.Fatalf("TSR failure: expected 1 pdf.TableItem with positions, got %d", len(tables))
 	}
 	if len(tables[0].Positions) == 0 {
 		t.Error("should have positions despite TSR failure")
@@ -434,22 +443,6 @@ func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 	if len(tables[0].Cells) != 0 {
 		t.Errorf("TSR error: Cells should be empty, got %d", len(tables[0].Cells))
 	}
-}
-
-func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
-	// OCRDetect failure path: processPageBoxes uses ocrDetectAndRecognize which
-	// calls doc.OCRDetect.  When it fails, the page is skipped gracefully.
-	mock := &MockDocAnalyzer{Healthy: true, OCRDetectErr: fmt.Errorf("OCR model OOM")}
-	eng := &MockEngine{
-		NumPages: 1,
-		Chars:    map[int][]pdf.TextChar{}, // empty → triggers OCR path
-	}
-	p := NewParser(pdf.DefaultParserConfig())
-	_, err := p.ParseRaw(t.Context(), eng, mock)
-	if err != nil {
-		t.Fatalf("Parse returned error: %v", err)
-	}
-	// Parse should succeed — the page with OCRDetect error is just skipped.
 }
 
 // TestTSRLabels verifies Go doctype.DefaultTSRLabels() matches Python's table_structure_recognizer.py labels.

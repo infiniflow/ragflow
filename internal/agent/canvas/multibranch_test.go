@@ -17,8 +17,8 @@
 // multibranch_test.go — MultiBranch integration tests.
 //
 // The canvas scheduler (scheduler.go) installs an eino MultiBranch on
-// every Switch / Categorize parent that has at least two declared
-// downstream children. This file exercises two layers:
+// every Switch / Categorize parent that has at least one declared
+// downstream child. This file exercises two layers:
 //
 //   1. Pure unit tests for makeSwitchBranchCondition — the closure
 //      that turns outputs["_next"] into an end-node set (map[string]bool).
@@ -103,6 +103,20 @@ func TestMakeSwitchBranchCondition_UnknownKey(t *testing.T) {
 	}
 }
 
+// TestMakeSwitchBranchCondition_SingleChildUnmatched: a one-child Switch
+// must not fall through to its only static edge when the selected target is
+// absent or different.
+func TestMakeSwitchBranchCondition_SingleChildUnmatched(t *testing.T) {
+	cond := makeSwitchBranchCondition(map[string]bool{"if_branch": true})
+	got, err := cond(t.Context(), map[string]any{"_next": []any{"else_branch"}})
+	if err != nil {
+		t.Fatalf("cond: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("cond on unmatched single-child target = %v, want empty map", got)
+	}
+}
+
 // TestMakeSwitchBranchCondition_KnownKey: the happy path — a valid
 // cpn_id is passed through as a single-entry map.
 func TestMakeSwitchBranchCondition_KnownKey(t *testing.T) {
@@ -128,6 +142,25 @@ func TestMakeSwitchBranchCondition_MultiTargetList(t *testing.T) {
 	}
 	if len(got) != 2 || !got["a"] || !got["b"] {
 		t.Errorf("cond on _next=[a,b,ghost] = %v, want {a:true,b:true}", got)
+	}
+}
+
+func TestScoredSwitchEmptyNextUsesEveryDownstream(t *testing.T) {
+	cond := makeBranchCondition(map[string]bool{"a": true, "b": true}, true)
+	got, err := cond(t.Context(), map[string]any{"_next": []any{}})
+	if err != nil {
+		t.Fatalf("cond: %v", err)
+	}
+	if len(got) != 2 || !got["a"] || !got["b"] {
+		t.Fatalf("scored switch empty next = %v", got)
+	}
+	plain := makeSwitchBranchCondition(map[string]bool{"a": true, "b": true})
+	got, err = plain(t.Context(), map[string]any{"_next": []any{}})
+	if err != nil {
+		t.Fatalf("cond: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("switch empty next = %v, want no successor", got)
 	}
 }
 
@@ -157,6 +190,8 @@ func TestIsBranchableControl(t *testing.T) {
 		{"switch upper", "SWITCH", true},
 		{"categorize exact", "Categorize", true},
 		{"categorize lower", "categorize", true},
+		{"scored switch exact", "ScoredSwitch", true},
+		{"scored switch lower", "scoredswitch", true},
 		{"llm not branchable", "LLM", false},
 		{"empty not branchable", "", false},
 		{"message not branchable", "Message", false},
@@ -185,10 +220,9 @@ func TestWireMultiBranches_NoBranchable(t *testing.T) {
 	}
 }
 
-// TestWireMultiBranches_SingleChildSkipped: a Switch with only one
-// downstream child is degenerate — branch is meaningless. The
-// helper should skip it and the AddInput edge handles invocation.
-func TestWireMultiBranches_SingleChildSkipped(t *testing.T) {
+// TestWireMultiBranches_SingleChild: a Switch with one downstream child
+// still needs a branch so an unmatched condition cannot execute it.
+func TestWireMultiBranches_SingleChild(t *testing.T) {
 	c := &Canvas{
 		Components: map[string]CanvasComponent{
 			"sw": {
@@ -200,8 +234,8 @@ func TestWireMultiBranches_SingleChildSkipped(t *testing.T) {
 	}
 	wf := compose.NewWorkflow[map[string]any, map[string]any]()
 	regs := wireMultiBranches(wf, c, nil)
-	if len(regs) != 0 {
-		t.Errorf("expected no branch for single-child Switch, got %d: %+v", len(regs), regs)
+	if len(regs) != 1 {
+		t.Errorf("expected one branch for single-child Switch, got %d: %+v", len(regs), regs)
 	}
 }
 
@@ -261,7 +295,7 @@ func TestWireMultiBranches_RegistersTwoChildren(t *testing.T) {
 func TestWireMultiBranches_NilSafety(t *testing.T) {
 	// nil canvas
 	if got := wireMultiBranches(nil, nil, nil); got != nil {
-		t.Errorf("nil canvas: got %v, want nil", got)
+		t.Errorf("nil agent: got %v, want nil", got)
 	}
 	wf := compose.NewWorkflow[map[string]any, map[string]any]()
 	if got := wireMultiBranches(wf, nil, nil); got != nil {
@@ -318,11 +352,11 @@ func TestMultiBranch_CompileSucceeds(t *testing.T) {
 				Upstream:   []string{"begin"},
 			},
 			"a": {
-				Obj:      CanvasComponentObj{ComponentName: "Message"},
+				Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "a"}},
 				Upstream: []string{"switch_0"},
 			},
 			"b": {
-				Obj:      CanvasComponentObj{ComponentName: "Message"},
+				Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "b"}},
 				Upstream: []string{"switch_0"},
 			},
 		},

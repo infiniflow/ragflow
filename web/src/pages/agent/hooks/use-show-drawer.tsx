@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useSetModalState } from '@/hooks/common-hooks';
 import { NodeMouseHandler } from '@xyflow/react';
 import get from 'lodash/get';
@@ -22,15 +38,14 @@ export const useShowFormDrawer = () => {
     showModal: showFormDrawer,
   } = useSetModalState();
 
-  const handleShow = useCallback(
-    (e: React.MouseEvent<Element>, nodeId: string) => {
-      const toolId = (e.target as HTMLElement).dataset.toolId;
-      const tool = (e.target as HTMLElement).dataset.tool;
-
-      // TODO: Operator type judgment should be used
+  // Event-free variant for programmatic callers (e.g. the canvas checklist):
+  // same guards as handleShow — Tool nodes need a tool id to know which tool
+  // form to render, and LoopStart/ExitLoop have no form at all.
+  const showFormDrawerById = useCallback(
+    (nodeId: string, toolId?: string) => {
       const operatorType = getOperatorTypeFromId(nodeId);
       if (
-        (operatorType === Operator.Tool && !tool) ||
+        (operatorType === Operator.Tool && !toolId) ||
         [Operator.LoopStart, Operator.ExitLoop].includes(
           operatorType as Operator,
         )
@@ -38,17 +53,27 @@ export const useShowFormDrawer = () => {
         return;
       }
       setClickedNodeId(nodeId);
-      // Guess this could gracefully handle the case where the tool id is not provided?
-      setClickedToolId(toolId || tool);
+      setClickedToolId(toolId);
       showFormDrawer();
     },
     [getOperatorTypeFromId, setClickedNodeId, setClickedToolId, showFormDrawer],
+  );
+
+  const handleShow = useCallback(
+    (e: React.MouseEvent<Element>, nodeId: string) => {
+      const toolId = (e.target as HTMLElement).dataset.toolId;
+      const tool = (e.target as HTMLElement).dataset.tool;
+
+      showFormDrawerById(nodeId, toolId || tool);
+    },
+    [showFormDrawerById],
   );
 
   return {
     formDrawerVisible,
     hideFormDrawer,
     showFormDrawer: handleShow,
+    showFormDrawerById,
     clickedNode: getNode(clickNodeId),
   };
 };
@@ -96,8 +121,13 @@ export function useShowDrawer({
     showSingleDebugDrawer,
     hideSingleDebugDrawer,
   } = useShowSingleDebugDrawer();
-  const { formDrawerVisible, hideFormDrawer, showFormDrawer, clickedNode } =
-    useShowFormDrawer();
+  const {
+    formDrawerVisible,
+    hideFormDrawer,
+    showFormDrawer,
+    showFormDrawerById,
+    clickedNode,
+  } = useShowFormDrawer();
   const inputs = useGetBeginNodeDataInputs();
   const { showLogSheet, logSheetVisible, hideLogSheet } = useShowLogSheet({
     setCurrentMessageId,
@@ -173,6 +203,7 @@ export function useShowDrawer({
     hideSingleDebugDrawer,
     formDrawerVisible,
     showFormDrawer,
+    showFormDrawerById,
     clickedNode,
     onNodeClick,
     hideFormDrawer,

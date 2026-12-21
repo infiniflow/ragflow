@@ -1,0 +1,16 @@
+{
+  "slides": [
+    {
+      "id": "agent-native-database",
+      "image": "home-banner/agent-native-database.png",
+      "title": {
+        "zh": "Agent 原生数据库",
+        "en": "Agent Native Database"
+      },
+      "description": {
+        "zh": "构建 Agent 原生的数据基础，让数据结构化、可访问，并为智能检索与决策做好准备。",
+        "en": "Build an agent-native data foundation that makes data structured, accessible, and ready for intelligent retrieval and decision-making."
+      }
+    }
+  ]
+}

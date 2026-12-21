@@ -1,14 +1,33 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package component — Categorize unit tests.
 package component
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -49,6 +68,22 @@ func TestCategorize_ChosenCategory(t *testing.T) {
 	}
 	if len(next) != 0 {
 		t.Errorf("_next=%v, want [] (placeholder; MultiBranch wires the actual routing)", next)
+	}
+}
+
+func TestCategorize_NonGroupChatErrorDoesNotRetry(t *testing.T) {
+	stub := &stubInvoker{err: errors.New("temporary chat failure")}
+	withStubInvoker(t, stub)
+
+	c := NewCategorizeComponent(CategorizeParam{
+		ModelID:    "plain-chat-model",
+		Categories: []string{"a", "b"},
+	})
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{}); err == nil {
+		t.Fatal("expected chat invocation failure")
+	}
+	if stub.calls != 1 {
+		t.Fatalf("invoker calls = %d, want exactly one attempt for a non-group reference", stub.calls)
 	}
 }
 
@@ -359,6 +394,11 @@ func TestSplitCompositeLLMID(t *testing.T) {
 		{"gpt-4o", "gpt-4o", "", false},
 		{"gpt-4o@OpenAI", "gpt-4o", "OpenAI", true},
 		{"Qwen/Qwen3-8B@default@SILICONFLOW", "Qwen/Qwen3-8B", "SILICONFLOW", true},
+		// Model names may themselves contain '@' (e.g. LM Studio quant
+		// suffixes): the provider is the LAST segment and the model name
+		// keeps its embedded '@'. Mirrors Python's rsplit("@", 2).
+		{"model@q8_0@lmstudio@LM-Studio", "model@q8_0", "LM-Studio", true},
+		{"a@b@c@d@e", "a@b@c", "e", true},
 	}
 	for _, tc := range cases {
 		gotModel, gotDrv, gotOK := splitCompositeLLMID(tc.in)
@@ -374,6 +414,7 @@ func TestCategorize_ResolvesTenantModelInstanceCredentials(t *testing.T) {
 	pushComponentDB(t, db)
 	if err := db.Create(&entity.TenantModelProvider{
 		ID:           "provider-1",
+		UserID:       "tenant-1",
 		TenantID:     "tenant-1",
 		ProviderName: "SILICONFLOW",
 	}).Error; err != nil {
@@ -413,11 +454,68 @@ func TestCategorize_ResolvesTenantModelInstanceCredentials(t *testing.T) {
 	}
 }
 
+// TestCategorize_ResolvesInstanceCredentialsModelNameWithAt covers a
+// composite llm_id whose model name itself contains '@' — e.g. LM Studio's
+// "model@q8_0" ids produce "model@q8_0@instance@provider". The provider must
+// be taken from the LAST segment (Python split_model_name uses rsplit); a
+// left-anchored split resolves provider "q8_0" and no credentials are found.
+func TestCategorize_ResolvesInstanceCredentialsModelNameWithAt(t *testing.T) {
+	db := setupComponentTestDB(t)
+	pushComponentDB(t, db)
+	if err := db.Create(&entity.TenantModelProvider{
+		ID:           "provider-1",
+		UserID:       "tenant-1",
+		TenantID:     "tenant-1",
+		ProviderName: "LM-Studio",
+	}).Error; err != nil {
+		t.Fatalf("create provider: %v", err)
+	}
+	if err := db.Create(&entity.TenantModelInstance{
+		ID:           "instance-1",
+		ProviderID:   "provider-1",
+		InstanceName: "lmstudio",
+		APIKey:       "lm-studio-key",
+		Status:       "active",
+		Extra:        `{"base_url":"http://localhost:1234/v1"}`,
+	}).Error; err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+
+	stub := &stubInvoker{resp: &ChatInvokeResponse{Content: "support", Model: "stub"}}
+	withStubInvoker(t, stub)
+
+	c := NewCategorizeComponent(CategorizeParam{
+		ModelID:         "text-embedding-nomic-embed-text-v1.5@q8_0@lmstudio@LM-Studio",
+		Categories:      []string{"sales", "support"},
+		DefaultCategory: "support",
+	})
+	_, err := c.Invoke(stateWithTenant("tenant-1"), db, map[string]any{})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if stub.captured == nil {
+		t.Fatal("invoker not called")
+	}
+	if stub.captured.Driver != "LM-Studio" {
+		t.Fatalf("Driver=%q, want %q", stub.captured.Driver, "LM-Studio")
+	}
+	if stub.captured.ModelName != "text-embedding-nomic-embed-text-v1.5@q8_0" {
+		t.Fatalf("ModelName=%q, want %q", stub.captured.ModelName, "text-embedding-nomic-embed-text-v1.5@q8_0")
+	}
+	if stub.captured.APIKey != "lm-studio-key" {
+		t.Fatalf("APIKey=%q, want %q", stub.captured.APIKey, "lm-studio-key")
+	}
+	if stub.captured.BaseURL != "http://localhost:1234/v1" {
+		t.Fatalf("BaseURL=%q, want %q", stub.captured.BaseURL, "http://localhost:1234/v1")
+	}
+}
+
 func TestCategorize_ResolvesTenantModelID(t *testing.T) {
 	db := setupComponentTestDB(t)
 	pushComponentDB(t, db)
 	if err := db.Create(&entity.TenantModelProvider{
 		ID:           "provider-1",
+		UserID:       "tenant-1",
 		TenantID:     "tenant-1",
 		ProviderName: "SILICONFLOW",
 	}).Error; err != nil {
@@ -478,6 +576,7 @@ func TestCategorize_ResolvesSoleActiveInstanceWhenDefaultMissing(t *testing.T) {
 	pushComponentDB(t, db)
 	if err := db.Create(&entity.TenantModelProvider{
 		ID:           "provider-1",
+		UserID:       "tenant-1",
 		TenantID:     "tenant-1",
 		ProviderName: "SILICONFLOW",
 	}).Error; err != nil {
@@ -649,7 +748,7 @@ func stateWithTenant(tenantID string) context.Context {
 
 func setupComponentTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -657,8 +756,13 @@ func setupComponentTestDB(t *testing.T) *gorm.DB {
 		&entity.TenantModelProvider{},
 		&entity.TenantModelInstance{},
 		&entity.TenantModel{},
+		&entity.UserTenant{},
+		&entity.UserCanvas{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "tenant-1", "user-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	return db
 }

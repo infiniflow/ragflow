@@ -29,6 +29,7 @@ class Chunk(Base):
     def __init__(self, rag, res_dict):
         self.id = ""
         self.content = ""
+        self.image_id = ""
         self.important_keywords = []
         self.tag_kwd = []
         self.questions = []
@@ -44,7 +45,8 @@ class Chunk(Base):
         self.vector_similarity = 0.0
         self.term_similarity = 0.0
         self.positions = []
-        self.doc_type = ""
+        doc_type = res_dict.get("doc_type_kwd")
+        self.doc_type = doc_type if isinstance(doc_type, str) else ""
         for k in list(res_dict.keys()):
             if k not in self.__dict__:
                 res_dict.pop(k)

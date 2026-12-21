@@ -14,21 +14,51 @@
  *  limitations under the License.
  */
 
-import { omit } from 'lodash';
-import { Segmented, SegmentedProps } from './ui/segmented';
+import { ComponentPropsWithoutRef } from 'react';
 
-export function BoolSegmented({ ...props }: Omit<SegmentedProps, 'options'>) {
+import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
+
+const BoolOptions = [
+  { value: 'true', label: 'True' },
+  { value: 'false', label: 'False' },
+];
+
+type BoolSegmentedProps = Omit<
+  ComponentPropsWithoutRef<typeof Tabs>,
+  'value' | 'defaultValue' | 'onValueChange' | 'children'
+> & {
+  value?: boolean;
+  defaultValue?: boolean;
+  onChange?: (value: boolean) => void;
+};
+
+export function BoolSegmented({
+  value,
+  defaultValue,
+  onChange,
+  className,
+  ...props
+}: BoolSegmentedProps) {
+  const handleValueChange = (nextValue: string) => {
+    onChange?.(nextValue === 'true');
+  };
+
   return (
-    <Segmented
-      options={
-        [
-          { value: true, label: 'True' },
-          { value: false, label: 'False' },
-        ] as any
+    <Tabs
+      value={value === undefined ? undefined : String(value)}
+      defaultValue={
+        defaultValue === undefined ? undefined : String(defaultValue)
       }
-      sizeType="sm"
-      itemClassName="justify-center flex-1"
-      {...omit(props, 'options')}
-    ></Segmented>
+      onValueChange={handleValueChange}
+      {...props}
+    >
+      <TabsList className={className}>
+        {BoolOptions.map((option) => (
+          <TabsTrigger key={option.value} value={option.value}>
+            {option.label}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
   );
 }

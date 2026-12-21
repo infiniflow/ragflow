@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -38,7 +40,7 @@ var (
 	qbInitError error
 )
 
-// QueryBuilder provides functionality to build query expressions based on text, referencing Python's FulltextQueryer and QueryBase.
+// QueryBuilder builds full-text query expressions from user input text.
 type QueryBuilder struct {
 	queryFields []string
 	termWeight  *TermWeightDealer
@@ -51,7 +53,7 @@ type QueryBuilder struct {
 // constants, so they are compiled once at package init.
 var (
 	reEngAlpha       = regexp.MustCompile(`^[a-zA-Z]+$`)
-	reSubSpecialChar = regexp.MustCompile(`([:{}/\[\]\-\*"\(\)\|\+~\^])`)
+	reSubSpecialChar = regexp.MustCompile(`([:{}/\[\]\-\*\?"\(\)\|\+~\^])`)
 	reStopWordsZH    = regexp.MustCompile(`(?i)是*(怎么办|什么样的|哪家|一下|那家|请问|啥样|咋样了|什么时候|何时|何地|何人|是否|是不是|多少|哪里|怎么|哪儿|怎么样|如何|哪些|是啥|啥是|啊|吗|呢|吧|咋|什么|有没有|呀|谁|哪位|哪个)是*`)
 	reStopWordsEN1   = regexp.MustCompile(`(?i)(^| )(what|who|how|which|where|why)('re|'s)? `)
 	reStopWordsEN2   = regexp.MustCompile(`(?i)(^| )('s|'re|is|are|were|was|do|does|did|don't|doesn't|didn't|has|have|be|there|you|me|your|my|mine|just|please|may|i|should|would|wouldn't|will|won't|done|go|for|with|so|the|a|an|by|i'm|it's|he's|she's|they|they're|you're|as|by|on|in|at|up|out|down|of|to|or|and|if) `)
@@ -76,8 +78,8 @@ func InitQueryBuilder(wordnetDir string) error {
 	qbOnce.Do(func() {
 		globalQueryBuilder = &QueryBuilder{
 			queryFields: []string{
-				"title_tks^10",
-				"title_sm_tks^5",
+				"title_tks^2",
+				"title_sm_tks^2",
 				"important_kwd^30",
 				"important_tks^20",
 				"question_tks^20",
@@ -110,8 +112,8 @@ func GetQueryBuilder() *QueryBuilder {
 func NewQueryBuilder() *QueryBuilder {
 	return &QueryBuilder{
 		queryFields: []string{
-			"title_tks^10",
-			"title_sm_tks^5",
+			"title_tks^2",
+			"title_sm_tks^2",
 			"important_kwd^30",
 			"important_tks^20",
 			"question_tks^20",
@@ -142,8 +144,21 @@ func (qb *QueryBuilder) IsChinese(line string) bool {
 
 // SubSpecialChar escapes special characters for use in queries.
 func (qb *QueryBuilder) SubSpecialChar(line string) string {
-	// Regex matches : { } / [ ] - * " ( ) | + ~ ^ and prepends backslash
-	return reSubSpecialChar.ReplaceAllString(line, `\$1`)
+	// Strip single quotes first so Infinity's lexer does not treat them as
+	// string delimiters, then escape : { } / [ ] - * ? " ( ) | + ~ ^ and trim.
+	line = strings.ReplaceAll(line, "'", "")
+	return strings.TrimSpace(reSubSpecialChar.ReplaceAllString(line, `\$1`))
+}
+
+// cleanSynonym tokenizes a synonym and strips single quotes so it can be
+// embedded in a full-text query. WordNet returns e.g. "cat-o'-nine-tails"
+// for "cat", and a raw single quote breaks the Infinity query parser.
+func cleanSynonym(s string) string {
+	tokenized, err := tokenizer.Tokenize(s)
+	if err != nil {
+		tokenized = s
+	}
+	return strings.TrimSpace(strings.ReplaceAll(tokenized, "'", ""))
 }
 
 // RmWWW removes common stop words and question words from queries.
@@ -167,6 +182,33 @@ func (qb *QueryBuilder) RmWWW(txt string) string {
 		txt = original
 	}
 	return txt
+}
+
+// addHyphenatedPhrases puts complete hyphenated terms ahead of their split
+// tokens so identifiers such as "PPR-9087" are ranked as a whole phrase.
+func (qb *QueryBuilder) addHyphenatedPhrases(query string, txt string) string {
+	var phrases []string
+	terms := strings.Fields(txt)
+	if len(terms) > 256 {
+		terms = terms[:256]
+	}
+	for _, term := range terms {
+		if !strings.Contains(term, "-") {
+			continue
+		}
+		// Infinity treats hyphen as a regular analyzer token, not an
+		// escapable query character. Escaping it would leave a backslash in
+		// the phrase because Infinity does not unescape hyphens.
+		term = strings.ReplaceAll(qb.SubSpecialChar(term), `\-`, "-")
+		if term != "" {
+			phrases = append(phrases, fmt.Sprintf(`"%s"^5.0`, term))
+		}
+	}
+	if len(phrases) == 0 {
+		return query
+	}
+
+	return strings.Join(append(phrases, query), " ")
 }
 
 // AddSpaceBetweenEngZh adds spaces between English letters and Chinese characters to improve tokenization.
@@ -209,14 +251,12 @@ func (qb *QueryBuilder) StrFullWidth2HalfWidth(ustring string) string {
 	return rstring.String()
 }
 
-// Traditional2Simplified converts traditional Chinese characters to simplified Chinese characters.
-// Uses gojianfan library which provides conversion similar to Python's HanziConv.
+// Traditional2Simplified converts traditional Chinese characters to simplified Chinese characters using gojianfan.
 func (qb *QueryBuilder) Traditional2Simplified(line string) string {
 	return gojianfan.T2S(line)
 }
 
 // NeedFineGrainedTokenize determines if fine-grained tokenization is needed for a token.
-// Reference: rag/nlp/query.py L88-93
 func (qb *QueryBuilder) NeedFineGrainedTokenize(tk string) bool {
 	if utf8.RuneCountInString(tk) < 3 {
 		return false
@@ -227,11 +267,14 @@ func (qb *QueryBuilder) NeedFineGrainedTokenize(tk string) bool {
 	return true
 }
 
-// Question builds a full-text query expression based on input text.
-// References Python FulltextQueryer.question method.
-func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*types.MatchTextExpr, []string) {
+// Question builds a full-text query expression based on input text. language
+// is the dataset language ("" = English) the query is tokenized with, so query
+// tokens match index tokens.
+func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64, language string) (*types.MatchTextExpr, []string) {
 	// originalQuery stores the original input text for later use in query expression.
 	originalQuery := txt
+
+	tok := tokenizer.New(language)
 
 	// Add space between English and Chinese
 	txtWithSpaces := qb.AddSpaceBetweenEngZh(txt)
@@ -245,8 +288,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 	// Convert to simplified Chinese
 	txtSimplified := qb.Traditional2Simplified(txtHalfWidth)
 
-	// Replace punctuation and special characters with space
-	// Reference: rag/nlp/query.py L44-48
+	// Replace punctuation and special characters with space.
 	// txtCleaned is the text after removing punctuation and special characters.
 	txtCleaned := rePunct.ReplaceAllString(txtSimplified, " ")
 
@@ -255,15 +297,14 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 
 	// Determine if text is Chinese
 	if !qb.IsChinese(txtNoStopWords) {
-		// Non-Chinese processing
-		// Reference: rag/nlp/query.py L52-88
+		// Non-Chinese processing.
 
 		// Remove stop words again
 		// txtFinal is the text after removing stop words again.
 		txtFinal := qb.RmWWW(txtNoStopWords)
 
 		// Tokenize using rag_tokenizer
-		tokenized, err := tokenizer.Tokenize(txtFinal)
+		tokenized, err := tok.Tokenize(txtFinal)
 		if err != nil {
 			// If tokenizer fails, use simple split
 			tokenized = txtFinal
@@ -279,13 +320,11 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			}
 		}
 
-		// Calculate term weights using TermWeightDealer
-		// Reference: rag/nlp/query.py L56
+		// Calculate term weights using TermWeightDealer.
 		// tws holds the term weight list for each token.
-		tws := qb.termWeight.Weights(tks, false)
+		tws := qb.termWeight.Weights(tks, false, language)
 
-		// Clean tokens and filter
-		// Reference: rag/nlp/query.py L57-60
+		// Clean tokens and filter.
 		type tokenWeight struct {
 			tk string
 			w  float64
@@ -310,8 +349,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			tksW = append(tksW, tokenWeight{tk, w})
 		}
 
-		// Limit to 256 tokens
-		// Reference: rag/nlp/query.py L62
+		// Limit to 256 tokens.
 		if len(tksW) > 256 {
 			tksW = tksW[:256]
 		}
@@ -321,27 +359,29 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 		syns := make([]string, len(tksW))
 		for i, tw := range tksW {
 			tk := tw.tk
-			// Lookup synonyms (limit to 8 per Python)
+			// Lookup up to 8 synonyms for the token.
 			tkSyns := qb.synonym.Lookup(tk, 8)
 			if len(tkSyns) > 0 {
 				// Format synonyms with weight boost: term^weight
 				var synParts []string
 				for _, syn := range tkSyns {
-					syn = strings.TrimSpace(syn)
+					syn = cleanSynonym(syn)
 					if syn != "" {
+						// Do not escape here: embed the cleaned synonym as-is, because
+						// SubSpecialChar would escape '-', which WordNet synonyms
+						// contain frequently.
 						synParts = append(synParts, fmt.Sprintf(`"%s"^%.4f`, syn, tw.w/4.0))
+						// Extend keywords with cleaned synonyms
+						keywords = append(keywords, syn)
 					}
 				}
 				syns[i] = strings.Join(synParts, " ")
-				// Extend keywords with synonyms
-				keywords = append(keywords, tkSyns...)
 			} else {
 				syns[i] = ""
 			}
 		}
 
-		// Build query parts
-		// Reference: rag/nlp/query.py L69-70
+		// Build query parts.
 		// q collects the query part strings.
 		var q []string
 		for i, tw := range tksW {
@@ -355,8 +395,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			q = append(q, fmt.Sprintf("(%s^%.4f %s)", tk, w, syns[i]))
 		}
 
-		// Add phrase queries for adjacent tokens
-		// Reference: rag/nlp/query.py L71-82
+		// Add phrase queries for adjacent tokens.
 		for i := 1; i < len(tksW); i++ {
 			left := strings.TrimSpace(tksW[i-1].tk)
 			right := strings.TrimSpace(tksW[i].tk)
@@ -377,6 +416,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 
 		// query is the final query string built from all query parts.
 		query := strings.Join(q, " ")
+		query = qb.addHyphenatedPhrases(query, txtFinal)
 		return &types.MatchTextExpr{
 			Fields:       qb.queryFields,
 			MatchingText: query,
@@ -386,8 +426,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			},
 		}, keywords
 	}
-	// Chinese processing
-	// Reference: rag/nlp/query.py L88-172
+	// Chinese processing.
 
 	// Save original text before removing stop words (for fallback)
 	// otxt holds the original text before removing stop words, used as fallback.
@@ -417,7 +456,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 
 		// Get term weights
 		// termWeightList holds term weights for the current segment.
-		termWeightList := qb.termWeight.Weights([]string{segment}, true)
+		termWeightList := qb.termWeight.Weights([]string{segment}, true, language)
 
 		// Lookup synonyms
 		// syns are synonyms for the current segment.
@@ -445,7 +484,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			// sm holds fine‑grained tokens for the current term.
 			var sm []string
 			if qb.NeedFineGrainedTokenize(term) {
-				fineGrained, err := tokenizer.FineGrainedTokenize(term)
+				fineGrained, err := tok.FineGrainedTokenize(term)
 				if err == nil && fineGrained != "" {
 					sm = strings.Fields(fineGrained)
 				}
@@ -494,7 +533,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 				if s == "" {
 					continue
 				}
-				fg, err := tokenizer.FineGrainedTokenize(s)
+				fg, err := tok.FineGrainedTokenize(s)
 				if err == nil && fg != "" {
 					// Quote if contains space
 					if strings.Contains(fg, " ") {
@@ -538,7 +577,9 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 		// termParts collects query parts for each term in the segment.
 		var termParts []string
 		for _, termWeight := range terms {
-			termParts = append(termParts, fmt.Sprintf("(%s)^%.1f", termWeight.term, termWeight.weight))
+			// Use %v rather than %.1f to preserve full weight precision; one
+			// decimal place would flatten every weight below 0.05 to ^0.0.
+			termParts = append(termParts, fmt.Sprintf("(%s)^%v", termWeight.term, termWeight.weight))
 		}
 		// tmsStr is the query string for the current segment.
 		tmsStr := strings.Join(termParts, " ")
@@ -546,7 +587,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 		// Add proximity query if multiple tokens
 		if len(termWeightList) > 1 {
 			// tokenized is the tokenized version of the segment.
-			tokenized, _ := tokenizer.Tokenize(segment)
+			tokenized, _ := tok.Tokenize(segment)
 			if tokenized != "" {
 				tmsStr += fmt.Sprintf(` ("%s"~2)^1.5`, tokenized)
 			}
@@ -559,7 +600,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			for _, s := range syns {
 				s = qb.SubSpecialChar(s)
 				if s != "" {
-					tokenized, _ := tokenizer.Tokenize(s)
+					tokenized, _ := tok.Tokenize(s)
 					if tokenized != "" {
 						synParts = append(synParts, fmt.Sprintf(`"%s"`, tokenized))
 					}
@@ -572,8 +613,6 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 
 		if tmsStr != "" {
 			qs = append(qs, tmsStr)
-		} else {
-			fmt.Println("tmsStr is empty")
 		}
 	}
 
@@ -591,6 +630,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 		if query == "" {
 			query = otxt
 		}
+		query = qb.addHyphenatedPhrases(query, txtChinese)
 		return &types.MatchTextExpr{
 			Fields:       qb.queryFields,
 			MatchingText: query,

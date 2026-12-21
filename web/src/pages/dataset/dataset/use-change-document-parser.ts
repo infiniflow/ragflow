@@ -1,17 +1,34 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useSetModalState } from '@/hooks/common-hooks';
 import {
-  useSetDocumentParser,
+  useRunDocument,
   useSetDocumentPipelineParser,
+  DocumentKeys,
 } from '@/hooks/use-document-request';
+import { useQueryClient } from '@tanstack/react-query';
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { IChangeParserRequestBody } from '@/interfaces/request/document';
-import { pickByBackend } from '@/utils/backend-variant';
 import { useCallback, useState } from 'react';
 
 export const useChangeDocumentParser = () => {
-  const { setDocumentParser, loading } = useSetDocumentParser();
-  const { setDocumentPipelineParser, loading: pipelineParserLoading } =
-    useSetDocumentPipelineParser();
+  const queryClient = useQueryClient();
+  const { setDocumentPipelineParser, loading } = useSetDocumentPipelineParser();
+  const { runDocumentByIds } = useRunDocument();
   const [record, setRecord] = useState<IDocumentInfo>({} as IDocumentInfo);
 
   const {
@@ -20,39 +37,65 @@ export const useChangeDocumentParser = () => {
     showModal: showChangeParserModal,
   } = useSetModalState();
 
+  const {
+    visible: reparseVisible,
+    hideModal: hideReparseModal,
+    showModal: showReparseModal,
+  } = useSetModalState();
+
   const onChangeParserOk = useCallback(
     async (parserConfigInfo: IChangeParserRequestBody) => {
       if (record?.id && record?.dataset_id) {
-        // The Go document endpoint takes `parser_id` and a pipeline-shaped
-        // parser_config; the Python one keeps the legacy payload shape.
-        const common = {
+        // The document endpoint takes `parser_id` and a pipeline-shaped
+        // parser_config.
+        const ret = await setDocumentPipelineParser({
           parserId: parserConfigInfo.parser_id,
           pipelineId: parserConfigInfo.pipeline_id || '',
+          pipelineVersionId: parserConfigInfo.pipeline_version_id || '',
           documentId: record?.id,
           datasetId: record?.dataset_id,
           parserConfig: parserConfigInfo.parser_config,
-        };
-        const ret = await pickByBackend({
-          go: () =>
-            setDocumentPipelineParser({
-              ...common,
-              parseType: parserConfigInfo.parseType,
-            }),
-          python: () => setDocumentParser(common),
-        })();
+          parserConfigDefaults: parserConfigInfo.parser_config_defaults,
+          parse_type: parserConfigInfo.parse_type,
+        });
         if (ret === 0) {
+          // Refresh the document list so the reopened dialog reflects the newly
+          // pinned version instead of the stale record (design section 8).
+          queryClient.invalidateQueries({ queryKey: DocumentKeys.all() });
           hideChangeParserModal();
+          if (record.chunk_count > 0) {
+            showReparseModal();
+          }
         }
       }
     },
     [
       record?.id,
       record?.dataset_id,
-      setDocumentParser,
+      record?.chunk_count,
+      queryClient,
       setDocumentPipelineParser,
       hideChangeParserModal,
+      showReparseModal,
     ],
   );
+
+  // Chunks exist and the parser settings just changed, so ask before dropping
+  // them and re-ingesting with the saved settings.
+  const confirmReparse = useCallback(async () => {
+    if (record?.id) {
+      try {
+        await runDocumentByIds({
+          documentIds: [record.id],
+          run: 1,
+          option: { delete: true, apply_kb: false },
+        });
+      } catch (error) {
+        console.warn(error);
+      }
+    }
+    hideReparseModal();
+  }, [record, runDocumentByIds, hideReparseModal]);
 
   const handleShowChangeParserModal = useCallback(
     (row: IDocumentInfo) => {
@@ -63,12 +106,15 @@ export const useChangeDocumentParser = () => {
   );
 
   return {
-    changeParserLoading: loading || pipelineParserLoading,
+    changeParserLoading: loading,
     onChangeParserOk,
     changeParserVisible,
     hideChangeParserModal,
     showChangeParserModal: handleShowChangeParserModal,
     changeParserRecord: record,
+    reparseVisible,
+    hideReparseModal,
+    confirmReparse,
   };
 };
 

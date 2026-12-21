@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
 )
@@ -51,19 +52,6 @@ func TestRetrieval_StubsErrorWhenServiceMissing(t *testing.T) {
 	}
 	if !strings.Contains(got.Error, "service not yet implemented") {
 		t.Errorf("Error = %q, want to mention 'service not yet implemented'", got.Error)
-	}
-}
-
-func TestRetrieval_RejectsUseKG(t *testing.T) {
-	ctx := t.Context()
-	t.Parallel()
-	rt := NewRetrievalTool()
-	out, err := rt.InvokableRun(ctx, `{"query":"x","use_kg":true}`)
-	if !errors.Is(err, ErrGraphRAGNotSupported) {
-		t.Fatalf("err = %v, want ErrGraphRAGNotSupported", err)
-	}
-	if !strings.Contains(out, "GraphRAG") {
-		t.Errorf("output %q should mention GraphRAG", out)
 	}
 }
 
@@ -97,7 +85,7 @@ func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	if !strings.Contains(string(raw), `"query"`) {
 		t.Errorf("schema JSON does not contain 'query' key: %s", raw)
 	}
-	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight", "use_kg"} {
+	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight"} {
 		if strings.Contains(string(raw), `"`+nodeConfig+`"`) {
 			t.Errorf("schema JSON exposes Canvas node config %q to the model: %s", nodeConfig, raw)
 		}
@@ -122,6 +110,105 @@ func TestRetrieval_EmptyArgsIsHandled(t *testing.T) {
 	}
 }
 
+func TestAgenticSearchDisablesDenseFallback(t *testing.T) {
+	prev := GetRetrievalService()
+	svc := &capturingRetrievalService{}
+	SetRetrievalService(svc)
+	t.Cleanup(func() { SetRetrievalService(prev) })
+	state := runtime.NewCanvasState("run-1", "task-1")
+	state.Sys["tenant_id"] = "tenant-1"
+	ctx := runtime.WithState(t.Context(), state)
+	for _, mode := range []string{toolHybridSearch, toolVectorSearch, toolBM25Search} {
+		t.Run(mode, func(t *testing.T) {
+			_, err := NewAgenticSearchTool(mode).InvokableRun(ctx, `{"query":"hello","kb_ids":["kb-1"]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if svc.req.AllowDenseFallback == nil || *svc.req.AllowDenseFallback {
+				t.Fatal("Agentic search must disable dense fallback")
+			}
+		})
+	}
+}
+
+// TestRetrievalToolDisablesDenseFallback pins the agentic/human split for the
+// retrieval tool itself. An agent reads these chunks as evidence, so there is
+// no dense-only rescue: it would hand the model rows the query's own words
+// never matched. Only human-facing retrieval keeps that rescue on.
+func TestRetrievalToolDisablesDenseFallback(t *testing.T) {
+	prev := GetRetrievalService()
+	svc := &capturingRetrievalService{}
+	SetRetrievalService(svc)
+	t.Cleanup(func() { SetRetrievalService(prev) })
+
+	state := runtime.NewCanvasState("run-1", "task-1")
+	state.Sys["tenant_id"] = "tenant-1"
+	ctx := runtime.WithState(t.Context(), state)
+
+	if _, err := NewRetrievalTool().InvokableRun(ctx, `{"query":"hello","dataset_ids":["kb-1"]}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if svc.req.AllowDenseFallback == nil || *svc.req.AllowDenseFallback {
+		t.Fatal("the agent retrieval tool must disable the dense fallback")
+	}
+}
+
+func TestAgenticSearchExcludesCompiledResults(t *testing.T) {
+	previous := GetRetrievalService()
+	service := &capturingRetrievalService{}
+	SetRetrievalService(service)
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	state := runtime.NewCanvasState("run-compiled", "session-compiled")
+	state.Sys["tenant_id"] = "tenant-1"
+	ctx := runtime.WithState(t.Context(), state)
+
+	if _, err := NewAgenticSearchTool(toolHybridSearch).InvokableRun(ctx, `{"query":"plain","kb_ids":["kb-1"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if !service.req.ExcludeCompiled {
+		t.Fatal("default agentic search should exclude compiled results")
+	}
+	if service.req.TenantID != "tenant-1" {
+		t.Fatalf("TenantID = %q, want tenant-1", service.req.TenantID)
+	}
+}
+
+func TestAgenticSearchDoesNotAdvertiseUnsupportedCompiledExpansion(t *testing.T) {
+	info, err := NewAgenticSearchTool(toolHybridSearch).Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemaJSON, err := json.Marshal(info.ParamsOneOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(schemaJSON), `"use_compiled"`) {
+		t.Fatalf("schema advertises unsupported compiled expansion: %s", schemaJSON)
+	}
+}
+
+type failingAgenticRetrievalService struct{}
+
+func (failingAgenticRetrievalService) Search(context.Context, *gorm.DB, RetrievalRequest) ([]RetrievalChunk, error) {
+	return nil, errors.New("backend unavailable")
+}
+
+func TestAgenticSearchReturnsRetrievalError(t *testing.T) {
+	previous := GetRetrievalService()
+	SetRetrievalService(failingAgenticRetrievalService{})
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	state := runtime.NewCanvasState("run-error", "session-error")
+	state.Sys["tenant_id"] = "tenant-1"
+	ctx := runtime.WithState(t.Context(), state)
+
+	_, err := NewAgenticSearchTool(toolHybridSearch).InvokableRun(ctx, `{"query":"hello","kb_ids":["kb-1"]}`)
+	if err == nil || !strings.Contains(err.Error(), "backend unavailable") {
+		t.Fatalf("error = %v, want backend unavailable", err)
+	}
+}
+
 func TestRetrieval_PassesTenantIDFromCanvasState(t *testing.T) {
 	prev := GetRetrievalService()
 	svc := &capturingRetrievalService{}
@@ -142,23 +229,23 @@ func TestRetrieval_PassesTenantIDFromCanvasState(t *testing.T) {
 	}
 }
 
-func TestRetrieval_PassesUserIDWhenTenantIDMissing(t *testing.T) {
+func TestRetrieval_PassesPermissionTenantWhenCanvasTenantMissing(t *testing.T) {
 	prev := GetRetrievalService()
 	svc := &capturingRetrievalService{}
 	SetRetrievalService(svc)
 	t.Cleanup(func() { SetRetrievalService(prev) })
 
 	state := runtime.NewCanvasState("run-1", "task-1")
-	state.Sys["user_id"] = "user-1"
-	ctx := runtime.WithState(t.Context(), state)
+	state.SeedIdentity("user-1", "")
+	ctx := runtime.WithState(permission.WithIdentity(t.Context(), "user-1", "active-tenant"), state)
 
 	rt := NewRetrievalTool()
 	_, err := rt.InvokableRun(ctx, `{"query":"hello","dataset_ids":["kb-1"]}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	if svc.req.TenantID != "user-1" {
-		t.Fatalf("TenantID=%q want user-1", svc.req.TenantID)
+	if svc.req.TenantID != "active-tenant" {
+		t.Fatalf("TenantID=%q want active-tenant", svc.req.TenantID)
 	}
 }
 
@@ -176,7 +263,6 @@ func TestRetrieval_UsesNodeParamsAsDefaults(t *testing.T) {
 		"similarity_threshold":       0.42,
 		"rerank_id":                  "rerank@provider",
 		"cross_languages":            []any{"English", "Chinese"},
-		"toc_enhance":                true,
 		"meta_data_filter":           map[string]any{"method": "manual"},
 	})
 	if err != nil {
@@ -214,7 +300,7 @@ func TestRetrieval_UsesNodeParamsAsDefaults(t *testing.T) {
 	if len(svc.req.CrossLanguages) != 2 || svc.req.CrossLanguages[1] != "Chinese" {
 		t.Fatalf("CrossLanguages=%#v", svc.req.CrossLanguages)
 	}
-	if !svc.req.TOCEnhance || svc.req.MetaDataFilter["method"] != "manual" {
+	if svc.req.MetaDataFilter["method"] != "manual" {
 		t.Fatalf("enhancement request=%#v", svc.req)
 	}
 }
@@ -250,7 +336,6 @@ func TestRetrieval_ParsesEnhancementNodeParams(t *testing.T) {
 
 	built, err := BuildByName("retrieval", map[string]any{
 		"rerank_id":        "rerank-1",
-		"toc_enhance":      true,
 		"meta_data_filter": map[string]any{"method": "manual"},
 		"empty_response":   "empty",
 		"retrieval_from":   "dataset",
@@ -265,7 +350,7 @@ func TestRetrieval_ParsesEnhancementNodeParams(t *testing.T) {
 	if !ok {
 		t.Fatalf("BuildByName(retrieval) returned %T, want *RetrievalTool", built)
 	}
-	if rt.defaults.RerankID != "rerank-1" || !rt.defaults.TOCEnhance {
+	if rt.defaults.RerankID != "rerank-1" {
 		t.Fatalf("enhancement defaults were not parsed: %#v", rt.defaults)
 	}
 	if len(rt.defaults.CrossLanguages) != 1 || rt.defaults.CrossLanguages[0] != "English" {
@@ -489,11 +574,12 @@ func TestRetrieval_UsesEmptyResponseWhenSearchHasNoChunks(t *testing.T) {
 	}
 }
 
-func TestRetrieval_IgnoresCanvasMetadataNodeParams(t *testing.T) {
+func TestRetrieval_IgnoresUnusedCanvasNodeParams(t *testing.T) {
 	built, err := BuildByName("retrieval", map[string]any{
-		"kb_ids":  []any{"kb-1"},
-		"inputs":  map[string]any{"query": "upstream"},
-		"outputs": map[string]any{"formalized_content": "downstream"},
+		"kb_ids":        []any{"kb-1"},
+		"inputs":        map[string]any{"query": "upstream"},
+		"outputs":       map[string]any{"formalized_content": "downstream"},
+		"unused_option": true,
 	})
 	if err != nil {
 		t.Fatalf("BuildByName(retrieval): %v", err)
@@ -575,10 +661,12 @@ func TestRetrieval_RecordsFrontendReferencePayload(t *testing.T) {
 
 type capturingRetrievalService struct {
 	req RetrievalRequest
+	db  *gorm.DB
 }
 
-func (s *capturingRetrievalService) Search(_ context.Context, _ *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
+func (s *capturingRetrievalService) Search(_ context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
 	s.req = req
+	s.db = db
 	return []RetrievalChunk{{ID: "ck-1", Content: "answer"}}, nil
 }
 

@@ -16,85 +16,53 @@
 
 // Package sandbox implements RAGFlow's Go-side CodeExec sandbox subsystem.
 //
-// The package is the Go port of `agent/sandbox/` in the Python repo. It
-// exposes a single active provider (self_managed or aliyun_codeinterpreter
-// today; e2b is a loud stub) through a ProviderManager. The
-// ManagerClient returned by NewManagerClient implements the
-// tool.SandboxClient interface in the parent package, so the CodeExec
-// tool can dispatch code execution through this manager without
-// knowing which provider is active.
-//
-// See §17 of docs/develop/agent-go-port-design.md for the decision
-// record and the SDK gap that forced an HTTP fallback for the
-// aliyun execute path.
+// ProviderManager selects the active backend. ManagerClient adapts it to
+// tool.SandboxClient without exposing provider details to CodeExec.
 package sandbox
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 )
 
-// ProviderType is the canonical identifier for a sandbox backend. The
-// values match the Python-side `sandbox.provider_type` system setting
-// and the keys in `agent/sandbox/providers/__init__.py`.
+// ProviderType identifies a backend stored in sandbox.provider_type.
 type ProviderType string
 
 const (
 	// ProviderSelfManaged uses the executor_manager HTTP API (port 9385)
-	// and is the default. Matches Python's SelfManagedProvider.
+	// and is the default.
 	ProviderSelfManaged ProviderType = "self_managed"
 
 	// ProviderAliyun uses Alibaba Cloud's Code Interpreter service
-	// (agentrun SDK). Matches Python's AliyunCodeInterpreterProvider.
+	// (agentrun SDK).
 	ProviderAliyun ProviderType = "aliyun_codeinterpreter"
 
 	// ProviderE2B uses e2b cloud sandboxes (community Go SDK).
-	// Matches Python's E2BProvider (which is a stub on the
-	// Python side; the Go side goes further with a real
-	// implementation).
 	ProviderE2B ProviderType = "e2b"
 
-	// ProviderLocal runs the user's code on the Go host itself
-	// via os/exec. Matches Python's LocalProvider. There is no
-	// sandboxing — operators that need isolation should
-	// configure SelfManaged or Aliyun / e2b.
+	// ProviderLocal runs the user's code on the host itself
+	// via os/exec. There is no sandboxing — operators that need
+	// isolation should configure SelfManaged or Aliyun / e2b.
 	ProviderLocal ProviderType = "local"
 
-	// ProviderSSH runs the user's code on a remote host via
-	// SSH. Matches Python's SSHProvider.
+	// ProviderSSH runs the user's code on a remote host via SSH.
 	ProviderSSH ProviderType = "ssh"
 
 	// ProviderTenki runs each execution in a disposable Tenki
-	// microVM (TenkiCloud Go SDK). Matches Python's TenkiProvider.
+	// microVM (TenkiCloud Go SDK).
 	ProviderTenki ProviderType = "tenki"
 
 	// ProviderUCloudAgentSandbox runs each execution in a disposable
 	// UCloud Agent Sandbox using UCloud's native Go SDK.
 	ProviderUCloudAgentSandbox ProviderType = "ucloud_agent_sandbox"
+
+	// ProviderKosa8 runs each execution in a disposable kosa8 microVM
+	// sandbox through the kosa8 REST API (hosted or self-hosted).
+	ProviderKosa8 ProviderType = "kosa8"
 )
 
-// ErrE2BProviderNotImplemented is returned when an operator configures
-// SANDBOX_PROVIDER_TYPE=e2b. The Go port does not yet ship an e2b
-// provider; route such workflows to the Python canvas until a Go SDK
-// or wire protocol is established. This is a loud-fail sentinel in the
-// same family as ErrRetrievalServiceMissing and
-// ErrTTSEngineNotConfigured.
-var ErrE2BProviderNotImplemented = errors.New(
-	"sandbox: e2b provider is not implemented in the Go port — " +
-		"route CodeExec nodes that need e2b to the Python canvas " +
-		"(see §17.4 of docs/develop/agent-go-port-design.md for the deferral rationale — " +
-		"the e2b provider IS implemented in the Go port via the community SDK, " +
-		"so this sentinel is no longer surfaced; kept for forward-compat with the " +
-		"ErrCodeExecSandboxMissing pattern in tool.SandboxClient)",
-)
-
-// ExecutionResult is the wire shape returned by every provider. The
-// fields mirror the Python `agent/sandbox/providers/base.py`
-// ExecutionResult dataclass so downstream consumers (the CodeExec
-// tool, the Message component, rich-content rendering) can pattern
-// match unchanged across the two ports.
+// ExecutionResult carries streams, exit status, and provider metadata.
 type ExecutionResult struct {
 	// Stdout is the captured standard output from the sandbox.
 	Stdout string
@@ -127,11 +95,7 @@ type SandboxInstance struct {
 	Metadata map[string]any
 }
 
-// SandboxProvider is the contract every backend must satisfy. The
-// shape mirrors `agent/sandbox/providers/base.py` SandboxProvider ABC
-// so the Go port's providers are semantically interchangeable with
-// the Python ones — same lifecycle, same argument shape, same result
-// shape.
+// SandboxProvider is the lifecycle and execution contract for each backend.
 type SandboxProvider interface {
 	// Initialize configures the provider. Returns an error if the
 	// provider is misconfigured or the upstream is unreachable. The
@@ -162,16 +126,14 @@ type SandboxProvider interface {
 	HealthCheck(ctx context.Context) error
 
 	// SupportedLanguages lists language identifiers the provider
-	// accepts ("python", "nodejs"). Mirrors Python's
-	// get_supported_languages().
+	// accepts ("python", "nodejs").
 	SupportedLanguages() []string
 }
 
 // normalizeLanguage maps "python3"/"javascript"/"js"/"node" to the
 // canonical "python" / "nodejs" form used by the upstream sandboxes.
-// Returns "" for unsupported languages so the caller can reject them.
-// Matching the Python side's _normalize_language behavior
-// (lowercased before comparison), this is case-insensitive.
+// Comparison is case-insensitive, and unsupported languages return ""
+// so the caller can reject them.
 func normalizeLanguage(in string) string {
 	v := strings.ToLower(strings.TrimSpace(in))
 	switch v {

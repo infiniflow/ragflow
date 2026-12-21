@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package canvas implements the RAGFlow agent canvas Go port.
 //
 // Shared runtime contracts (CanvasState, Component, ComponentFactory,
@@ -60,12 +76,14 @@ type Canvas struct {
 }
 
 // CanvasComponent is the in-memory DSL node. The Obj.ComponentName
-// matches agent/component/<name>.py's class name (case-insensitive,
-// per Python v1 DSL semantics).
+// matches a registered component name (case-insensitive).
+// DisplayName is the editable graph node name used in execution logs. It is
+// runtime metadata rather than part of the executable component topology.
 type CanvasComponent struct {
-	Obj        CanvasComponentObj `json:"obj"`
-	Downstream []string           `json:"downstream"`
-	Upstream   []string           `json:"upstream"`
+	Obj         CanvasComponentObj `json:"obj"`
+	Downstream  []string           `json:"downstream"`
+	Upstream    []string           `json:"upstream"`
+	DisplayName string             `json:"-"`
 }
 
 type CanvasComponentObj struct {
@@ -76,11 +94,11 @@ type CanvasComponentObj struct {
 // Close releases resources held by components referenced in the canvas
 // DSL. It walks every component's params map and calls Close() on any
 // value that implements a Close() method (MCPToolAdapters, HTTP
-// clients, etc.). Mirrors Python's Graph.close() in agent/canvas.py.
+// clients, etc.).
 //
-// In Go's architecture MCP sessions are per-invocation and auto-torn
-// down; Close() is a best-effort hook that ensures idle HTTP
-// connections are released even when adapters outlive a single call.
+// MCP sessions are per-invocation and auto-torn down; Close() is a
+// best-effort hook that ensures idle HTTP connections are released even
+// when adapters outlive a single call.
 func (c *Canvas) Close() {
 	if c == nil {
 		return
@@ -125,7 +143,7 @@ func walkAndClose(v any, seen map[any]bool) {
 func safeClose(closer interface{ Close() }) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			common.Warn("canvas: Close() panicked", zap.Any("recover", rec))
+			common.Warn("agent: Close() panicked", zap.Any("recover", rec))
 		}
 	}()
 	closer.Close()

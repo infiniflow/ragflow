@@ -1,40 +1,68 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { CardContainer } from '@/components/card-container';
 import { EmptyCardType } from '@/components/empty/constant';
 import { EmptyAppCard } from '@/components/empty/empty';
-import ListFilterBar from '@/components/list-filter-bar';
+import { ListPageCard } from '@/components/list-page-card';
+import { NavGroupListFilterBar } from '@/layouts/components/nav-group-list-filter-bar';
+import { NavGroupTitle } from '@/layouts/components/nav-group-title';
+import { PrivilegeManagementDialog } from '@/ee/components/privilege-management/privilege-management-dialog';
 import { RenameDialog } from '@/components/rename-dialog';
-import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useGoToPreviousPageOnEmpty } from '@/hooks/logic-hooks';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useFetchAgentListByPage } from '@/hooks/use-agent-request';
 import { useDeleteCompilationTemplateGroup } from '@/hooks/use-compilation-template-group-request';
-import { Routes } from '@/routes';
+import { AgentListItemType } from '@/interfaces/database/agent';
 import { pick } from 'lodash';
-import { Clipboard, ClipboardPlus, FileInput, Plus } from 'lucide-react';
 import { useCallback, useEffect } from 'react';
-import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router';
 import { AgentCard } from './agent-card';
+import {
+  AgentCreateMenu,
+  AgentsEmptyStateActions,
+} from './agent-create-actions';
+import { AgentTabGroup } from './agent-tab-group';
+import { BuiltinPipelineSection } from './builtin-pipeline-section';
+import {
+  resolveAgentsEmptyState,
+  shouldShowBuiltinForCategory,
+  useBuiltinItems,
+} from './builtin-pipeline-list';
 import { CompilationTemplateCard } from './compilation-template-card';
-import { CreateAgentDialog } from './create-agent-dialog';
+import { FlowType } from '@/constants/agent';
+import { CreateAgentDialog } from '@/components/agent-creation/create-agent-dialog';
+import { useAgentCreateActions } from './hooks/use-agent-create-actions';
+import { useAgentTab } from './hooks/use-agent-tab';
 import { useCreateAgentOrPipeline } from './hooks/use-create-agent';
 import { useSelectFilters } from './hooks/use-select-filters';
 import { UploadAgentDialog } from './upload-agent-dialog';
 import { useHandleImportJsonFile } from './use-import-json';
 import { useRenameAgent } from './use-rename-agent';
-
-const CompilationGroupCategory = 'compilation_template_group';
+import { useShowPrivilegeDialog } from '@/ee/pages/agents/use-show-privilege-dialog';
 
 export default function Agents() {
-  const { t } = useTranslation();
+  const {
+    searchUrl,
+    setSearchUrl,
+    activeCategory,
+    activeType,
+    handleTabChange,
+  } = useAgentTab();
 
   const {
     data,
@@ -48,10 +76,22 @@ export default function Agents() {
     setFilterValue,
     handleFilterSubmit,
     checkValue,
-  } = useFetchAgentListByPage();
+    debouncedSearchString,
+  } = useFetchAgentListByPage(activeCategory);
 
-  const { navigateToAgentTemplates } = useNavigatePage();
-  const navigate = useNavigate();
+  // Built-in pipelines are parsing methods => dataflow canvases, so that section
+  // (and its catalog request) is mounted only for the Pipeline tab.
+  //
+  // The catalog is resolved here rather than by a reporting child, so the
+  // empty-state decision and the rendered section read the same matched items on
+  // the same render. A child that reported back through an effect left the first
+  // render believing there was no built-in content, which replaced the section
+  // with the "no pipelines yet" card.
+  const pipelineVisible = shouldShowBuiltinForCategory(activeCategory);
+  const { items: builtinItems, loading: builtinLoading } = useBuiltinItems(
+    activeCategory,
+    debouncedSearchString,
+  );
 
   const {
     agentRenameLoading,
@@ -75,11 +115,24 @@ export default function Agents() {
     fileUploadVisible,
     onFileUploadOk,
     hideFileUploadModal,
-  } = useHandleImportJsonFile();
+  } = useHandleImportJsonFile(activeCategory);
 
+  const createActions = useAgentCreateActions(
+    activeType,
+    activeCategory,
+    showCreatingModal,
+    handleImportJson,
+  );
+
+  const {
+    privilegeModalVisible,
+    hidePrivilegeModal,
+    handShowPrivilegeModal,
+    recordWithSourceType,
+  } = useShowPrivilegeDialog();
   const { deleteGroup } = useDeleteCompilationTemplateGroup();
 
-  const filters = useSelectFilters();
+  const filters = useSelectFilters(activeCategory);
 
   useEffect(() => {
     checkValue(filters);
@@ -99,11 +152,17 @@ export default function Agents() {
     setFilterValue,
   });
 
+  const { navigateToCompilationEditor } = useNavigatePage();
+
+  const handleCreateCompilation = useCallback(() => {
+    navigateToCompilationEditor();
+  }, [navigateToCompilationEditor]);
+
   const handleEditCompilation = useCallback(
     (id: string) => () => {
-      navigate(`${Routes.CompilationTemplatesEditNext}/${id}?source=agents`);
+      navigateToCompilationEditor(id);
     },
-    [navigate],
+    [navigateToCompilationEditor],
   );
 
   const handleDeleteCompilation = useCallback(
@@ -113,72 +172,64 @@ export default function Agents() {
     [deleteGroup],
   );
 
-  const [searchUrl, setSearchUrl] = useSearchParams();
   const isCreate = searchUrl.get('isCreate') === 'true';
 
   useEffect(() => {
     if (isCreate) {
       showCreatingModal();
-      searchUrl.delete('isCreate');
-      setSearchUrl(searchUrl);
+      const nextParams = new URLSearchParams(searchUrl);
+      nextParams.delete('isCreate');
+      setSearchUrl(nextParams, { replace: true });
     }
   }, [isCreate, showCreatingModal, searchUrl, setSearchUrl]);
 
+  const emptyState = resolveAgentsEmptyState({
+    dataLength: data.length,
+    builtinItemsLength: builtinItems.length,
+    searchString: debouncedSearchString,
+    listLoading,
+    builtinVisible: pipelineVisible,
+    builtinLoading: pipelineVisible && builtinLoading,
+  });
+
   return (
     <>
-      <article
-        className="size-full min-w-0 flex flex-col"
-        data-testid="agents-list"
-      >
-        <header className="mb-4 min-w-0 px-5 pt-8">
-          <ListFilterBar
-            title={t('flow.agents')}
-            icon="agents"
+      <ListPageCard as="article" data-testid="agents-list">
+        <div className="shrink-0 px-5 pt-5">
+          <NavGroupTitle />
+        </div>
+        <header className="mb-5 min-w-0 px-5 pt-5">
+          <NavGroupListFilterBar
             searchString={searchString}
             onSearchChange={handleInputChange}
             filters={filters}
             onChange={handleFilterSubmit}
             value={filterValue}
+            leftPanel={
+              <AgentTabGroup
+                activeCategory={activeCategory}
+                onTabChange={handleTabChange}
+              />
+            }
           >
-            <DropdownMenu>
-              <DropdownMenuTrigger data-testid="create-agent" asChild>
-                <Button>
-                  <Plus className="size-[1em]" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent data-testid="agent-create-menu">
-                <DropdownMenuItem
-                  justifyBetween={false}
-                  onClick={showCreatingModal}
-                >
-                  <Clipboard />
-                  {t('flow.createFromBlank')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  justifyBetween={false}
-                  onClick={() => navigateToAgentTemplates()}
-                >
-                  <ClipboardPlus />
-                  {t('flow.createFromTemplate')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="agent-import-json"
-                  justifyBetween={false}
-                  onClick={handleImportJson}
-                >
-                  <FileInput />
-                  {t('flow.importJsonFile')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </ListFilterBar>
+            {createActions.length > 0 && (
+              <AgentCreateMenu
+                actions={createActions}
+                directOnClick={
+                  activeType === FlowType.Compiler
+                    ? handleCreateCompilation
+                    : undefined
+                }
+              />
+            )}
+          </NavGroupListFilterBar>
         </header>
 
-        {data.length ? (
+        {emptyState === 'content' ? (
           <>
             <CardContainer className="flex-1 overflow-auto px-5">
               {data.map((x) =>
-                x.type === CompilationGroupCategory ? (
+                x.type === AgentListItemType.CompilationTemplateGroup ? (
                   <CompilationTemplateCard
                     key={x.id}
                     data={x}
@@ -190,31 +241,43 @@ export default function Agents() {
                     key={x.id}
                     data={x}
                     showAgentRenameModal={showAgentRenameModal}
+                    showPrivilegeModal={handShowPrivilegeModal(x)}
                   />
                 ),
               )}
+
+              {pipelineVisible && (
+                <BuiltinPipelineSection
+                  canvasCategory={activeCategory}
+                  searchString={debouncedSearchString}
+                  showDivider={data.length > 0}
+                />
+              )}
             </CardContainer>
 
-            <footer className="mt-4 px-5 pb-5">
-              <RAGFlowPagination
-                {...pick(pagination, 'current', 'pageSize')}
-                total={pagination.total}
-                onChange={handlePageChange}
-              />
-            </footer>
+            {data.length > 0 && (
+              <footer className="mt-4 px-5 pb-5">
+                <RAGFlowPagination
+                  {...pick(pagination, 'current', 'pageSize')}
+                  total={pagination.total}
+                  onChange={handlePageChange}
+                />
+              </footer>
+            )}
           </>
-        ) : searchString ? (
+        ) : emptyState === 'search-empty' ? (
           <div className="flex-1 flex items-center justify-center">
             <EmptyAppCard
               showIcon
               size="large"
               className="w-[480px] p-14"
               isSearch
+              testId="agents-search-empty"
               type={EmptyCardType.Agent}
-              onClick={() => showCreatingModal()}
+              onClick={showCreatingModal}
             />
           </div>
-        ) : listLoading ? null : (
+        ) : emptyState === 'loading' ? null : (
           <div className="flex-1 flex items-center justify-center">
             <EmptyAppCard
               showIcon
@@ -222,47 +285,12 @@ export default function Agents() {
               className="w-[480px] p-14 !cursor-default"
               type={EmptyCardType.Agent}
               tabIndex={-1}
-              // onClick={() => showCreatingModal()}
             >
-              <ul className="flex flex-col gap-y-5 text-text-secondary text-sm pt-5">
-                <li data-testid="agents-empty-create">
-                  <Button
-                    variant="static"
-                    size="auto"
-                    onClick={showCreatingModal}
-                  >
-                    <Clipboard className="size-[1em]" />
-                    {t('flow.createFromBlank')}
-                  </Button>
-                </li>
-
-                <li>
-                  <Button
-                    asLink
-                    variant="static"
-                    size="auto"
-                    to={Routes.AgentTemplates}
-                  >
-                    <ClipboardPlus className="size-[1em]" />
-                    {t('flow.createFromTemplate')}
-                  </Button>
-                </li>
-
-                <li>
-                  <Button
-                    variant="static"
-                    size="auto"
-                    onClick={handleImportJson}
-                  >
-                    <FileInput className="size-[1em]" />
-                    {t('flow.importJsonFile')}
-                  </Button>
-                </li>
-              </ul>
+              <AgentsEmptyStateActions actions={createActions} />
             </EmptyAppCard>
           </div>
         )}
-      </article>
+      </ListPageCard>
 
       {agentRenameVisible && (
         <RenameDialog
@@ -277,6 +305,7 @@ export default function Agents() {
           loading={loading}
           visible={creatingVisible}
           hideModal={hideCreatingModal}
+          selectedType={activeType}
           onOk={handleCreateAgentOrPipeline}
         ></CreateAgentDialog>
       )}
@@ -285,6 +314,12 @@ export default function Agents() {
           hideModal={hideFileUploadModal}
           onOk={onFileUploadOk}
         ></UploadAgentDialog>
+      )}
+      {privilegeModalVisible && (
+        <PrivilegeManagementDialog
+          hideModal={hidePrivilegeModal}
+          initialValues={recordWithSourceType}
+        ></PrivilegeManagementDialog>
       )}
     </>
   );

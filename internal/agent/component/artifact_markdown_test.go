@@ -3,7 +3,7 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
-//  You may obtain a copy of copy of the License at
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
@@ -50,6 +50,19 @@ func TestFormatArtifactMarkdown_DownloadLink(t *testing.T) {
 	}
 	got := formatArtifactMarkdown(arts, "answer")
 	want := "\n\n[Download report.pdf](https://example.com/report.pdf)"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestFormatArtifactMarkdown_ImageMIMEType: an image/ MIME type wins
+// over the URL extension, matching the Python collector's routing.
+func TestFormatArtifactMarkdown_ImageMIMEType(t *testing.T) {
+	arts := []artifactEntry{
+		{Name: "chart.bin", URL: "/api/v1/documents/artifact/1ae8d553478544628bb8be267d502371.bin", MIMEType: "image/png"},
+	}
+	got := formatArtifactMarkdown(arts, "answer")
+	want := "\n\n![chart.bin](/api/v1/documents/artifact/1ae8d553478544628bb8be267d502371.bin)"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}

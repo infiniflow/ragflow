@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -13,7 +29,7 @@ import (
 func TestBuildModelWrapperChain_NoConfig(t *testing.T) {
 	base := &mockModel{}
 	base.addResp("raw")
-	model := BuildModelWrapperChain(base, nil, DefaultReActConfig[*schema.Message](), nil)
+	model := BuildModelWrapperChain(context.Background(), base, nil, DefaultReActConfig[*schema.Message](), nil)
 	if model == nil {
 		t.Fatal("nil model")
 	}
@@ -31,7 +47,7 @@ func TestBuildModelWrapperChain_WithRetry(t *testing.T) {
 	base.addResp("retry-ok")
 	cfg := DefaultReActConfig[*schema.Message]()
 	cfg.RetryConfig = &ModelRetryConfig{MaxRetries: 2}
-	model := BuildModelWrapperChain(base, nil, cfg, nil)
+	model := BuildModelWrapperChain(context.Background(), base, nil, cfg, nil)
 	if model == nil {
 		t.Fatal("nil model")
 	}
@@ -52,7 +68,7 @@ func TestBuildModelWrapperChain_WithFailover(t *testing.T) {
 
 	cfg := DefaultReActConfig[*schema.Message]()
 	cfg.FailoverConfig = &FailoverConfigMsg{Models: []Model[*schema.Message]{fallback}}
-	model := BuildModelWrapperChain(primary, nil, cfg, nil)
+	model := BuildModelWrapperChain(context.Background(), primary, nil, cfg, nil)
 	resp, err := model.Generate(t.Context(), []Message{schema.UserMessage("hi")})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -73,7 +89,7 @@ func TestBuildModelWrapperChain_WithMiddleware(t *testing.T) {
 	base.addResp("mw-ok")
 	cfg := DefaultReActConfig[*schema.Message]()
 	cfg.Middlewares = []ReActMiddleware{mw}
-	model := BuildModelWrapperChain(base, nil, cfg, nil)
+	model := BuildModelWrapperChain(context.Background(), base, nil, cfg, nil)
 	resp, err := model.Generate(t.Context(), []Message{schema.UserMessage("hi")})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -102,7 +118,7 @@ func TestBuildModelWrapperChain_WithFullChain(t *testing.T) {
 	cfg.FailoverConfig = &FailoverConfigMsg{Models: []Model[*schema.Message]{fallback}}
 	cfg.Middlewares = []ReActMiddleware{mw}
 
-	model := BuildModelWrapperChain(primary, nil, cfg, nil)
+	model := BuildModelWrapperChain(context.Background(), primary, nil, cfg, nil)
 	resp, err := model.Generate(t.Context(), []Message{schema.UserMessage("hi")})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -118,7 +134,7 @@ func TestBuildModelWrapperChain_NilMiddleware(t *testing.T) {
 	base.addResp("nil-mw")
 	cfg := DefaultReActConfig[*schema.Message]()
 	cfg.Middlewares = []ReActMiddleware{nil, nil}
-	model := BuildModelWrapperChain(base, nil, cfg, nil)
+	model := BuildModelWrapperChain(context.Background(), base, nil, cfg, nil)
 	_, err := model.Generate(t.Context(), []Message{schema.UserMessage("hi")})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)

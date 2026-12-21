@@ -235,8 +235,12 @@ func (c *HTTPClient) Post(path string, body []byte) (*http.Response, error) {
 
 // PostJSON performs a POST request with JSON content type
 func (c *HTTPClient) PostJSON(path string, body []byte) (*http.Response, error) {
-	c.SetHeader("Content-Type", "application/json")
-	return c.Post(path, body)
+	req, err := c.prepareRequest(http.MethodPost, c.GetFullURL(path), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return c.httpClient.Do(req)
 }
 
 // Put performs a PUT request
@@ -259,7 +263,7 @@ func (c *HTTPClient) Delete(path string) (*http.Response, error) {
 	return c.httpClient.Do(req)
 }
 
-// Do performs a request with the given method
+// Do perform a request with the given method
 func (c *HTTPClient) Do(method, path string, body []byte) (*http.Response, error) {
 	urlStr := c.GetFullURL(path)
 	var bodyReader io.Reader

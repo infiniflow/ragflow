@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -7,17 +23,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"ragflow/internal/deepdoc/parser/pdf/table"
 	"strings"
 )
 
 // parsePDFWithTCADP sends PDF binary data to the TCADP cloud reconstruction
 // service. Thin wrapper over the shared parseWithTCADP core — env-fallbacks
 // and request construction live there.
-func parsePDFWithTCADP(filename string, data []byte, parser *PDFParser) ParseResult {
-	return parseWithTCADP(context.Background(), filename, data, "PDF",
+func parsePDFWithTCADP(ctx context.Context, filename string, data []byte, parser *PDFParser) ParseResult {
+	return parseWithTCADP(ctx, filename, data, "PDF",
 		parser.TCADPAPIServer, parser.TCADPAPIKey,
-		parser.TCADPTableResultType, parser.TCADPMarkdownImageResponseType,
-		parser.OutputFormat)
+		parser.TCADPTableResultType, parser.TCADPMarkdownImageResponseType)
 }
 
 func tcadpItemsFromZip(zipBytes []byte) ([]map[string]any, int, error) {
@@ -83,23 +99,26 @@ func tcadpAnyToItems(raw any) []map[string]any {
 		emit := func(text, docType, layout string) []map[string]any {
 			m := map[string]any{"text": text, "doc_type_kwd": docType, "layout": layout}
 			if page > 0 {
-				// 1-indexed 5-tuple. AddPositions is a passthrough so
-				// the final position_int / page_num_int carry the same
-				// 1-indexed page number the caller passes. Mirrors
-				// Python presentation.py:148-149.
+				m["page_number"] = page
+				// 1-indexed 5-tuple; addPDFPositions passes it through so
+				// position_int / page_num_int preserve the 1-indexed page number.
 				m["positions"] = []float64{float64(page), 0, 0, 0, 0}
 			}
 			return []map[string]any{m}
 		}
 		switch contentType {
 		case "table":
-			if text == "" {
-				text = tcadpTableRowsText(v["table_data"])
+			if rows := tcadpTableRows(v["table_data"]); rowsHaveText(rows) {
+				text = table.SimpleRowsToHTML(rows)
 			}
 			if text == "" {
 				return nil
 			}
-			return emit(text, "table", "table")
+			items := emit(text, pdfTableDocType(text), "table")
+			for _, it := range items {
+				projectPDFTable(it)
+			}
+			return items
 		case "image":
 			caption := strings.TrimSpace(stringValue(v["caption"]))
 			if caption == "" {
@@ -124,8 +143,7 @@ func tcadpAnyToItems(raw any) []map[string]any {
 // extractTCADPPage returns the 1-indexed page number carried by a raw TCADP
 // element, using the same key set collectPDFPageNumbers walks
 // (pdf_parser_remote_common.go). It returns 0 when the element has no page
-// information (e.g. spreadsheet TCADP), so callers can skip position emission
-// and remain parity-correct with Python (table.py sets no page either).
+// information (e.g. spreadsheet TCADP), so callers skip position emission.
 func extractTCADPPage(v map[string]any) int {
 	for _, key := range []string{"page_number", "page_num", "page_no", "page_index", "page_idx", "page"} {
 		if page := int(numberValue(v[key])); page > 0 {
@@ -135,17 +153,17 @@ func extractTCADPPage(v map[string]any) int {
 	return 0
 }
 
-func tcadpTableRowsText(raw any) string {
-	table, ok := raw.(map[string]any)
+func tcadpTableRows(raw any) [][]string {
+	data, ok := raw.(map[string]any)
 	if !ok {
-		return ""
+		return nil
 	}
-	rows, ok := table["rows"].([]any)
+	rawRows, ok := data["rows"].([]any)
 	if !ok {
-		return ""
+		return nil
 	}
-	lines := make([]string, 0, len(rows))
-	for _, rowRaw := range rows {
+	rows := make([][]string, 0, len(rawRows))
+	for _, rowRaw := range rawRows {
 		row, ok := rowRaw.([]any)
 		if !ok {
 			continue
@@ -154,9 +172,9 @@ func tcadpTableRowsText(raw any) string {
 		for _, col := range row {
 			cols = append(cols, stringValue(col))
 		}
-		lines = append(lines, strings.Join(cols, " | "))
+		rows = append(rows, cols)
 	}
-	return strings.Join(lines, "\n")
+	return rows
 }
 
 func bearer(apiKey string) string {

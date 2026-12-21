@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { act, renderHook } from '@testing-library/react';
 
 jest.mock('react-router', () => ({
@@ -47,7 +63,9 @@ jest.mock('./constant', () => ({
 }));
 
 import { testDataSource } from '@/services/data-source-service';
-import { useTestDataSource } from './hooks';
+import { useQuery } from '@tanstack/react-query';
+import { useDataSourceInfo } from './constant';
+import { useListDataSource, useTestDataSource } from './hooks';
 
 const mockTest = jest.mocked(testDataSource);
 
@@ -62,7 +80,7 @@ describe('useTestDataSource', () => {
     jest.clearAllMocks();
   });
 
-  it('does not run Test Connection when the required name field is empty', async () => {
+  it('does not run Test Connection when connector validation fails', async () => {
     const formRef = {
       current: {
         getFilteredValues: () => ({ id: '1', name: '', source: 'mysql' }),
@@ -77,8 +95,10 @@ describe('useTestDataSource', () => {
       await result.current.handleTest();
     });
 
+    // Test connection validates connector fields (source/config), not the
+    // display name — the name/id fields are intentionally excluded (#18495).
     expect(formRef.current.trigger).toHaveBeenCalledWith(
-      expect.arrayContaining(['name']),
+      expect.arrayContaining(['source']),
     );
     expect(mockTest).not.toHaveBeenCalled();
   });
@@ -100,12 +120,40 @@ describe('useTestDataSource', () => {
     });
 
     expect(formRef.current.trigger).toHaveBeenCalledWith(
-      expect.arrayContaining(['name']),
+      expect.arrayContaining(['source']),
     );
     expect(mockTest).toHaveBeenCalledWith('1', {
       source: 'mysql',
       config: {},
     });
   });
+});
 
+describe('useListDataSource', () => {
+  it('keeps stored connections visible when their source metadata is unavailable', () => {
+    const connection = {
+      id: 'legacy-connection',
+      name: 'Existing connection',
+      source: 'retired_source',
+    };
+    jest.mocked(useQuery).mockReturnValue({
+      data: [connection],
+      isFetching: false,
+    } as never);
+    jest.mocked(useDataSourceInfo).mockReturnValue({
+      dataSourceInfo: {},
+    } as never);
+
+    const { result } = renderHook(() => useListDataSource());
+
+    expect(result.current.categorizedList).toEqual([
+      {
+        id: 'retired_source',
+        name: 'retired_source',
+        description: '',
+        icon: null,
+        list: [connection],
+      },
+    ]);
+  });
 });

@@ -17,9 +17,16 @@
 import { cn } from '@/lib/utils';
 import { PropsWithChildren } from 'react';
 
-type CardContainerProps = { className?: string } & PropsWithChildren;
+type CardContainerProps = {
+  className?: string;
+  showBottomSpacer?: boolean;
+} & PropsWithChildren;
 
-export function CardContainer({ children, className }: CardContainerProps) {
+export function CardContainer({
+  children,
+  className,
+  showBottomSpacer = true,
+}: CardContainerProps) {
   return (
     <div
       className={cn(
@@ -28,7 +35,9 @@ export function CardContainer({ children, className }: CardContainerProps) {
       )}
     >
       {children}
-      <div className="col-span-full h-6" aria-hidden="true" />
+      {showBottomSpacer && (
+        <div className="col-span-full h-6" aria-hidden="true" />
+      )}
     </div>
   );
 }

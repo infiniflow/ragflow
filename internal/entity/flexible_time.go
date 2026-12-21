@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package entity
@@ -20,11 +20,14 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/mail"
 	"regexp"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
+
+	"ragflow/internal/common"
 )
 
 // compactOffsetPattern expands the legacy "+0000" style offsets to "+00:00".
@@ -106,16 +109,15 @@ func (f *FlexibleTime) parse(value string) {
 		}
 	}
 	if strings.TrimSpace(original) != "" {
-		log.Printf("flexible_time: cannot parse %q as time, falling back to zero time", original)
+		common.Warn("flexible_time: cannot parse value as time, falling back to zero time", zap.String("value", original))
 	}
 	*f = FlexibleTime{}
 }
 
 // Value implements driver.Valuer. The shared sync_logs columns are varchar
 // and the metadata DSN renders time.Time in the local zone, so an explicit
-// UTC ISO string is written to keep the stored instant unambiguous. The
-// layout mirrors Python's DateTimeTzField.db_value (datetime.isoformat on a
-// UTC value): 6-digit microseconds and a "+00:00" offset.
+// UTC ISO string is written to keep the stored instant unambiguous: 6-digit
+// microseconds and a "+00:00" offset.
 func (f FlexibleTime) Value() (driver.Value, error) {
 	value := time.Time(f)
 	if value.IsZero() {

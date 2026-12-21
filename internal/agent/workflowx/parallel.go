@@ -22,11 +22,8 @@
 // the outer workflow sees a single node; the fan-out is entirely
 // inside the lambda body.
 //
-// The first release is invoke-only on the outer lambda; the inner
-// per-item sub-workflow is invoked via runner.Invoke.
-//
-// See .claude/plans/eino-workflow-parallel.md (and
-// .omc/autopilot/spec.md) for the design rationale.
+// The outer lambda is invoke-only; the inner per-item sub-workflow is invoked
+// via runner.Invoke.
 package workflowx
 
 import (
@@ -36,6 +33,8 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+
+	"ragflow/internal/agent/runtime"
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -70,7 +69,7 @@ type parallelOptions struct {
 	runOpts             []compose.Option
 	checkpointBuilder   func(nodeKey string, index int) string
 	enableSubCheckpoint bool
-	contextBuilder      func(ctx context.Context, item any, index int) context.Context
+	contextBuilder      func(ctx context.Context, item any, index int) (context.Context, error)
 }
 
 // WithParallelMaxConcurrency caps the number of per-item sub-workflow
@@ -78,8 +77,7 @@ type parallelOptions struct {
 //
 // n <= 1  — sequential execution on the calling goroutine (no
 // goroutines are spawned for any input length).
-// n  > 1  — bounded fan-out using a semaphore of size n; the first
-// item still runs on the main goroutine.
+// n  > 1  — up to n workers invoke items concurrently.
 //
 // The default is 0 (sequential).
 func WithParallelMaxConcurrency(n int) ParallelOption {
@@ -147,10 +145,9 @@ func WithParallelEnableSubCheckpoint(enable bool) ParallelOption {
 }
 
 // WithParallelContextBuilder decorates the per-item sub-workflow
-// context before Invoke. This lets callers attach item-scoped runtime
-// state without changing the outer []I -> []O parallel API.
+// context before Invoke. A builder error skips invoking that item.
 func WithParallelContextBuilder(
-	b func(ctx context.Context, item any, index int) context.Context,
+	b func(ctx context.Context, item any, index int) (context.Context, error),
 ) ParallelOption {
 	return func(o *parallelOptions) {
 		if b != nil {
@@ -328,10 +325,13 @@ func runParallelInvoke[I, O any](
 	effectiveItems := items
 	if isResume && prev != nil {
 		var restored []I
-		if rErr := json.Unmarshal(prev.OriginalInputsJSON, &restored); rErr != nil {
+		if rErr := runtime.UnmarshalCheckpointJSON(prev.OriginalInputsJSON, &restored); rErr != nil {
 			return nil, fmt.Errorf("%w: decode original_inputs_json: %w", ErrParallelResumeStateInvalid, rErr)
 		}
 		effectiveItems = restored
+		if prev.TotalCount != len(effectiveItems) {
+			return nil, fmt.Errorf("%w: total_count %d does not match restored input count %d", ErrParallelResumeStateInvalid, prev.TotalCount, len(effectiveItems))
+		}
 	}
 	if len(effectiveItems) == 0 {
 		return []O{}, nil
@@ -347,6 +347,7 @@ func runParallelInvoke[I, O any](
 
 	bridgeState := defaultBridge
 	outputs := make([]O, totalCount)
+	completedResults := make(map[int]any)
 
 	if isResume && prev != nil {
 		totalCount = prev.TotalCount
@@ -356,8 +357,7 @@ func runParallelInvoke[I, O any](
 		outputs = make([]O, totalCount)
 		// Replay completed results into the correct output slots.
 		// The persisted value came through a JSON round-trip so
-		// numeric types are float64; we coerce to O via an
-		// intermediate any round-trip.
+		// numeric types need coercion back to the requested output type.
 		for idx, v := range prev.CompletedResults {
 			if idx < 0 || idx >= totalCount {
 				return nil, fmt.Errorf("%w: completed index %d out of range", ErrParallelResumeStateInvalid, idx)
@@ -367,6 +367,7 @@ func runParallelInvoke[I, O any](
 				return nil, fmt.Errorf("%w: cannot coerce completed result at index %d (type %T) to target type", ErrParallelResumeStateInvalid, idx, v)
 			}
 			outputs[idx] = typed
+			completedResults[idx] = typed
 		}
 		// Only re-invoke the previously-interrupted indices.
 		indicesToProcess = append([]int(nil), prev.InterruptedIndices...)
@@ -374,14 +375,13 @@ func runParallelInvoke[I, O any](
 		bridgeState = newParallelBridgeState(prev.ItemCheckpoints)
 	}
 
-	// Run all items. The sequential / semaphore-bounded fan-out
+	// Run all items. The sequential / worker-bounded fan-out
 	// is delegated to runParallelFanout.
 	results := runParallelFanout(ctx, nodeKey, sub, effectiveItems, indicesToProcess, options, bridgeState)
 
 	// Drain the result channel, categorising each entry.
 	var normalErr error
 	var interruptErrs []error
-	completedResults := make(map[int]any)
 	for r := range results {
 		if r.err == nil {
 			if r.index >= 0 && r.index < len(outputs) {
@@ -438,11 +438,8 @@ func runParallelInvoke[I, O any](
 }
 
 // coerceAnyToO adapts a JSON-roundtripped any to the typed
-// output O. JSON decoding maps numeric types to float64 by
-// default, so a value that originated as int, int64, float32,
-// etc. comes back as float64. This helper covers the common
-// numeric conversions; for non-numeric O, the direct assertion
-// is used.
+// output O. Ordinary numbers decode as float64; large integer IDs
+// remain json.Number and convert directly to the requested numeric type.
 func coerceAnyToO[O any](v any) (O, bool) {
 	var zero O
 	if v == nil {
@@ -450,6 +447,13 @@ func coerceAnyToO[O any](v any) (O, bool) {
 	}
 	if typed, ok := v.(O); ok {
 		return typed, true
+	}
+	if number, ok := v.(json.Number); ok {
+		// Let the target numeric type enforce its own range without a float64 hop.
+		if err := json.Unmarshal([]byte(number.String()), &zero); err != nil {
+			return zero, false
+		}
+		return zero, true
 	}
 	// JSON-decode coercion: float64 -> O when O is one of the
 	// common numeric types. We use reflect-free type switches.
@@ -514,7 +518,7 @@ func loadParallelSnapshot(ctx context.Context) (*ParallelInterruptState, bool, e
 	// store. Production code never sets this key.
 	if raw, ok := ctx.Value(parallelResumeBackdoorKey{}).([]byte); ok && len(raw) > 0 {
 		var st ParallelInterruptState
-		if err := json.Unmarshal(raw, &st); err != nil {
+		if err := runtime.UnmarshalCheckpointJSON(raw, &st); err != nil {
 			return nil, false, fmt.Errorf("%w: decode state: %w", ErrParallelResumeStateInvalid, err)
 		}
 		if st.TotalCount < 0 {
@@ -530,7 +534,7 @@ func loadParallelSnapshot(ctx context.Context) (*ParallelInterruptState, bool, e
 		return nil, false, nil
 	}
 	var st ParallelInterruptState
-	if err := json.Unmarshal(payload, &st); err != nil {
+	if err := runtime.UnmarshalCheckpointJSON(payload, &st); err != nil {
 		return nil, false, fmt.Errorf("%w: decode state: %w", ErrParallelResumeStateInvalid, err)
 	}
 	if st.TotalCount < 0 {
@@ -619,17 +623,14 @@ type parallelTaskResult struct {
 
 // runParallelFanout executes the per-item sub-workflow calls
 // according to the configured concurrency policy and returns a
-// channel of results. The channel is closed once every item has
-// reported (success, interrupt, or error).
+// channel of results. On cancellation it reports one error for
+// unscheduled work, then closes after admitted items finish.
 //
 // Concurrency policy:
-//   - maxConcurrency <= 1: strictly sequential, no goroutines
-//     spawned (matches plan §"Concurrency policy" and the P0
-//     acceptance criterion "no goroutine spawns for 0 or 1").
-//   - maxConcurrency > 1: bounded fan-out via a buffered channel
-//     semaphore of size maxConcurrency. The first item runs on
-//     the main goroutine; subsequent items run in worker
-//     goroutines that acquire the semaphore before invoking.
+//   - maxConcurrency <= 1: strictly sequential, no goroutines spawned.
+//   - maxConcurrency > 1: a fixed worker count processes queued
+//     items, so blocked work does not delay admission or create
+//     one goroutine per item.
 //
 // Per-item panics are recovered and surfaced as a normal error
 // wrapped with "item %d:" so the outer lambda never crashes.
@@ -664,7 +665,12 @@ func runParallelFanout[I, O any](
 		// Bridge store wiring for this item.
 		subCtx = withParallelBridgeState(subCtx, bridgeState)
 		if options.contextBuilder != nil {
-			subCtx = options.contextBuilder(subCtx, items[idx], idx)
+			var err error
+			subCtx, err = options.contextBuilder(subCtx, items[idx], idx)
+			if err != nil {
+				resultCh <- parallelTaskResult{index: idx, err: err}
+				return
+			}
 		}
 
 		invokeOpts := make([]compose.Option, 0, len(options.runOpts)+1)
@@ -696,25 +702,36 @@ func runParallelFanout[I, O any](
 		return resultCh
 	}
 
-	// Concurrent path. Use a buffered channel semaphore.
-	sem := make(chan struct{}, options.maxConcurrency)
+	// Keep the pending queue no larger than the active worker count.
+	workers := min(options.maxConcurrency, len(indices))
+	jobs := make(chan int, workers)
 	var wg sync.WaitGroup
-	for i, idx := range indices {
-		wg.Add(1)
-		idx := idx
-		if i == 0 {
-			// First task runs on the main goroutine.
-			runOne(idx)
-			wg.Done()
-			continue
-		}
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			runOne(idx)
-		}()
+	for range workers {
+		wg.Go(func() {
+			for idx := range jobs {
+				if err := ctx.Err(); err != nil {
+					resultCh <- parallelTaskResult{index: idx, err: err}
+					continue
+				}
+				runOne(idx)
+			}
+		})
 	}
+	wg.Go(func() {
+		defer close(jobs)
+		for _, idx := range indices {
+			if err := ctx.Err(); err != nil {
+				resultCh <- parallelTaskResult{index: idx, err: err}
+				return
+			}
+			select {
+			case jobs <- idx:
+			case <-ctx.Done():
+				resultCh <- parallelTaskResult{index: idx, err: ctx.Err()}
+				return
+			}
+		}
+	})
 	go func() {
 		wg.Wait()
 		close(resultCh)

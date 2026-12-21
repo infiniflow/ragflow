@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -26,7 +42,7 @@ func (w *eventSenderModelWrapper[M]) Generate(ctx context.Context, msgs []M, opt
 	if err != nil {
 		return resp, err
 	}
-	if w.execCtx != nil && w.execCtx.generator != nil && !isNilMessage(resp) {
+	if w.execCtx != nil && w.execCtx.canSend() && !isNilMessage(resp) {
 		w.execCtx.send(typedModelOutputEvent(resp, nil))
 	}
 	return resp, nil
@@ -201,7 +217,10 @@ func (w *callbackModelWrapper[M]) BindTools(tools []*schema.ToolInfo) error {
 //
 // The chain is built from innermost (closest to model) to outermost.
 // allToolInfos contains the merged tool infos from config.Tools + ToolContributor middlewares.
-func BuildModelWrapperChain[M MessageType](base Model[M], ec *reActExecCtx, cfg *ReActConfig[M], allToolInfos []*schema.ToolInfo) Model[M] {
+func BuildModelWrapperChain[M MessageType](ctx context.Context, base Model[M], ec *reActExecCtx, cfg *ReActConfig[M], allToolInfos []*schema.ToolInfo) Model[M] {
+	if ec != nil {
+		ctx = withReActExecCtx(ctx, ec)
+	}
 	model := base
 
 	// 1. Event sender (skip if user middlewares provide their own to avoid duplicates)
@@ -230,7 +249,7 @@ func BuildModelWrapperChain[M MessageType](base Model[M], ec *reActExecCtx, cfg 
 			ModelRetryConfig:    cfg.RetryConfig,
 			ModelFailoverConfig: cfg.FailoverConfig,
 		}
-		wrapped, err := mw.WrapModel(context.Background(), model, mc)
+		wrapped, err := mw.WrapModel(ctx, model, mc)
 		if err == nil && wrapped != nil {
 			model = wrapped
 		}

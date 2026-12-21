@@ -42,6 +42,7 @@ func TestContainsJinjaSyntax_PlainReference(t *testing.T) {
 		"hello {{name}}",
 		"{{a.b}}",
 		"{{ cpn_0@content }}",
+		"{{ cpn_0@content }} | literal pipe",
 		"no refs at all",
 		"",
 	}
@@ -188,6 +189,70 @@ func TestResolveTemplateAuto_FilterFallsToGonja(t *testing.T) {
 	}
 	if got != "AUTO" {
 		t.Errorf("output = %q, want \"AUTO\" (filter applied via gonja path)", got)
+	}
+}
+
+func TestResolveTemplateAutoResolvesSysAndEnvNamespaces(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.MergeNamespaces(
+		map[string]any{"query": "rag"},
+		map[string]any{"max_tokens": 32},
+		nil,
+	)
+
+	got, err := ResolveTemplateAuto("{{sys.query}} | literal pipe", state)
+	if err != nil {
+		t.Fatalf("ResolveTemplateAuto with literal pipe: %v", err)
+	}
+	if want := "rag | literal pipe"; got != want {
+		t.Fatalf("ResolveTemplateAuto with literal pipe = %q, want %q", got, want)
+	}
+
+	got, err = ResolveTemplateAuto("{{ sys.query | upper }} / {{ env.max_tokens }}", state)
+	if err != nil {
+		t.Fatalf("ResolveTemplateAuto with Jinja filter: %v", err)
+	}
+	if want := "RAG / 32"; got != want {
+		t.Fatalf("ResolveTemplateAuto with Jinja filter = %q, want %q", got, want)
+	}
+}
+
+func TestResolveTemplateAutoIterationAliases(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.SetGlobal("__item__", "rail")
+	state.SetGlobal("__index__", 0)
+	state.SetGlobal("unrelated", "private")
+
+	for _, tc := range []struct{ template, want string }{
+		{"route-{{item}}-{{index}}{# label #}", "route-rail-0"},
+		{"route-{{ item | upper }}-{{ index }}", "route-RAIL-0"},
+		{"{{ unrelated }}{{ __item__ }}{{ __index__ }}{# internal keys #}", ""},
+	} {
+		got, err := ResolveTemplateAuto(tc.template, state)
+		if err != nil {
+			t.Fatalf("ResolveTemplateAuto(%q): %v", tc.template, err)
+		}
+		if got != tc.want {
+			t.Errorf("ResolveTemplateAuto(%q) = %q, want %q", tc.template, got, tc.want)
+		}
+	}
+}
+
+func TestResolveTemplateAutoIterationAliasScope(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.SetVar("item", "content", "source")
+	state.SetVar("index", "content", "position")
+
+	got, err := ResolveTemplateAuto("{{ item.content | upper }}-{{ index.content }}", state)
+	if err != nil || got != "SOURCE-position" {
+		t.Fatalf("outside iteration: got %q, err %v", got, err)
+	}
+
+	state.SetGlobal("__item__", "bus")
+	state.SetGlobal("__index__", 1)
+	got, err = ResolveTemplateAuto("{{ item | upper }}-{{ index }}", state)
+	if err != nil || got != "BUS-1" {
+		t.Fatalf("inside iteration: got %q, err %v", got, err)
 	}
 }
 

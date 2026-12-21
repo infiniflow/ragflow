@@ -23,7 +23,6 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
-import { LLMFactory } from '@/constants/llm';
 import { useTranslate } from '@/hooks/common-hooks';
 import { ListChevronsDownUp, ListChevronsUpDown, Trash2 } from 'lucide-react';
 import {
@@ -34,34 +33,36 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { DRAFT_INSTANCE_SENTINEL, SavedModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
-import VerifyButton from '../verify-button';
+import { InstanceSaveButton } from './instance-save-button';
 import { cn } from '@/lib/utils';
 
 /**
  * The saved (non-draft) variant of the provider instance card.
  *
  * Renders a Collapsible whose trigger shows a chevron toggle + the
- * instance name (double-click to rename) + delete button, and whose
- * content holds the form fields, the verify button, and (when
+ * instance name (double-click to rename) + delete and Save buttons, and
+ * whose content holds the form fields, the verify button, and (when
  * expanded) the per-instance models section.
  *
- * Auto-save has been removed; the parent's top Save button drives all
- * persistence through the imperative ref API.
+ * The header Save button persists only this instance.
  */
 export function SavedModeCard({
   formFields,
   formDefaultValues,
   formRef,
-  handleVerify,
   handleDelete,
+  handleSave,
+  saving,
   handleInstanceModelsEdited,
   providerName,
   instanceName,
   editedInstanceName,
   onRename,
   instance,
+  canManage,
   instanceDetailsLoaded,
   modelInfoRef,
   onInstanceModelsStatusChange,
@@ -97,11 +98,6 @@ export function SavedModeCard({
     }
   }, [renaming]);
 
-  const startRename = () => {
-    setRenameValue(editedInstanceName);
-    setRenaming(true);
-  };
-
   const commitRename = () => {
     setRenaming(false);
     const trimmed = renameValue.trim();
@@ -133,14 +129,14 @@ export function SavedModeCard({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="bg-bg-card px-5 py-3 rounded-xl"
+      className="border border-border-button px-5 py-3 rounded-xl"
     >
       <CollapsibleTrigger asChild>
         <div
-          className={cn('flex items-center gap-1 w-full ', open ? 'mb-5' : '')}
+          className={cn('flex items-center gap-2 w-full ', open ? 'mb-5' : '')}
         >
           <div
-            className="group w-[calc(100%-40px)] flex items-center flex-1 gap-2 cursor-pointer rounded-md"
+            className="group flex items-center flex-1 min-w-0 gap-2 cursor-pointer rounded-md"
             data-testid="instance-name-row"
           >
             <Button
@@ -170,33 +166,47 @@ export function SavedModeCard({
                 data-testid="instance-name-rename-input"
               />
             ) : (
-              <div
-                className={cn(
-                  'text-sm font-medium truncate overflow-hidden flex-1 cursor-text hover:text-text-primary',
-                  open ? 'text-text-primary' : 'text-text-secondary',
-                )}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  // startRename();
-                }}
-                title={tSetting('editInstanceName')}
-                data-testid="instance-name-static"
-              >
-                {draftName || displayName}
+              <div className="flex flex-1 min-w-0 items-center gap-1.5">
+                <div
+                  className={cn(
+                    'text-sm font-medium truncate overflow-hidden min-w-0 cursor-text hover:text-text-primary',
+                    open ? 'text-text-primary' : 'text-text-secondary',
+                  )}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    // startRename();
+                  }}
+                  title={tSetting('editInstanceName')}
+                  data-testid="instance-name-static"
+                >
+                  {draftName || displayName}
+                </div>
+                <ModelInstanceOwnerBadge
+                  isOwner={instance.is_owner}
+                  userId={instance.user_id}
+                  nickname={instance.nickname}
+                />
               </div>
             )}
           </div>
-          <ConfirmDeleteDialog onOk={handleDelete}>
-            <Button
-              variant="delete"
-              size="icon-sm"
-              aria-label={tSetting('deleteInstance')}
-              data-testid="instance-delete"
-              onClick={(e: React.MouseEvent) => e.stopPropagation()}
-            >
-              <Trash2 className="size-4" />
-            </Button>
-          </ConfirmDeleteDialog>
+          <div className="flex items-center gap-2 shrink-0">
+            {canManage && (
+              <ConfirmDeleteDialog onOk={handleDelete}>
+                <Button
+                  variant="delete"
+                  size="icon-sm"
+                  aria-label={tSetting('deleteInstance')}
+                  data-testid="instance-delete"
+                  onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </ConfirmDeleteDialog>
+            )}
+            {canManage && (
+              <InstanceSaveButton onSave={handleSave} saving={saving} />
+            )}
+          </div>
         </div>
       </CollapsibleTrigger>
       <CollapsibleContent forceMount className="data-[state=closed]:hidden">
@@ -204,14 +214,18 @@ export function SavedModeCard({
           <DynamicForm.Root
             key={`${providerName}-${instanceName}-false`}
             ref={formRef as RefObject<DynamicFormRef>}
-            fields={formFields}
+            fields={
+              canManage
+                ? formFields
+                : formFields.map((field) => ({ ...field, disabled: true }))
+            }
             onSubmit={() => undefined}
             defaultValues={formDefaultValues}
             labelClassName="font-normal"
-            resetOptions={{ keepDirtyValues: true }}
+            resetOptions={{ keepDirtyValues: true, keepErrors: true }}
           />
 
-          {providerName !== LLMFactory.OpenAiAPICompatible && (
+          {/* {providerName !== LLMFactory.OpenAiAPICompatible && (
             <div className="pt-3">
               <VerifyButton
                 onVerify={handleVerify}
@@ -219,7 +233,7 @@ export function SavedModeCard({
                 formRef={formRef}
               />
             </div>
-          )}
+          )} */}
 
           {open && (
             <div className="pt-3">
@@ -227,7 +241,7 @@ export function SavedModeCard({
                 providerName={providerName}
                 instanceName={instanceName || DRAFT_INSTANCE_SENTINEL}
                 instance={instance}
-                hideActions={false}
+                hideActions={!canManage}
                 hideIfEmpty={false}
                 instanceDetailsLoaded={instanceDetailsLoaded}
                 getFormValues={() => formRef.current?.getValues?.() ?? {}}
@@ -245,3 +259,14 @@ export function SavedModeCard({
     </Collapsible>
   );
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The saved instance header now renders `ModelInstanceOwnerBadge` next to the
+ * instance name so shared instances show their owner. There is no overlay seam
+ * for the header content; preserve this when merging from upstream.
+ *
+ * Card container also uses a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. Preserve this when merging upstream.
+ */

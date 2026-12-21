@@ -1,13 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package native
 
 // tsr.go — Table Structure Recognition recognizer.
 //
-// Ports the PP-Det style path in deepdoc/vision/recognizer.py (base
-// Recognizer.preprocess/postprocess, "scale_factor" branch off) plus the
-// column/row alignment in deepdoc/vision/table_structure_recognizer.py and the
-// wire mapping in deepdoc/server/adapters/tsr_adapter.py.
+// Implements preprocessing, inference, postprocessing, column/row alignment,
+// and wire mapping for the PP-Det table-structure model.
 
 import (
 	"context"
@@ -19,6 +33,11 @@ import (
 
 const tsrInputSize = 640
 const tsrCandidates = 8400
+
+// modelFileTsr is the table-structure recognition model filename. Override
+// seam: a downstream build variant assigns this at init/startup, before any
+// inference runs. Set once, never mutated during serving.
+var modelFileTsr = "tsr.ort"
 
 // tsrLabels mirrors TableStructureRecognizer.labels (also tsr_adapter.TSR_CLASS_MAP keys).
 var tsrLabels = []string{
@@ -34,8 +53,8 @@ type TSRBox struct {
 }
 
 // TSRResult is the aligned set of structural elements for one table region.
-// W/H are the source image dimensions, used to clamp boxes into bounds (mirrors
-// tsr_adapter.py, which clamps every coordinate to [0, width]/[0, height]).
+// W/H are the source image dimensions, used by ClampBoxes to clamp every
+// coordinate to [0, width] x [0, height].
 type TSRResult struct {
 	Boxes []TSRBox
 	W, H  int
@@ -44,18 +63,19 @@ type TSRResult struct {
 // RunTSR runs table-structure recognition on a cropped table image.
 func RunTSR(ctx context.Context, modelDir string, img *Image) (TSRResult, error) {
 	blob, sf := tsrPreprocess(img)
-	// 0 → all cores, matching deepdoc's Python onnxruntime for bit-stable
-	// parity (no contour extraction in the TSR Run path).
-	sess, release, err := getModelSession(filepath.Join(modelDir, "tsr.onnx"), "images",
-		[]int64{1, 3, tsrInputSize, tsrInputSize}, "output0",
-		[]int64{1, 11, tsrCandidates}, 0)
+	shape := []int64{1, 3, tsrInputSize, tsrInputSize}
+	sess, release, err := getModelSession(ctx, tsrSessions, filepath.Join(modelDir, modelFileTsr), "images",
+		shape, "output0")
 	if err != nil {
 		return TSRResult{}, err
 	}
 	defer release()
 
-	out, err := sess.Run(ctx, blob)
+	out, err := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if err != nil {
+		return TSRResult{}, err
+	}
+	if err := checkOutputLength("tsr", len(out), 11*tsrCandidates); err != nil {
 		return TSRResult{}, err
 	}
 	res := tsrPostprocess(out, sf)
@@ -64,9 +84,7 @@ func RunTSR(ctx context.Context, modelDir string, img *Image) (TSRResult, error)
 }
 
 // tsrBlob assembles the CHW float blob (/255) the TSR model consumes from an
-// already-resized BGR raster (tsrInputSize*tsrInputSize*3, row-major). Only
-// the resize source differs (Go bilinearResize vs cv2 in the production
-// Python reference).
+// already-resized BGR raster (tsrInputSize*tsrInputSize*3, row-major).
 func tsrBlob(resized []byte) []float32 {
 	blob := make([]float32, 3*tsrInputSize*tsrInputSize)
 	for y := 0; y < tsrInputSize; y++ {
@@ -80,7 +98,7 @@ func tsrBlob(resized []byte) []float32 {
 	return blob
 }
 
-// tsrScaleFactor builds the [W/640, H/640] mapping (mirrors ref_tsr.py sf).
+// tsrScaleFactor builds the [W/640, H/640] coordinate scale factor.
 func tsrScaleFactor(img *Image) [2]float32 {
 	return [2]float32{float32(img.W) / tsrInputSize, float32(img.H) / tsrInputSize}
 }
@@ -111,8 +129,7 @@ func tsrPostprocess(out []float32, sf [2]float32) TSRResult {
 			continue
 		}
 		// Model emits [x, y, w, h] (center-based) in the 640-input space.
-		// Scale back to original pixels, then convert to xyxy (mirrors
-		// recognizer.py postprocess: multiply by scale_factor, then xywh2xyxy).
+		// Scale back to original pixels, then convert from xywh to xyxy.
 		cx := out[0*tsrCandidates+a] * sf[0]
 		cy := out[1*tsrCandidates+a] * sf[1]
 		hw := out[2*tsrCandidates+a] * sf[0] * 0.5
@@ -265,22 +282,35 @@ var tsrClassMap = map[string]int{
 	"table column header": 3, "table projected row header": 4, "table spanning cell": 5,
 }
 
+// ClampBoxes returns a copy of the boxes with every coordinate clamped into
+// the source image bounds [0, W] x [0, H]. The in-process DocAnalyzer backend
+// consumes these boxes directly instead of serialising through Wire(), so the
+// clamp must live on the result itself. The receiver's boxes are never
+// mutated: Wire() and the analyzer share one result and both need the raw
+// postprocess values intact.
+func (r TSRResult) ClampBoxes() []TSRBox {
+	w, h := float32(r.W), float32(r.H)
+	out := make([]TSRBox, len(r.Boxes))
+	for i, b := range r.Boxes {
+		b.X0 = clampCoord(b.X0, w)
+		b.X1 = clampCoord(b.X1, w)
+		b.Top = clampCoord(b.Top, h)
+		b.Bottom = clampCoord(b.Bottom, h)
+		out[i] = b
+	}
+	return out
+}
+
 // Wire emits the Go DocAnalyzer TSR format:
 // {"bboxes": [[x0,y0,x1,y1,score,class_id], ...]}.
 func (r TSRResult) Wire() string {
 	rows := make([][]float32, 0, len(r.Boxes))
-	w, h := float32(r.W), float32(r.H)
-	for _, b := range r.Boxes {
+	for _, b := range r.ClampBoxes() {
 		cls, ok := tsrClassMap[b.Label]
 		if !ok {
 			continue
 		}
-		// Clamp into image bounds (mirrors tsr_adapter.py).
-		x0 := minf(maxf(b.X0, 0), w)
-		x1 := minf(maxf(b.X1, 0), w)
-		top := minf(maxf(b.Top, 0), h)
-		bot := minf(maxf(b.Bottom, 0), h)
-		rows = append(rows, []float32{x0, top, x1, bot, b.Score, float32(cls)})
+		rows = append(rows, []float32{b.X0, b.Top, b.X1, b.Bottom, b.Score, float32(cls)})
 	}
 	out, _ := json.Marshal(map[string]any{"bboxes": rows})
 	return string(out)

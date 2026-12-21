@@ -32,10 +32,13 @@ import {
 import { isCreateCompilationTemplateGroup } from '@/utils/compilation-template-util';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo } from 'react';
-import { useParams } from 'react-router';
+import { useCallback, useContext, useMemo } from 'react';
 
 import { AgentKeys } from './use-agent-request';
+import {
+  ModelResourceAccessUserIdContext,
+  ModelResourceTenantIdContext,
+} from './use-llm-request';
 
 export const enum CompilationTemplateGroupApiAction {
   FetchCompilationTemplateGroups = 'fetchCompilationTemplateGroups',
@@ -55,8 +58,7 @@ export const CompilationTemplateGroupKeys = {
     [CompilationTemplateGroupApiAction.FetchCompilationTemplateGroups] as const,
 };
 
-export const useFetchCompilationTemplateGroup = () => {
-  const { id } = useParams<{ id: string }>();
+export const useFetchCompilationTemplateGroup = (id?: string) => {
   const isCreate = isCreateCompilationTemplateGroup(id);
 
   const { data, isFetching: loading } = useQuery<
@@ -96,6 +98,8 @@ export const useCreateCompilationTemplateGroup = () => {
           CompilationTemplateGroupApiAction.FetchCompilationTemplateGroups,
         ],
       });
+      queryClient.invalidateQueries({ queryKey: AgentKeys.list() });
+      queryClient.invalidateQueries({ queryKey: AgentKeys.filters() });
     },
   });
 
@@ -192,7 +196,7 @@ export const useDeleteCompilationTemplateGroup = () => {
         });
         markListItemsDeleted(ListDeletionKey.AgentList);
       }
-      return data?.data ?? true;
+      return data?.code;
     },
   });
 
@@ -206,15 +210,51 @@ export const useDeleteCompilationTemplateGroup = () => {
   return { data, loading, deleteGroup };
 };
 
-export const useFetchAllCompilationTemplateGroups = () => {
-  const { data, isFetching: loading } = useQuery<ICompilationTemplateGroup[]>({
-    queryKey: CompilationTemplateGroupKeys.all(),
+export const useFetchAllCompilationTemplateGroups = (
+  accessUserId?: string | null,
+) => {
+  const contextTenantId = useContext(ModelResourceTenantIdContext);
+  const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
+  const waitingForAccessUser =
+    accessUserId === null ||
+    accessUserId === '' ||
+    (accessUserId === undefined &&
+      (contextAccessUserId === null || contextAccessUserId === ''));
+  const groupAccessUserId =
+    accessUserId === undefined
+      ? (contextAccessUserId ?? undefined)
+      : (accessUserId ?? undefined);
+  const {
+    data,
+    isFetching: loading,
+    isFetched,
+    isError,
+  } = useQuery<ICompilationTemplateGroup[]>({
+    queryKey: [
+      ...CompilationTemplateGroupKeys.all(),
+      contextTenantId,
+      groupAccessUserId,
+    ],
     initialData: [],
     gcTime: 0,
+    enabled: !waitingForAccessUser,
     queryFn: async () => {
+      const params: {
+        keywords: string;
+        page: number;
+        page_size: number;
+        access_user_id?: string;
+      } = {
+        keywords: '',
+        page: 1,
+        page_size: 100,
+      };
+      // Viewing a shared canvas: fetch the canvas owner's groups instead.
       const { data } = await compilationTemplateGroupService.listGroups(
         {
-          params: { keywords: '', page: 1, page_size: 100 },
+          params: groupAccessUserId
+            ? { ...params, access_user_id: groupAccessUserId }
+            : params,
         },
         true,
       );
@@ -222,14 +262,42 @@ export const useFetchAllCompilationTemplateGroups = () => {
     },
   });
 
-  return { groups: data ?? [], loading };
+  // `initialData: []` keeps `isLoading` from ever firing and can't tell a real
+  // empty result apart from "fetch hasn't completed yet" — gate on `isFetched`.
+  return { groups: data ?? [], loading, isFetched, isError };
 };
 
-export const useCompilationTemplateGroupOptions = () => {
-  const { groups } = useFetchAllCompilationTemplateGroups();
+export const useCompilationTemplateGroupOptions = (
+  accessUserId?: string | null,
+) => {
+  const { groups, isFetched, isError } =
+    useFetchAllCompilationTemplateGroups(accessUserId);
 
-  return useMemo(
+  const options = useMemo(
     () => groups.map((group) => ({ label: group.name, value: group.id })),
     [groups],
   );
+
+  return { options, isFetched, isError };
+};
+
+/**
+ * Ids of template groups visible under the given owner user (the current
+ * user's own when omitted). Groups resolve per tenant at run time, so a group
+ * referenced by a shared pipeline only exists under the canvas owner's
+ * tenant. `isFetched` must be checked before trusting `validIds` — the query
+ * seeds `initialData: []`, so every id looks missing while loading.
+ */
+export const useCompilationTemplateGroupValidIds = (
+  accessUserId?: string | null,
+) => {
+  const { groups, isFetched } =
+    useFetchAllCompilationTemplateGroups(accessUserId);
+
+  const validIds = useMemo(
+    () => new Set(groups.map((group) => group.id)),
+    [groups],
+  );
+
+  return { validIds, isFetched };
 };

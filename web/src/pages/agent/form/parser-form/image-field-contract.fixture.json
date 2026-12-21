@@ -1,0 +1,76 @@
+[
+  {
+    "name": "new paddleocr with legacy model id",
+    "setup": {
+      "ocr_enabled": true,
+      "parse_method": "paddleocr",
+      "ocr_model_id": "model-b"
+    },
+    "want": {
+      "ocr_enabled": true,
+      "parse_method": "paddleocr",
+      "layout_recognizer": "model-b",
+      "image_vision_model_id": ""
+    }
+  },
+  {
+    "name": "legacy vlm ref",
+    "setup": {
+      "parse_method": "gpt-4o@OpenAI"
+    },
+    "want": {
+      "ocr_enabled": false,
+      "parse_method": "deepdoc",
+      "layout_recognizer": "",
+      "image_vision_model_id": "gpt-4o@OpenAI"
+    }
+  },
+  {
+    "name": "legacy deepdoc instance",
+    "setup": {
+      "ocr_model_id": "",
+      "deepdoc_instance_id": "inst-42"
+    },
+    "want": {
+      "ocr_enabled": true,
+      "parse_method": "deepdoc",
+      "layout_recognizer": "inst-42",
+      "image_vision_model_id": ""
+    }
+  },
+  {
+    "name": "invalid engine token with switch",
+    "setup": {
+      "ocr_enabled": true,
+      "parse_method": "gpt-4o@OpenAI"
+    },
+    "wantError": true
+  },
+  {
+    "name": "paddleocr without a model",
+    "setup": {
+      "ocr_enabled": true,
+      "parse_method": "paddleocr",
+      "layout_recognizer": ""
+    },
+    "wantError": true
+  },
+  {
+    "name": "engine token without switch but with a new field",
+    "setup": {
+      "parse_method": "deepdoc",
+      "layout_recognizer": "inst-1"
+    },
+    "wantError": true
+  },
+  {
+    "name": "paddleocr without a model and OCR off",
+    "setup": {
+      "ocr_enabled": false,
+      "parse_method": "paddleocr",
+      "layout_recognizer": "",
+      "image_vision_model_id": "vlm@Provider"
+    },
+    "wantError": true
+  }
+]

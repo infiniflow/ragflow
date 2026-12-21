@@ -20,28 +20,56 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
-// recordUsageFromResponse records one chat call's token usage to both
-// cm.LastUsage and the context-level run sink (if installed). Callers
-// should invoke this after each ChatWithMessages / ChatStreamlyWithSender
-// call so the canvas-layer aggregator and Langfuse both see the split.
-func recordUsageFromResponse(ctx context.Context, cm *ChatModel) {
+type toolProgressKey struct{}
+
+// WithToolProgress observes concurrent calls without exposing their payloads.
+func WithToolProgress(ctx context.Context, report func(id, name, status string, elapsed time.Duration)) context.Context {
+	return context.WithValue(ctx, toolProgressKey{}, report)
+}
+
+// recordCallUsage feeds ONE chat call's token split to the context-level run sink (if
+// installed). The caller passes the numbers it already holds: the ChatModel is shared
+// by every call on it, so a per-call field would let a concurrent call's tokens be
+// attributed to this one. The canvas component gets its own copy from the message
+// metadata (ResponseMeta.Usage) for the same reason.
+func recordCallUsage(ctx context.Context, cm *ChatModel, prompt, completion, total int) {
 	if cm == nil {
 		return
 	}
-	if cm.LastUsage == nil {
+	model := ""
+	if cm.ModelName != nil {
+		model = *cm.ModelName
+	}
+	recordUsage(ctx, model, &TokenUsage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: total})
+}
+
+// recordUsage records one chat call's token usage to the context-level run sink (if
+// installed). The caller passes the usage its own call returned: nothing about one
+// call's tokens is parked on the shared *ChatModel, where a concurrent call could
+// replace them between the write and the read and attribute them to the wrong request.
+func recordUsage(ctx context.Context, model string, usage *TokenUsage) {
+	if usage == nil {
 		return
 	}
-	tokenizer.RecordRunTokenUsage(ctx, cm.LastUsage.PromptTokens, cm.LastUsage.CompletionTokens, cm.LastUsage.TotalTokens)
+	tokenizer.RecordRunTokenUsageFor(ctx, model, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
 }
 
 const (
 	defaultMaxRetries = 3
 	defaultMaxRounds  = 5
+
+	toolRoundLimitPrompt = ("Tool execution limit reached for this answer. Do not call any more tools. " +
+		"Using only the tool results already present in the conversation, provide a final answer now. " +
+		"If the evidence is insufficient, say so explicitly and suggest one concrete clarification. " +
+		"Do not describe this as a conversation or session limit.")
 )
 
 // ChatWithTools runs the non-streaming tool-calling loop.
@@ -86,18 +114,17 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 		if err == nil {
 			return answer, tokens, nil
 		}
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
 	}
 	return "", 0, fmt.Errorf("ChatWithTools failed after %d retries", maxRetries)
 }
 
 func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int) (string, int, error) {
-	// Aggregate prompt/completion/total across all tool-calling rounds.
-	// Mirrors Python PR #16420 fix: previously the total was overwritten
-	// each round; now we accumulate so multi-round tool conversations
-	// report the correct grand total.
-	// Reset stale per-call usage from a previous call so a response
-	// without usage doesn't leak the prior call's data.
-	cm.LastUsage = nil
+	// Aggregate prompt/completion/total across all tool-calling rounds so
+	// multi-round tool conversations report the cumulative grand total instead
+	// of overwriting earlier rounds.
 	var totalTokens int
 	aggUsage := &TokenUsage{}
 
@@ -112,10 +139,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		totalTokens = aggUsage.TotalTokens
 		// Store per-round delta (not cumulative) so RecordRunTokenUsage
 		// records each round's contribution exactly once.
-		cm.LastUsage = &TokenUsage{
-			PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens,
-		}
-		recordUsageFromResponse(ctx, cm)
+		recordCallUsage(ctx, cm, u.PromptTokens, u.CompletionTokens, u.TotalTokens)
 	}
 
 	for round := 0; round <= maxRounds; round++ {
@@ -129,7 +153,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		tcChoice := "auto"
 		cfg.ToolChoice = &tcChoice
 
-		resp, err := cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil)
+		resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil)
 		if err != nil {
 			return "", totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
@@ -154,16 +178,38 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 			return answer, totalTokens, nil
 		}
 
-		history = appendToolResults(history, resp.ToolCalls, cm.ToolConfig.ToolCallSession)
+		// Execute the round's tool calls and fold their results into history.
+		// If one of them is a terminal tool and produces a non-empty result, its
+		// result is already the final answer — return it directly instead of
+		// re-invoking the model. Non-streaming passes emptyTerminalIsHit=false so
+		// an all-empty outcome falls through and runs another model round.
+		var hit bool
+		var toolAnswer string
+		history, toolAnswer, hit = appendToolResults(ctx, history, resp.ToolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), false)
+		if err := ctx.Err(); err != nil {
+			return "", totalTokens, err
+		}
+		if hit {
+			// This round's usage was already folded in by addRoundUsage above
+			// (it accumulates into aggUsage and forwards a per-round delta to the
+			// run-usage sink, which ADDS): calling it again here would count the
+			// round twice in both totalTokens and the recorded run usage.
+			return toolAnswer, totalTokens, nil
+		}
+		// history now carries this round's tool results; continue to the next round.
 	}
 
-	// Exceeded max rounds
+	// Exceeded max rounds: ask the model for a final answer without offering
+	// any tools, so it uses the results already in the conversation instead of
+	// emitting another tool call.
 	history = append(history, Message{
 		Role:    "user",
-		Content: fmt.Sprintf("Exceed max rounds: %d", maxRounds),
+		Content: toolRoundLimitPrompt,
 	})
 	cfg := *chatCfg
-	resp, err := cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil)
+	cfg.Tools = nil
+	cfg.ToolChoice = nil
+	resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil)
 	if err != nil {
 		return "", totalTokens, fmt.Errorf("final call: %w", err)
 	}
@@ -176,6 +222,14 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		totalTokens += tokenizer.NumTokensFromString(*resp.Answer)
 	}
 	return *resp.Answer, totalTokens, nil
+}
+
+// terminalSet returns the configured terminal-tool name set, or nil when none.
+func terminalSet(cm *ChatModel) map[string]struct{} {
+	if cm.ToolConfig == nil {
+		return nil
+	}
+	return cm.ToolConfig.TerminalTools
 }
 
 // ChatStreamlyWithTools runs the streaming tool-calling loop.
@@ -220,6 +274,9 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 		if err == nil {
 			return totalTokens, nil
 		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 	}
 	return 0, fmt.Errorf("ChatStreamlyWithTools failed after %d retries", maxRetries)
 }
@@ -228,16 +285,12 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	// Aggregate token counts across every tool-calling round (each round is a
 	// separate provider request). Committing per round avoids the previous
 	// bug where a later round's total overwrote earlier rounds.
-	// Reset stale per-call usage from a previous call.
-	cm.LastUsage = nil
 	var totalTokens int
 	aggUsage := &TokenUsage{}
 
 	commitRound := func(cfg *ChatConfig, roundTokens int) {
 		// Prefer the authoritative usage from the API (extracted via
-		// stream_options.include_usage=true) over text-based token
-		// counting. Mirrors Python's usage_from_response accumulation
-		// in chat_model.py streaming handlers.
+		// stream_options.include_usage=true) over text-based token counting.
 		// Track per-round delta so RecordRunTokenUsage records each
 		// round's contribution exactly once (the sink does Add, not Set).
 		var deltaPrompt, deltaCompletion, deltaTotal int
@@ -251,10 +304,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 			aggUsage.TotalTokens += deltaTotal
 		}
 		totalTokens = aggUsage.TotalTokens
-		cm.LastUsage = &TokenUsage{
-			PromptTokens: deltaPrompt, CompletionTokens: deltaCompletion, TotalTokens: deltaTotal,
-		}
-		recordUsageFromResponse(ctx, cm)
+		recordCallUsage(ctx, cm, deltaPrompt, deltaCompletion, deltaTotal)
 	}
 
 	for round := 0; round <= maxRounds; round++ {
@@ -278,7 +328,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		var pendingThinkClose bool
 		var roundTokens int
 
-		err := cm.ModelDriver.ChatStreamlyWithSender(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta *string, reason *string) error {
+		err := cm.ChatStreamlyWithSender(ctx, history, &cfg, nil, func(delta *string, reason *string) error {
 			if reason != nil && *reason != "" {
 				if !reasoningStarted {
 					reasoningStarted = true
@@ -335,35 +385,105 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 			return totalTokens, nil
 		}
 		if len(toolCalls) == 0 {
-			return totalTokens, fmt.Errorf("round %d: no content and no tool_calls", round)
+			// The provider streamed only incomplete/nameless tool-call deltas;
+			// drop them and let the model try again rather than aborting the run.
+			continue
 		}
 
-		history = appendToolResults(history, toolCalls, cm.ToolConfig.ToolCallSession)
+		// A terminal tool's successful result is already the final answer:
+		// stream it to the caller and stop instead of asking the model again.
+		// sendTerminal streams the result. Streaming passes
+		// emptyTerminalIsHit=true: a streaming tool returns "" to say "already
+		// delivered through the sink", and the loop must stop even when the
+		// folded content is empty rather than running an extra model round
+		// whose output the mux would drop.
+		var termAnswer string
+		var termHit bool
+		history, termAnswer, termHit = appendToolResults(ctx, history, toolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), true)
+		if err := ctx.Err(); err != nil {
+			return totalTokens, err
+		}
+		if termHit {
+			if err := sendTerminal(sender, &termAnswer); err != nil {
+				return totalTokens, err
+			}
+			return totalTokens, nil
+		}
+		// history now carries this round's tool results; continue to the next round.
 	}
 
-	// Exceeded max rounds
+	// Exceeded max rounds: ask the model for a final answer without offering
+	// any tools, so it uses the results already in the conversation instead of
+	// emitting another tool call.
 	history = append(history, Message{
 		Role:    "user",
-		Content: fmt.Sprintf("Exceed max rounds: %d", maxRounds),
+		Content: toolRoundLimitPrompt,
 	})
 	cfg := *chatCfg
+	cfg.Tools = nil
+	cfg.ToolChoice = nil
 	cfg.Stream = boolPtr(true)
 	var exceedUsage TokenUsage
 	cfg.UsageResult = &exceedUsage
 	var exceedTokens int
-	err := cm.ModelDriver.ChatStreamlyWithSender(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta *string, reason *string) error {
-		if delta != nil && *delta != "" && *delta != "[DONE]" {
-			exceedTokens += tokenizer.NumTokensFromString(*delta)
+	reasoningStarted := false
+	pendingThinkClose := false
+	err := cm.ChatStreamlyWithSender(ctx, history, &cfg, nil, func(delta *string, reason *string) error {
+		if reason != nil && *reason != "" {
+			if !reasoningStarted {
+				reasoningStarted = true
+				thinkOpen := "<think>"
+				if err := sender(&thinkOpen, nil); err != nil {
+					return err
+				}
+			}
+			pendingThinkClose = true
+			exceedTokens += tokenizer.NumTokensFromString(*reason)
+			return sender(reason, nil)
 		}
-		return nil
+		if pendingThinkClose {
+			pendingThinkClose = false
+			thinkClose := "</think>"
+			if err := sender(&thinkClose, nil); err != nil {
+				return err
+			}
+		}
+		if delta == nil || *delta == "" || *delta == "[DONE]" {
+			return nil
+		}
+		exceedTokens += tokenizer.NumTokensFromString(*delta)
+		return sender(delta, nil)
 	})
+	if pendingThinkClose {
+		thinkClose := "</think>"
+		if closeErr := sender(&thinkClose, nil); err == nil {
+			err = closeErr
+		}
+	}
 	commitRound(&cfg, exceedTokens)
 	return totalTokens, err
 }
 
 // appendToolResults executes tool calls concurrently, appends the assistant
 // message with tool_calls and individual tool result messages to history.
-func appendToolResults(history []Message, toolCalls []map[string]interface{}, session ToolCallSession) []Message {
+//
+// When terminal is non-empty, a successful call to one of those tools
+// short-circuits: the loop returns (history, that result, true) so the caller
+// treats it as the final answer instead of re-invoking the model. An EMPTY
+// terminal result does not win on its own: the fold only returns on a non-empty
+// string, so an empty result is skipped in favour of a later non-empty
+// sibling. When NO terminal result is non-empty, emptyTerminalIsHit decides:
+//   - false (non-streaming fallthrough): no hit — the tool responses are in
+//     history and the loop runs another model round, which then answers from
+//     them or re-calls the tool;
+//   - true (streaming): hit with the first successful call's (empty) content.
+//     The streaming tool returns "" to say "already delivered through the
+//     sink", and the loop must stop (sendTerminal stays silent) instead of
+//     paying another model round whose output the mux would only drop.
+//
+// When terminal is empty or no terminal tool fired, it returns
+// (history, "", false) either way.
+func appendToolResults(ctx context.Context, history []Message, toolCalls []map[string]interface{}, session ToolCallSession, terminal map[string]struct{}, emptyTerminalIsHit bool) ([]Message, string, bool) {
 	if session == nil {
 		history = append(history, Message{
 			Role:      "assistant",
@@ -378,16 +498,19 @@ func appendToolResults(history []Message, toolCalls []map[string]interface{}, se
 				ToolCallID: tcID,
 			})
 		}
-		return history
+		return history, "", false
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	type toolResult struct {
 		index   int
 		tcID    string
+		name    string
+		err     error
 		content string
 	}
 	results := make([]toolResult, len(toolCalls))
+	report, _ := ctx.Value(toolProgressKey{}).(func(string, string, string, time.Duration))
 
 	for i, tc := range toolCalls {
 		wg.Add(1)
@@ -405,15 +528,36 @@ func appendToolResults(history []Message, toolCalls []map[string]interface{}, se
 			name, _ := fn["name"].(string)
 			argsStr, _ := fn["arguments"].(string)
 			result.tcID, _ = tcMap["id"].(string)
+			result.name = name
 
 			var args map[string]interface{}
 			if err := json.Unmarshal([]byte(argsStr), &args); err != nil {
 				args = map[string]interface{}{"raw_arguments": argsStr}
 			}
 
-			res, err := session.ToolCall(name, args)
+			callCtx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+			defer cancel()
+			started := time.Now()
+			progressID := result.tcID
+			if report != nil {
+				if progressID == "" {
+					progressID = common.GenerateToken()
+				}
+				report(progressID, name, "running", 0)
+			}
+			res, err := session.ToolCall(callCtx, name, args)
+			if report != nil {
+				status := "completed"
+				if err != nil {
+					status = "failed"
+				}
+				report(progressID, name, status, time.Since(started))
+			}
 			if err != nil {
-				result.content = fmt.Sprintf("Error: %s", err.Error())
+				result.err = err
+				// Surface only the exception type to the model; the full message is
+				// logged by the tool/session implementation to avoid leaking internals.
+				result.content = fmt.Sprintf("Error: tool call failed: %T", err)
 			} else {
 				result.content = res
 			}
@@ -430,6 +574,12 @@ func appendToolResults(history []Message, toolCalls []map[string]interface{}, se
 		ToolCalls: toolCalls,
 	})
 
+	// Every tool_call the assistant declared gets its matching tool message,
+	// well-formed history whichever path the caller takes. Then two passes over
+	// the (tiny) results slice pick the fold: the FIRST non-empty successful
+	// terminal result wins (an empty terminal result never ships while a
+	// non-empty sibling exists; trimmed whitespace counts as empty), then the
+	// empty fallthrough per emptyTerminalIsHit (see the doc comment above).
 	for _, r := range results {
 		history = append(history, Message{
 			Role:       "tool",
@@ -437,10 +587,46 @@ func appendToolResults(history []Message, toolCalls []map[string]interface{}, se
 			ToolCallID: r.tcID,
 		})
 	}
+	var terminalAnswer string
+	var terminalHit bool
+	for _, r := range results {
+		if r.err == nil && r.name != "" && strings.TrimSpace(r.content) != "" {
+			if _, ok := terminal[r.name]; ok {
+				terminalAnswer, terminalHit = r.content, true
+				break
+			}
+		}
+	}
+	if !terminalHit && emptyTerminalIsHit {
+		for _, r := range results {
+			if r.err == nil && r.name != "" {
+				if _, ok := terminal[r.name]; ok {
+					terminalAnswer, terminalHit = r.content, true
+					break
+				}
+			}
+		}
+	}
 
-	return history
+	// A terminal tool short-circuits on success regardless of what it returned.
+	// Tools that stream their own answer through the caller's sender return an
+	// empty string to say "nothing more to emit", and sendTerminal's empty guard
+	// then keeps the loop from re-streaming it once the inner sink has streamed.
+	if terminalHit {
+		return history, terminalAnswer, true
+	}
+	return history, "", false
 }
 
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+// sendTerminal streams a terminal tool's already-final answer to the sender as
+// plain text deltas (no reasoning) and stops.
+func sendTerminal(sender func(*string, *string) error, answer *string) error {
+	if answer == nil || *answer == "" {
+		return nil
+	}
+	return sender(answer, nil)
 }
