@@ -993,10 +993,10 @@ const tenantModelIDLength = 32
 // migrateTenantModelInstances, which copies tenant_llm keys into the column
 // with a raw INSERT — runs before AutoMigrate, so on an upgrade whose table
 // still holds the legacy varchar(512) a provider key longer than 512
-// characters (IONOS keys exceed 1,700, #22422) fails the INSERT in strict
-// mode and with it the whole startup, before AutoMigrate could converge the
-// entity's declaration; non-strict sessions truncate the key silently. The
-// target stays a bounded varchar(4096) (review of #22424) rather than TEXT,
+// characters (for example, IONOS keys exceeding 1,700 characters) fails the
+// INSERT in strict mode and with it the whole startup, before AutoMigrate
+// could converge the entity's declaration; non-strict sessions truncate the
+// key silently. The target stays a bounded varchar(4096) rather than TEXT,
 // so the column keeps a declared maximum; the legacy unique index that
 // would break the widening is dropped first (dropLegacyTenantModelInstanceAPIKeyIndex).
 // The spec is guarded like every other: it issues no DDL when the table or

@@ -1199,8 +1199,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			}
 			// If the result is empty, retry with relaxed conditions. Every leg
 			// keeps at least one MATCH expression: without one Infinity cannot
-			// project a score (error 3013) and every similarity reads back as
-			// 0.0, the "all scores collapsed" signature of infinity#3523.
+			// project a score (error 3013) and every similarity reads back as 0.0.
 			//
 			// No filter-only fallback, deliberately, even for a document scope:
 			// unscored rows carry no relevance and were fed to an LLM as context.

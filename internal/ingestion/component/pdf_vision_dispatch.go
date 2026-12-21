@@ -1324,9 +1324,9 @@ func dispatchMinerUPDF(
 		parseMethod := mineruAPIParseMethod(getStringOr(setup, "mineru_parse_method", ""))
 		// MinerU's language is an OCR engine parameter, not the caption language:
 		// mineru_lang wins, then the family lang, then the engine's own default.
-		// That default used to arrive implicitly through defaultSetups() - which
-		// also fed captions, so a knowledge base that never chose a language got
-		// Chinese captions (issue #20727). Keeping it here confines it to the engine.
+		// Keeping that fallback here rather than in defaultSetups() confines it
+		// to the OCR engine so captions fall back to the knowledge base
+		// language instead.
 		lang := common.FirstNonEmpty(getStringOr(setup, "mineru_lang", ""), getStringOr(setup, "lang", ""))
 		if lang == "" {
 			lang = minerUDefaultLanguage
@@ -2677,7 +2677,7 @@ func mineruItemPositions(item map[string]any, pageSizes map[int][2]float64) [][]
 // mineruBBoxPosition converts a content_list bbox ([x0, top, x1, bottom],
 // 0-1000 normalized) into the 1-based [page, left, right, top, bottom] row in
 // PDF points. The page size is required: emitting the normalized values as-is
-// misaligns jump-to-source highlights (issues #21220, #21488).
+// misaligns jump-to-source highlights.
 func mineruBBoxPosition(pageRaw, bboxRaw any, pageSizes map[int][2]float64) []any {
 	pageIdx, ok := mineruJSONInt(pageRaw)
 	if !ok || pageIdx < 0 {

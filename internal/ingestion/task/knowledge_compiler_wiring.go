@@ -1147,10 +1147,9 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 // kcEncodeBatches slices inputs into per-provider batches: providers cap the
 // per-request input count and reject larger batches rather than chunking
 // internally. The batch size is resolved from the model's capability
-// (all_models.json batch_size, added by #17877/#17878) via
-// EmbeddingModel.ResolveBatchSize, which falls back to a conservative default.
-// Batches are fanned out on the shared compiler pool and concatenated back in
-// input order.
+// (batch_size in all_models.json) via EmbeddingModel.ResolveBatchSize, which
+// falls back to a conservative default. Batches are fanned out on the shared
+// compiler pool and concatenated back in input order.
 func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []string) ([][]float32, error) {
 	config := &models.EmbeddingConfig{}
 	batchSize := mdl.ResolveBatchSize()

@@ -570,11 +570,10 @@ func (p *Parser) buildLayout(ctx context.Context,
 	boxes = lyt.DedupSubstringOverlaps(boxes)
 
 	// Drop single-character ASCII boxes that repeat verbatim many times on
-	// the SAME page — these are the rotated watermark glyphs from
-	// templated PDFs (issue #18145). Post-process placement so the same
-	// signal covers both the char-path (passed through CharsToBoxes) and
-	// the OCR-merge path (passed through ocrMergeChars); a layout-stage
-	// filter would have only caught the former.
+	// the SAME page — these are rotated watermark glyphs from templated PDFs.
+	// Post-process placement ensures the same filter covers both the char-path
+	// (passed through CharsToBoxes) and the OCR-merge path (passed through
+	// ocrMergeChars); a layout-stage filter would only catch the former.
 	boxes = lyt.FilterWatermarkBoxes(boxes)
 
 	// Page-level content removal on intact box geometry. These MUST run before

@@ -275,7 +275,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 // Centralised so both handlers return consistent error shapes. The
 // default arm surfaces unknown errors as 500 (server error) so a
 // future unmapped dsl sentinel doesn't silently masquerade as a
-// user-data problem (code-review MEDIUM).
+// user-data problem.
 func mapDSLError(c *gin.Context, componentID string, err error) {
 	switch {
 	case errors.Is(err, dsl.ErrComponentNotFound):

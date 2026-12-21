@@ -1608,7 +1608,7 @@ func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) b
 // Infinity defaults ef to topN when the caller passes none, which degrades
 // to near-greedy descent on large graphs and silently loses recall: on a
 // 60k-row HNSW graph top-10 self-hit was 54% with the default and 94.5%
-// at ef=200 (#22161).
+// at ef=200.
 const defaultDenseEF = 200
 
 // resolveDenseEF picks the ef for a MatchDense call. An explicit
@@ -3907,9 +3907,9 @@ func numericSlice(v interface{}) ([]interface{}, bool) {
 // Infinity's `rankfeatures` analyzer reads the root of the value as an array
 // and only inspects object items; a root object fails with INCORRECT_TYPE, so
 // `{"finance":4}` never built ft_tag_feas_rankfeatures. Every table holding
-// tagged chunks was re-inverted and re-failed on each startup, and the
-// tag_feas^<feature>^<weight> boost searched an empty index — tags had no
-// effect on ranking without a rerank model (#22454).
+// tagged chunks would be re-inverted and fail on each startup, and the
+// tag_feas^<feature>^<weight> boost would search an empty index with no
+// effect on ranking without a rerank model.
 //
 // The pairs keep the order the caller marshaled (OrderedTagWeights emits them
 // by descending weight), so the column stays byte-stable for tests and diffs.
@@ -3974,8 +3974,8 @@ func encodeTagFeasColumn(value interface{}) (string, bool) {
 }
 
 // normalizeTagFeasValue folds the array form back into the map every reader of
-// tag_feas expects. Rows written before #22454 hold the object form and are
-// returned unchanged.
+// tag_feas expects. Legacy rows holding the object form are returned
+// unchanged.
 func normalizeTagFeasValue(decoded interface{}) interface{} {
 	entries, ok := decoded.([]interface{})
 	if !ok {

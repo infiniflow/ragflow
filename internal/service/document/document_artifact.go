@@ -211,7 +211,7 @@ func (s *DocumentService) imageDocumentID(ctx context.Context, kbID, imageID, do
 // its `documents/artifact/<name>` URL form). The authorization
 // gate runs BEFORE the storage read so a probe of an unknown
 // filename cannot distinguish "you cannot see it" from "it
-// exists" — both return ErrArtifactNotFound. Mirrors PR #16169.
+// exists" — both return ErrArtifactNotFound.
 func (s *DocumentService) GetDocumentArtifact(ctx context.Context, filename string) (*ArtifactResponse, error) {
 	basename := filepath.Base(filename)
 	if basename != filename || strings.Contains(filename, "/") || strings.Contains(filename, "\\") {
