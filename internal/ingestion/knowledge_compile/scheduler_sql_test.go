@@ -3,6 +3,7 @@ package knowledge_compile
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,50 +47,123 @@ func assertSQLQueueCounts(t *testing.T, s *mysqlScheduler, datasetID string, bac
 	}
 }
 
-func TestSQLSchedulerSupersededRunRespectsDocumentAvailability(t *testing.T) {
+func TestSQLSchedulerSupersededRunSurvivesFailedStatusReads(t *testing.T) {
 	s := newSQLTestScheduler(t)
 	if err := s.db.AutoMigrate(&entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
-	for id, status := range map[string]string{"active": "1", "disabled": "0"} {
+	ctx := t.Context()
+	for _, id := range []string{"active", "disabled", "deleted", "deleting"} {
+		status := "1"
 		if err := s.db.Create(&entity.Document{ID: id, KbID: "kb", Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The backlog is last-event-wins. A late completion must not undo a
-	// disable, even if its earlier event has already been consumed.
-	ctx := t.Context()
-	if err := s.Publish(ctx, "tenant", "kb", "disabled", string(EventTypeDisabled), []string{"tree"}, nil); err != nil {
+	// A deletion can reach the queue while the document row is still visible.
+	if err := s.Publish(ctx, "tenant", "kb", "deleting", string(EventTypeDeleted), []string{"wiki"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// A transient read failure must not lose the staged variants. Retrying
-	// starts a new transaction and checks availability again.
+	unavailable := true
 	reads := 0
-	if err := s.db.Callback().Query().Before("gorm:query").Register("fail_first_status_read", func(tx *gorm.DB) {
+	if err := s.db.Callback().Query().Before("gorm:query").Register("fail_status_read", func(tx *gorm.DB) {
 		if tx.Statement.Table == (entity.Document{}).TableName() {
 			reads++
-			if reads == 1 {
-				tx.AddError(errors.New("temporary status read failure"))
+			if unavailable {
+				tx.AddError(errors.New("status unavailable"))
 			}
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
 	late := WithSupersededRun(ctx)
-	for _, id := range []string{"disabled", "active", "missing"} {
-		if err := s.Publish(late, "tenant", "kb", id, string(EventTypeCompleted), []string{"tree", "wiki"}, nil); err != nil {
+	for _, id := range []string{"active", "disabled", "deleted", "deleting"} {
+		if err := s.Publish(late, "tenant", "kb", id, string(EventTypeCompleted), []string{"tree", "wiki"}, []string{"wiki"}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	assertSQLQueueCounts(t, s, "kb", 5, 0)
+	if reads != 0 {
+		t.Fatal("the publisher checked availability before the durable handoff")
+	}
+
 	claim, ok, err := s.Claim(ctx, "kb")
-	if err != nil || !ok || len(claim.Entries) != 4 {
+	if err != nil || !ok || len(claim.Entries) != 5 {
 		t.Fatalf("claim=%+v ok=%v err=%v", claim, ok, err)
 	}
-	for i, want := range []EventType{EventTypeDisabled, EventTypeCompleted, EventTypeDeleted} {
-		entry := claim.Entries[i+1]
-		if EventType(entry.EventType) != want || !reflect.DeepEqual(entry.Variants, []string{"tree", "wiki"}) {
-			t.Errorf("late entry=%+v, want %s with both variants", entry, want)
+	consumer := &Consumer{db: s.db}
+	if err := consumer.processBatch(ctx, "tenant", "kb", claim.Token, claim.Entries, nil); err == nil || !strings.Contains(err.Error(), "status unavailable") {
+		t.Fatalf("availability failure should leave work for retry, got %v", err)
+	}
+	assertSQLQueueCounts(t, s, "kb", 0, 5)
+	if err := s.CancelInflight(ctx, "kb", claim.Token); err != nil {
+		t.Fatal(err)
+	}
+	assertSQLQueueCounts(t, s, "kb", 5, 0)
+	unavailable = false
+	if err := s.db.Model(&entity.Document{}).Where("id = ?", "disabled").Update("status", "0").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Delete(&entity.Document{}, "id = ?", "deleted").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	claim, ok, err = s.Claim(ctx, "kb")
+	if err != nil || !ok || len(claim.Entries) != 5 {
+		t.Fatalf("reclaim=%+v ok=%v err=%v", claim, ok, err)
+	}
+	resolved, err := consumer.resolveReconciliations(ctx, "kb", claim.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("got %d document reads, want one per attempt", reads)
+	}
+	for i, want := range []EventType{EventTypeCompleted, EventTypeDisabled, EventTypeDeleted, EventTypeDeleted} {
+		entry := resolved[i+1]
+		if EventType(entry.EventType) != want || !reflect.DeepEqual(entry.Variants, []string{"tree", "wiki"}) || !reflect.DeepEqual(entry.TaskTypes, []string{"wiki"}) {
+			t.Errorf("resolved entry=%+v, want %s with routing intact", entry, want)
 		}
+	}
+	// Ack matches the original (doc_id, event_type) pair in the inflight queue.
+	if _, err := s.Ack(ctx, "kb", claim.Token, claim.Entries); err != nil {
+		t.Fatal(err)
+	}
+	assertSQLQueueCounts(t, s, "kb", 0, 0)
+}
+
+func TestSQLReconciliationCannotReviveDeletedDocument(t *testing.T) {
+	s := newSQLTestScheduler(t)
+	if err := s.db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	status := "1"
+	if err := s.db.Create(&entity.Document{ID: "doc", KbID: "kb", Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := &Consumer{db: s.db, tombs: map[string]map[string]uint64{"kb": {"doc": 1}}}
+	late := BacklogEntry{DocID: "doc", EventType: string(eventTypeReconcile)}
+	for _, tc := range []struct {
+		name     string
+		previous EventType
+		want     EventType
+	}{
+		{"previously deleted", "", EventTypeDeleted},
+		{"disable pending", EventTypeDisabled, EventTypeDisabled},
+		{"explicitly reingested", EventTypeCompleted, EventTypeCompleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := []BacklogEntry{late}
+			if tc.previous != "" {
+				entries = []BacklogEntry{{DocID: "doc", EventType: string(tc.previous)}, late}
+			}
+			got, err := c.resolveReconciliations(t.Context(), "kb", entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got[len(got)-1].EventType != string(tc.want) {
+				t.Fatalf("got %+v, want %s", got, tc.want)
+			}
+		})
 	}
 }
 

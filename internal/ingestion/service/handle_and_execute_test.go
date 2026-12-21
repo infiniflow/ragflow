@@ -827,34 +827,65 @@ func TestReboundRunKeepsTerminalHistory(t *testing.T) {
 	}
 }
 
+type retryCompilePublisher struct {
+	knowledge_compile.Publisher
+	cancel   context.CancelFunc
+	attempts int
+}
+
+func (p *retryCompilePublisher) Publish(ctx context.Context, tenant, kb, doc, event string, variants, tasks []string) error {
+	p.attempts++
+	if p.attempts == 1 {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		return errors.New("backlog unavailable")
+	}
+	return p.Publisher.Publish(ctx, tenant, kb, doc, event, variants, tasks)
+}
+
 // Reconciliation has already removed a variant from the index. The retry
 // won't see it, so the old worker must still notify the dataset compiler.
 func TestReboundRunPublishesCommittedVariants(t *testing.T) {
-	task := seedDeliveryTask(t)
-	scheduler := knowledge_compile.NewFakeScheduler()
-	defer knowledge_compile.SetScheduler(knowledge_compile.DefaultPublisher())
-	// Install only the producer so the worker tests don't change the global claimer.
-	knowledge_compile.SetScheduler(struct{ knowledge_compile.Publisher }{scheduler})
-	worker := newUnitIngestor("rebind-compile", 1)
-	worker.runDocumentTask = func(ctx context.Context, doc *entity.IngestionTask) error {
-		worker.stagePendingCompileEvent(doc.ID, "tenant-1", &taskpkg.PipelineResult{CompiledVariants: []string{"wiki"}})
-		return dao.NewIngestionTaskDAO().UpdatePipelineLogID(t.Context(), dao.DB, doc.ID, "retry")
-	}
-	handle := &fakeTaskHandle{msg: common.TaskMessage{TaskType: common.TaskTypeIngestionTask, TaskID: task.ID, RunID: *task.PipelineLogID}}
-	worker.handleAndExecute(nil, handle)
-	current, err := worker.ingestionTaskSvc.GetTask(t.Context(), task.ID)
-	if err != nil || current.Status != common.RUNNING || current.PipelineLogID == nil || *current.PipelineLogID != "retry" {
-		t.Fatalf("changed replacement: %+v, err=%v", current, err)
-	}
-	if handle.acks.Load() != 1 || scheduler.PublishedCount() != 1 {
-		t.Fatalf("acks=%d compile events=%d", handle.acks.Load(), scheduler.PublishedCount())
-	}
-	claim, ok, err := scheduler.Claim(t.Context(), task.DatasetID)
-	if err != nil || !ok || len(claim.Entries) != 1 {
-		t.Fatalf("compile claim: %+v, ok=%v err=%v", claim, ok, err)
-	}
-	entry := claim.Entries[0]
-	if entry.DocID != task.DocumentID || len(entry.Variants) != 1 || entry.Variants[0] != "wiki" {
-		t.Fatalf("unexpected compile entry: %+v", entry)
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdown=%t", shutdown), func(t *testing.T) {
+			task := seedDeliveryTask(t)
+			scheduler := knowledge_compile.NewFakeScheduler()
+			defer knowledge_compile.SetScheduler(knowledge_compile.DefaultPublisher())
+			// Install only the producer so the worker tests don't change the global claimer.
+			worker := newUnitIngestor("rebind-compile", 1)
+			pub := &retryCompilePublisher{Publisher: scheduler}
+			if shutdown {
+				pub.cancel = worker.cancel
+			}
+			knowledge_compile.SetScheduler(pub)
+			worker.runDocumentTask = func(ctx context.Context, doc *entity.IngestionTask) error {
+				worker.stagePendingCompileEvent(doc.ID, "tenant-1", &taskpkg.PipelineResult{CompiledVariants: []string{"wiki"}})
+				return dao.NewIngestionTaskDAO().UpdatePipelineLogID(t.Context(), dao.DB, doc.ID, "retry")
+			}
+			handle := &fakeTaskHandle{msg: common.TaskMessage{TaskType: common.TaskTypeIngestionTask, TaskID: task.ID, RunID: *task.PipelineLogID}}
+			worker.handleAndExecute(nil, handle)
+			current, err := worker.ingestionTaskSvc.GetTask(t.Context(), task.ID)
+			if err != nil || current.Status != common.RUNNING || current.PipelineLogID == nil || *current.PipelineLogID != "retry" {
+				t.Fatalf("changed replacement: %+v, err=%v", current, err)
+			}
+			if shutdown {
+				if handle.acks.Load() != 0 || handle.nacks.Load() != 1 || scheduler.PublishedCount() != 0 {
+					t.Fatalf("shutdown: acks=%d nacks=%d published=%d", handle.acks.Load(), handle.nacks.Load(), scheduler.PublishedCount())
+				}
+				return
+			}
+			if pub.attempts != 2 || handle.acks.Load() != 1 || scheduler.PublishedCount() != 1 {
+				t.Fatalf("attempts=%d acks=%d compile events=%d", pub.attempts, handle.acks.Load(), scheduler.PublishedCount())
+			}
+			claim, ok, err := scheduler.Claim(t.Context(), task.DatasetID)
+			if err != nil || !ok || len(claim.Entries) != 1 {
+				t.Fatalf("compile claim: %+v, ok=%v err=%v", claim, ok, err)
+			}
+			entry := claim.Entries[0]
+			if entry.DocID != task.DocumentID || len(entry.Variants) != 1 || entry.Variants[0] != "wiki" {
+				t.Fatalf("unexpected compile entry: %+v", entry)
+			}
+		})
 	}
 }

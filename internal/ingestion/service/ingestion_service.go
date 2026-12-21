@@ -1044,8 +1044,14 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	if errors.Is(err, dao.ErrStaleIngestionRun) {
 		// The index changes are already committed. A retry cannot rediscover
 		// a removed variant, so hand it off without settling the new run.
-		e.publishPendingCompileEvent(knowledge_compile.WithSupersededRun(ctx), task)
-		return true
+		// Keep the delivery heartbeat running until the queue owns the
+		// event. A per-task cancellation belongs to the replacement run;
+		// only ingestor shutdown should interrupt this handoff.
+		handoff := knowledge_compile.WithSupersededRun(e.ctx)
+		_, err := backoff.Retry(handoff, func() (struct{}, error) {
+			return struct{}{}, e.publishPendingCompileEvent(handoff, task)
+		}, backoff.WithMaxElapsedTime(0))
+		return err == nil
 	}
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
@@ -1056,7 +1062,10 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	// status that was actually persisted, not an unconditional DONE.
 	e.recordTerminalPipelineLog(ctx, task, string(settled), "Task completed.")
 	e.markProgressTerminal(ctx, task, string(settled))
-	e.publishPendingCompileEvent(ctx, task)
+	if err := e.publishPendingCompileEvent(ctx, task); err != nil {
+		// A normal completion preserves its existing best-effort publish.
+		e.clearPendingCompileEvent(task.ID)
+	}
 
 	common.Info(fmt.Sprintf("Task %s completed", task.ID))
 	return true
@@ -1220,8 +1229,11 @@ func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID string) (terminal
 	defer func() { recover() }()
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if errors.Is(err, dao.ErrStaleIngestionRun) {
-		// The old delivery is done even when the replacement is still running.
-		return true, true
+		// A replacement does not settle an interrupted compile handoff.
+		e.compileEventsMu.Lock()
+		_, pending := e.pendingCompileEvents[taskID]
+		e.compileEventsMu.Unlock()
+		return !pending, true
 	}
 	if err != nil {
 		return false, false
@@ -1518,20 +1530,22 @@ func (e *Ingestor) clearPendingCompileEvent(taskID string) {
 	e.compileEventsMu.Unlock()
 }
 
-func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.IngestionTask) {
+func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.IngestionTask) error {
 	if task == nil {
-		return
+		return nil
 	}
 	e.compileEventsMu.Lock()
 	event, ok := e.pendingCompileEvents[task.ID]
-	delete(e.pendingCompileEvents, task.ID)
 	e.compileEventsMu.Unlock()
 	if !ok || len(event.variants) == 0 {
-		return
+		return nil
 	}
 	if err := knowledge_compile.PublishCompleted(ctx, event.tenantID, task.DatasetID, task.DocumentID, event.variants, event.taskTypes); err != nil {
-		common.Logger.Warn(fmt.Sprintf("knowledge_compile: publish doc_completed for %s failed: %v", task.DocumentID, err))
+		common.Warn(fmt.Sprintf("knowledge_compile: publish doc_completed for %s failed: %v", task.DocumentID, err))
+		return err
 	}
+	e.clearPendingCompileEvent(task.ID)
+	return nil
 }
 
 func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) {
