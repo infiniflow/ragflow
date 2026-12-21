@@ -418,6 +418,9 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
 
   const handleSearchKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === 'Escape') {
         event.stopPropagation();
         if (searchQuery) {

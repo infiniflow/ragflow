@@ -168,6 +168,10 @@ describe('ChatTimelineRail', () => {
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-timeline-item-1')).toBeInTheDocument();
 
+    // IME composition Enter must not jump prematurely.
+    fireEvent.keyDown(searchInput, { key: 'Enter', isComposing: true });
+    expect(onJumpToMessage).not.toHaveBeenCalled();
+
     // Pressing Enter jumps to the first matching turn.
     fireEvent.keyDown(searchInput, { key: 'Enter' });
     expect(onJumpToMessage).toHaveBeenCalledWith(3, 'q2');

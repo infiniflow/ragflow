@@ -32,7 +32,7 @@ import {
   LucideMoreHorizontal,
   LucideVolume2,
 } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import { RefObject, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DeleteDropdownMenuItem } from '../delete-dropdown-menu-item';
 import FeedbackDialog from '../feedback-dialog';
@@ -139,6 +139,7 @@ interface UserGroupButtonProps extends Partial<IRemoveMessageById> {
   messageId: string;
   content: string;
   onEdit?: () => void;
+  editButtonRef?: RefObject<HTMLButtonElement>;
   regenerateMessage?: () => void;
   sendLoading: boolean;
   deleteDisabled?: boolean;
@@ -151,6 +152,7 @@ export const UserGroupButton = ({
   deleteDisabled = false,
   removeMessageById,
   onEdit,
+  editButtonRef,
   regenerateMessage,
 }: UserGroupButtonProps) => {
   const { onRemoveMessage, loading } = useRemoveMessage(
@@ -160,7 +162,7 @@ export const UserGroupButton = ({
   const { t } = useTranslation();
 
   return (
-    <div className="flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+    <div className="flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
       <CopyToClipboard
         text={content}
         className="border-0"
@@ -172,6 +174,7 @@ export const UserGroupButton = ({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
+              ref={editButtonRef}
               type="button"
               variant="transparent"
               size="icon-xs"

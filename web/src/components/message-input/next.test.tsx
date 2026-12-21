@@ -297,4 +297,30 @@ describe('NextMessageInput', () => {
     fireEvent.click(fallbackStop);
     expect(stopOutputMessage).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps textarea focusable as read-only while busy without queue/draft so Escape can stop generation', () => {
+    const stopOutputMessage = jest.fn();
+    render(
+      <NextMessageInput
+        disabled={false}
+        value=""
+        sendDisabled={false}
+        sendLoading
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    const textarea = screen.getByTestId('chat-textarea');
+    expect(textarea).not.toBeDisabled();
+    expect(textarea).toHaveAttribute('readonly');
+
+    fireEvent.keyDown(textarea, { key: 'Escape', isComposing: true });
+    expect(stopOutputMessage).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(stopOutputMessage).toHaveBeenCalledTimes(1);
+  });
 });
