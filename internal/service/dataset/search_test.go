@@ -18,11 +18,7 @@ package dataset
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,10 +31,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
-
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
+	"ragflow/internal/testutil/searchtest"
 )
 
 func TestSearchDatasetsResolvesSavedRerankerInSearchTenant(t *testing.T) {
@@ -358,167 +351,24 @@ func TestSearchDatasetsLogPrivacy(t *testing.T) {
 	}
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
-	if err := db.AutoMigrate(&entity.Search{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
-		t.Fatal(err)
-	}
 	insertCreateDatasetTenant(t, "team")
-
-	const (
-		queryMarker      = "DS_QUERY_SECRET_MARKER_1A2B"
-		translatedMarker = "DS_TRANSLATED_SECRET_MARKER_3C4D"
-		keywordMarker    = "DS_KEYWORD_SECRET_MARKER_5E6F"
-		errorEchoMarker  = "DS_ERROR_ECHO_SECRET_MARKER_7G8H"
-	)
-
-	newServer := func(body string, status int) *httptest.Server {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if status != http.StatusOK {
-				w.WriteHeader(status)
-			}
-			fmt.Fprint(w, body)
-		}))
-		t.Cleanup(srv.Close)
-		return srv
-	}
-	embdInputs := make(chan string, 8)
-	embdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if len(req.Input) > 0 {
-			embdInputs <- req.Input[0]
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"data":[{"embedding":[1.0,0.0],"index":0}]}`)
-	}))
-	t.Cleanup(embdSrv.Close)
-
-	transOK := newServer(fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","content":"%s"}}]}`, translatedMarker), http.StatusOK)
-	transErr := newServer(fmt.Sprintf(`{"error":{"message":"echo %s %s"}}`, errorEchoMarker, queryMarker), http.StatusInternalServerError)
-	kwOK := newServer(fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","content":"%s"}}]}`, keywordMarker), http.StatusOK)
-
 	valid := string(entity.StatusValid)
-	docName := "doc.txt"
-	app := &entity.Search{ID: "ds-app", TenantID: "team", UserID: "team", CreatedBy: "team", Status: &valid,
-		SearchConfig: entity.JSONMap{"chat_id": "ds-ok", "cross_languages": []any{"English"}}}
+	name := "doc.txt"
 	for _, row := range []any{
-		&entity.Knowledgebase{ID: "kb", TenantID: "team", UserID: "team", CreatedBy: "team", EmbdID: "ds-embd", Permission: "team", Status: &valid},
-		&entity.Document{ID: "doc", KbID: "kb", CreatedBy: "team", Name: &docName, ParserConfig: entity.JSONMap{}, Status: &valid},
-		app,
-		&entity.TenantModelProvider{ID: "ds-prov", UserID: "team", TenantID: "team", ProviderName: "OpenAI-API-Compatible"},
-		&entity.TenantModelInstance{ID: "inst-ok", ProviderID: "ds-prov", InstanceName: "ok", APIKey: "test", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, transOK.URL)},
-		&entity.TenantModelInstance{ID: "inst-err", ProviderID: "ds-prov", InstanceName: "err", APIKey: "test", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, transErr.URL)},
-		&entity.TenantModelInstance{ID: "inst-kw", ProviderID: "ds-prov", InstanceName: "kw", APIKey: "test", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, kwOK.URL)},
-		&entity.TenantModelInstance{ID: "inst-embd", ProviderID: "ds-prov", InstanceName: "embd", APIKey: "test", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, embdSrv.URL)},
-		&entity.TenantModel{ID: "ds-ok", ProviderID: "ds-prov", InstanceID: "inst-ok", ModelName: "ok", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
-		&entity.TenantModel{ID: "ds-err", ProviderID: "ds-prov", InstanceID: "inst-err", ModelName: "err", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
-		&entity.TenantModel{ID: "ds-kw", ProviderID: "ds-prov", InstanceID: "inst-kw", ModelName: "kw", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
-		&entity.TenantModel{ID: "ds-embd", ProviderID: "ds-prov", InstanceID: "inst-embd", ModelName: "embd", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
+		&entity.Knowledgebase{ID: "kb", TenantID: "team", UserID: "team", CreatedBy: "team", EmbdID: "embed", Permission: "team", Status: &valid},
+		&entity.Document{ID: "doc", KbID: "kb", CreatedBy: "team", Name: &name, ParserConfig: entity.JSONMap{}, Status: &valid},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Model(&entity.UserTenant{}).Where("user_id = ? AND tenant_id = ?", "team", "team").Update("llm_id", "ds-kw").Error; err != nil {
-		t.Fatal(err)
-	}
-
-	svc := &DatasetService{
-		kbDAO:         dao.NewKnowledgebaseDAO(),
-		documentDAO:   dao.NewDocumentDAO(),
-		searchService: service.NewSearchService(),
-		docEngine:     datasetEmptySearchEngine{},
-	}
+	f := searchtest.New(t, db, "team", "team")
 	ctx := withDatasetTestContext(t.Context(), "team", "team")
-	kwOn := true
-
-	for _, tc := range []struct {
-		name      string
-		chatID    string
-		languages any
-		keyword   *bool
-		wantInput string
-	}{
-		{"translation success", "ds-ok", []any{"English"}, nil, translatedMarker},
-		{"translation disabled", "ds-ok", []any{}, nil, queryMarker},
-		{"translation error echo", "ds-err", []any{"English"}, nil, queryMarker},
-		{"keyword extraction", "ds-ok", []any{"English"}, &kwOn, translatedMarker + "," + keywordMarker},
-		{"missing model", "missing-model", []any{"English"}, nil, queryMarker},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := db.Model(&entity.Search{}).Where("id = ?", app.ID).
-				Update("search_config", entity.JSONMap{"chat_id": tc.chatID, "cross_languages": tc.languages}).Error; err != nil {
-				t.Fatal(err)
-			}
-			core, logs := observer.New(zapcore.DebugLevel)
-			origLogger, origSugar := common.Logger, common.Sugar
-			logger := zap.New(core)
-			common.Logger, common.Sugar = logger, logger.Sugar()
-			t.Cleanup(func() {
-				common.Logger, common.Sugar = origLogger, origSugar
-			})
-
-			resp, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
-				Question:   queryMarker,
-				DatasetIDs: []string{"kb"},
-				SearchID:   &app.ID,
-				Keyword:    tc.keyword,
-			})
-			if err != nil {
-				t.Fatalf("SearchDatasets failed: %v", err)
-			}
-			if resp == nil {
-				t.Fatal("expected non-nil response")
-			}
-			select {
-			case got := <-embdInputs:
-				if got != tc.wantInput {
-					t.Errorf("embedding input = %q, want %q", got, tc.wantInput)
-				}
-			default:
-				t.Fatal("expected an embedding request")
-			}
-			markers := []string{queryMarker, translatedMarker, keywordMarker, errorEchoMarker}
-			var sawStarted, sawCompleted, sawChunkCount bool
-			for _, entry := range logs.All() {
-				if entry.Message == "SearchDatasets started" {
-					sawStarted = true
-				}
-				if entry.Message == "SearchDatasets completed" {
-					sawCompleted = true
-					for _, f := range entry.Context {
-						if f.Key == "chunkCount" {
-							sawChunkCount = true
-						}
-					}
-				}
-				for _, m := range markers {
-					if strings.Contains(entry.Message, m) {
-						t.Errorf("log message %q leaked marker %q", entry.Message, m)
-					}
-					for _, f := range entry.Context {
-						var v string
-						switch f.Type {
-						case zapcore.StringType:
-							v = f.String
-						case zapcore.ErrorType:
-							if e, ok := f.Interface.(error); ok && e != nil {
-								v = e.Error()
-							}
-						default:
-							v = fmt.Sprintf("%v", f.Interface)
-						}
-						if strings.Contains(v, m) {
-							t.Errorf("log %q field %q=%q leaked marker %q", entry.Message, f.Key, v, m)
-						}
-					}
-				}
-			}
-			if !sawStarted || !sawCompleted || !sawChunkCount {
-				t.Errorf("missing expected lifecycle logs: started=%v completed=%v chunkCount=%v", sawStarted, sawCompleted, sawChunkCount)
-			}
-		})
-	}
+	svc := NewDatasetService()
+	svc.docEngine = datasetEmptySearchEngine{}
+	id := "app"
+	f.Privacy(t, "SearchDatasets", func(keyword bool) error {
+		_, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: searchtest.Query, DatasetIDs: []string{"kb"}, SearchID: &id, Keyword: &keyword})
+		return err
+	})
 }

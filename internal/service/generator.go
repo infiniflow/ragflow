@@ -142,46 +142,10 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 		return query, fmt.Errorf("failed to get chat model: nil chat model")
 	}
 
-	return translateCrossLanguages(ctx, query, languages, func(ctx context.Context, messages []modelModule.Message, modelConfig *modelModule.ChatConfig) (*modelModule.ChatResponse, error) {
-		// Group failover: a gp- reference whose member fails the translation call
-		// flips inactive and retries on the next member.
-		var response *modelModule.ChatResponse
-		err := chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-			r, callErr := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
-			if callErr == nil && (r == nil || r.Answer == nil) {
-				callErr = fmt.Errorf("empty response from cross languages translation")
-			}
-			if callErr == nil {
-				response = r
-			}
-			return callErr
-		})
-		return response, err
-	})
+	return translateCrossLanguages(ctx, chatRef, query, languages)
 }
 
-// crossLanguagesWithModel runs the shared cross-language translation prompt
-// against an already-resolved ChatModel without invoking ChatModelRef.Build or
-// any default-model fallback.
-func crossLanguagesWithModel(ctx context.Context, chatModel *modelModule.ChatModel, query string, languages []string) (string, error) {
-	if chatModel == nil {
-		return query, fmt.Errorf("failed to get chat model: nil chat model")
-	}
-	return translateCrossLanguages(ctx, query, languages, func(ctx context.Context, messages []modelModule.Message, modelConfig *modelModule.ChatConfig) (*modelModule.ChatResponse, error) {
-		r, callErr := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
-		if callErr == nil && (r == nil || r.Answer == nil) {
-			callErr = fmt.Errorf("empty response from cross languages translation")
-		}
-		return r, callErr
-	})
-}
-
-func translateCrossLanguages(
-	ctx context.Context,
-	query string,
-	languages []string,
-	invoke func(context.Context, []modelModule.Message, *modelModule.ChatConfig) (*modelModule.ChatResponse, error),
-) (string, error) {
+func translateCrossLanguages(ctx context.Context, chatRef *ChatModelRef, query string, languages []string) (string, error) {
 	if query == "" {
 		return query, nil
 	}
@@ -219,12 +183,17 @@ func translateCrossLanguages(
 		Temperature: func() *float64 { t := 0.2; return &t }(),
 	}
 
-	response, err := invoke(ctx, messages, modelConfig)
+	var response *modelModule.ChatResponse
+	err = chatRef.Invoke(ctx, func(ctx context.Context, model *modelModule.ChatModel) error {
+		var callErr error
+		response, callErr = model.ChatWithMessages(ctx, messages, modelConfig, nil)
+		if callErr == nil && (response == nil || response.Answer == nil) {
+			return fmt.Errorf("empty response from cross languages translation")
+		}
+		return callErr
+	})
 	if err != nil {
 		return query, fmt.Errorf("failed to translate question: %w", err)
-	}
-	if response == nil || response.Answer == nil {
-		return query, fmt.Errorf("failed to translate question: empty response from cross languages translation")
 	}
 
 	result := *response.Answer

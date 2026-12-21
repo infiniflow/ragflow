@@ -330,25 +330,8 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 
 	crossLanguages := service.ResolveCrossLanguages(req.CrossLanguages, searchConfig)
 	modifiedQuestion := service.TranslateSearchQuestion(ctx, req.Question, crossLanguages, tenantIDs[0], searchID, searchTenantID, searchConfig)
-	auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
-
-	// Apply keyword extraction on the question (append keywords to question)
 	if req.Keyword != nil && *req.Keyword {
-		var extractedKeywords string
-		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *models.ChatModel) error {
-			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-			extractedKeywords = kw
-			return kwErr
-		}); err != nil {
-			reason, statusCode := service.ClassifyModelCallError(err)
-			fields := []zap.Field{zap.String("reason", reason)}
-			if statusCode > 0 {
-				fields = append(fields, zap.Int("statusCode", statusCode))
-			}
-			common.Warn("Failed to extract keywords from question", fields...)
-		} else {
-			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
-		}
+		modifiedQuestion = service.AppendSearchKeywords(ctx, modelFactory, tenantIDs[0], modifiedQuestion)
 	}
 
 	if len(crossLanguages) > 0 || (req.Keyword != nil && *req.Keyword) {

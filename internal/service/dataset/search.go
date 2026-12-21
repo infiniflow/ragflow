@@ -335,24 +335,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	crossLanguages := service.ResolveCrossLanguages(req.CrossLanguages, searchConfig)
 	modifiedQuestion := service.TranslateSearchQuestion(ctx, question, crossLanguages, tenantIDs[0], searchID, searchTenantID, searchConfig)
 	if keyword {
-		auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
-		// Group failover: a gp- default model whose member fails the keyword
-		// call flips inactive and retries on the next member.
-		var extractedKeywords string
-		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-			extractedKeywords = kw
-			return kwErr
-		}); err != nil {
-			reason, statusCode := service.ClassifyModelCallError(err)
-			fields := []zap.Field{zap.String("reason", reason)}
-			if statusCode > 0 {
-				fields = append(fields, zap.Int("statusCode", statusCode))
-			}
-			common.Warn("Failed to extract keywords from question", fields...)
-		} else {
-			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
-		}
+		modifiedQuestion = service.AppendSearchKeywords(ctx, modelFactory, tenantIDs[0], modifiedQuestion)
 	}
 
 	// Get tag-based rank features via LabelQuestion
