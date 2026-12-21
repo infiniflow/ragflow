@@ -278,8 +278,14 @@ func TestDiscordArchivedThreadsMissingArchiveTimestamp(t *testing.T) {
 	})
 	connector.baseURL = server.URL
 
-	if _, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public"); err == nil {
+	_, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public")
+	if err == nil {
 		t.Fatal("want an error when a page with more after it ends on a thread without archive_timestamp")
+	}
+	// Name the failure: an error from the fixture's request cap would mean the
+	// listing paged again instead of stopping on the missing timestamp.
+	if !strings.Contains(err.Error(), "pagination did not advance") {
+		t.Fatalf("err = %v, want the pagination error", err)
 	}
 }
 
@@ -303,8 +309,12 @@ func TestDiscordArchivedThreadsArchiveTimestampMustAdvance(t *testing.T) {
 	})
 	connector.baseURL = server.URL
 
-	if _, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public"); err == nil {
+	_, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public")
+	if err == nil {
 		t.Fatal("want an error when the archive_timestamp does not advance the cursor")
+	}
+	if !strings.Contains(err.Error(), "pagination did not advance") {
+		t.Fatalf("err = %v, want the pagination error", err)
 	}
 }
 
