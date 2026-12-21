@@ -62,6 +62,7 @@ package dsl
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 
 	"ragflow/internal/common"
@@ -300,10 +301,7 @@ func graphHasNodes(dsl map[string]any) bool {
 // map keyed the same way the input was.
 //
 // Layout strategy: simple left-to-right single row, x = 50 + i*350,
-// y = 200. Cycles are not detected — every component gets its own slot
-// in iteration order. The user is expected to re-arrange via the
-// front-end, which is consistent with how legacy data used to be
-// surfaced to the editor before the bug-fix.
+// y = 200. React Flow requires parents to appear before their children.
 func buildGraphFromComponents(components map[string]any) (nodes []any, edges []any, normalized map[string]any) {
 	nodes = make([]any, 0, len(components))
 	edges = make([]any, 0)
@@ -323,12 +321,20 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 
 	const xStep = 350.0
 	const yBase = 200.0
-	i := 0
-	for _, key := range keys {
-		raw := components[key]
-		comp, _ := raw.(map[string]any)
+	var addNode func(string)
+	addNode = func(key string) {
+		if _, seen := normalized[key]; seen {
+			return
+		}
+		comp, _ := components[key].(map[string]any)
 		if comp == nil {
-			continue
+			return
+		}
+		// Mark the node in progress so a cyclic parent reference stops here.
+		normalized[key] = nil
+		parentID, _ := comp["parent_id"].(string)
+		if parentID != "" {
+			addNode(parentID)
 		}
 		name, params, downstream := extractComponent(comp)
 		if name == "" {
@@ -337,7 +343,7 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		node := map[string]any{
 			"id":       key,
 			"type":     componentNameToNodeType(name),
-			"position": map[string]any{"x": 50.0 + float64(i)*xStep, "y": yBase},
+			"position": map[string]any{"x": 50.0 + float64(len(nodes))*xStep, "y": yBase},
 			// Always emit `data.form` (even when empty) so the React
 			// Flow node shape is byte-equal between the Python v1
 			// fallback (which reads `obj.params` and may be `{}`) and
@@ -372,8 +378,14 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 			// component shape matches the Python v1 server byte-for-byte.
 			"params": params,
 		}
+		if parentID != "" && normalized[parentID] != nil {
+			node["parentId"] = parentID
+			flat["parent_id"] = parentID
+		}
 		normalized[key] = flat
-		i++
+	}
+	for _, key := range keys {
+		addNode(key)
 	}
 	return nodes, edges, normalized
 }
@@ -410,6 +422,10 @@ func extractComponent(comp map[string]any) (name string, params map[string]any, 
 }
 
 func toStringSlice(v any) []string {
+	// Folding a freshly derived graph reads the flat components before a JSON round trip.
+	if ids, ok := v.([]string); ok {
+		return slices.Clone(ids)
+	}
 	arr, ok := v.([]any)
 	if !ok {
 		return nil

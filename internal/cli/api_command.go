@@ -905,7 +905,12 @@ func (c *CLI) APISetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("token validation failed: %s", result.Message)
 	}
 
-	// Token is valid, keep it set
+	// Token is valid, keep it set. The filesystem engine caches the root folder
+	// of the account the key belongs to, and the new key can belong to a
+	// different tenant on the same server, so start from a fresh engine the same
+	// way a login does.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
+
 	var successResult SimpleResponse
 	successResult.Code = 0
 	successResult.Message = "API key set successfully"
@@ -945,6 +950,9 @@ func (c *CLI) APIUnsetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf,
 
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey = nil
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].useAPIKey = false
+	// Without the key the client falls back to the login token, which can be a
+	// different account, so the cached root folder has to go with it.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 
 	var result SimpleResponse
 	result.Code = 0

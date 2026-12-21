@@ -25,23 +25,6 @@ import (
 	"ragflow/internal/entity"
 )
 
-func TestNormalizeModelInspectScope(t *testing.T) {
-	cases := map[string]ModelInspectScope{
-		"":         ModelInspectScopeDataset,
-		"doc":      ModelInspectScopeDoc,
-		" DOC ":    ModelInspectScopeDoc,
-		"dataset":  ModelInspectScopeDataset,
-		"corpus":   ModelInspectScopeCorpus,
-		"all":      ModelInspectScopeCorpus,
-		"nonsense": ModelInspectScopeDataset,
-	}
-	for in, want := range cases {
-		if got := NormalizeModelInspectScope(in); got != want {
-			t.Errorf("NormalizeModelInspectScope(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // TestModelRefsForListsBothWaysIn covers the resolution a cross-dataset read
 // depends on: a template in a group is reached by naming the group or by naming
 // the template, and both have to be looked up. modelRefOf answers the narrower
@@ -80,7 +63,7 @@ func TestInspectSelectDatasetsCapsAndReportsWhatItLeftOut(t *testing.T) {
 	for i := 0; i < InspectDatasetsMax+3; i++ {
 		bound = append(bound, &dao.ModelImpactDataset{ID: fmt.Sprintf("kb%02d", i), Name: "kb", DocNum: 2})
 	}
-	picked, skipped := InspectSelectDatasets(bound, ModelInspectScopeCorpus, nil)
+	picked, skipped := InspectSelectDatasets(bound, nil)
 	if len(picked) != InspectDatasetsMax {
 		t.Fatalf("picked = %d datasets, want the cap %d", len(picked), InspectDatasetsMax)
 	}
@@ -93,7 +76,7 @@ func TestInspectSelectDatasetsCapsAndReportsWhatItLeftOut(t *testing.T) {
 
 	// An explicit list narrows the read to it (and stays under the cap), so a
 	// reader can read two libraries without the other eighteen in the way.
-	picked, skipped = InspectSelectDatasets(bound, ModelInspectScopeDataset, []string{" kb01 ", "", "kb02"})
+	picked, skipped = InspectSelectDatasets(bound, []string{" kb01 ", "", "kb02"})
 	if len(picked) != 2 || picked[0].ID != "kb01" || picked[1].ID != "kb02" {
 		t.Fatalf("explicit list picked %+v", picked)
 	}
@@ -102,7 +85,7 @@ func TestInspectSelectDatasetsCapsAndReportsWhatItLeftOut(t *testing.T) {
 	}
 
 	// Unknown ids are not invented: the list only narrows what the index knows.
-	picked, _ = InspectSelectDatasets(bound, ModelInspectScopeDataset, []string{"nope"})
+	picked, _ = InspectSelectDatasets(bound, []string{"nope"})
 	if len(picked) != 0 {
 		t.Fatalf("picked %+v for an unknown dataset", picked)
 	}

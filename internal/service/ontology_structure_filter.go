@@ -27,36 +27,6 @@ import (
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-// StructureFilterForTemplate reads the named ontology model and returns the
-// filter its constraints map to, with every class expanded along the declared
-// hierarchy.
-//
-// It fails rather than degrading: a caller who asked for structure-aware
-// retrieval and gets an unreadable model would otherwise receive a search that
-// silently ignores the narrowing — the filter would match nothing (or
-// everything) and nothing on screen would say which.
-//
-// version pins the snapshot to read. Zero means the model's current published
-// version, or the working config when it has never been published.
-func StructureFilterForTemplate(
-	ctx context.Context,
-	tenantID, templateID string,
-	version int,
-	c OntologyStructureConstraints,
-) (map[string]interface{}, error) {
-	if c.IsZero() {
-		return nil, nil
-	}
-	if strings.TrimSpace(templateID) == "" {
-		return nil, fmt.Errorf("ontology_model_id is required when the search carries structure constraints")
-	}
-	declared, _, err := loadOntologyTemplate(ctx, tenantID, templateID, version)
-	if err != nil {
-		return nil, err
-	}
-	return OntologyStructureFilter(declared, c), nil
-}
-
 // OntologyModelRef names the model a declared structure was read from, so a
 // result can always say which version of the model produced it. A question
 // asked either side of a publish may legitimately get different answers, and

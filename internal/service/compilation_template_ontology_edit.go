@@ -57,19 +57,6 @@ const (
 	ontologyFixDeclare = "declare"
 )
 
-// ApplyOntologyFix applies one confirmed edit to an ontology template and saves
-// it through the ordinary group-update path, so validation, tenant scoping and
-// sibling reconciliation are the ones a manual save in the editor gets. It
-// returns the patched template so the caller can refresh what it displays.
-//
-// Nothing here reasons about the documents: re-compiling the affected ones is
-// the caller's next step, and doing it is what makes the ledger's numbers move.
-func (s *CompilationTemplateGroupService) ApplyOntologyFix(
-	ctx context.Context, templateID string, fix OntologyFixRequest,
-) (*GroupTemplate, error) {
-	return s.ApplyOntologyFixes(ctx, templateID, []OntologyFixRequest{fix})
-}
-
 // ApplyOntologyFixes applies the edits a reader selected, as ONE write.
 //
 // The reader selects several lines of the ledger and then compiles once: each

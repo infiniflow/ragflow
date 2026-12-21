@@ -17,7 +17,6 @@
 package datasetartifact
 
 import (
-	"strconv"
 	"strings"
 
 	"ragflow/internal/dao"
@@ -35,33 +34,6 @@ const (
 	InspectDatasetsMax = 20
 )
 
-// ModelInspectScope is how wide a cross-dataset read goes.
-type ModelInspectScope string
-
-const (
-	// ModelInspectScopeDoc reads one document's rows (chunk-level evidence).
-	ModelInspectScopeDoc ModelInspectScope = "doc"
-	// ModelInspectScopeDataset reads one dataset's dataset-scope rows, which
-	// already fold every document in that dataset — no per-document fan-out.
-	ModelInspectScopeDataset ModelInspectScope = "dataset"
-	// ModelInspectScopeCorpus reads every dataset that names the model.
-	ModelInspectScopeCorpus ModelInspectScope = "corpus"
-)
-
-// NormalizeModelInspectScope maps a query value onto a scope. Anything
-// unrecognized means "the dataset", which is the narrowest scope that still
-// shows compiled rows.
-func NormalizeModelInspectScope(raw string) ModelInspectScope {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case string(ModelInspectScopeDoc):
-		return ModelInspectScopeDoc
-	case string(ModelInspectScopeCorpus), "all", "fleet":
-		return ModelInspectScopeCorpus
-	default:
-		return ModelInspectScopeDataset
-	}
-}
-
 // ModelInspectDataset is one dataset a cross-dataset read touched.
 type ModelInspectDataset struct {
 	ID     string `json:"id"`
@@ -71,7 +43,7 @@ type ModelInspectDataset struct {
 
 // InspectSelectDatasets picks the datasets to read, in the order the index
 // returned them, and reports the ones the cap left out.
-func InspectSelectDatasets(bound []*dao.ModelImpactDataset, scope ModelInspectScope, wanted []string) ([]ModelInspectDataset, []string) {
+func InspectSelectDatasets(bound []*dao.ModelImpactDataset, wanted []string) ([]ModelInspectDataset, []string) {
 	filter := map[string]bool{}
 	for _, id := range wanted {
 		if id = strings.TrimSpace(id); id != "" {
@@ -88,29 +60,10 @@ func InspectSelectDatasets(bound []*dao.ModelImpactDataset, scope ModelInspectSc
 			continue
 		}
 		if len(picked) >= InspectDatasetsMax {
-			// Only a corpus read can overflow: dataset scope is a subset of the
-			// cap, and doc scope is one dataset.
 			skipped = append(skipped, ds.ID)
 			continue
 		}
 		picked = append(picked, ModelInspectDataset{ID: ds.ID, Name: ds.Name, DocNum: ds.DocNum})
 	}
 	return picked, skipped
-}
-
-// inspectRowInt reads an integer that the engine may return as a number, a
-// string, or a single-element list.
-func inspectRowInt(row map[string]interface{}, key string) int64 {
-	switch v := row[key].(type) {
-	case int:
-		return int64(v)
-	case int64:
-		return v
-	case float64:
-		return int64(v)
-	case string:
-		n, _ := strconv.ParseInt(v, 10, 64)
-		return n
-	}
-	return 0
 }

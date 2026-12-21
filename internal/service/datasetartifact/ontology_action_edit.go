@@ -101,7 +101,6 @@ const (
 	ActionEditCodeFieldNotEditable = "FIELD_NOT_EDITABLE"
 	ActionEditCodeReasonRequired   = "REASON_REQUIRED"
 	ActionEditCodeActionNotFound   = "ACTION_NOT_FOUND"
-	ActionEditCodeNotAnAction      = "NOT_AN_ACTION"
 	ActionEditCodeEmptyEdit        = "EMPTY_EDIT"
 )
 

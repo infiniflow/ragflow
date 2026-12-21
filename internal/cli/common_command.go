@@ -129,6 +129,12 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	default:
 		return fmt.Errorf("invalid server type")
 	}
+	// The filesystem engine caches the account's root folder. A new login can be
+	// a different tenant on the same server, so start from a fresh engine instead
+	// of reusing the previous account's root.
+	if c.Config.CLIMode == APIMode {
+		c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
+	}
 	return nil
 }
 

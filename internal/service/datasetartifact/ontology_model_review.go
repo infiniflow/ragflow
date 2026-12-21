@@ -561,7 +561,7 @@ func ReviewScopeDatasets(ctx context.Context, db *gorm.DB, tenantID string, temp
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	datasets, skipped := InspectSelectDatasets(bound, ModelInspectScopeCorpus, wanted)
+	datasets, skipped := InspectSelectDatasets(bound, wanted)
 	ids := make([]string, 0, len(datasets))
 	for _, ds := range datasets {
 		ids = append(ids, ds.ID)

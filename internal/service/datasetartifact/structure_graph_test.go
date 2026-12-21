@@ -128,7 +128,7 @@ func TestProjectRowsCarryTheModelVersion(t *testing.T) {
 		"compilation_template_version_int": float64(3),
 	}
 	node := projectEntity(row)
-	if version := inspectRowInt(node, "version"); version != 3 {
+	if version, _ := graphFloat(node["version"]); version != 3 {
 		t.Errorf("entity version = %v, want 3", node["version"])
 	}
 
@@ -140,7 +140,7 @@ func TestProjectRowsCarryTheModelVersion(t *testing.T) {
 	if relation == nil {
 		t.Fatal("projectRelation returned nil")
 	}
-	if version := inspectRowInt(relation, "version"); version != 4 {
+	if version, _ := graphFloat(relation["version"]); version != 4 {
 		t.Errorf("relation version = %v, want 4", relation["version"])
 	}
 

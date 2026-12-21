@@ -80,11 +80,3 @@ func (dao *OntologyInsightDAO) ListByTemplate(ctx context.Context, db *gorm.DB, 
 	}
 	return insights, nil
 }
-
-// DeleteByScope removes a dataset's measurement, used when the dataset stops
-// compiling against the model or is deleted.
-func (dao *OntologyInsightDAO) DeleteByScope(ctx context.Context, db *gorm.DB, tenantID, templateID, datasetID string) error {
-	return db.WithContext(ctx).
-		Where("tenant_id = ? AND template_id = ? AND dataset_id = ?", tenantID, templateID, datasetID).
-		Delete(&entity.OntologyInsight{}).Error
-}
