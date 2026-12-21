@@ -27,7 +27,9 @@ export function formatKindLabel(t: TFunction, kind: string): string {
     return t('knowledgeCompilation.graph');
   }
   if (kind === CompilationTemplateKind.Ontology) {
-    return t('knowledgeCompilation.ontology', { defaultValue: 'Ontology' });
+    // "Ontology" is the product name, like Wiki / PageIndex / Mindmap: it is
+    // not translated, so a Chinese UI does not turn it into a different word.
+    return 'Ontology';
   }
   if (kind === CompilationTemplateKind.PageIndex) {
     return 'PageIndex';

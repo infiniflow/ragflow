@@ -268,6 +268,12 @@ export function CompilationTemplateGroupEditor({
             <section className="min-h-0 min-w-0 flex-1 pt-3">
               <PageFrame>
                 <SettingsFormLayout
+                  // The ontology editor's main view is a canvas: a 780px reading
+                  // column leaves it a few hundred pixels wide once the graph's
+                  // own rail and detail panel are laid out, so the model is
+                  // mostly hidden behind them. Every other kind keeps the
+                  // reading column.
+                  contentClassName={isOntology ? 'max-w-none' : undefined}
                   actions={
                     <>
                       {ontologyIssues.length > 0 && (
