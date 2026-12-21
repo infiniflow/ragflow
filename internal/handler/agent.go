@@ -344,6 +344,22 @@ func decodeJSONWithNumber(body io.Reader, target any) error {
 	return decoder.Decode(target)
 }
 
+// decodeJSONStringWithNumber is decodeJSONWithNumber for an in-memory payload.
+// Tool invocation records carry 64-bit ids (retrieval ids, timestamps) that a
+// float64 round trip would round; json.Number keeps the original literal.
+// Trailing bytes are rejected so a corrupt record is skipped, not half-read.
+func decodeJSONStringWithNumber(payload string, target any) error {
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("unexpected data after the JSON value")
+	}
+	return nil
+}
+
 // UpdateAgent applies a partial update to the canvas draft.
 // @Summary Update Agent
 // @Tags agents
@@ -1311,6 +1327,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	reference := map[string]any{}
 	structuredOutput := map[string]any{}
 	var runUsage any
+	var traceItems []any
 	var finalAns *canvas.RunEvent
 	hasEvents := false
 	for ev := range events {
@@ -1326,7 +1343,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			finalAns = &copy
 		}
 		var evData map[string]any
-		if err := json.Unmarshal([]byte(ev.Data), &evData); err == nil {
+		if err := decodeJSONWithNumber(strings.NewReader(ev.Data), &evData); err == nil {
 			if ev.Type == "message" {
 				if c, ok := evData["content"].(string); ok {
 					fullContent += c
@@ -1352,6 +1369,16 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 							structuredOutput[componentID] = structured
 						}
 					}
+				}
+				// Each finished node contributes its own event data as
+				// {component_id, trace: [data]}, matching Python agent_api.py.
+				// The aggregate is attached to the answer only when the request
+				// sets return_trace.
+				if req.ReturnTrace {
+					traceItems = append(traceItems, map[string]any{
+						"component_id": evData["component_id"],
+						"trace":        []any{evData},
+					})
 				}
 			}
 			// Capture run_usage from workflow_finished events.
@@ -1395,6 +1422,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	//   final_ans["data"]["reference"] = reference
 	//   final_ans["data"]["usage"] = run_usage (if present)
 	//   final_ans["data"]["structured"] = structured_output (if present)
+	//   final_ans["data"]["trace"] = trace_items (when return_trace is set)
 	var ansData map[string]any
 	if err := json.Unmarshal([]byte(finalAns.Data), &ansData); err != nil || ansData == nil {
 		ansData = map[string]any{}
@@ -1408,6 +1436,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	if len(structuredOutput) > 0 {
 		ansData["structured"] = structuredOutput
+	}
+	if len(traceItems) > 0 {
+		ansData["trace"] = traceItems
 	}
 
 	result := gin.H{
@@ -1480,14 +1511,26 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 			Invocations []map[string]any `json:"tool_invocations"`
 		} `json:"outputs"`
 	}
-	if json.Unmarshal([]byte(ev.Data), &event) != nil || len(event.Outputs.Invocations) == 0 {
+	if decodeJSONStringWithNumber(ev.Data, &event) != nil || len(event.Outputs.Invocations) == 0 {
 		return
 	}
 	key := runlog.Key(canvasID, ev.MessageID)
 	var entries []map[string]any
 	if h.redisGet != nil {
-		if payload, err := h.redisGet(ctx, key); err == nil {
-			_ = json.Unmarshal([]byte(payload), &entries)
+		// A missing key reads as an empty payload (kvrocks.Get maps redis.Nil
+		// to "", nil). That is the first trace of a run, not a log this
+		// process cannot read, so it falls through to the first-write path.
+		if payload, err := h.redisGet(ctx, key); err == nil && payload != "" {
+			// The decoder fills entries before it reports trailing data, so a
+			// failed decode leaves a partial list behind. Merging into that
+			// list and writing it back would replace the stored traces of
+			// every other component with the truncated prefix, so an
+			// undecodable log is left untouched instead.
+			if decodeErr := decodeJSONStringWithNumber(payload, &entries); decodeErr != nil {
+				common.Warn("discard agent tool trace merge for an undecodable log",
+					zap.String("key", key), zap.Error(decodeErr))
+				return
+			}
 		}
 	}
 	if entries == nil {
