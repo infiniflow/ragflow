@@ -14,23 +14,29 @@
 //  limitations under the License.
 //
 
-//go:build desktop && darwin
+//  Unless required by applicable law or agreed to in writing,
 
-package localfs
+package config
 
 import (
-	"fmt"
-	"syscall"
+	"testing"
+
+	"github.com/spf13/viper"
 )
 
-// rootIdentity reads the filesystem id of the volume holding path. Both the
-// kernel's fsid halves take part: a reformatted volume may reuse one of them,
-// and the pair is what statfs promises to keep stable for the life of the
-// mount.
-func rootIdentity(path string) string {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return ""
+func TestParseSyncerConfigDefaultsEndpoint(t *testing.T) {
+	t.Setenv("RAGFLOW_SYNCER_HOST", "")
+	t.Setenv("RAGFLOW_SYNCER_PORT", "")
+
+	c := &Config{}
+	if err := c.ParseSyncerConfig(viper.New()); err != nil {
+		t.Fatalf("ParseSyncerConfig: %v", err)
 	}
-	return fmt.Sprintf("v1:%d:%d", stat.Fsid.Val[0], stat.Fsid.Val[1])
+	host, port, err := c.GetIngestorHost()
+	if err != nil {
+		t.Fatalf("GetIngestorHost: %v", err)
+	}
+	if host != "0.0.0.0" || port != 9384 {
+		t.Fatalf("default endpoint = %s:%d, want 0.0.0.0:9384", host, port)
+	}
 }

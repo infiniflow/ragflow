@@ -276,8 +276,8 @@ func dedupNormText(s string) string {
 }
 
 // FilterWatermarkBoxes drops single-character ASCII boxes whose text repeats
-// verbatim many times on the SAME page. This targets the "tiled watermark on a
-// rotated glyph string" pattern reported in #18145:
+// verbatim many times on the SAME page, targeting tiled rotated-glyph
+// watermarks:
 //
 //   - Resume / template PDFs plant a watermark string (e.g. "ce1a60…ZH1c56f")
 //     repeated diagonally across the page. The string is rotated so each
@@ -287,10 +287,9 @@ func dedupNormText(s string) string {
 //
 // This runs at the POST-PROCESS level (after char→box and OCR→box have both
 // converged into the same `[]pdf.TextBox` slice), so it covers both the
-// direct-text and OCR-merge code paths that the issue reproduces. An earlier
-// attempt to filter at the char-stage in `CharsToBoxes` was a dead branch
-// for the OCR-merge path and operated at the wrong granularity (multi-char
-// tokens), per the review on PR #18308.
+// direct-text and OCR-merge code paths. Filtering at the char-stage in
+// `CharsToBoxes` would miss the OCR-merge path and operate at multi-char
+// token granularity rather than single-glyph boxes.
 //
 // Scope is intentionally tight so legitimate content is never dropped:
 //

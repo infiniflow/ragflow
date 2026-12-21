@@ -14,22 +14,22 @@
 //  limitations under the License.
 //
 
-//go:build !desktop
+//go:build desktop && linux
 
-package main
+package connector
 
 import (
-	"context"
-
-	"ragflow/internal/common"
-	"ragflow/internal/server/bootstrap"
-	chatterpkg "ragflow/internal/server/chatter"
+	"fmt"
+	"syscall"
 )
 
-func runChatterServer(ctx context.Context, serverType common.ServerType, arguments *bootstrap.ServerArgs) error {
-	return chatterpkg.Run(ctx, serverType, arguments)
-}
-
-func runStandaloneChatter(ctx context.Context, arguments *bootstrap.ServerArgs) error {
-	return chatterpkg.Run(ctx, common.ServerTypeStandalone, arguments)
+// rootIdentity reads the filesystem id of the volume holding path. Both halves
+// of the kernel fsid take part: a reformatted volume may reuse one of them, and
+// the pair is what statfs promises to keep stable for the life of the mount.
+func rootIdentity(path string) string {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("v1:%d:%d", stat.Fsid.X__val[0], stat.Fsid.X__val[1])
 }

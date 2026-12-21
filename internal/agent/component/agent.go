@@ -949,8 +949,8 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if strings.TrimSpace(grounded) == "" {
 		return content, nil
 	}
-	// Marker-only grounding must not silently replace the first-pass answer
-	// (#20613). Non-stream (or stream that never emitted) can fall back.
+	// Marker-only grounding must not silently replace the first-pass answer.
+	// Non-stream (or stream that never emitted) can fall back.
 	// Once invalid deltas have already been streamed, surface an error so the
 	// caller does not append the original answer after the bad markers.
 	if !citationGroundingHasSubstantiveText(grounded) {

@@ -14,18 +14,20 @@
  *  limitations under the License.
  */
 
-import type { Control } from 'react-hook-form';
+import { isExaOperator } from './exa-tool-name';
 
-/**
- * The shared extractor form mounts this slot in every build; without an
- * extra extraction mode registered here there is nothing to render and no
- * group is hidden.
- */
-export const ExtractorResumeField: (props: {
-  fixed?: boolean;
-  enabled: boolean;
-}) => null = () => null;
+describe('isExaOperator', () => {
+  it.each(['ExaSearch', 'exasearch', 'exa', ' exa_search ', 'EXA'])(
+    'accepts the Exa alias %p',
+    (name) => {
+      expect(isExaOperator(name)).toBe(true);
+    },
+  );
 
-export const useExtractorResumeExclusive: (
-  control: Control<any>,
-) => boolean = () => false;
+  it.each(['exa_contents', 'execute_sql', 'exesql', '', undefined, 5])(
+    'rejects %p',
+    (name) => {
+      expect(isExaOperator(name)).toBe(false);
+    },
+  );
+});

@@ -602,6 +602,8 @@ func translateChunk(raw map[string]any) RetrievalChunk {
 	return RetrievalChunk{
 		ID:               StringFromMap(raw, "chunk_id"),
 		Content:          contentFromMap(raw),
+		ImageRefs:        entity.DecodeChunkImageRefs(raw),
+		ImageEvidence:    nlp.ImageEvidence(raw),
 		DocumentID:       StringFromMap(raw, "doc_id"),
 		DocumentName:     StringFromMap(raw, "docnm_kwd"),
 		DatasetID:        StringFromMap(raw, "kb_id"),

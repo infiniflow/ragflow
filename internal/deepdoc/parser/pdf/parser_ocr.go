@@ -38,6 +38,30 @@ import (
 // narrow lines are not over-padded by wider lines on the same page.
 const recBatchNum = 16
 
+// RecognizeCrops returns results in input order for pre-segmented text.
+// A failed fallback must not silently turn a required table cell into a blank.
+func RecognizeCrops(ctx context.Context, doc pdf.DocAnalyzer, pageNum int, crops []image.Image) ([][]pdf.OCRText, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if doc == nil || !doc.Health() {
+		return nil, fmt.Errorf("OCR analyzer is unavailable")
+	}
+	p := &Parser{}
+	var failure error
+	rows := p.ocrRecognizeBatchAligned(ctx, doc, pageNum, crops, func(_ int, c image.Image) ([]pdf.OCRText, error) {
+		result, err := p.inferOCRRecognize(ctx, doc, c)
+		if failure == nil {
+			failure = err
+		}
+		return result, err
+	})
+	if failure != nil {
+		return nil, failure
+	}
+	return rows, ctx.Err()
+}
+
 // OCRImage detects and recognizes text using the same de-skewing, rotation
 // selection, and batched recognition as PDF pages. zoom converts image pixels
 // to output coordinates; standalone images use 1.
@@ -310,11 +334,8 @@ func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.DocAnalyz
 		if err != nil || len(recs) != len(chunk) {
 			// A sub-batch failure must not corrupt per-box indexing: fall back
 			// to per-crop for just this sub-batch instead of aborting.
-			if err != nil {
-				reportPageInferenceFailure(ctx, "ocr: sub-batch recognize failed; falling back per-crop", pageNum, err)
-			} else {
-				reportPageInferenceFailure(ctx, "ocr: sub-batch recognize returned unexpected count; falling back per-crop", pageNum, fmt.Errorf("got %d want %d", len(recs), len(chunk)))
-			}
+			common.Debug("ocr: retrying recognition per crop", zap.Int("page", pageNum),
+				zap.Int("expected", len(chunk)), zap.Int("received", len(recs)), zap.Error(err))
 			for _, ci := range chunk {
 				t, ferr := fallback(ci, crops[ci])
 				if ferr != nil {

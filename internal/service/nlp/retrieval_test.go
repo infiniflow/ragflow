@@ -2218,3 +2218,110 @@ func TestRetrievalByChildrenKeepingOrderPreservesEvidenceOrder(t *testing.T) {
 		t.Fatalf("similarity-sorted result = %#v, want plain then parent", sorted)
 	}
 }
+
+func TestImageDescriptionRetrieval(t *testing.T) {
+	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "Original text"}
+	entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-A"}, {ImageID: "kb-B"}})
+	parent["chunk_order_int"] = common.ParentChunkOrderBase
+	parent["available_int"] = 0
+	eng := &parentChunkScopeEngine{engineType: engine.EngineInfinity, parentChunk: parent}
+	hit := func(id, text string, score float64) map[string]any {
+		return map[string]any{"mom_id": "p", "doc_id": "d", "kb_id": "kb", "source_image_id": id, "content_with_weight": text, "similarity": score}
+	}
+	got := RetrievalByChildren([]map[string]any{hit("kb-B", "ERR_10086", 0.95), hit("kb-B", "ERR_10086", 0.9), hit("kb-foreign", "unrelated", 0.96), hit("kb-A", "ERR_200", 0.8), hit("", "body", 0.6)}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 1 || got[0]["content_with_weight"] != "Original text" || !reflect.DeepEqual(got[0]["matched_image_descriptions"], []string{"ERR_10086", "ERR_200"}) {
+		t.Fatalf("wrong evidence %v", got)
+	}
+	refs := entity.DecodeChunkImageRefs(got[0])
+	if len(refs) != 2 || refs[0].MatchRank != 2 || refs[1].MatchRank != 1 {
+		t.Fatalf("image order/rank: %v", refs)
+	}
+}
+
+func TestImageDescriptionPagination(t *testing.T) {
+	owner := map[string]any{"id": "p", "doc_id": "doc-1", "kb_id": "kb", "available_int": 0}
+	entity.SetChunkImageRefs(owner, []entity.ChunkImageRef{{ImageID: "kb-A"}})
+	result := &RetrievalSearchResult{
+		IDs: []string{"child", "text"},
+		Chunks: []map[string]interface{}{
+			{"id": "child", "_id": "child", "_index": "ragflow_kb", "q_4_vec": []float64{0, 1, 0, 0}},
+			{"id": "text", "_id": "text", "_index": "ragflow_kb", "q_4_vec": []float64{1, 0, 0, 0}},
+		},
+		Field: map[string]map[string]interface{}{
+			"child": {"id": "child", "doc_id": "doc-1", "kb_id": "kb", "mom_id": "p", "extra": map[string]any{"source_image_id": "kb-A"}, "content_with_weight": "chart"},
+			"text":  {"id": "text", "doc_id": "doc-1", "kb_id": "kb", "content_with_weight": "chart"},
+		},
+		IndexNames: []string{"idx"},
+	}
+	service := &RetrievalService{docEngine: &parentChunkScopeEngine{parentChunk: owner}}
+	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.IDs, []string{"text"}) {
+		t.Fatalf("filtered ids = %v, want [text]", result.IDs)
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0]["_id"] != "text" || result.Chunks[0]["_index"] != "ragflow_kb" || !reflect.DeepEqual(result.Chunks[0]["q_4_vec"], []float64{1, 0, 0, 0}) {
+		t.Fatalf("raw chunk fields were lost: %#v", result.Chunks)
+	}
+}
+
+func TestImageDescriptionVisibleOwner(t *testing.T) {
+	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "available_int": 1, "doc_type_kwd": "table", "img_id": "kb-preview"}
+	refs := []entity.ChunkImageRef{{ImageID: "kb-A"}}
+	entity.SetChunkImageRefs(parent, refs)
+	eng := &parentChunkScopeEngine{engineType: engine.EngineInfinity, parentChunk: parent}
+	hit := map[string]any{"mom_id": "p", "doc_id": "d", "kb_id": "kb", "source_image_id": "kb-A", "content_with_weight": "ERR_10086", "similarity": 0.9, "vector": []float64{1, 0, 0, 0}}
+	body := map[string]any{"chunk_id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "image_id": "kb-preview", "doc_type_kwd": "table", "image_refs": refs, "similarity": 0.6}
+	for _, rows := range [][]map[string]any{{hit}, {hit, body}, {body, hit}} {
+		got := RetrievalByChildren(rows, []string{"tenant"}, eng, t.Context())
+		if len(got) != 1 || got[0]["image_id"] != "kb-preview" || got[0]["doc_type_kwd"] != "table" || !reflect.DeepEqual(got[0]["matched_image_descriptions"], []string{"ERR_10086"}) {
+			t.Errorf("missing or duplicate owner: %d", len(got))
+			continue
+		}
+		if !reflect.DeepEqual(got[0]["vector"], hit["vector"]) || got[0]["similarity"] != 0.9 {
+			t.Error("lost winning vector or score")
+		}
+	}
+	qHit := maps.Clone(hit)
+	delete(qHit, "vector")
+	qHit["q_4_vec"] = []float64{1, 0, 0, 0}
+	got := RetrievalByChildren([]map[string]any{qHit, body}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 1 || !reflect.DeepEqual(got[0]["vector"], qHit["q_4_vec"]) {
+		t.Fatalf("lost vector column from image description: %v", got)
+	}
+	plain := map[string]any{"chunk_id": "plain", "similarity": 0.99}
+	stale := maps.Clone(hit)
+	stale["source_image_id"] = "kb-removed"
+	for _, tc := range []struct {
+		rows  []map[string]any
+		first string
+	}{
+		{[]map[string]any{hit, plain, body}, "p"},
+		{[]map[string]any{body, plain, hit}, "p"},
+		{[]map[string]any{stale, plain, hit, body}, "plain"},
+	} {
+		got := RetrievalByChildrenKeepingOrder(tc.rows, []string{"tenant"}, eng, t.Context())
+		if len(got) != 2 || got[0]["chunk_id"] != tc.first || got[0]["chunk_id"] == got[1]["chunk_id"] {
+			t.Fatalf("wrong order: %v", got)
+		}
+	}
+	if body["similarity"] != 0.6 || body["matched_image_descriptions"] != nil {
+		t.Error("retrieval mutated original hit")
+	}
+	weak := maps.Clone(hit)
+	weak["source_image_id"], weak["similarity"], weak["vector"] = "kb-B", 0.3, []float64{0, 1}
+	body["image_refs"] = append(refs, entity.ChunkImageRef{ImageID: "kb-B"})
+	got = RetrievalByChildrenKeepingOrder([]map[string]any{weak, plain, hit, body}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 2 || got[0]["chunk_id"] != "p" || got[0]["similarity"] != 0.9 || !reflect.DeepEqual(got[0]["vector"], hit["vector"]) {
+		t.Fatalf("wrong winning evidence: %v", got)
+	}
+	orphan := maps.Clone(hit)
+	delete(orphan, "mom_id")
+	if len(RetrievalByChildren([]map[string]any{orphan}, []string{"tenant"}, eng, t.Context())) != 0 {
+		t.Error("returned orphan description")
+	}
+	parent["available_int"] = 0
+	if len(RetrievalByChildren([]map[string]any{hit}, []string{"tenant"}, eng, t.Context())) != 0 {
+		t.Error("description exposed disabled passage")
+	}
+}

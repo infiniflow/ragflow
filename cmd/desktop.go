@@ -26,6 +26,14 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
+func runChatterServer(context.Context, common.ServerType, *bootstrap.ServerArgs) error {
+	return fmt.Errorf("chat-channel chatter mode is not available in the desktop build")
+}
+
+func runStandaloneChatter(context.Context, *bootstrap.ServerArgs) error {
+	return fmt.Errorf("chat-channel chatter mode is not available in the desktop build")
+}
+
 // Desktop has no admin console: it is a single-user local app with no login
 // page, so the admin server and its superuser bootstrap are not built in.
 func standaloneModes() []string {

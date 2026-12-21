@@ -85,6 +85,10 @@ type wikipediaResult struct {
 
 // wikipediaResponse is the upstream MediaWiki generator=search envelope.
 type wikipediaResponse struct {
+	Error *struct {
+		Code string `json:"code"`
+		Info string `json:"info"`
+	} `json:"error"`
 	Query struct {
 		Pages map[string]struct {
 			Index   int    `json:"index"`
@@ -218,6 +222,10 @@ func (w *WikipediaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return wikipediaErrJSON(fmt.Errorf("wikipedia: decode response: %w", err)),
 			fmt.Errorf("wikipedia: decode response: %w", err)
+	}
+	if raw.Error != nil {
+		err := fmt.Errorf("wikipedia: upstream API error %s: %s", raw.Error.Code, raw.Error.Info)
+		return wikipediaErrJSON(err), err
 	}
 
 	pages := make([]struct {

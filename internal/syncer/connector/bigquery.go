@@ -52,10 +52,9 @@ var bigQueryProjectIDRE = regexp.MustCompile(bigQueryProjectIDPattern)
 
 // BigQueryConnector imports rows from Google BigQuery tables or custom queries.
 //
-// It mirrors the Python BigQueryConnector: selected content columns form the
-// document body, metadata columns are copied into document metadata, an
-// optional id column gives stable document ids, and an optional timestamp
-// column drives cursor-based incremental sync and pruning.
+// Selected content columns form the document body, metadata columns are copied
+// into document metadata, an optional id column gives stable document ids, and
+// an optional timestamp column drives cursor-based incremental sync and pruning.
 type BigQueryConnector struct {
 	projectID          string
 	datasetID          string
@@ -229,7 +228,7 @@ func (i *gcpBigQueryRowIterator) SetPageSize(size int) {
 	i.it.PageInfo().MaxSize = size
 }
 
-// NewBigQueryConnector creates a BigQuery connector from Python-compatible config.
+// NewBigQueryConnector creates a BigQuery connector from connector config.
 func NewBigQueryConnector(config map[string]any) (*BigQueryConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	rawCredential := credentials["service_account_json"]
@@ -901,8 +900,8 @@ func sanitizeBigQueryQuery(raw string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 }
 
-// serializeBigQueryCursor mirrors Python's cursor serialization used for
-// connector config persistence. Only temporal values need a marker wrapper.
+// serializeBigQueryCursor wraps temporal and decimal cursor values with type
+// markers for connector config persistence; primitive values pass through as-is.
 func serializeBigQueryCursor(value any) any {
 	switch typed := value.(type) {
 	case time.Time:

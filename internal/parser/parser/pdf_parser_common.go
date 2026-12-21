@@ -649,7 +649,8 @@ func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseR
 			"page_count": len(processed.PageHeight),
 			"outline":    outlinesToFileMeta(processed.Outlines),
 		},
-		JSON: MapsToItems(items),
+		Warnings: processed.Warnings,
+		JSON:     MapsToItems(items),
 	}
 }
 

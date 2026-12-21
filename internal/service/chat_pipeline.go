@@ -158,10 +158,10 @@ type AsyncChatResult struct {
 	// (search_bm25_chunks, grep_chunks) was LOCATED, not retrieved, and does
 	// NOT appear here: the two sets answer different questions, and the
 	// benchmark's Recall (%) scores against this one. Same population rule as
-	// ToolCallCounts. Measured 2026-10-05: q1093 of a ten-question run
-	// reported 6 ids here while its retrieval had served 270 documents -
-	// reading this field as "what the agent saw" understates the context by an
-	// order of magnitude. ServedDocIDs is the set for that question.
+	// ToolCallCounts. Because snippet-only locators can surface orders of
+	// magnitude more documents than full-content reads, reading this field as
+	// "what the agent saw" can understate context; ServedDocIDs is the set for
+	// that question.
 	RetrievedDocIDs []string `json:"retrieved_docids,omitempty"`
 	// ServedDocIDs is every document identifier the turn's retrieval tools
 	// SURFACED: the full-content tools above PLUS the snippet-only locators
@@ -500,8 +500,8 @@ func (s *ChatPipelineService) AsyncChat(
 		}
 		modelMaxTokens := 8192
 		if llmModelConfig != nil {
-			// Treat max_tokens=0 as unset (default 8192) — mirrors
-			// PR #16413 Python fix: model_extra.get("max_tokens") or 8192
+			// Treat max_tokens=0 as unset (default 8192), matching
+			// Python's `model_extra.get("max_tokens") or 8192`.
 			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
 				modelMaxTokens = mt
 			}
@@ -1098,7 +1098,11 @@ func (s *ChatPipelineService) AsyncChat(
 		systemTemplate, _ := promptConfig["system"].(string)
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
-		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
+		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
+		// Image evidence is optional. Leave the final user turn intact even
+		// when message fitting uses a smaller window than the model limit.
+		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+tokenizer.NumTokensFromString(question+attachments))
+		knowledges = s.kbPrompt(kbinfos, budget, evidenceBudget)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", strings.Join(questions, " ")),
@@ -2513,9 +2517,7 @@ func factoryFromLLMID(llmID string) string {
 // templates mandate constraint-first retrieval and multi-pass auditing, the
 // main loop alone can consume half of it and the gate then dies mid-flight —
 // every in-flight tool call fails with "context deadline exceeded" at the
-// deadline (observed on q268, where two Elasticsearch queries died at exactly
-// T+10m while the cluster was green, and the gate shipped pure narration
-// because there was no budget left to repair or even to synthesize).
+// deadline, leaving no budget to repair or even to synthesize a final answer.
 // Raised to 30 minutes on 2026-09-17 for the slow-plan experiment: with 10-minute per-call
 // budgets a single stalled call plus the audit passes can consume most of 20 minutes and
 // leave nothing for the synthesis turn.
@@ -2954,13 +2956,14 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 // kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
 // blocks until their tokens, headers included, pass 97% of maxTokens. A
 // non-positive maxTokens leaves no room for any block.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens, evidenceBudget int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
 	}
 
 	var result []string
+	var evidence [][]string
 	usedTokenCount := 0
 	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
@@ -2988,8 +2991,9 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		cnt += "\n└── Content:\n"
 		cnt += c
 		result = append(result, cnt)
-
 		usedTokenCount += tokenizer.NumTokensFromString(cnt)
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
+		evidence = append(evidence, descriptions)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
@@ -2998,6 +3002,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
+	appendImageEvidence(result, evidence, min(evidenceBudget, int(float64(maxTokens)*0.97))-usedTokenCount)
 	return result
 }
 

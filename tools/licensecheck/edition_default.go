@@ -14,22 +14,10 @@
 //  limitations under the License.
 //
 
-//go:build desktop
+//go:build !ee
 
 package main
 
-import (
-	"context"
-	"fmt"
+func enterpriseLicenseCheckEnabled() bool { return false }
 
-	"ragflow/internal/common"
-	"ragflow/internal/server/bootstrap"
-)
-
-func runChatterServer(context.Context, common.ServerType, *bootstrap.ServerArgs) error {
-	return fmt.Errorf("chat-channel chatter mode is not available in the desktop build")
-}
-
-func runStandaloneChatter(context.Context, *bootstrap.ServerArgs) error {
-	return fmt.Errorf("chat-channel chatter mode is not available in the desktop build")
-}
+func isEnterpriseToolFile(string) bool { return false }
