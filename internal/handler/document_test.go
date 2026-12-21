@@ -246,6 +246,7 @@ type fakeDocumentService struct {
 	imageUserID            string
 	imageID                string
 	imageDocumentID        string
+	imageChunkID           string
 
 	cancelAllCalled      bool
 	cancelAllDataset     string
@@ -371,6 +372,10 @@ func (f *fakeDocumentService) ListDocuments(ctx context.Context, page, pageSize 
 func (f *fakeDocumentService) ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error) {
+	return nil, f.err
+}
+
 func (f *fakeDocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	f.listOpts = opts
 	return f.documentList, f.documentListTotal, nil
@@ -405,8 +410,9 @@ func (f *fakeDocumentService) GetDocumentImage(ctx context.Context, imageID stri
 	f.imageID = imageID
 	return f.imageData, f.imageErr
 }
-func (f *fakeDocumentService) GetDocumentImageForDocument(ctx context.Context, docID, imageID string) ([]byte, error) {
+func (f *fakeDocumentService) GetDocumentImageForDocument(ctx context.Context, docID, imageID, chunkID string) ([]byte, error) {
 	f.imageUserID = permission.UserIDFromContext(ctx)
+	f.imageChunkID = chunkID
 	f.imageDocumentID = docID
 	f.imageID = imageID
 	return f.imageData, f.imageErr
@@ -2155,6 +2161,39 @@ func TestGetDocumentImagePassesPrincipalAndDisablesCaching(t *testing.T) {
 	}
 	if fake.imageUserID != "user-1" || fake.imageDocumentID != "doc-1" || fake.imageID != "imagetemps-page-1.png" {
 		t.Fatalf("service arguments: user=%q doc=%q image=%q", fake.imageUserID, fake.imageDocumentID, fake.imageID)
+	}
+}
+
+func TestDocumentImageForwardsChunkID(t *testing.T) {
+	fake := &fakeDocumentService{imageData: []byte("\x89PNG\r\n\x1a\nimage")}
+	h := &DocumentHandler{documentService: fake}
+	c, w := setupGinContextWithUser("GET", "/api/v1/documents/doc/images/kb-figure?chunk_id=parent", "")
+	c.Params = gin.Params{{Key: "id", Value: "doc"}, {Key: "image_id", Value: "kb-figure"}}
+	h.GetDocumentImageForDocument(c)
+	if w.Code != http.StatusOK || fake.imageChunkID != "parent" || fake.imageID != "kb-figure" {
+		t.Fatalf("image=%s chunk=%s status=%d", fake.imageID, fake.imageChunkID, w.Code)
+	}
+}
+
+func TestDocumentImageRejectsInvalidChunkScope(t *testing.T) {
+	for _, tc := range []struct {
+		query  string
+		err    error
+		status int
+	}{
+		{"", nil, http.StatusBadRequest},
+		{"parent", document.ErrDocumentImageNotFound, http.StatusNotFound},
+		{"parent", nil, http.StatusNotFound},
+		{"parent", errors.New("storage detail"), http.StatusInternalServerError},
+	} {
+		fake := &fakeDocumentService{imageData: []byte("not an image"), imageErr: tc.err}
+		h := &DocumentHandler{documentService: fake}
+		c, w := setupGinContextWithUser("GET", "/api/v1/documents/doc/images/kb-figure?chunk_id="+tc.query, "")
+		c.Params = gin.Params{{Key: "id", Value: "doc"}, {Key: "image_id", Value: "kb-figure"}}
+		h.GetDocumentImageForDocument(c)
+		if w.Code != tc.status || strings.Contains(w.Body.String(), "storage detail") || tc.query == "" && fake.imageID != "" {
+			t.Fatalf("chunk %q, error %v: status %d, response %s", tc.query, tc.err, w.Code, w.Body)
+		}
 	}
 }
 

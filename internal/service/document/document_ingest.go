@@ -228,8 +228,9 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 			doc := vd.doc
 			kb := vd.kb
 			if err = s.StartParseDocuments(ctx, doc, kb, StartParseOptions{
-				ApplyKB:         req.ApplyKB,
-				RerunWithDelete: req.Delete,
+				ApplyKB:                 req.ApplyKB,
+				RerunWithDelete:         req.Delete,
+				ContinueOnRequestCancel: true,
 			}); err != nil {
 				common.Error(fmt.Sprintf("go side, doc %s, start parse", doc.ID), err)
 				if errors.Is(err, license.ErrFeatureDisabled) {

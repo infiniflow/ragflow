@@ -18,7 +18,7 @@
 //
 // The audio package's ModelProviderFunc contract (see
 // model_provider_synthesizer.go) is a function-typed seam that the
-// production boot (cmd/server_main.go) plugs in. This file extracts
+// production boot (cmd/ragflow_server.go) plugs in. This file extracts
 // the dispatch logic into a small `TTSDispatcher` interface so the
 // dispatch can be unit-tested without the audio package depending on
 // internal/service. The interface is the minimum surface the audio

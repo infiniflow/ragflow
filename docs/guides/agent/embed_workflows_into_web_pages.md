@@ -13,10 +13,10 @@ sidebar_custom_props: {
 ## Embed a Workflow into a Webpage
 Embed a **Workflow** Agent in a website as a fullscreen chat or floating widget.
 
-Follow these steps to embed an Agent from a self-managed deployment. Obtain an API key under **User settings > API** before configuring the embed; see [Acquire a RAGFlow API key](../../develop/acquire_ragflow_api_key.md).
+Follow these steps to embed an Agent from a self-managed deployment. Obtain an API key under **account menu > API** before configuring the embed; see [Acquire a RAGFlow API key](../../develop/acquire_ragflow_api_key.md).
 
 Steps:
-1. On the Agent page, click the target Agent to open its editing page.
+1. Open the workflow under **Studio > Workflow**.
 2. Click **Management > Embed into webpage** in the upper right corner of the canvas to open the embedding settings.
 
    ![Embed Agent into webpage menu](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/workflow_embed_menu.jpg)
