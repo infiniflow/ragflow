@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 )
 
@@ -446,7 +447,9 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 	router := gin.New()
 	router.GET("/memories/:memory_id/facts", h.ListMemoryFacts)
 	router.POST("/memories/:memory_id/answer", h.AnswerMemory)
-	for _, value := range []string{"-1", "1.5", "bad", "", "9999999999999999999999999"} {
+	router.POST("/memories/:memory_id/retrieve", h.RetrieveMemoryFacts)
+	router.POST("/internal/memories/:memory_id/retrieve", h.RetrieveMemoryFacts)
+	for _, value := range []string{"-1", "1.5", "bad", "", "null", "9999999999999999999999999"} {
 		jsonValue := value
 		if value == "bad" || value == "" {
 			jsonValue = fmt.Sprintf("%q", value)
@@ -455,12 +458,14 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 		for _, req := range []*http.Request{
 			httptest.NewRequest(http.MethodGet, "/memories/m/facts?raw_agent_chars="+value, nil),
 			httptest.NewRequest(http.MethodPost, "/memories/m/answer", strings.NewReader(body)),
+			httptest.NewRequest(http.MethodPost, "/memories/m/retrieve", strings.NewReader(body)),
+			httptest.NewRequest(http.MethodPost, "/internal/memories/m/retrieve", strings.NewReader(body)),
 		} {
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 			var response struct{ Code common.ErrorCode }
 			if json.Unmarshal(w.Body.Bytes(), &response) != nil || w.Code != http.StatusBadRequest || response.Code != common.CodeArgumentError {
-				t.Errorf("%s value %q: status=%d response=%s", req.Method, value, w.Code, w.Body.String())
+				t.Errorf("%s %s value %q: status=%d response=%s", req.Method, req.URL.Path, value, w.Code, w.Body.String())
 			}
 		}
 	}
@@ -515,5 +520,34 @@ func TestGetEndpointsValidateCanonicalMessageTypes(t *testing.T) {
 	got, _ := filterDict["message_type"].([]string)
 	if strings.Join(got, ",") != "raw,memory_facts,observation" {
 		t.Fatalf("parsed message_type = %v", got)
+	}
+}
+
+func TestAnswerMemoryReportsInvalidArguments(t *testing.T) {
+	db := setupProviderHandlerTestDB(t)
+	seedProviderHandlerModel(t, db)
+	if err := db.AutoMigrate(&entity.Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Memory{ID: "m", Name: "Memory", TenantID: "tenant-1", UserID: "user-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	handler := NewMemoryHandler(service.NewMemoryService(db, nil))
+	router := gin.New()
+	router.POST("/memories/:memory_id/answer", handler.AnswerMemory)
+
+	for _, tc := range []struct{ body, field string }{
+		{`{"question":"What happened?","types":["not found"]}`, "message_type"},
+		{`{"question":"What happened?","as_of":"yesterday"}`, "as_of"},
+		{`{"question":"What happened?","max_tokens":7}`, "max_tokens"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/memories/m/answer", strings.NewReader(tc.body))
+		req = req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1"))
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, req)
+		resp := decodeBody(t, recorder)
+		if resp["code"] != float64(common.CodeArgumentError) || !strings.Contains(fmt.Sprint(resp["message"]), tc.field) {
+			t.Errorf("%s: got %s, want argument error for %s", tc.body, recorder.Body.String(), tc.field)
+		}
 	}
 }

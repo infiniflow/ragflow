@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -905,12 +906,36 @@ func SkillVectorProperty(vectorSize int, vf VectorFieldSpec) map[string]interfac
 	return MemoryMessageVectorProperty(vectorSize, vf)
 }
 
+// DecodeChunkResponse preserves the JSON digits of memory IDs until the
+// source fields can be normalized as integers.
+func DecodeChunkResponse(r io.Reader, dst any, indices []string) error {
+	decoder := json.NewDecoder(r)
+	for _, index := range indices {
+		if strings.HasPrefix(index, "memory_") {
+			decoder.UseNumber()
+			break
+		}
+	}
+	return decoder.Decode(dst)
+}
+
 func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	for _, chunk := range chunks {
 		for key, val := range chunk {
+			if key == "message_id" || key == "source_id" {
+				if number, ok := val.(json.Number); ok {
+					if id, err := number.Int64(); err == nil {
+						chunk[key] = id
+						continue
+					}
+				}
+			}
+			val = memoryChunkJSONValue(val)
 			if memoryMessageVectorFieldRE.MatchString(key) {
 				chunk["content_embed"] = val
 				delete(chunk, key)
+			} else {
+				chunk[key] = val
 			}
 		}
 		if val, ok := chunk["message_type_kwd"]; ok {
@@ -930,6 +955,26 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 			delete(chunk, "content_ltks")
 		}
 	}
+}
+
+// memoryChunkJSONValue keeps the usual float64 representation for non-ID
+// numbers, including vector components and numeric validity companions.
+func memoryChunkJSONValue(value any) any {
+	switch val := value.(type) {
+	case json.Number:
+		if number, err := val.Float64(); err == nil {
+			return number
+		}
+	case []interface{}:
+		for i, item := range val {
+			val[i] = memoryChunkJSONValue(item)
+		}
+	case map[string]interface{}:
+		for key, item := range val {
+			val[key] = memoryChunkJSONValue(item)
+		}
+	}
+	return value
 }
 
 func ParseMemoryMessageVectorSize(field string) (int, bool) {

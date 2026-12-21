@@ -344,6 +344,29 @@ func TestSearchChunkHybridLeavesTopKRecallUnfiltered(t *testing.T) {
 	}
 }
 
+func TestSearchMemoryPreservesLongMessageIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":{"total":{"value":1},"hits":[{"_id":"mem-1_1700000000000000002","_index":"memory_tenant","_source":{"message_id":1700000000000000002,"source_id":1700000000000000001,"message_type_kwd":"memory_facts","valid_at_flt":1767600000,"q_2_vec":[0.1,0.2]}}]}}`))
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	result, err := engine.Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"memory_tenant"},
+		Filter:     map[string]interface{}{"memory_id": []string{"mem-1"}},
+		Limit:      1,
+	})
+	if err != nil || len(result.Chunks) != 1 {
+		t.Fatalf("search = %+v, err=%v", result, err)
+	}
+	chunk := result.Chunks[0]
+	assertEqual(t, chunk["message_id"], int64(1700000000000000002))
+	assertEqual(t, chunk["source_id"], int64(1700000000000000001))
+	assertEqual(t, chunk["valid_at_flt"], float64(1767600000))
+	assertEqual(t, chunk["content_embed"], []interface{}{0.1, 0.2})
+}
+
 func TestSearchMemoryHybridAppliesVectorMinScore(t *testing.T) {
 	tests := []struct {
 		name            string

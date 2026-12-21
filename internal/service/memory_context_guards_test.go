@@ -173,41 +173,6 @@ func TestObservationQuotaIsOptIn(t *testing.T) {
 	}
 }
 
-// TestFactPoolBudgetReadsStatementsFirst pins the pool split: a summary that
-// outranks the statement it was built from must not take the page slot the
-// statement needed, and the statements are read under a character budget with a
-// floor so a tight budget still returns the strongest hits.
-func TestFactPoolBudgetReadsStatementsFirst(t *testing.T) {
-	rows := []*memoryFusionScore{
-		{Row: guardRow(memoryObservationType, "the user shipped six features"), Score: 1.0},
-		{Row: guardRow("memory_facts", "the user shipped the billing export"), Score: 0.9},
-		{Row: guardRow("memory_facts", "the user shipped the search rewrite"), Score: 0.8},
-	}
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1, "fact_pool_tokens": 4096}, len(rows))
-	if len(kept) != 3 {
-		t.Fatalf("rows = %d, want 3", len(kept))
-	}
-	if memoryStringParam(kept[0].Row["message_type"]) == memoryObservationType {
-		t.Fatal("an observation outranked the statements on the page")
-	}
-	if memoryStringParam(kept[2].Row["message_type"]) != memoryObservationType {
-		t.Fatal("the observation must still ride along after the statements")
-	}
-
-	// A budget too small for even one row keeps the floor, so a question still
-	// sees the strongest statements instead of an empty context.
-	tight := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 1, "fact_pool_tokens": 1}, len(rows))
-	facts := 0
-	for _, entry := range tight {
-		if memoryStringParam(entry.Row["message_type"]) == "memory_facts" {
-			facts++
-		}
-	}
-	if want := min(memoryGuardFactPoolFloor, 2); facts != want {
-		t.Fatalf("facts kept under a 1-token budget = %d, want the floor of %d", facts, want)
-	}
-}
-
 // TestContextGuardsAreOffByDefault pins the compatibility rule for the guards
 // that has no default: evidence_floor does nothing unless asked for
 // for, so an unmodified caller keeps the list fusion and the reranker produced.
@@ -242,7 +207,7 @@ func TestObservationQuotaIsScopedToThePage(t *testing.T) {
 	}
 
 	// A 4-row page at a 0.25 quota keeps one observation and defers the rest.
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25, "fact_pool_tokens": 4096}, 4)
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, 4)
 	if len(kept) != 12 {
 		t.Fatalf("rows = %d, want all 12 rows retained", len(kept))
 	}
@@ -287,7 +252,7 @@ func TestObservationQuotaRefillsPageWithFactsAndBlocksTailObservations(t *testin
 		{Row: guardRow(memoryObservationType, "obs-6"), Score: 0.2},
 	}
 
-	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25, "fact_pool_tokens": 4096}, 4)
+	kept := applyMemoryContextGuards(rows, map[string]interface{}{"observation_quota": 0.25}, 4)
 	if len(kept) != len(rows) {
 		t.Fatalf("kept = %d, want all %d rows", len(kept), len(rows))
 	}
@@ -300,7 +265,7 @@ func TestObservationQuotaRefillsPageWithFactsAndBlocksTailObservations(t *testin
 	if obsInPage != 1 {
 		t.Fatalf("observations in 4-row page = %d, want 1", obsInPage)
 	}
-	for i, wantID := range []string{"fact-1", "fact-2", "fact-3", "obs-1"} {
+	for i, wantID := range []string{"obs-1", "fact-1", "fact-2", "fact-3"} {
 		if gotID := memoryStringParam(kept[i].Row["content"]); gotID != wantID {
 			t.Fatalf("page[%d] = %q, want %q", i, gotID, wantID)
 		}

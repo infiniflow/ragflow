@@ -17,8 +17,10 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -135,21 +137,22 @@ func memoryExperimentQueryOverride(c *gin.Context) string {
 // a list, valid_at is a window, overrides is a map); a query string with twenty
 // optional keys is where the old /facts endpoint ended up.
 type memoryRetrieveRequest struct {
-	Query               string                 `json:"query"`
-	Limit               int                    `json:"limit"`
-	Offset              int                    `json:"offset"`
-	Types               []string               `json:"types"`
-	AgentID             string                 `json:"agent_id"`
-	SessionID           string                 `json:"session_id"`
-	UserID              string                 `json:"user_id"`
-	AsOf                string                 `json:"as_of"`
-	ValidAtFrom         string                 `json:"valid_at_from"`
-	ValidAtTo           string                 `json:"valid_at_to"`
-	QueryDate           string                 `json:"query_date"`
-	Profile             string                 `json:"profile"`
-	SimilarityThreshold *float64               `json:"similarity_threshold"`
-	KeywordsSimilarityW *float64               `json:"keywords_similarity_weight"`
-	Overrides           map[string]interface{} `json:"overrides"`
+	Query               string                      `json:"query"`
+	Limit               int                         `json:"limit"`
+	Offset              int                         `json:"offset"`
+	Types               []string                    `json:"types"`
+	AgentID             string                      `json:"agent_id"`
+	SessionID           string                      `json:"session_id"`
+	UserID              string                      `json:"user_id"`
+	AsOf                string                      `json:"as_of"`
+	ValidAtFrom         string                      `json:"valid_at_from"`
+	ValidAtTo           string                      `json:"valid_at_to"`
+	QueryDate           string                      `json:"query_date"`
+	Profile             string                      `json:"profile"`
+	SimilarityThreshold *float64                    `json:"similarity_threshold"`
+	KeywordsSimilarityW *float64                    `json:"keywords_similarity_weight"`
+	RawAgentChars       optionalMemoryRawAgentChars `json:"raw_agent_chars"`
+	Overrides           map[string]interface{}      `json:"overrides"`
 }
 
 // GetMemoryStatus handles GET /api/v1/memories/:memory_id/status.
@@ -195,6 +198,10 @@ func (h *MemoryHandler) RetrieveMemoryFacts(c *gin.Context) {
 	internal := strings.Contains(c.FullPath(), "/internal/")
 	var request memoryRetrieveRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		if errors.Is(err, errInvalidRawAgentChars) {
+			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
+			return
+		}
 		common.RespondError(c, common.CodeArgumentError, "body is required: "+err.Error())
 		return
 	}
@@ -268,6 +275,9 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 		"keywords_similarity_weight": keywordsWeight,
 		"top_n":                      limit,
 		"offset":                     request.Offset,
+	}
+	if request.RawAgentChars.value != nil {
+		params["raw_agent_chars"] = *request.RawAgentChars.value
 	}
 	// Only the default profile exists today. Accepting a name that selects
 	// nothing is worse than rejecting it: the caller would believe a preset

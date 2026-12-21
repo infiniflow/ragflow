@@ -77,6 +77,7 @@ func NewAgentServices(memoryCfg config.MemoryConfig) *AgentServices {
 				FusionPoolCap:   memoryCfg.Retrieval.FusionPoolCap,
 				RerankPoolCap:   memoryCfg.Retrieval.RerankPoolCap,
 			}),
+			service.WithMemoryAnswerConfig(memoryCfg.Answer),
 		),
 		ModelFactory:     service.NewModelFactory(),
 		ModelCallService: service.NewModelCallService(),

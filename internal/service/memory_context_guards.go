@@ -32,42 +32,18 @@ import (
 	"ragflow/internal/common"
 )
 
-const (
-	// memoryGuardMinRows is how many rows the relative cut always keeps. One
-	// strong hit still needs the rows around it: a date, a name, the sentence
-	// that states the outcome.
-	memoryGuardMinRows = 5
-	// memoryGuardFactPoolCharsPerToken converts an explicit token budget into characters, the
-	// same rough ratio the answer path uses (memory rows are short and this path
-	// has no tokenizer).
-	memoryGuardFactPoolCharsPerToken = 4
-	// memoryGuardFactPoolFloor is how many facts survive even a very tight
-	// budget: a question needs the rows around the strongest hit (the date, the
-	// name, the sentence that states the outcome).
-	memoryGuardFactPoolFloor = 5
-)
-
 // applyMemoryContextGuards narrows a reranked candidate list with optional
 // caller-supplied cut-offs. Every knob is opt-in; absent params change nothing.
 //
 //   - evidence_floor: the dense arm's best score must reach it. Below the floor
 //     the memory holds nothing about the question and the caller gets no rows,
 //     which is what turns an abstention question into an abstention answer.
-//     never fewer than memoryGuardMinRows.
 //   - observation_quota: share of the *page* observation rows may occupy; 1
 //     disables the cap. When the caller does not supply it the page order is
 //     left untouched.
-//   - fact_pool_tokens: character budget the page's source facts are read
-//     under. Observations are appended after them, so a summary never takes a
-//     slot a statement needed. When the caller does not supply it the page is
-//     left untouched; 0 also disables it.
 //
-// pageLen is how many rows the caller will actually return. The two share-based
-// guards are scoped to that page, not to the fused pool: the pool is deeper than
-// the page on purpose, and computing a share over it silently loosened the guard
-// as the pool grew (a 300-row pool allowed 120 observation rows on a 40-row
-// page, i.e. no cap at all). Rows past the page are returned untouched so the
-// caller's own cut still sees them.
+// The observation quota applies to the page the caller will return. Rows
+// beyond it remain available for later pages.
 func applyMemoryContextGuards(rows []*memoryFusionScore, params map[string]interface{}, pageLen int) []*memoryFusionScore {
 	return applyMemoryContextGuardsTraced(rows, params, pageLen, nil)
 }
@@ -87,14 +63,9 @@ func applyMemoryContextGuardsTraced(rows []*memoryFusionScore, params map[string
 		pageLen = len(rows)
 	}
 	page, rest := memoryGuardObservationQuotaPage(rows, params, pageLen)
-	stage := append(append([]*memoryFusionScore(nil), page...), rest...)
+	stage := append(page, rest...)
 	trace.guardChanges(rows, stage, "observation_quota")
 	trace.fused("guard_observation_quota", stage)
-	before = stage
-	page = memoryGuardFactPoolBudget(page, params)
-	stage = append(page, rest...)
-	trace.guardChanges(before, stage, "fact_pool_budget")
-	trace.fused("guard_fact_pool_budget", stage)
 	return stage
 }
 
@@ -171,49 +142,6 @@ func memoryGuardObservationQuotaPage(rows []*memoryFusionScore, params map[strin
 	missing := min(pageLen-len(page), len(deferred))
 	page = append(page, deferred[:missing]...)
 	return page, deferred[missing:]
-}
-
-// memoryGuardFactPoolBudget splits the page into source facts and consolidated
-// observations and reads the facts under a token budget, then appends the
-// observations after them.
-//
-// A single relevance-ranked pool lets a summary outrank the statements it was
-// built from: the summary mentions many entities, so it scores high on every
-// arm, and the row that actually states the number the question asks for falls
-// off the page. Reading the facts first (under a budget, never below a floor)
-// keeps the statements reachable, and the observations still ride along as
-// context instead of being dropped.
-func memoryGuardFactPoolBudget(rows []*memoryFusionScore, params map[string]interface{}) []*memoryFusionScore {
-	tokens, ok := memoryGuardParam(params, "fact_pool_tokens")
-	if !ok || tokens <= 0 {
-		return rows
-	}
-	budget := int(tokens) * memoryGuardFactPoolCharsPerToken
-	facts := make([]*memoryFusionScore, 0, len(rows))
-	observations := make([]*memoryFusionScore, 0, len(rows))
-	for _, row := range rows {
-		if strings.EqualFold(memoryStringParam(row.Row["message_type"]), memoryObservationType) {
-			observations = append(observations, row)
-			continue
-		}
-		facts = append(facts, row)
-	}
-	if len(observations) == 0 {
-		return rows
-	}
-	used := 0
-	keptFacts := make([]*memoryFusionScore, 0, len(facts))
-	for _, row := range facts {
-		size := len(memoryStringParam(row.Row["content"])) + 1
-		if used+size > budget && len(keptFacts) >= memoryGuardFactPoolFloor {
-			break
-		}
-		used += size
-		keptFacts = append(keptFacts, row)
-	}
-	out := make([]*memoryFusionScore, 0, len(keptFacts)+len(observations))
-	out = append(out, keptFacts...)
-	return append(out, observations...)
 }
 
 // memoryGuardParam reads a numeric knob that may arrive as JSON (float64), as a

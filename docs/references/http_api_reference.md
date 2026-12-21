@@ -6501,6 +6501,7 @@ Failure
 **GET** `/api/v1/messages/search?query={query}&memory_id={memory_id}&similarity_threshold={similarity_threshold}&keywords_similarity_weight={keywords_similarity_weight}&top_n={top_n}`
 
 Searches and retrieves messages from memory based on the provided `query` and other configuration parameters.
+Raw messages are returned with their stored text intact.
 
 #### Request
 
@@ -6802,7 +6803,7 @@ Success
             "content": "The user lives in Berlin.",
             "invalid_at": "",
             "memory_id": "6c8983badede11f083f184ba59bc53c7",
-            "message_type": "semantic",
+            "message_type": "memory_facts",
             "source_id": "a1b2c3d4e5f6",
             "status": true,
             "valid_at": "2026-02-11 09:12:03",
@@ -6826,7 +6827,7 @@ Optional fields appear only when the row carries them:
 
   - `raw_message_id`: `string`. The message the evidence came from.
   - `window_id`: `string`. The extraction window the row was produced in.
-  - `start_byte` / `end_byte`: `int`. The byte span of the evidence inside that window.
+  - `start_byte` / `end_byte`: `int`. The extraction window's byte range in the raw message.
   - `turn_numbers` / `evidence_turn_numbers`: `list[int]`. The turns the window and the evidence cover.
   - `evidence`: `string`. The extractor's quoted evidence for the statement.
 - `extraction_description`: `string`. The extractor's own note on the statement.
@@ -6837,8 +6838,8 @@ Failure
 
 ```json
 {
-    "code": 400,
-    "message": "message_type 'facts' is not supported."
+    "code": 101,
+    "message": "message_type 'facts' is not supported"
 }
 ```
 
@@ -6903,7 +6904,8 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
     "valid_at_to": "2026-03-01T00:00:00+08:00",
     "profile": "default",
     "similarity_threshold": 0.2,
-    "keywords_similarity_weight": 0.7
+    "keywords_similarity_weight": 0.7,
+    "raw_agent_chars": 1200
 }
 ```
 
@@ -6916,6 +6918,7 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 - `query_date`: `string`, *Optional*. Anchors relative dates in Temporal recall, as described in [List Memory Facts](#list-memory-facts). With the internal recency boost enabled, `YYYY-MM-DD HH:MM:SS` in the server's local time also supplies the boost reference date.
 - `profile`: `string`, *Optional*. Omit it or use `default` for the default retrieval behavior. Other non-empty names are rejected with code `101`.
 - `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. The public endpoint uses the same defaults, range, and fusion weights as [List Memory Facts](#list-memory-facts).
+- `raw_agent_chars`: `int`, *Optional*. Maximum characters kept per reply in a raw row. Defaults to `1200`. Long rows can also be shortened as a whole. Use `0` to return the stored text. Negative and non-integer values, including `null`, return HTTP 400 with code `101`. The internal endpoint accepts the same parameter.
 - `overrides`: `object`, *Optional*. The public endpoint rejects a non-empty `overrides` object with code `101`.
 
 The response is the same row shape as [List Memory Facts](#list-memory-facts).
@@ -6926,7 +6929,9 @@ The response is the same row shape as [List Memory Facts](#list-memory-facts).
 
 **POST** `/api/v1/memories/{memory_id}/answer`
 
-Answers one question from one memory. Recall uses the same default four-arm path as [List Memory Facts](#list-memory-facts) (semantic, BM25, graph, temporal over the memory's fact types and observations, with no automatic topic, transcript, or raw session-lead supplements), followed by the memory's reranker; the rows are then cut to a token budget and a chat model answers from those rows alone. When nothing is recalled the endpoint says so instead of letting the model fill the gap from its own knowledge, and `context_truncated` separates "the memory does not record it" from "the budget left it out".
+Answers one question from one memory using the same recall and reranking as [List Memory Facts](#list-memory-facts). The context presents facts first, then observations, then other rows, preserving recall order within each group. The memory's description, when present, is included in the system prompt.
+
+The context skips oversized rows so shorter ones can fit. When every whole row exceeds the budget, the endpoint includes a numbered fragment of the highest-priority row. When recall finds no usable rows, the endpoint skips the chat call and returns a Chinese message for a question containing Han characters, or an English message otherwise.
 
 #### Request
 
@@ -6965,11 +6970,27 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `max_tokens`: `int`, *Optional*
 
-  Context budget handed to the answer model. Rows are taken in ranked order until the budget is spent. Defaults to `4096`.
+  Input budget for the rendered memory rows, measured in `cl100k_base` tokens. Omitted and non-positive values default to `4096`. Positive requests between `1` and `7` return code `101`. The server clamps the default and explicit values to `memory.answer.max_context_tokens`, which defaults to `16384` when omitted. Set the deployment limit in YAML or override it with `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS`. The deployment limit must be an integer of at least `8`, enough for a numbered UTF-8 fragment.
 
 - `raw_agent_chars`: `int`, *Optional*
 
-  Maximum characters kept per reply when rendering a row of type `raw` into the answer context. Defaults to `500`. An explicit `0` skips this compaction. This setting applies to `raw` rows only. Negative or non-integer values are rejected with HTTP 400 and code `101`.
+  Maximum characters kept per reply when rendering a `raw` row. Defaults to `500`. The endpoint applies this limit during answer rendering, and can shorten an oversized raw row as a whole. Use `0` to keep the stored text subject to the context token budget. Negative and non-integer values, including `null`, return HTTP 400 with code `101`.
+
+- `include_source_snippets`: `bool`, *Optional*
+
+  Defaults to `false`. When enabled, selected facts can include a source excerpt of up to 600 characters. The server reuses stored evidence when available and otherwise looks up at most eight distinct raw messages. It skips forgotten, disabled, and out-of-scope raw messages, and applies the explicit validity filters to lookups. Unavailable sources are skipped. An excerpt appears in the prompt and its matching reference when it fits the same `max_tokens` budget.
+
+- `agent_id`, `session_id`, `user_id`: `string`, *Optional*
+
+  Restrict recall to rows associated with the given agent, session, and user.
+
+- `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*
+
+  Filter rows as described in [List Memory Facts](#list-memory-facts). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. Invalid values return code `101`.
+
+- `types`: `list[string]`, *Optional*
+
+  A whitelist for every recalled row. Uses the same canonical types and validation as [Retrieve Memory Facts](#retrieve-memory-facts). Invalid values return code `101`.
 
 - `query_date`: `string`, *Optional*
 
@@ -6996,7 +7017,7 @@ Success
             {
                 "message_id": "a1b2c3d4e5f6",
                 "source_id": "9f8e7d6c5b4a",
-                "message_type": "semantic",
+                "message_type": "memory_facts",
                 "text": "The user lives in Berlin.",
                 "valid_at": "2026-02-11 09:12:03",
                 "score": 0.83,
@@ -7016,8 +7037,8 @@ Success
 ```
 
 - `answer`: the grounded answer.
-- `based_on`: the rows the context was built from, in the order the model saw them; `rerank_score` is present only when the reranker scored the row.
-- `context_truncated`: `true` when rows were left out for the budget.
+- `based_on` contains the rows sent to the model in the order shown by `[1]`, `[2]`, and subsequent labels. `rerank_score` appears when the reranker scored the row. `source_snippet` contains the exact excerpt shown on that fact's `Source excerpt:` line when one was included.
+- `context_truncated` is `true` when the context budget omits or shortens a row or omits an available excerpt.
 - `usage`: the answer model's token usage, when the provider reports it.
 
 ### Get Recent Messages

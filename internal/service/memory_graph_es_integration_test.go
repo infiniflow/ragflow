@@ -37,6 +37,7 @@ import (
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/tokenizer"
 )
 
 // TestMemoryGraphWriteSideAgainstRealES proves the write side end to end on a
@@ -442,6 +443,166 @@ func TestMemoryFourArmRecallAgainstRealES(t *testing.T) {
 	}
 	if !strings.Contains(arms, "temporal") {
 		t.Fatalf("fact 3 was not reached through the temporal arm: %v", arms)
+	}
+}
+
+func TestMemoryAnswerContextAgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	hosts, username, password := os.Getenv("ES_HOST"), os.Getenv("ES_USERNAME"), os.Getenv("ES_PASSWORD")
+	if hosts == "" {
+		hosts = "http://localhost:1200"
+	}
+	if username == "" {
+		username = "elastic"
+	}
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+	setupMemoryMessageTestDB(t)
+	tenant := fmt.Sprintf("answer%d", time.Now().UnixNano())
+	prompts := setupMemoryAnswerChatProvider(t, tenant)
+	ctx, cancel := context.WithTimeout(serviceTestContext(t, tenant, tenant), time.Minute)
+	defer cancel()
+	backend, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: hosts, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	description := "Delivery plans and meeting notes."
+	extractionPrompt := PromptAssembler{}.AssembleSystemPrompt(DefaultMemoryTypes())
+	mem := &entity.Memory{
+		ID: "mem-answer", Name: "Answer integration", TenantID: tenant, UserID: tenant, MemoryType: dao.MemoryTypeFacts,
+		EmbdID: "embedding-unused-by-bm25", LLMID: "answer-model", Description: &description, SystemPrompt: &extractionPrompt,
+	}
+	if err := dao.DB.Create(mem).Error; err != nil {
+		t.Fatal(err)
+	}
+	index := MemoryIndexName(tenant)
+	if err := backend.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if err := backend.DropChunkStore(cleanupCtx, index, mem.ID); err != nil {
+			t.Errorf("drop test memory index: %v", err)
+		}
+	})
+
+	const validAt = "2026-03-05 10:00:00"
+	const shortFact = "Aurora will ship from Berlin."
+	const prefix = "开场内容。"
+	const excerpt = "计划在柏林交付🚀。"
+	const rawText = prefix + excerpt + "Aurora 尾注。"
+	const rawID int64 = 1700000000000000001
+	const factID int64 = 1700000000000000002
+	const legacyFactID int64 = 1700000000000000003
+	longFact := strings.Repeat("Chronicle records 交付计划. ", 80)
+	sourceScope := MemoryMessage{AgentID: "agent-1", SessionID: "session-1", UserID: "user-1"}
+	row := func(sourceID int64, scope MemoryMessage, item extractedMemory) map[string]interface{} {
+		document := buildExtractedMessage(sourceID, mem.ID, scope, item)
+		document["doc_id"] = mem.ID
+		return document
+	}
+	documents := []map[string]interface{}{
+		row(rawID, sourceScope, extractedMemory{
+			MessageID: factID, MessageType: "memory_facts", Content: shortFact, ValidAt: validAt,
+			Meta: memoryRowMeta{Sources: []memoryFactSource{{WindowID: "window-1", StartByte: len(prefix), EndByte: len(prefix + excerpt)}}},
+		}),
+		row(rawID, sourceScope, extractedMemory{
+			MessageID: legacyFactID, MessageType: "memory_facts", Content: "Legacyanchor has a stored source ID.", ValidAt: validAt,
+		}),
+		row(0, sourceScope, extractedMemory{MessageID: rawID, MessageType: "raw", Content: rawText, ValidAt: validAt}),
+		row(0, sourceScope, extractedMemory{MessageID: 103, MessageType: memoryObservationType, Content: "Aurora observation.", ValidAt: validAt}),
+		row(0, sourceScope, extractedMemory{MessageID: 20, MessageType: "memory_facts", Content: longFact, ValidAt: validAt}),
+	}
+	for i, decoy := range []struct {
+		scope            MemoryMessage
+		validAt, invalid string
+	}{
+		{MemoryMessage{AgentID: "other", SessionID: "session-1", UserID: "user-1"}, validAt, ""},
+		{MemoryMessage{AgentID: "agent-1", SessionID: "other", UserID: "user-1"}, validAt, ""},
+		{MemoryMessage{AgentID: "agent-1", SessionID: "session-1", UserID: "other"}, validAt, ""},
+		{sourceScope, "2026-02-28 10:00:00", ""},
+		{sourceScope, "2026-03-18 10:00:00", ""},
+		{sourceScope, validAt, "2026-03-17 10:00:00"},
+	} {
+		documents = append(documents, row(0, decoy.scope, extractedMemory{
+			MessageID: int64(30 + i), MessageType: "memory_facts",
+			Content: fmt.Sprintf("Aurora excluded match %d.", i), ValidAt: decoy.validAt, InvalidAt: decoy.invalid,
+		}))
+	}
+	if _, err := backend.InsertChunks(ctx, documents, index, mem.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var rawLookups []string
+	rawDocID := fmt.Sprintf("%s_%d", mem.ID, rawID)
+	store := memoryAnswerChunkEngine{DocEngine: backend, getChunk: func(ctx context.Context, index, id string, datasets []string) (interface{}, error) {
+		rawLookups = append(rawLookups, id)
+		return backend.GetChunk(ctx, index, id, datasets)
+	}}
+	const capTokens = 96
+	svc := NewMemoryService(dao.DB, store, WithMemoryAnswerConfig(config.MemoryAnswerConfig{MaxContextTokens: capTokens}))
+	req := AnswerMemoryRequest{
+		Question: "aurora", QueryDate: "2026-03-21", Arms: "bm25", Types: []string{"memory_facts"},
+		AgentID: "agent-1", SessionID: "session-1", UserID: "user-1",
+		AsOf: "2026-03-20 00:00:00", ValidAtFrom: "2026-03-01 00:00:00", ValidAtTo: "2026-03-15 23:59:59",
+	}
+	for _, include := range []bool{false, true} {
+		req.IncludeSourceSnippets = include
+		got, err := svc.AnswerMemory(ctx, mem.ID, &req)
+		if err != nil || got.Answer != "Fixture answer" || got.ContextTruncated || len(got.BasedOn) != 1 {
+			t.Fatalf("include=%v: answer=%+v err=%v", include, got, err)
+		}
+		ref := got.BasedOn[0]
+		system, user := readMemoryAnswerPrompt(t, prompts)
+		if ref.MessageID != fmt.Sprint(factID) || ref.Text != shortFact || ref.MessageType != "memory_facts" || ref.SourceID != fmt.Sprint(rawID) ||
+			system != memoryAnswerSystemPrompt+"\n\nMemory description:\n"+description ||
+			!strings.HasPrefix(user, "Question date: 2026-03-21\n\nMemory rows:\n[1] "+shortFact) ||
+			!strings.HasSuffix(user, "\n\nQuestion: aurora") || strings.Contains(user, "[2]") {
+			t.Fatalf("include=%v: incorrect reference or prompt: ref=%+v system=%q user=%q", include, ref, system, user)
+		}
+		if include {
+			if ref.SourceSnippet != excerpt || !strings.Contains(user, "\nSource excerpt: "+excerpt+"\n") ||
+				!slices.Equal(rawLookups, []string{rawDocID}) || strings.Contains(user, prefix) || strings.Contains(user, "尾注") {
+				t.Fatalf("expected exact raw range: snippet=%q lookups=%v user=%q", ref.SourceSnippet, rawLookups, user)
+			}
+		} else if ref.SourceSnippet != "" || len(rawLookups) != 0 || strings.Contains(user, "Source excerpt:") {
+			t.Fatalf("source lookup was enabled by default: snippet=%q lookups=%v user=%q", ref.SourceSnippet, rawLookups, user)
+		}
+	}
+
+	req.Question = "legacyanchor"
+	legacy, err := svc.AnswerMemory(ctx, mem.ID, &req)
+	if err != nil || len(legacy.BasedOn) != 1 || legacy.ContextTruncated {
+		t.Fatalf("legacy source_id lookup: answer=%+v err=%v", legacy, err)
+	}
+	ref := legacy.BasedOn[0]
+	_, legacyPrompt := readMemoryAnswerPrompt(t, prompts)
+	if ref.MessageID != fmt.Sprint(legacyFactID) || ref.SourceID != fmt.Sprint(rawID) || len(ref.Sources) != 0 ||
+		ref.SourceSnippet != rawText || !slices.Equal(rawLookups, []string{rawDocID, rawDocID}) ||
+		!strings.Contains(legacyPrompt, "\nSource excerpt: "+rawText+"\n") {
+		t.Fatalf("legacy ID precision lost: reference=%+v lookups=%v prompt=%q", ref, rawLookups, legacyPrompt)
+	}
+
+	req.Question = "chronicle"
+	req.MaxTokens = 50000
+	req.IncludeSourceSnippets = false
+	got, err := svc.AnswerMemory(ctx, mem.ID, &req)
+	if err != nil || !got.ContextTruncated || len(got.BasedOn) != 1 || got.BasedOn[0].MessageID != "20" {
+		t.Fatalf("overlong real ES fact was not retained: answer=%+v err=%v", got, err)
+	}
+	_, user := readMemoryAnswerPrompt(t, prompts)
+	_, contextAndQuestion, _ := strings.Cut(user, "Memory rows:\n")
+	rendered, _, _ := strings.Cut(contextAndQuestion, "\n\nQuestion: ")
+	if gotText := got.BasedOn[0].Text; gotText == "" || gotText == longFact || !strings.HasPrefix(longFact, gotText) ||
+		!strings.HasPrefix(rendered, "[1] "+gotText) || tokenizer.NumTokensFromString(rendered) > capTokens {
+		t.Fatalf("rendered context after clamping to %d tokens: %q", capTokens, rendered)
 	}
 }
 

@@ -270,6 +270,25 @@ func TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile(t *testing.T) 
 	}
 }
 
+func TestMemoryRetrieveParamsKeepsRawAgentChars(t *testing.T) {
+	for _, internal := range []bool{false, true} {
+		for _, tc := range []struct {
+			limit *int
+			want  interface{}
+		}{
+			{nil, nil},
+			{new(0), 0},
+			{new(300), 300},
+		} {
+			context, _ := retrieveContext(t)
+			_, params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{RawAgentChars: optionalMemoryRawAgentChars{value: tc.limit}}, internal)
+			if !ok || params["raw_agent_chars"] != tc.want {
+				t.Errorf("internal=%v: got params %v, want raw_agent_chars=%v", internal, params, tc.want)
+			}
+		}
+	}
+}
+
 func TestMemoryRetrieveParamsValidatesCanonicalTypesAndQuotaConflicts(t *testing.T) {
 	// All 7 canonical lowercase types are accepted.
 	allCanonical := []string{"raw", "memory_facts", "observation", "memory_topics", "memory_transcript", "entity", "link"}

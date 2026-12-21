@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
@@ -350,13 +351,21 @@ func (e *Engine) GetIndexStats(ctx context.Context, indices []string) ([]map[str
 // ========== Perform-based helpers (ES/OS HTTP API compatible) ==========
 
 func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	if err := e.decodeSearch(ctx, indices, body, params, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string, dst any) error {
 	path := "/" + strings.Join(indices, ",") + "/_search"
 	if len(indices) == 0 {
 		path = "/_search"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
@@ -367,26 +376,25 @@ func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader,
 
 	resp, err := e.client.Perform(req)
 	if err != nil {
-		return nil, fmt.Errorf("search request failed: %w", err)
+		return fmt.Errorf("search request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read search response: %w", err)
+		return fmt.Errorf("failed to read search response: %w", err)
 	}
 	if resp.StatusCode == http.StatusNotFound && isIndexNotFoundBody(respBody) {
-		return nil, &indexNotFoundError{index: strings.Join(indices, ",")}
+		return &indexNotFoundError{index: strings.Join(indices, ",")}
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("search error (status %d): %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("search error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
-	var result map[string]interface{}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse search response: %w", err)
+	if err := esoscommon.DecodeChunkResponse(bytes.NewReader(respBody), dst, indices); err != nil {
+		return fmt.Errorf("failed to parse search response: %w", err)
 	}
-	return result, nil
+	return nil
 }
 
 func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (map[string]interface{}, error) {

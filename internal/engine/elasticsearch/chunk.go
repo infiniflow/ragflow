@@ -1594,7 +1594,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 
 	// Parse response and return results
 	var esResp SearchResponse
-	if err = json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err = esoscommon.DecodeChunkResponse(res.Body, &esResp, []string{indexName}); err != nil {
 		common.Warn("Elasticsearch failed to parse response", zap.String("index", indexName), zap.Error(err))
 		return nil, 0, err
 	}
@@ -1824,7 +1824,7 @@ func (e *Engine) executeSearchRequest(
 	}
 
 	var esResp SearchResponse
-	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err := esoscommon.DecodeChunkResponse(res.Body, &esResp, req.IndexNames); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
 	}
 	return esResp, nil
@@ -2307,7 +2307,7 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 		Found  bool                   `json:"found"`
 		Source map[string]interface{} `json:"_source"`
 	}
-	if err = json.NewDecoder(res.Body).Decode(&getResult); err != nil {
+	if err = esoscommon.DecodeChunkResponse(res.Body, &getResult, []string{indexName}); err != nil {
 		return nil, fmt.Errorf("failed to parse memory message get response: %w", err)
 	}
 	if !getResult.Found || getResult.Source == nil {

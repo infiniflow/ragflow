@@ -1029,12 +1029,9 @@ func TestSearchFactsWithArmsPreDeductsPrefixChannelsBeforePageShaping(t *testing
 		}
 	})
 
-	t.Run("preserves_tail_observations_under_fact_pool_budget", func(t *testing.T) {
+	t.Run("reserves_space_for_observations_after_transcript_quota", func(t *testing.T) {
 		factsAndObs := make([]map[string]interface{}, 0, 10)
-		// Consolidated observations often rank ahead of individual facts; under the
-		// old un-deducted pageLen=10, memoryGuardFactPoolBudget pushed all 3
-		// observations to [7..9], where prepending 4 transcript rows wiped them
-		// completely out of the returned 10-row page.
+		// Four transcript rows leave six slots subject to the observation quota.
 		for i := 1; i <= 3; i++ {
 			factsAndObs = append(factsAndObs, memoryTestRow(
 				fmt.Sprintf("o%d", i),
@@ -1217,7 +1214,7 @@ func TestMemoryRetrievalPagesRetainDeferredObservations(t *testing.T) {
 	svc := memoryFactsTestService(&armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
 		return input, nil
 	}})
-	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 0, "observation_quota": 0.25, "fact_pool_tokens": 0}
+	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 0, "observation_quota": 0.25}
 	seen := make(map[string]bool)
 	for offset := 0; offset < len(input); offset += 4 {
 		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, nil, memoryValidityFilter{}, "project update", 4, offset, params)
@@ -1254,7 +1251,7 @@ func TestMemoryRetrievalPaginationIncludesPrefixOnlyOnce(t *testing.T) {
 		}
 		return facts, nil
 	}})
-	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 1, "fact_pool_tokens": 0}
+	params := map[string]interface{}{"arms": "bm25", "raw_quota": 0, "entity_quota": 0, "topic_quota": 1}
 	seen := make(map[string]bool)
 	for offset := 0; offset < 7; offset += 3 {
 		rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}}, nil, memoryValidityFilter{}, "project update", 3, offset, params)

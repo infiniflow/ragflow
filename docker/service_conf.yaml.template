@@ -276,3 +276,5 @@ user_default_llm:
 #     arm_candidate_cap: 120 # env: RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP (> 0)
 #     fusion_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP (> 0)
 #     rerank_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP (> 0, <= fusion_pool_cap)
+#   answer:
+#     max_context_tokens: 16384 # env: RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS (>= 8)

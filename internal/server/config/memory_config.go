@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,6 +35,11 @@ const (
 	DefaultMemoryFusionPoolCap = 300
 	// DefaultMemoryRerankPoolCap bounds the reranked first-page head.
 	DefaultMemoryRerankPoolCap = 300
+	// DefaultMemoryAnswerMaxContextTokens bounds retrieved context sent to the answer model.
+	DefaultMemoryAnswerMaxContextTokens = 16384
+	// MinMemoryAnswerContextTokens fits "[1] " and one UTF-8 rune, even
+	// when cl100k_base encodes every byte as a separate token.
+	MinMemoryAnswerContextTokens = 8
 )
 
 // MemoryRetrievalConfig holds deployment-level hard caps for memory recall.
@@ -43,9 +49,15 @@ type MemoryRetrievalConfig struct {
 	RerankPoolCap   int `mapstructure:"rerank_pool_cap"`
 }
 
+// MemoryAnswerConfig holds the deployment-level budget for answer context.
+type MemoryAnswerConfig struct {
+	MaxContextTokens int `mapstructure:"max_context_tokens"`
+}
+
 // MemoryConfig groups memory-related server configuration.
 type MemoryConfig struct {
 	Retrieval MemoryRetrievalConfig `mapstructure:"retrieval"`
+	Answer    MemoryAnswerConfig    `mapstructure:"answer"`
 }
 
 // DefaultMemoryConfig returns the built-in memory configuration defaults.
@@ -56,11 +68,12 @@ func DefaultMemoryConfig() MemoryConfig {
 			FusionPoolCap:   DefaultMemoryFusionPoolCap,
 			RerankPoolCap:   DefaultMemoryRerankPoolCap,
 		},
+		Answer: MemoryAnswerConfig{MaxContextTokens: DefaultMemoryAnswerMaxContextTokens},
 	}
 }
 
-// ParseMemoryConfig loads and validates memory.retrieval caps from YAML and
-// RAGFLOW_MEMORY_RETRIEVAL_* environment variables.
+// ParseMemoryConfig loads and validates retrieval and answer limits from YAML
+// and RAGFLOW_MEMORY_* environment variables.
 func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 	defaults := DefaultMemoryConfig()
 	armCap, err := parsePositiveMemoryInt(v, "memory.retrieval.arm_candidate_cap", "RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP", defaults.Retrieval.ArmCandidateCap)
@@ -78,12 +91,27 @@ func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 	if rerankCap > fusionCap {
 		return fmt.Errorf("invalid memory.retrieval.rerank_pool_cap (%d): must be <= memory.retrieval.fusion_pool_cap (%d)", rerankCap, fusionCap)
 	}
+	const answerKey = "memory.answer.max_context_tokens"
+	const answerEnv = "RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS"
+	// IsSet treats a YAML null as unset. AllKeys retains the canonical
+	// key for explicit nulls in both nested and dotted mappings.
+	if _, envSet := os.LookupEnv(answerEnv); v != nil && !envSet && !v.IsSet(answerKey) && slices.Contains(v.AllKeys(), answerKey) {
+		return fmt.Errorf("invalid %s: must be an integer of at least %d", answerKey, MinMemoryAnswerContextTokens)
+	}
+	maxContextTokens, err := parsePositiveMemoryInt(v, answerKey, answerEnv, defaults.Answer.MaxContextTokens)
+	if err != nil {
+		return err
+	}
+	if maxContextTokens < MinMemoryAnswerContextTokens {
+		return fmt.Errorf("invalid %s (%d): must be at least %d", answerKey, maxContextTokens, MinMemoryAnswerContextTokens)
+	}
 	c.memory = MemoryConfig{
 		Retrieval: MemoryRetrievalConfig{
 			ArmCandidateCap: armCap,
 			FusionPoolCap:   fusionCap,
 			RerankPoolCap:   rerankCap,
 		},
+		Answer: MemoryAnswerConfig{MaxContextTokens: maxContextTokens},
 	}
 	return nil
 }
@@ -121,10 +149,9 @@ func parsePositiveMemoryInt(v *viper.Viper, yamlKey, envKey string, fallback int
 	return parsed, nil
 }
 
-// GetMemoryConfig returns the parsed memory configuration, falling back to
-// defaults when the receiver or retrieval section was not initialized.
+// GetMemoryConfig returns the parsed memory configuration or defaults before parsing.
 func (c *Config) GetMemoryConfig() MemoryConfig {
-	if c == nil || c.memory.Retrieval == (MemoryRetrievalConfig{}) {
+	if c == nil || c.memory == (MemoryConfig{}) {
 		return DefaultMemoryConfig()
 	}
 	return c.memory

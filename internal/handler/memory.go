@@ -37,6 +37,21 @@ import (
 const memoryFactTraceHeader = "X-RAGFlow-Fact-Trace"
 const invalidRawAgentChars = "raw_agent_chars must be a non-negative integer"
 
+var errInvalidRawAgentChars = errors.New(invalidRawAgentChars)
+
+type optionalMemoryRawAgentChars struct {
+	value *int
+}
+
+func (limit *optionalMemoryRawAgentChars) UnmarshalJSON(data []byte) error {
+	var value *int
+	if err := json.Unmarshal(data, &value); err != nil || value == nil || *value < 0 {
+		return errInvalidRawAgentChars
+	}
+	limit.value = value
+	return nil
+}
+
 // MemoryHandler handles Memory-related HTTP requests
 // Responsible for processing all Memory-related HTTP requests
 type MemoryHandler struct {
@@ -917,7 +932,7 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 //
 // Fact searches may include transcript passages or whole sessions.
 //   - message_type (optional): restrict to specific fact types
-//   - raw_agent_chars: maximum characters per raw reply (omitted or 0 keeps full text)
+//   - raw_agent_chars: maximum characters per raw reply, default 1200, 0 keeps full text
 //   - query (optional): when empty the facts are listed newest-first
 //   - as_of: facts that were true at that instant
 //   - valid_at_from / valid_at_to: facts whose validity started in the window
@@ -1013,8 +1028,12 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 // Request Body (JSON):
 //   - question (required): the question to answer
 //   - top_n (optional): rows considered, default 8, max 100
-//   - max_tokens (optional): context budget, default 4096
+//   - max_tokens (optional): context token budget, default 4096, minimum positive value 8
 //   - raw_agent_chars (optional): maximum characters per raw reply, default 500, 0 disables compression
+//   - include_source_snippets (optional): include source excerpts for recalled facts
+//   - agent_id, session_id, user_id (optional): scope the recalled rows
+//   - as_of, valid_at_from, valid_at_to (optional): filter rows by their validity
+//   - types (optional): restrict recall to the listed message types
 //   - query_date (optional): anchor for relative dates instead of today
 //   - llm_id (optional): answer with this chat model instead of the memory's
 //   - arms (optional): restrict recall, e.g. "semantic,bm25,graph,temporal"
@@ -1024,27 +1043,26 @@ func (h *MemoryHandler) AnswerMemory(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
 		return
 	}
-	var reqBody service.AnswerMemoryRequest
+	var reqBody struct {
+		service.AnswerMemoryRequest
+		RawAgentChars optionalMemoryRawAgentChars `json:"raw_agent_chars"`
+	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) && typeErr.Field == "raw_agent_chars" {
+		if errors.Is(err, errInvalidRawAgentChars) {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
 			return
 		}
 		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
 		return
 	}
-	if reqBody.RawAgentChars != nil && *reqBody.RawAgentChars < 0 {
-		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
-		return
-	}
+	reqBody.AnswerMemoryRequest.RawAgentChars = reqBody.RawAgentChars.value
 	reqBody.FactTraceID = c.GetHeader(memoryFactTraceHeader)
-	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody)
+	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody.AnswerMemoryRequest)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		if strings.Contains(err.Error(), "not found") {
+		if isMemoryServiceNotFound(err) {
 			common.RespondError(c, common.CodeNotFound, err.Error())
 			return
 		}

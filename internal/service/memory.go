@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -44,6 +43,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
+	"ragflow/internal/server/config"
 	"ragflow/internal/service/nlp"
 )
 
@@ -226,6 +226,7 @@ type MemoryService struct {
 	kvrocksClient   *kvrocks.Client
 	mqEngine        engine.MessageQueue
 	retrievalConfig MemoryRetrievalConfig
+	answerConfig    config.MemoryAnswerConfig
 }
 
 // MemoryServiceOption configures a MemoryService at construction time.
@@ -234,6 +235,11 @@ type MemoryServiceOption func(*MemoryService)
 // WithMemoryRetrievalConfig binds the deployment-level retrieval hard caps.
 func WithMemoryRetrievalConfig(cfg MemoryRetrievalConfig) MemoryServiceOption {
 	return func(s *MemoryService) { s.retrievalConfig = cfg }
+}
+
+// WithMemoryAnswerConfig binds the deployment-level answer context limit.
+func WithMemoryAnswerConfig(cfg config.MemoryAnswerConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.answerConfig = cfg }
 }
 
 func (s *MemoryService) effectiveRetrievalConfig() MemoryRetrievalConfig {
@@ -1485,15 +1491,7 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 		for i, row := range rows {
 			if row["message_type"] == "raw" {
 				rows[i] = maps.Clone(row)
-				content := compactMemoryTranscript(memoryStringParam(row["content"]), limit)
-				if utf8.RuneCountInString(content) > 2*limit {
-					// The per-reply compactor bounds each reply, not the row: a
-					// long session stays one row and kept every turn, and a row in
-					// another layout came back untouched. Either way the page still
-					// carried whole conversations; cap the row itself.
-					content = compactMemoryReply(content, limit)
-				}
-				rows[i]["content"] = content
+				rows[i]["content"] = compactMemoryRaw(memoryStringParam(row["content"]), limit)
 			}
 		}
 	}
@@ -1758,11 +1756,16 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		matchExprs = append(matchExprs, matchText, matchDense, fusionExpr)
 	}
 
+	selectFields := memoryMessageSelectFields()
+	includeSources, _ := params["include_source_snippets"].(bool)
+	if includeSources {
+		selectFields = append(selectFields, "meta")
+	}
 	searchReq := &enginetypes.SearchRequest{
 		IndexNames:   memorySearchIndexNames(memories, s.docEngine),
 		Offset:       0,
 		Limit:        fetchLimit,
-		SelectFields: memoryMessageSelectFields(),
+		SelectFields: selectFields,
 		Filter:       conditionDict,
 		MatchExprs:   matchExprs,
 		OrderBy:      (&enginetypes.OrderByExpr{}).Desc("valid_at"),
@@ -1788,6 +1791,11 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		for _, field := range memoryMessageSelectFields() {
 			if value, ok := chunk[field]; ok {
 				message[field] = value
+			}
+		}
+		if includeSources && message["message_type"] == "memory_facts" {
+			if sources := decodeMemoryRowMeta(chunk["meta"]).Sources; len(sources) > 0 {
+				message["sources"] = sources
 			}
 		}
 		messages = append(messages, message)

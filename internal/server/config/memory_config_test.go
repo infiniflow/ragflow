@@ -32,6 +32,80 @@ func TestParseMemoryConfigDefaults(t *testing.T) {
 	if got.ArmCandidateCap != 120 || got.FusionPoolCap != 300 || got.RerankPoolCap != 300 {
 		t.Fatalf("defaults = %+v, want 120/300/300", got)
 	}
+	if got := cfg.GetMemoryConfig().Answer.MaxContextTokens; got != 16384 {
+		t.Fatalf("answer context cap = %d, want 16384", got)
+	}
+}
+
+func TestParseMemoryAnswerConfigYAMLAndEnv(t *testing.T) {
+	const key = "memory.answer.max_context_tokens"
+	const env = "RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS"
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(strings.NewReader("memory:\n  answer:\n    max_context_tokens: 2048\n")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{}
+	if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Answer.MaxContextTokens != 2048 {
+		t.Fatalf("YAML answer config = %+v, err=%v", cfg.GetMemoryConfig().Answer, err)
+	}
+	for _, invalid := range []interface{}{0, -1, 7, 8.5, "bad", true} {
+		v.Set(key, invalid)
+		if err := cfg.ParseMemoryConfig(v); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("YAML %v: err=%v, want error naming %s", invalid, err, key)
+		}
+	}
+	t.Setenv(env, "1024")
+	if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Answer.MaxContextTokens != 1024 {
+		t.Fatalf("env answer config = %+v, err=%v", cfg.GetMemoryConfig().Answer, err)
+	}
+	for _, invalid := range []string{"0", "-1", "1.5", "bad", ""} {
+		t.Setenv(env, invalid)
+		if err := cfg.ParseMemoryConfig(v); err == nil || !strings.Contains(err.Error(), env) || !strings.Contains(err.Error(), key) {
+			t.Errorf("env %q: err=%v, want error naming %s and %s", invalid, err, env, key)
+		}
+	}
+	t.Setenv(env, "7")
+	if err := cfg.ParseMemoryConfig(v); err == nil || !strings.Contains(err.Error(), key) {
+		t.Errorf("env below the minimum: got %v, want error naming %s", err, key)
+	}
+	t.Setenv(env, "8")
+	if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Answer.MaxContextTokens != 8 {
+		t.Fatalf("minimum answer config = %+v, err=%v", cfg.GetMemoryConfig().Answer, err)
+	}
+}
+
+func TestParseMemoryAnswerConfigRejectsExplicitYAMLNull(t *testing.T) {
+	for _, layout := range []struct{ name, key string }{
+		{"nested", "memory:\n  answer:\n    max_context_tokens:"},
+		{"dotted_leaf", "memory:\n  answer.max_context_tokens:"},
+		{"dotted_parent", "memory.answer:\n  max_context_tokens:"},
+		{"dotted_root", "memory.answer.max_context_tokens:"},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("yaml")
+			cfg := &Config{}
+			if err := v.ReadConfig(strings.NewReader(layout.key + " 8\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Answer.MaxContextTokens != 8 {
+				t.Fatalf("valid config=%+v err=%v", cfg.GetMemoryConfig().Answer, err)
+			}
+			for _, null := range []string{"null", "~", ""} {
+				if err := v.ReadConfig(strings.NewReader(layout.key + " " + null + "\n")); err != nil {
+					t.Fatal(err)
+				}
+				if err := cfg.ParseMemoryConfig(v); err == nil || !strings.Contains(err.Error(), "memory.answer.max_context_tokens") {
+					t.Errorf("explicit YAML %q: err=%v, want error naming the field", null, err)
+				}
+			}
+			t.Setenv("RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS", "8")
+			if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Answer.MaxContextTokens != 8 {
+				t.Fatalf("env override: config=%+v err=%v", cfg.GetMemoryConfig().Answer, err)
+			}
+		})
+	}
 }
 
 func TestParseMemoryConfigYAMLAndEnvOverrides(t *testing.T) {
