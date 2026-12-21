@@ -46,7 +46,7 @@ func (m *subjectOnlyMsg) TermWithReason(string) error               { return nil
 
 func TestNatsMessageHandleSubject(t *testing.T) {
 	const want = "high.tasks.RAGFLOW"
-	handle := NewNatsMessageHandle(&subjectOnlyMsg{subject: want}, 0)
+	handle := NewNatsMessageHandle(&subjectOnlyMsg{subject: want})
 	if got := handle.Subject(); got != want {
 		t.Errorf("NatsMessageHandle.Subject() = %q, want %q", got, want)
 	}

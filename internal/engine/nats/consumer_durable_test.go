@@ -158,17 +158,18 @@ func TestInitConsumer_AdoptsEphemeralConsumerKeepingItsWork(t *testing.T) {
 	if handle == nil || handle.GetMessage().TaskID != "in-flight" {
 		t.Fatalf("handle = %v, want the unacknowledged in-flight task", handle)
 	}
-	if got := handle.NumDelivered(); got != 2 {
-		t.Fatalf("NumDelivered = %d after the migration, want 2: the count must survive it", got)
+	meta, err := handle.message.Metadata()
+	if err != nil {
+		t.Fatalf("delivery metadata: %v", err)
 	}
-	if got := handle.MaxDeliver(); got != common.TaskMaxDeliver {
-		t.Fatalf("MaxDeliver = %d, want %d from the consumer that delivered the message", got, common.TaskMaxDeliver)
+	if meta.NumDelivered != 2 {
+		t.Fatalf("NumDelivered = %d after the migration, want 2: the count must survive it", meta.NumDelivered)
 	}
 }
 
 // pollForTask pulls until a task is delivered or the budget runs out, the way
 // the ingestor's loop waits for a redelivery.
-func pollForTask(t *testing.T, queue *NatsEngine, budget time.Duration) common.TaskHandle {
+func pollForTask(t *testing.T, queue *NatsEngine, budget time.Duration) *NatsMessageHandle {
 	t.Helper()
 	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
@@ -179,7 +180,11 @@ func pollForTask(t *testing.T, queue *NatsEngine, budget time.Duration) common.T
 			t.Fatalf("PullMessage: %v", err)
 		}
 		if handle != nil {
-			return handle
+			natsHandle, ok := handle.(*NatsMessageHandle)
+			if !ok {
+				t.Fatalf("PullMessage returned %T, want the NATS handle", handle)
+			}
+			return natsHandle
 		}
 	}
 	return nil
@@ -226,59 +231,6 @@ func TestInitConsumer_ConcurrentInitializersKeepEveryUnackedTask(t *testing.T) {
 	}
 	if info.NumRedelivered != 0 {
 		t.Fatalf("NumRedelivered = %d, want 0: no task may be handed out twice by a reinitialization", info.NumRedelivered)
-	}
-}
-
-func TestNatsMessageHandle_NumDelivered(t *testing.T) {
-	queue := newTaskQueue(t)
-	publishTask(t, queue, "counted")
-	ctx, cancel := taskPullContext(t)
-	defer cancel()
-	handle, err := queue.PullMessage(ctx)
-	if err != nil || handle == nil {
-		t.Fatalf("PullMessage = %v, %v", handle, err)
-	}
-	if got := handle.NumDelivered(); got != 1 {
-		t.Fatalf("NumDelivered = %d on the first delivery, want 1", got)
-	}
-}
-
-// The limit a handle reports must come from the consumer that delivered the
-// message, not from the configuration the engine asked for: when the broker
-// refuses an update, the lane keeps a consumer with another limit, and a
-// reader of the requested value would be wrong about every message it
-// delivers.
-func TestNatsMessageHandleMaxDeliverComesFromItsConsumer(t *testing.T) {
-	queue := newTaskQueue(t)
-	const otherLimit = 4
-	if otherLimit == common.TaskMaxDeliver {
-		t.Fatal("precondition: the probe limit must differ from the requested one")
-	}
-	// A WorkQueue stream takes one consumer per subject, so the lane's own
-	// consumer is given the other limit - which is the shape of the case this
-	// guards: the broker refused the update and the lane runs on a limit the
-	// engine did not ask for.
-	cfg := taskConsumerConfig(t, queue)
-	cfg.MaxDeliver = otherLimit
-	consumer, err := queue.stream.CreateOrUpdateConsumer(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("update the lane consumer: %v", err)
-	}
-	publishTask(t, queue, "measured")
-	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	got := 0
-	for msg := range batch.Messages() {
-		handle := NewNatsMessageHandle(msg, consumerMaxDeliver(consumer))
-		if limit := handle.MaxDeliver(); limit != otherLimit {
-			t.Fatalf("MaxDeliver = %d, want %d from the delivering consumer", limit, otherLimit)
-		}
-		got++
-	}
-	if got != 1 {
-		t.Fatalf("delivered %d messages, want 1", got)
 	}
 }
 

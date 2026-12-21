@@ -106,16 +106,6 @@ type TaskHandle interface {
 	// signalling the broker that the worker is still processing. Call
 	// periodically during long tasks to avoid in-flight redelivery.
 	InProgress() error
-
-	// NumDelivered returns how many times the broker has delivered this
-	// message, this delivery included (1 on the first), or 0 when unknown.
-	NumDelivered() uint64
-
-	// MaxDeliver returns the delivery limit of the consumer this message came
-	// from, or 0 when there is none to read. It comes from that consumer
-	// rather than from the configuration the broker was asked for, because an
-	// update the broker refuses leaves a consumer with a different limit.
-	MaxDeliver() uint64
 }
 
 // RawMessage is a broker message carrying opaque bytes (used by the dataset-level

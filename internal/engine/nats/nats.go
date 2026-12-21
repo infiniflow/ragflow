@@ -655,7 +655,7 @@ func (n *NatsEngine) fetchOnce(ctx context.Context, consumer jetstream.Consumer,
 	}
 	resultMessages := make([]common.TaskHandle, 0, messageCount)
 	for message := range messages.Messages() {
-		resultMessages = append(resultMessages, NewNatsMessageHandle(message, consumerMaxDeliver(consumer)))
+		resultMessages = append(resultMessages, NewNatsMessageHandle(message))
 	}
 	if batchErr := messages.Error(); batchErr != nil {
 		if errors.Is(batchErr, context.Canceled) {
@@ -728,18 +728,10 @@ func (n *NatsEngine) CheckStatus() string {
 
 type NatsMessageHandle struct {
 	message jetstream.Msg
-	// maxDeliver is the delivery limit of the consumer this message came
-	// from, or 0 when the caller has no consumer to read it from. It is read
-	// per message rather than from the requested configuration, because an
-	// update the server refuses leaves a consumer with a different limit.
-	maxDeliver uint64
 }
 
-func NewNatsMessageHandle(message jetstream.Msg, maxDeliver uint64) *NatsMessageHandle {
-	return &NatsMessageHandle{
-		message:    message,
-		maxDeliver: maxDeliver,
-	}
+func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
+	return &NatsMessageHandle{message: message}
 }
 
 func (m *NatsMessageHandle) Subject() string { return m.message.Subject() }
@@ -763,26 +755,4 @@ func (m *NatsMessageHandle) Nack() error {
 
 func (m *NatsMessageHandle) InProgress() error {
 	return m.message.InProgress()
-}
-
-func (m *NatsMessageHandle) NumDelivered() uint64 {
-	meta, err := m.message.Metadata()
-	if err != nil {
-		return 0
-	}
-	return meta.NumDelivered
-}
-
-func (m *NatsMessageHandle) MaxDeliver() uint64 {
-	return m.maxDeliver
-}
-
-// consumerMaxDeliver reports a consumer's delivery limit, or 0 when it has
-// none or the handle carries no cached configuration.
-func consumerMaxDeliver(consumer jetstream.Consumer) uint64 {
-	info := consumer.CachedInfo()
-	if info == nil || info.Config.MaxDeliver <= 0 {
-		return 0
-	}
-	return uint64(info.Config.MaxDeliver)
 }
