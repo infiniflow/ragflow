@@ -40,11 +40,6 @@ export const createCompilationTemplateGroup = (
 ) => request.post(api.compilationTemplateGroups, data);
 
 /**
- * Applies one confirmed edit to an ontology template. The write is validated
- * server-side through the same path the editor save uses; re-compiling the
- * documents that produced the finding is a separate, explicit step.
- */
-/**
  * Applies the edits a reader selected, as one write, and resolves with the
  * backend envelope (`{ code, message, data }`).
  *

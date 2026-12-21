@@ -297,44 +297,66 @@ export const renameEntity = (
   name: string,
 ): OntologyDraft => {
   const previous = String(draft.entities[index]?.type ?? '').trim();
-  const entities = updateField(draft.entities, index, { type: name });
-  if (!previous || previous === name) return { ...draft, entities };
+  if (!previous || previous === name) {
+    return {
+      ...draft,
+      entities: updateField(draft.entities, index, { type: name }),
+    };
+  }
   const swap = (value: string | undefined) =>
     splitTypeList(value)
       .map((item) => (item === previous ? name : item))
       .join('|');
+  const entities = draft.entities.map((field, at) => {
+    const next = at === index ? { ...field, type: name } : field;
+    if (next.parent === undefined) return next;
+    return { ...next, parent: swap(next.parent) };
+  });
   const properties = draft.properties.map((field) => ({
     ...field,
     domain: swap(field.domain),
     range: swap(field.range),
+    via: swap(field.via),
   }));
-  return { entities, properties };
+  return { ...draft, entities, properties };
 };
 
 /**
  * Deletes an entity and CLEARS every reference to it (a parent, a domain, a
- * range) instead of deleting the properties that used it: the reader asked to
- * remove one entity, not to silently lose the properties that mentioned it. The
- * references it clears then show up in the issue list, which is where the
- * decision about those properties belongs.
+ * range, a via) instead of deleting the properties that used it: the reader
+ * asked to remove one entity, not to silently lose the properties that
+ * mentioned it. The references it clears then show up in the issue list, which
+ * is where the decision about those properties belongs.
  */
 export const removeEntity = (
   draft: OntologyDraft,
   index: number,
 ): OntologyDraft => {
   const removed = String(draft.entities[index]?.type ?? '').trim();
-  const entities = draft.entities.filter((_, at) => at !== index);
-  if (!removed) return { ...draft, entities };
+  if (!removed) {
+    return {
+      ...draft,
+      entities: draft.entities.filter((_, at) => at !== index),
+    };
+  }
   const drop = (value: string | undefined) =>
     splitTypeList(value)
       .filter((item) => item !== removed)
       .join('|');
+  const entities = draft.entities
+    .filter((_, at) => at !== index)
+    .map((field) =>
+      field.parent === undefined
+        ? field
+        : { ...field, parent: drop(field.parent) },
+    );
   const properties = draft.properties.map((field) => ({
     ...field,
     domain: drop(field.domain),
     range: drop(field.range),
+    via: drop(field.via),
   }));
-  return { entities, properties };
+  return { ...draft, entities, properties };
 };
 
 export const removeProperty = (

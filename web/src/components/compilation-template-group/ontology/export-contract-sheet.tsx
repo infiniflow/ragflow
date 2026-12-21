@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SelectWithSearch } from '@/components/originui/select-with-search';
@@ -27,9 +27,12 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useFetchOntologyModelContract } from '@/hooks/use-ontology-model-request';
-import { useFetchOntologyModelImpact } from '@/hooks/use-ontology-model-request';
+import {
+  useFetchOntologyModelContract,
+  useFetchOntologyModelImpact,
+} from '@/hooks/use-ontology-model-request';
 import { ontologyInstancesExportUrl } from '@/services/ontology-model-service';
+import { formatDate } from '@/utils/date';
 
 /**
  * The three renderings of one model version.
@@ -63,7 +66,7 @@ export const ExportContractSheet = ({
     version,
     open,
   );
-  const { impact } = useFetchOntologyModelImpact(templateId);
+  const { impact } = useFetchOntologyModelImpact(templateId, open);
   const datasets = useMemo(() => impact?.datasets ?? [], [impact]);
   const [datasetId, setDatasetId] = useState('');
 
@@ -86,6 +89,24 @@ export const ExportContractSheet = ({
   const baseName = `${contract?.template_id || templateId || 'model'}-v${
     contract?.version ?? 0
   }`;
+
+  const handleDownloadYaml = useCallback(() => {
+    if (!contract?.machine) return;
+    download(contract.machine, `${baseName}.yaml`, 'text/yaml');
+  }, [baseName, contract?.machine]);
+
+  const handleVersionChange = useCallback((value: string) => {
+    setVersion(value ? Number(value) : undefined);
+  }, []);
+
+  const handleDownloadSchema = useCallback(() => {
+    if (!contract?.schema) return;
+    download(
+      JSON.stringify(contract.schema, null, 2),
+      `${baseName}.schema.json`,
+      'application/json',
+    );
+  }, [baseName, contract?.schema]);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -133,14 +154,13 @@ export const ExportContractSheet = ({
                     ]
                   : []),
               ]}
-              onChange={(value) =>
-                setVersion(value ? Number(value) : undefined)
-              }
+              onChange={handleVersionChange}
             />
           </div>
           {contract?.published_at && (
             <span className="ml-auto">
-              {contract.publish_status} · {contract.published_at}
+              {contract.publish_status} ·{' '}
+              {formatDate(contract.published_at) || '—'}
             </span>
           )}
         </div>
@@ -188,9 +208,7 @@ export const ExportContractSheet = ({
                 variant="outline"
                 size="sm"
                 disabled={!contract?.machine}
-                onClick={() =>
-                  download(contract!.machine, `${baseName}.yaml`, 'text/yaml')
-                }
+                onClick={handleDownloadYaml}
               >
                 {t('knowledgeCompilation.ontologyExportYaml', {
                   defaultValue: 'Download .yaml',
@@ -200,13 +218,7 @@ export const ExportContractSheet = ({
                 variant="outline"
                 size="sm"
                 disabled={!contract?.schema}
-                onClick={() =>
-                  download(
-                    JSON.stringify(contract!.schema, null, 2),
-                    `${baseName}.schema.json`,
-                    'application/json',
-                  )
-                }
+                onClick={handleDownloadSchema}
               >
                 {t('knowledgeCompilation.ontologyExportSchema', {
                   defaultValue: 'Download schema.json',

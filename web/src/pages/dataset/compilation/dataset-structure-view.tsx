@@ -20,8 +20,7 @@ import {
   findEntityDisplayNameByKeyword,
   getEntityDisplayName,
 } from '@/components/structure-graph/adapters';
-import { OntologyStats } from '@/components/structure-graph/ontology-model-graph/ontology-stats';
-import { OntologyQualityPanel } from '@/components/structure-graph/ontology-model-graph/quality-panel';
+import { OntologySummary } from '@/components/structure-graph/ontology-model-graph/ontology-summary';
 import { RepresentationRenderer } from '@/components/structure-graph/representation-renderer';
 import {
   useGenerateStatus,
@@ -144,10 +143,7 @@ export function DatasetStructureView({
           // out here rather than floated over the canvas. Shrunk-to-content: the
           // canvas row below is `flex-1`, so nothing here may grow.
           <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
-            <OntologyStats graph={template?.ontology} />
-            {/* The ledger sits next to the totals: the totals say what the scope
-                contains, the ledger says what still has to be fixed. */}
-            <OntologyQualityPanel graph={template?.ontology} />
+            <OntologySummary graph={template?.ontology} />
           </div>
         )}
         {kind === ViewMode.Graph ? (

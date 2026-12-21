@@ -22,8 +22,7 @@ import {
   type ClickableNode,
   RepresentationRenderer,
 } from '@/components/structure-graph/representation-renderer';
-import { OntologyStats } from '@/components/structure-graph/ontology-model-graph/ontology-stats';
-import { OntologyQualityPanel } from '@/components/structure-graph/ontology-model-graph/quality-panel';
+import { OntologySummary } from '@/components/structure-graph/ontology-model-graph/ontology-summary';
 import { SkeletonCard } from '@/components/skeleton-card';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
@@ -118,9 +117,8 @@ export function RepresentationContent({
               // The ontology's numbers and its ledger are page-level
               // information, so they sit above the canvas rather than floating
               // over it.
-              <div className="mt-4 flex shrink-0 flex-col gap-2">
-                <OntologyStats graph={selectedTemplate.ontology} />
-                <OntologyQualityPanel graph={selectedTemplate.ontology} />
+              <div className="mt-4">
+                <OntologySummary graph={selectedTemplate.ontology} />
               </div>
             )}
           {!(loading && !data) && templates.length > 0 && (

@@ -64,6 +64,11 @@ export default function EditNextCompilationTemplate() {
   // it says, the panel below what it produced, and the two sheets here what it
   // produced and whether the version that says it is the one datasets compile
   // with. They read the form, so the editor hands its state up.
+  const openInstancesPage = () => navigate(`${basePath}/${id}/instances`);
+  const openQuestionsPage = () => navigate(`${basePath}/${id}/questions`);
+  const openActionsPage = () => navigate(`${basePath}/${id}/actions`);
+  const openActionAuditPage = () => navigate(`${basePath}/${id}/action-audit`);
+
   const renderHeader = useCallback(
     ({
       isOntology,
@@ -123,38 +128,22 @@ export default function EditNextCompilationTemplate() {
               links stay off until it has an id. */}
           {isOntology && !isCreate && templateId && (
             <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate(`${basePath}/${id}/instances`)}
-              >
+              <Button variant="ghost" size="sm" onClick={openInstancesPage}>
                 {t('knowledgeCompilation.ontologyOpenInstances', {
                   defaultValue: 'Instances',
                 })}
               </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate(`${basePath}/${id}/questions`)}
-              >
+              <Button variant="ghost" size="sm" onClick={openQuestionsPage}>
                 {t('knowledgeCompilation.ontologyOpenQuestions', {
                   defaultValue: 'Competency questions',
                 })}
               </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate(`${basePath}/${id}/actions`)}
-              >
+              <Button variant="ghost" size="sm" onClick={openActionsPage}>
                 {t('knowledgeCompilation.ontologyOpenActions', {
                   defaultValue: 'Actions & bindings',
                 })}
               </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate(`${basePath}/${id}/action-audit`)}
-              >
+              <Button variant="ghost" size="sm" onClick={openActionAuditPage}>
                 {t('knowledgeCompilation.ontologyOpenAudit', {
                   defaultValue: 'Audit',
                 })}

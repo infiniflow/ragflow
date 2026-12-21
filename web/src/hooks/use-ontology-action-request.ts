@@ -24,6 +24,7 @@ import {
   IModelMCPTool,
 } from '@/interfaces/database/ontology-model';
 import {
+  backfillActionContracts,
   deleteActionBinding,
   executeAction,
   getModelMCPServers,
@@ -36,6 +37,7 @@ import {
   updateActionContract,
   updateModelMCPServers,
 } from '@/services/ontology-model-service';
+import { OntologyModelKeys } from '@/hooks/use-ontology-model-request';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export const enum OntologyActionApiAction {
@@ -50,6 +52,7 @@ export const enum OntologyActionApiAction {
   SaveBinding = 'saveActionBinding',
   DeleteBinding = 'deleteActionBinding',
   Execute = 'executeAction',
+  BackfillContracts = 'backfillActionContracts',
 }
 
 export const OntologyActionKeys = {
@@ -64,8 +67,12 @@ export const OntologyActionKeys = {
     [OntologyActionApiAction.FetchBindings, id] as const,
   executions: (id?: string, page?: number, filters?: IActionExecutionFilters) =>
     [OntologyActionApiAction.FetchExecutions, id, page, filters] as const,
+  executionsAll: (id?: string) =>
+    [OntologyActionApiAction.FetchExecutions, id] as const,
   edits: (id?: string, actionName?: string) =>
     [OntologyActionApiAction.FetchContractEdits, id, actionName] as const,
+  editsPrefix: (id?: string) =>
+    [OntologyActionApiAction.FetchContractEdits, id] as const,
   mcpEndpoint: (id?: string) =>
     [OntologyActionApiAction.FetchMCPEndpoint, id] as const,
   mcpTools: (id?: string, server?: string) =>
@@ -202,6 +209,7 @@ export const useUpdateActionContract = () => {
     }: {
       id: string;
       actionId: string;
+      actionName?: string;
       datasetId?: string;
       contract: Record<string, unknown>;
       reason: string;
@@ -218,9 +226,14 @@ export const useUpdateActionContract = () => {
       queryClient.invalidateQueries({
         queryKey: OntologyActionKeys.actions(variables.id),
       });
+      queryClient.invalidateQueries({
+        queryKey: variables.actionName
+          ? OntologyActionKeys.edits(variables.id, variables.actionName)
+          : OntologyActionKeys.editsPrefix(variables.id),
+      });
       // The review queue shows the same contract, so it goes stale too.
       queryClient.invalidateQueries({
-        queryKey: ['reviewAssertions', variables.id],
+        queryKey: OntologyModelKeys.allAssertionReviews(variables.id),
       });
     },
   });
@@ -427,10 +440,31 @@ export const useExecuteAction = () => {
       // Every attempt is audited, refused ones included, so the trail is stale
       // after any call — not only after a successful one.
       queryClient.invalidateQueries({
-        queryKey: [OntologyActionApiAction.FetchExecutions, variables.id],
+        queryKey: OntologyActionKeys.executionsAll(variables.id),
       });
     },
   });
 
   return { loading, execute: mutateAsync };
+};
+
+export const useBackfillActionContracts = () => {
+  const queryClient = useQueryClient();
+  const { mutateAsync, isPending: loading } = useMutation({
+    mutationKey: [OntologyActionApiAction.BackfillContracts],
+    mutationFn: async (id: string) => {
+      const { data } = await backfillActionContracts(id);
+      return data;
+    },
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({
+        queryKey: OntologyActionKeys.actions(id),
+      });
+      queryClient.invalidateQueries({
+        queryKey: OntologyActionKeys.bindings(id),
+      });
+    },
+  });
+
+  return { loading, backfillContracts: mutateAsync };
 };

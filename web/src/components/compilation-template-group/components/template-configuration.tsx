@@ -125,6 +125,15 @@ export function TemplateConfiguration({
     setEditingFieldIndex,
   );
 
+  const handleKindFieldChange =
+    (field: Parameters<typeof handleKindChange>[0]) => (value: string) => {
+      handleKindChange(field, value);
+    };
+
+  const handleToggleMeta = () => {
+    setMetaOpen((open) => !open);
+  };
+
   const renderSectionTabs = useCallback(
     (sectionName: string) => {
       return (
@@ -189,7 +198,7 @@ export function TemplateConfiguration({
       {(field) => (
         <SelectWithSearch
           value={field.value}
-          onChange={(value) => handleKindChange(field, value)}
+          onChange={handleKindFieldChange(field)}
           // A locked builtin template owns its kind: switching it would edit a
           // snapshot the user is meant to apply, not modify.
           disabled={field.disabled || templateSelectionDisabled}
@@ -256,7 +265,7 @@ export function TemplateConfiguration({
               size="sm"
               aria-expanded={metaOpen}
               data-testid="ontology-meta-toggle"
-              onClick={() => setMetaOpen((open) => !open)}
+              onClick={handleToggleMeta}
             >
               {metaOpen
                 ? t('knowledgeCompilation.ontologyFoldMeta', {

@@ -277,7 +277,7 @@ export function CompilationTemplateGroupEditor({
                   actions={
                     <>
                       {ontologyIssues.length > 0 && (
-                        <span className="mr-auto text-xs text-[#F0A020]">
+                        <span className="mr-auto text-xs text-state-warning">
                           {t('knowledgeCompilation.ontologySaveBlocked', {
                             count: ontologyIssues.length,
                             defaultValue:

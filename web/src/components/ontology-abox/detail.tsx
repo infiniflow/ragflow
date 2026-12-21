@@ -14,10 +14,12 @@
  *  limitations under the License.
  */
 
+import { Button } from '@/components/ui/button';
 import type {
   IStructureGraphEntity,
   IStructureGraphRelation,
 } from '@/interfaces/database/document-structure';
+import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { classColor } from './adapters';
@@ -81,6 +83,16 @@ export function AboxDetail({
   onOpenInList?: (row: IStructureGraphEntity | IStructureGraphRelation) => void;
 }) {
   const { t } = useTranslation();
+  const handleOpenEvidence = useCallback(() => {
+    if (row) {
+      onOpenEvidence(row);
+    }
+  }, [onOpenEvidence, row]);
+  const handleOpenInList = useCallback(() => {
+    if (row && onOpenInList) {
+      onOpenInList(row);
+    }
+  }, [onOpenInList, row]);
   if (!row) {
     return (
       <aside className="w-80 flex-none overflow-auto border-l border-border-button p-4">
@@ -195,25 +207,27 @@ export function AboxDetail({
       )}
 
       <div className="mt-3 flex gap-2">
-        <button
+        <Button
           type="button"
-          onClick={() => onOpenEvidence(row)}
-          className="h-7 rounded border border-border-button px-3 text-xs"
+          variant="outline"
+          size="sm"
+          onClick={handleOpenEvidence}
         >
           {t('knowledgeCompilation.ontologyOpenEvidence', {
             defaultValue: 'View source',
           })}
-        </button>
+        </Button>
         {onOpenInList && (
-          <button
+          <Button
             type="button"
-            onClick={() => onOpenInList(row)}
-            className="h-7 rounded border border-border-button px-3 text-xs"
+            variant="outline"
+            size="sm"
+            onClick={handleOpenInList}
           >
             {t('knowledgeCompilation.aboxOpenInList', {
               defaultValue: 'Open in list',
             })}
-          </button>
+          </Button>
         )}
       </div>
     </aside>

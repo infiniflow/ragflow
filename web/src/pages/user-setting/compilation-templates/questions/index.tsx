@@ -46,6 +46,7 @@ import { ICompilationTemplateConfig } from '@/interfaces/database/compilation-te
 import { IOntologyCompetencyQuestionDraft } from '@/interfaces/database/ontology-insight';
 import { Routes } from '@/routes';
 import { ontologyTemplateIdOf } from '@/utils/compilation-template-util';
+import { formatDate } from '@/utils/date';
 
 /**
  * The capability ledger for one model.
@@ -115,18 +116,22 @@ const CompetencyQuestionsPage = () => {
   const persist = useCallback(
     async (next: IOntologyCompetencyQuestionDraft[]) => {
       if (!id || !group?.templates) {
-        return;
+        return false;
       }
       // The whole template list travels because a group is saved as a unit; only
       // the model's competency section changes, and every entry keeps the name
       // the endpoint validates.
-      await updateGroup(
+      const result = await updateGroup(
         id,
         buildGroupUpdatePayload(group.templates, templateId, (config) =>
           withCompetencyQuestions(config, next),
         ),
       );
+      if (result?.code !== 0) {
+        return false;
+      }
       setDialogOpen(false);
+      return true;
     },
     [group?.templates, id, templateId, updateGroup],
   );
@@ -138,8 +143,9 @@ const CompetencyQuestionsPage = () => {
             item.type === editing.type ? question : item,
           )
         : [...questions, question];
-      await persist(next);
-      setEditing(null);
+      if (await persist(next)) {
+        setEditing(null);
+      }
     },
     [editing, persist, questions],
   );
@@ -169,11 +175,14 @@ const CompetencyQuestionsPage = () => {
         );
         return;
       }
-      await persist(
+      const saved = await persist(
         questions.map((item) =>
           item.type === question.type ? { ...item, elements: derived } : item,
         ),
       );
+      if (!saved) {
+        return;
+      }
       message.success(
         t('knowledgeCompilation.ontologyCqDerived', {
           defaultValue: 'Required elements derived and saved.',
@@ -217,6 +226,26 @@ const CompetencyQuestionsPage = () => {
   const navigate = useNavigate();
   // The canvas spells an element the same way this page does, so the link is the
   // clause itself and the canvas reads it back as `?focus=`.
+  const handleCreateQuestion = useCallback(() => {
+    setEditing(null);
+    setDialogOpen(true);
+  }, []);
+
+  const handleEditQuestion = useCallback(
+    (question: IOntologyCompetencyQuestionDraft) => {
+      setEditing(question);
+      setDialogOpen(true);
+    },
+    [],
+  );
+
+  const handleDialogOpenChange = useCallback((open: boolean) => {
+    setDialogOpen(open);
+    if (!open) {
+      setEditing(null);
+    }
+  }, []);
+
   const handleLocate = useCallback(
     (focus: string) => {
       navigate(
@@ -229,7 +258,7 @@ const CompetencyQuestionsPage = () => {
     ? t('knowledgeCompilation.ontologyCqSnapshot', {
         defaultValue: 'v{{version}} · {{asOf}}',
         version: insight.version,
-        asOf: formatAsOf(insight.as_of),
+        asOf: formatDate(insight.as_of) || '—',
       })
     : undefined;
 
@@ -257,7 +286,7 @@ const CompetencyQuestionsPage = () => {
                     '{{answered}} of {{total}} answerable · as of {{asOf}}',
                   answered: answered ?? 0,
                   total: total ?? 0,
-                  asOf: formatAsOf(insight.as_of),
+                  asOf: formatDate(insight.as_of) || '—',
                 })
               : t('knowledgeCompilation.ontologyQuestionsUnmeasured', {
                   defaultValue:
@@ -283,14 +312,7 @@ const CompetencyQuestionsPage = () => {
               defaultValue: 'Run check',
             })}
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
-          >
+          <Button size="sm" variant="outline" onClick={handleCreateQuestion}>
             {t('knowledgeCompilation.ontologyCqCreate', {
               defaultValue: 'Add question',
             })}
@@ -336,14 +358,8 @@ const CompetencyQuestionsPage = () => {
             questions={questions}
             insight={insight}
             loading={loading}
-            onCreate={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
-            onEdit={(question) => {
-              setEditing(question);
-              setDialogOpen(true);
-            }}
+            onCreate={handleCreateQuestion}
+            onEdit={handleEditQuestion}
             onDelete={handleDelete}
             onDerive={handleDerive}
             onLocate={handleLocate}
@@ -357,12 +373,7 @@ const CompetencyQuestionsPage = () => {
 
       <CompetencyQuestionDialog
         open={dialogOpen}
-        onOpenChange={(open) => {
-          setDialogOpen(open);
-          if (!open) {
-            setEditing(null);
-          }
-        }}
+        onOpenChange={handleDialogOpenChange}
         initial={editing}
         existing={questions}
         vocabulary={vocabulary}
@@ -371,17 +382,6 @@ const CompetencyQuestionsPage = () => {
       />
     </section>
   );
-};
-
-/**
- * Renders the measurement time the way a reader checks it, not as a timestamp
- * they have to convert. The value is milliseconds since the epoch.
- */
-const formatAsOf = (milliseconds: number): string => {
-  if (!milliseconds) {
-    return '—';
-  }
-  return new Date(milliseconds).toLocaleString();
 };
 
 export default CompetencyQuestionsPage;

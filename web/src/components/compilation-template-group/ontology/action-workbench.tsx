@@ -30,15 +30,18 @@ import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import message from '@/components/ui/message';
+import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { backfillActionContracts } from '@/services/ontology-model-service';
 import {
+  useBackfillActionContracts,
   useFetchActionExecutions,
   useFetchActionBindings,
   useFetchModelActions,
   useFetchModelMCPServers,
   useUpdateModelMCPServers,
 } from '@/hooks/use-ontology-action-request';
+import { formatDate } from '@/utils/date';
 import {
   ActionVerdict,
   IActionBinding,
@@ -51,7 +54,13 @@ import {
   ReviewSourceActions,
   ReviewSourceParam,
 } from '@/utils/compilation-template-util';
-import { useCallback, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
@@ -131,7 +140,11 @@ function verdictClass(verdict: ActionVerdict | string) {
 }
 
 /**
- * Actions: what an action is allowed to do, and what happened when it was tried.
+ * Actions, without the sheet around them.
+ *
+ * The page (`/compilation-templates/:id/actions`) and the editor's sheet render
+ * this same body: the two differ in where the panel sits, not in what it does,
+ * and a second implementation would let them disagree about a verdict.
  *
  * The panel stops at the contract on purpose. Which tool performs an action is
  * runtime wiring — it belongs to the assistant that answers questions, next to
@@ -140,13 +153,6 @@ function verdictClass(verdict: ActionVerdict | string) {
  * when the document is recompiled, while a tool name moves when an operator
  * reconfigures the runtime. Declaring the contract here and wiring it there is
  * what keeps a recompile from silently breaking a live integration.
- */
-/**
- * Actions, without the sheet around them.
- *
- * The page (`/compilation-templates/:id/actions`) and the editor's sheet render
- * this same body: the two differ in where the panel sits, not in what it does,
- * and a second implementation would let them disagree about a verdict.
  */
 export function ActionWorkbench({
   templateId,
@@ -172,7 +178,8 @@ export function ActionWorkbench({
   // attempted. They share a view because a question about one always ends up
   // being a question about the other ("can it run" / "did it run").
   const [tab, setTab] = useState<'actions' | 'audit'>('actions');
-  const [backfilling, setBackfilling] = useState(false);
+  const { loading: backfilling, backfillContracts } =
+    useBackfillActionContracts();
   const { actions, loading } = useFetchModelActions(templateId, enabled);
   // Bindings are read here rather than in the detail pane so one request feeds
   // every row, and a save invalidates both this list and the action verdicts.
@@ -258,6 +265,54 @@ export function ActionWorkbench({
     ? `${Routes.CompilationTemplatesEditNext}/${groupId}/instances?review=1&class=${ActionEntityClass}&${ReviewSourceParam}=${ReviewSourceActions}`
     : undefined;
 
+  const handleBackfill = useCallback(async () => {
+    if (!templateId) {
+      return;
+    }
+    try {
+      const result = await backfillContracts(templateId);
+      const status = result as
+        | { code?: number; message?: string; data?: { updated?: number } }
+        | undefined;
+      if (typeof status?.code === 'number' && status.code !== 0) {
+        message.error(status.message ?? '');
+        return;
+      }
+      message.success(
+        t('knowledgeCompilation.ontologyInspect.actionBackfillDone', {
+          count: status?.data?.updated ?? 0,
+          defaultValue: 'Stamped {{count}} row(s).',
+        }),
+      );
+    } catch (error) {
+      message.error((error as Error)?.message);
+    }
+  }, [backfillContracts, t, templateId]);
+
+  const handleTabChange = useCallback((value: string) => {
+    setTab(value as 'actions' | 'audit');
+  }, []);
+
+  const handleSelectGroup = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      const key = event.currentTarget.dataset.key ?? '';
+      if (!key) return;
+      setActiveKey(key);
+      setActiveRowId(undefined);
+    },
+    [],
+  );
+
+  const handleSelectRow = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      const rowId = event.currentTarget.dataset.rowId;
+      if (rowId) {
+        setActiveRowId(rowId);
+      }
+    },
+    [],
+  );
+
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       <div className="flex flex-wrap items-center gap-2">
@@ -271,25 +326,24 @@ export function ActionWorkbench({
       <ModelEndpointBar templateId={templateId!} />
 
       <div className="mt-2 flex shrink-0 items-center gap-2 text-xs">
-        <Button
-          variant={tab === 'actions' ? 'default' : 'outline'}
-          size="sm"
-          onClick={() => setTab('actions')}
-        >
-          {t('knowledgeCompilation.ontologyInspect.actionsTabActions', {
-            defaultValue: 'Actions',
-          })}
-        </Button>
-        <Button
-          variant={tab === 'audit' ? 'default' : 'outline'}
-          size="sm"
-          onClick={() => setTab('audit')}
-        >
-          {t('knowledgeCompilation.ontologyInspect.actionsTabAudit', {
-            count: total ?? 0,
-            defaultValue: 'Attempts ({{count}})',
-          })}
-        </Button>
+        <Tabs value={tab} onValueChange={handleTabChange}>
+          <TabsList className="h-8 rounded-md bg-transparent p-0">
+            <TabsTrigger
+              value="actions"
+              className="h-7 rounded-md px-3 text-xs"
+            >
+              {t('knowledgeCompilation.ontologyInspect.actionsTabActions', {
+                defaultValue: 'Actions',
+              })}
+            </TabsTrigger>
+            <TabsTrigger value="audit" className="h-7 rounded-md px-3 text-xs">
+              {t('knowledgeCompilation.ontologyInspect.actionsTabAudit', {
+                count: total ?? 0,
+                defaultValue: 'Attempts ({{count}})',
+              })}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
         {/* Rows compiled before the contract columns existed read as "nothing
             extracted". The backfill stamps them so they can be reviewed; it is
             idempotent, so pressing it twice is harmless. */}
@@ -298,25 +352,7 @@ export function ActionWorkbench({
           size="sm"
           className="ml-auto"
           loading={backfilling}
-          onClick={async () => {
-            if (!templateId) {
-              return;
-            }
-            setBackfilling(true);
-            try {
-              const { data } = await backfillActionContracts(templateId);
-              message.success(
-                t('knowledgeCompilation.ontologyInspect.actionBackfillDone', {
-                  count: data?.data?.updated ?? 0,
-                  defaultValue: 'Stamped {{count}} row(s).',
-                }),
-              );
-            } catch (error) {
-              message.error((error as Error)?.message);
-            } finally {
-              setBackfilling(false);
-            }
-          }}
+          onClick={handleBackfill}
         >
           {t('knowledgeCompilation.ontologyInspect.actionBackfill', {
             defaultValue: 'Backfill old rows',
@@ -375,10 +411,8 @@ export function ActionWorkbench({
               >
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveKey(group.key);
-                    setActiveRowId(undefined);
-                  }}
+                  data-key={group.key}
+                  onClick={handleSelectGroup}
                   className="min-w-0 flex-1 text-start flex flex-col gap-1"
                 >
                   <span className="font-medium">{group.name}</span>
@@ -440,8 +474,9 @@ export function ActionWorkbench({
                     <Button
                       key={row.id}
                       size="sm"
+                      data-row-id={row.id}
                       variant={row.id === active.id ? 'default' : 'outline'}
-                      onClick={() => setActiveRowId(row.id)}
+                      onClick={handleSelectRow}
                     >
                       {scopeLabel(row.scope)}
                     </Button>
@@ -496,6 +531,12 @@ function ModelEndpointBar({ templateId }: { templateId: string }) {
   const savedText = servers.join('\n');
   const value = draft ?? savedText;
   const dirty = draft !== undefined && draft.trim() !== savedText.trim();
+  const handleDraftChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setDraft(event.target.value);
+    },
+    [],
+  );
 
   const handleSave = useCallback(async () => {
     const list = (draft ?? '')
@@ -539,7 +580,7 @@ function ModelEndpointBar({ templateId }: { templateId: string }) {
           className="max-w-[420px] font-mono text-xs"
           placeholder={'http://127.0.0.1:18080/mcp\nhttp://127.0.0.1:18081/mcp'}
           disabled={fetching}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={handleDraftChange}
         />
         <Button
           size="sm"
@@ -832,7 +873,6 @@ export function ActionAuditTable({
   const [verdictFilter, setVerdictFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const pageSize = 20;
-  const pages = Math.max(1, Math.ceil(total / pageSize));
 
   const actionOptions = useMemo(
     () => [
@@ -906,23 +946,13 @@ export function ActionAuditTable({
           })}
         </span>
         <span className="ml-auto flex items-center gap-2 text-text-secondary">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={page <= 1}
-            onClick={() => onPage(page - 1)}
-          >
-            {t('common.prev')}
-          </Button>
-          <span>{`${page} / ${pages}`}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={page >= pages}
-            onClick={() => onPage(page + 1)}
-          >
-            {t('common.next')}
-          </Button>
+          <RAGFlowPagination
+            current={page}
+            pageSize={pageSize}
+            total={total}
+            onChange={onPage}
+            showSizeChanger={false}
+          />
         </span>
       </div>
 
@@ -977,7 +1007,7 @@ export function ActionAuditTable({
               <span className="text-text-disabled">{row.mcp_tool}</span>
               {row.create_time ? (
                 <span className="ml-auto text-text-disabled">
-                  {new Date(row.create_time).toLocaleString()}
+                  {formatDate(row.create_time) || '—'}
                 </span>
               ) : null}
             </summary>

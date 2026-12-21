@@ -19,7 +19,7 @@ import {
   type IArtifactGraphEntity,
 } from '@/interfaces/database/dataset';
 import isEmpty from 'lodash/isEmpty';
-import { useMemo, useRef } from 'react';
+import { useMemo } from 'react';
 import { type GraphData } from 'react-force-graph-2d';
 import {
   getNodeColor as defaultGetNodeColor,
@@ -52,7 +52,10 @@ const graphSignature = (
   graph: GraphData<ArtifactGraphNode, { source: string; target: string }>,
 ) =>
   `${graph.nodes
-    .map((node) => `${node.id}|${node.__color}|${node.__radius}`)
+    .map(
+      (node) =>
+        `${node.id}|${node.name ?? ''}|${node.type ?? ''}|${node.weight ?? ''}|${node.__color}|${node.__radius}`,
+    )
     .join(',')}##${graph.links
     .map((link) => `${link.source}>${link.target}|${link.type ?? ''}`)
     .join(',')}`;
@@ -116,11 +119,10 @@ export const useArtifactGraphData = ({
   }, [data, getNodeColor, getNodeId, getNodeRadius]);
 
   // Reuse the previous object while the drawing is unchanged: same picture, same
-  // simulation, no reheat.
+  // simulation, no reheat. Memoising on the signature keeps the frozen object
+  // derived from a pure computation, so concurrent renders never observe a
+  // partially updated ref.
   const signature = graphSignature(computed);
-  const last = useRef({ signature, graph: computed });
-  if (last.current.signature !== signature) {
-    last.current = { signature, graph: computed };
-  }
-  return last.current.graph;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => computed, [signature]);
 };

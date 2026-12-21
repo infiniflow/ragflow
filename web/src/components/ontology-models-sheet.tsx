@@ -69,8 +69,15 @@ import {
   IOntologyModelVersionChange,
 } from '@/interfaces/database/ontology-model';
 import { Routes } from '@/routes';
+import { formatDate } from '@/utils/date';
 import { Layers } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import message from '@/components/ui/message';
@@ -111,7 +118,10 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
     null,
   );
   const [check, setCheck] = useState<IOntologyModelPublishCheck | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const [note, setNote] = useState('');
+  const [rejectTarget, setRejectTarget] = useState<IOntologyModel | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [historyTarget, setHistoryTarget] = useState<IOntologyModel | null>(
     null,
   );
@@ -175,53 +185,86 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
     async (model: IOntologyModel) => {
       setPublishTarget(model);
       setCheck(null);
+      setCheckError(null);
       setNote('');
-      const result = await checkModel(model.id);
-      setCheck(result.check ?? null);
+      try {
+        const result = await checkModel(model.id);
+        setCheck(result.check ?? null);
+        if (!result.ok) {
+          setCheckError(
+            result.message ??
+              t('knowledgeCompilation.ontologyModel.checkFailed', {
+                defaultValue: 'The pre-publish check failed.',
+              }),
+          );
+        }
+      } catch (error) {
+        setCheckError(
+          (error as Error)?.message ??
+            t('knowledgeCompilation.ontologyModel.checkFailed', {
+              defaultValue: 'The pre-publish check failed.',
+            }),
+        );
+      }
     },
-    [checkModel],
+    [checkModel, t],
   );
 
   const confirmPublish = useCallback(async () => {
     if (!publishTarget) return;
     const hasWarnings = (check?.warnings?.length ?? 0) > 0;
-    const result = await publishModel({
-      id: publishTarget.id,
-      note: note.trim() || undefined,
-      // Warnings need the explicit confirmation; the button that reaches this
-      // path is the one labelled "publish anyway".
-      force: hasWarnings,
-    });
-    if (result.ok) {
-      message.success(
-        t('knowledgeCompilation.ontologyModel.publishSucceeded', {
-          version: result.check?.current_version ?? 0,
-        }),
+    try {
+      const result = await publishModel({
+        id: publishTarget.id,
+        note: note.trim() || undefined,
+        // Warnings need the explicit confirmation; the button that reaches this
+        // path is the one labelled "publish anyway".
+        force: hasWarnings,
+      });
+      if (result.ok) {
+        message.success(
+          t('knowledgeCompilation.ontologyModel.publishSucceeded', {
+            version: result.check?.current_version ?? 0,
+          }),
+        );
+        setPublishTarget(null);
+        setCheck(null);
+        setCheckError(null);
+        return;
+      }
+      // A refusal carries the findings back, so the dialog stays open with the
+      // reason in it rather than closing on an unexplained failure.
+      if (result.check) {
+        setCheck(result.check);
+      }
+      message.error(
+        result.message ?? t('knowledgeCompilation.ontologyModel.publishFailed'),
       );
-      setPublishTarget(null);
-      setCheck(null);
-      return;
+    } catch (error) {
+      message.error(
+        (error as Error)?.message ??
+          t('knowledgeCompilation.ontologyModel.publishFailed'),
+      );
     }
-    // A refusal carries the findings back, so the dialog stays open with the
-    // reason in it rather than closing on an unexplained failure.
-    if (result.check) {
-      setCheck(result.check);
-    }
-    message.error(
-      result.message ?? t('knowledgeCompilation.ontologyModel.publishFailed'),
-    );
   }, [check, note, publishModel, publishTarget, t]);
 
   const review = useCallback(
     async (model: IOntologyModel) => {
-      const result = await submitForReview(model.id);
-      if (result.ok) {
-        message.success(
-          t('knowledgeCompilation.ontologyModel.reviewSubmitted'),
-        );
-      } else {
+      try {
+        const result = await submitForReview(model.id);
+        if (result.ok) {
+          message.success(
+            t('knowledgeCompilation.ontologyModel.reviewSubmitted'),
+          );
+        } else {
+          message.error(
+            result.message ??
+              t('knowledgeCompilation.ontologyModel.reviewSubmitFailed'),
+          );
+        }
+      } catch (error) {
         message.error(
-          result.message ??
+          (error as Error)?.message ??
             t('knowledgeCompilation.ontologyModel.reviewSubmitFailed'),
         );
       }
@@ -229,39 +272,127 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
     [submitForReview, t],
   );
 
-  const reject = useCallback(
-    async (model: IOntologyModel) => {
-      const reason = window.prompt(
-        t('knowledgeCompilation.ontologyModel.rejectPrompt'),
-      );
-      if (!reason || !reason.trim()) return;
-      const result = await rejectModel({ id: model.id, reason });
+  const openReject = useCallback((model: IOntologyModel) => {
+    setRejectTarget(model);
+    setRejectReason('');
+  }, []);
+
+  const handleRejectDialogOpenChange = useCallback((open: boolean) => {
+    if (!open) {
+      setRejectTarget(null);
+      setRejectReason('');
+    }
+  }, []);
+
+  const handleCancelReject = useCallback(() => {
+    handleRejectDialogOpenChange(false);
+  }, [handleRejectDialogOpenChange]);
+
+  const handleRejectReasonChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setRejectReason(event.target.value);
+    },
+    [],
+  );
+
+  const confirmReject = useCallback(async () => {
+    if (!rejectTarget) return;
+    const reason = rejectReason.trim();
+    if (!reason) return;
+    try {
+      const result = await rejectModel({ id: rejectTarget.id, reason });
       if (result.ok) {
         message.success(t('knowledgeCompilation.ontologyModel.rejected'));
+        setRejectTarget(null);
+        setRejectReason('');
       } else {
         message.error(
           result.message ??
             t('knowledgeCompilation.ontologyModel.rejectFailed'),
         );
       }
-    },
-    [rejectModel, t],
-  );
+    } catch (error) {
+      message.error(
+        (error as Error)?.message ??
+          t('knowledgeCompilation.ontologyModel.rejectFailed'),
+      );
+    }
+  }, [rejectModel, rejectReason, rejectTarget, t]);
 
   const retire = useCallback(
     async (model: IOntologyModel) => {
-      const result = await retireModel(model.id);
-      if (result.ok) {
-        message.success(t('knowledgeCompilation.ontologyModel.retired'));
-      } else {
+      try {
+        const result = await retireModel(model.id);
+        if (result.ok) {
+          message.success(t('knowledgeCompilation.ontologyModel.retired'));
+        } else {
+          message.error(
+            result.message ??
+              t('knowledgeCompilation.ontologyModel.retireFailed'),
+          );
+        }
+      } catch (error) {
         message.error(
-          result.message ??
+          (error as Error)?.message ??
             t('knowledgeCompilation.ontologyModel.retireFailed'),
         );
       }
     },
     [retireModel, t],
   );
+
+  const handlePublishDialogOpenChange = useCallback((open: boolean) => {
+    if (!open) {
+      setPublishTarget(null);
+      setCheck(null);
+      setCheckError(null);
+    }
+  }, []);
+
+  const handleClosePublish = useCallback(() => {
+    setPublishTarget(null);
+    setCheck(null);
+    setCheckError(null);
+  }, []);
+
+  const handleNoteChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setNote(event.target.value);
+    },
+    [],
+  );
+
+  const handleImpactDialogOpenChange = useCallback((open: boolean) => {
+    if (!open) {
+      setImpactTarget(null);
+    }
+  }, []);
+
+  const handleHistoryDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) {
+        closeHistory();
+      }
+    },
+    [closeHistory],
+  );
+
+  const handleSelectVersion = useCallback((version: number) => {
+    setDiffVersions(version > 1 ? { from: version - 1, to: version } : null);
+  }, []);
+
+  const handleOpenHistory = useCallback((target: IOntologyModel) => {
+    setHistoryTarget(target);
+    setDiffVersions(null);
+  }, []);
+
+  const handleOpenImpact = useCallback((target: IOntologyModel) => {
+    setImpactTarget(target);
+  }, []);
+
+  const handleInteractOutside = useCallback((event: Event) => {
+    event.preventDefault();
+  }, []);
 
   const busy = checking || publishing || submitting || rejecting || retiring;
 
@@ -288,7 +419,7 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
 
         <SheetContent
           className="w-1/2 max-w-[760px] flex flex-col"
-          onInteractOutside={(e) => e.preventDefault()}
+          onInteractOutside={handleInteractOutside}
         >
           <SheetHeader>
             <SheetTitle>
@@ -320,27 +451,17 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
                 busy={busy}
                 onPublish={openPublish}
                 onReview={review}
-                onReject={reject}
+                onReject={openReject}
                 onRetire={retire}
-                onHistory={(target) => {
-                  setHistoryTarget(target);
-                  setDiffVersions(null);
-                }}
-                onImpact={setImpactTarget}
+                onHistory={handleOpenHistory}
+                onImpact={handleOpenImpact}
               />
             ))}
           </div>
         </SheetContent>
       </Sheet>
 
-      <Dialog
-        open={!!impactTarget}
-        onOpenChange={(open) => {
-          if (!open) {
-            setImpactTarget(null);
-          }
-        }}
-      >
+      <Dialog open={!!impactTarget} onOpenChange={handleImpactDialogOpenChange}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>
@@ -399,12 +520,7 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
 
       <Dialog
         open={!!publishTarget}
-        onOpenChange={(open) => {
-          if (!open) {
-            setPublishTarget(null);
-            setCheck(null);
-          }
-        }}
+        onOpenChange={handlePublishDialogOpenChange}
       >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
@@ -421,7 +537,11 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
             </DialogDescription>
           </DialogHeader>
 
-          <PublishCheckBody check={check} loading={checking} />
+          <PublishCheckBody
+            check={check}
+            loading={checking}
+            error={checkError}
+          />
 
           <div className="flex flex-col gap-2">
             <label className="text-sm font-medium" htmlFor="model-publish-note">
@@ -430,7 +550,7 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
             <Textarea
               id="model-publish-note"
               value={note}
-              onChange={(event) => setNote(event.target.value)}
+              onChange={handleNoteChange}
               placeholder={t(
                 'knowledgeCompilation.ontologyModel.publishNotePlaceholder',
               )}
@@ -438,13 +558,7 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
           </div>
 
           <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setPublishTarget(null);
-                setCheck(null);
-              }}
-            >
+            <Button variant="outline" onClick={handleClosePublish}>
               {t('knowledgeCompilation.ontologyModel.cancel')}
             </Button>
             <Button
@@ -468,11 +582,7 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
 
       <Dialog
         open={!!historyTarget}
-        onOpenChange={(open) => {
-          if (!open) {
-            closeHistory();
-          }
-        }}
+        onOpenChange={handleHistoryDialogOpenChange}
       >
         <DialogContent className="max-w-3xl">
           <DialogHeader>
@@ -504,13 +614,7 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
                   key={version.version}
                   version={version}
                   selected={diffVersions?.to === version.version}
-                  onSelect={() =>
-                    setDiffVersions(
-                      version.version > 1
-                        ? { from: version.version - 1, to: version.version }
-                        : null,
-                    )
-                  }
+                  onSelect={handleSelectVersion}
                 />
               ))}
             </div>
@@ -527,6 +631,32 @@ export function OntologyModelsSheet({ templateId }: OntologyModelsSheetProps) {
               />
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!rejectTarget} onOpenChange={handleRejectDialogOpenChange}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {t('knowledgeCompilation.ontologyModel.rejectPrompt')}
+            </DialogTitle>
+          </DialogHeader>
+          <Textarea
+            value={rejectReason}
+            onChange={handleRejectReasonChange}
+            placeholder={t('knowledgeCompilation.ontologyModel.rejectPrompt')}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={handleCancelReject}>
+              {t('knowledgeCompilation.ontologyModel.cancel')}
+            </Button>
+            <Button
+              disabled={rejecting || !rejectReason.trim()}
+              onClick={confirmReject}
+            >
+              {t('knowledgeCompilation.ontologyModel.reject')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>
@@ -557,6 +687,13 @@ function ModelRow({
   const isPublished =
     model.publish_status === OntologyModelPublishStatus.Published;
 
+  const handleHistory = useCallback(() => onHistory(model), [model, onHistory]);
+  const handlePublish = useCallback(() => onPublish(model), [model, onPublish]);
+  const handleReview = useCallback(() => onReview(model), [model, onReview]);
+  const handleReject = useCallback(() => onReject(model), [model, onReject]);
+  const handleRetire = useCallback(() => onRetire(model), [model, onRetire]);
+  const handleImpact = useCallback(() => onImpact(model), [model, onImpact]);
+
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -577,13 +714,13 @@ function ModelRow({
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <Button variant="ghost" size="sm" onClick={() => onHistory(model)}>
+            <Button variant="ghost" size="sm" onClick={handleHistory}>
               {t('knowledgeCompilation.ontologyModel.history')}
             </Button>
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => onPublish(model)}
+              onClick={handlePublish}
               disabled={busy}
             >
               {t('knowledgeCompilation.ontologyModel.publishOrCheck')}
@@ -592,7 +729,7 @@ function ModelRow({
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => onReview(model)}
+                onClick={handleReview}
                 disabled={busy}
               >
                 {t('knowledgeCompilation.ontologyModel.submitForReview')}
@@ -602,7 +739,7 @@ function ModelRow({
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => onReject(model)}
+                onClick={handleReject}
                 disabled={busy}
               >
                 {t('knowledgeCompilation.ontologyModel.reject')}
@@ -612,7 +749,7 @@ function ModelRow({
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => onRetire(model)}
+                onClick={handleRetire}
                 disabled={busy}
               >
                 {t('knowledgeCompilation.ontologyModel.retire')}
@@ -624,7 +761,7 @@ function ModelRow({
           {model.version > 0
             ? t('knowledgeCompilation.ontologyModel.versionLine', {
                 version: model.version,
-                at: model.published_at ?? '',
+                at: formatDate(model.published_at) || '—',
                 by: model.published_by ?? '',
               })
             : t('knowledgeCompilation.ontologyModel.notPublished')}
@@ -636,7 +773,7 @@ function ModelRow({
             <button
               type="button"
               className="text-text-accent underline-offset-2 hover:underline"
-              onClick={() => onImpact(model)}
+              onClick={handleImpact}
             >
               {t('knowledgeCompilation.ontologyModel.datasetCount', {
                 count: model.dataset_count,
@@ -676,15 +813,27 @@ function ModelRow({
 function PublishCheckBody({
   check,
   loading,
+  error,
 }: {
   check: IOntologyModelPublishCheck | null;
   loading: boolean;
+  error?: string | null;
 }) {
   const { t } = useTranslation();
-  if (loading || !check) {
+  if (loading) {
     return (
       <div className="text-sm text-text-secondary">
         {t('knowledgeCompilation.ontologyModel.checking')}
+      </div>
+    );
+  }
+  if (!check) {
+    return (
+      <div className="text-sm text-state-error">
+        {error ??
+          t('knowledgeCompilation.ontologyModel.checkFailed', {
+            defaultValue: 'The pre-publish check failed.',
+          })}
       </div>
     );
   }
@@ -883,13 +1032,17 @@ function VersionRow({
 }: {
   version: IOntologyModelVersion;
   selected: boolean;
-  onSelect: () => void;
+  onSelect: (version: number) => void;
 }) {
   const { t } = useTranslation();
+  const handleSelect = useCallback(() => {
+    onSelect(version.version);
+  }, [onSelect, version.version]);
+
   return (
     <button
       type="button"
-      onClick={onSelect}
+      onClick={handleSelect}
       className={`flex flex-col items-start rounded-md border px-3 py-2 text-left ${
         selected ? 'border-text-accent' : 'border-border-default'
       }`}
@@ -902,7 +1055,7 @@ function VersionRow({
           </Badge>
         )}
         <span className="text-xs text-text-secondary">
-          {version.published_at} {version.published_by}
+          {formatDate(version.published_at) || '—'} {version.published_by}
         </span>
       </span>
       {version.note && (

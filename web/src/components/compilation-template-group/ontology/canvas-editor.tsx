@@ -19,6 +19,12 @@ import { useContainerDimensions } from '@/components/artifact-force-graph/use-co
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@/components/ui/resizable';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import {
   ACTION_CONTRACT_FIELD_ORDER,
@@ -26,7 +32,16 @@ import {
 } from '@/interfaces/database/ontology-model';
 import { cn } from '@/lib/utils';
 import { declaredContractFields } from '@/utils/action-contract';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { UseFormReturn, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
@@ -58,6 +73,43 @@ import {
 
 /** Canvas geometry. Fixed cells keep the picture still while the graph is edited. */
 const NodeWidth = 200;
+
+/**
+ * Replaces the first entry of a "|"-separated type list and keeps the rest.
+ * The detail panel edits the first endpoint through a single select; rewriting
+ * the whole field would silently drop the other declared classes.
+ */
+const replaceFirstType = (raw: string | undefined, value: string): string => {
+  const rest = splitTypeList(raw).slice(1);
+  return [value, ...rest].filter(Boolean).join(' | ');
+};
+
+function ContractFieldCheckbox({
+  name,
+  checked,
+  locked,
+  onToggle,
+}: {
+  name: string;
+  checked: boolean;
+  locked: boolean;
+  onToggle: (name: string, checked: boolean) => void;
+}) {
+  const handleCheckedChange = useCallback(
+    (next: boolean | 'indeterminate') => {
+      onToggle(name, next === true);
+    },
+    [name, onToggle],
+  );
+  return (
+    <Checkbox
+      checked={checked}
+      disabled={locked}
+      data-testid={`ontology-contract-field-${name}`}
+      onCheckedChange={handleCheckedChange}
+    />
+  );
+}
 const NodeHeaderHeight = 52;
 const AttributeRowHeight = 16;
 const CellWidth = 260;
@@ -72,30 +124,11 @@ const RouteMargin = 18;
  * why a label could sit on the handle.
  */
 const EdgeLabelLift = 14;
-/** The detail panel starts wider than a sidebar: it is a form, not a legend, and
- *  the canvas used to carry the whole width by default. */
-const DefaultPanelWidth = 320;
-const MinPanelWidth = 260;
-const MinCanvasWidth = 280;
-/** One arrow-key press. */
-const PanelResizeStep = 16;
-
-/**
- * What a resize handler needs from its event. Deliberately structural, because the
- * divider listens to BOTH pointer and mouse events: jsdom has no `PointerEvent` at
- * all, so a pointer-only divider cannot be driven by a test — and a pointer-only
- * control is the one piece of drag behaviour that would then never be covered.
- * Both families firing for one gesture is harmless here: the handlers compute the
- * same width from the same coordinates, so the second call is a no-op.
- */
-type ResizeEvent = {
-  clientX: number;
-  pointerId?: number;
-  currentTarget: EventTarget & {
-    setPointerCapture?: (pointerId: number) => void;
-  };
-  preventDefault: () => void;
-};
+/** The detail panel's default share of the canvas column (320px of 1000px). */
+const DefaultPanelSize = 32;
+/** Neither end can be squeezed away. */
+const MinPanelSize = 22;
+const MinCanvasSize = 30;
 
 /** How far a self-loop stands off its node. It goes UP, not out to the right: the
  *  right edge is where the link handle lives, and the 60px between two columns
@@ -513,47 +546,6 @@ export function OntologyCanvasEditor({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [linking, rewiring]);
-  const [panelWidth, setPanelWidth] = useState(DefaultPanelWidth);
-  const resizing = useRef<{ x: number; width: number; limit: number } | null>(
-    null,
-  );
-
-  const beginResize = (event: ResizeEvent) => {
-    // The canvas' own width is the room the drag must leave alone. It is measured
-    // when the drag starts because it changes as the drag proceeds.
-    resizing.current = {
-      x: event.clientX,
-      width: panelWidth,
-      limit: panelWidth + canvasBox.width - MinCanvasWidth,
-    };
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId ?? 0);
-    } catch {
-      // jsdom has no pointer capture; the drag works without it in a browser.
-    }
-    event.preventDefault();
-  };
-
-  const applyResize = (event: ResizeEvent) => {
-    const active = resizing.current;
-    if (!active) return;
-    const next = active.width - (event.clientX - active.x);
-    // The ceiling is what keeps `MinCanvasWidth` for the canvas, and it only means
-    // anything once the canvas has actually been measured. A zero-width reading
-    // must not be read as "the canvas is full", or the panel could not be widened
-    // at all — which is exactly what a test environment reports.
-    const ceiling =
-      active.limit >= MinPanelWidth ? active.limit : Number.POSITIVE_INFINITY;
-    setPanelWidth(Math.max(MinPanelWidth, Math.min(next, ceiling)));
-  };
-
-  const endResize = () => {
-    resizing.current = null;
-  };
-
-  const nudgePanel = (delta: number) =>
-    setPanelWidth((current) => Math.max(MinPanelWidth, current + delta));
-
   const properties = useMemo(
     () => canonicalProperties(draft.properties),
     [draft],
@@ -650,7 +642,8 @@ export function OntologyCanvasEditor({
         key={`entity-list-${node.id}`}
         type="button"
         data-testid={`ontology-entity-list-item-${node.id}`}
-        onClick={() => setSelection({ kind: 'entity', index: node.index })}
+        data-index={node.index}
+        onClick={handleEntityListClick}
         className={cn(
           'flex items-center gap-2 rounded px-2 py-1 text-start text-xs',
           isSelected
@@ -807,19 +800,23 @@ export function OntologyCanvasEditor({
   // A finding names an entity or a property, so it can take the reader there. This is
   // the ONLY way to reach a property with no domain: it draws no edge, so it cannot
   // be clicked on the canvas, and it is in no entity's list either.
-  const selectBySubject = (subject: string) => {
-    const classAt = draft.entities.findIndex(
-      (item) => String(item.type ?? '').trim() === subject,
-    );
-    if (classAt >= 0) {
-      setSelection({ kind: 'entity', index: classAt });
-      return;
-    }
-    const propertyAt = properties.findIndex(
-      (item) => String(item.type ?? '').trim() === subject,
-    );
-    if (propertyAt >= 0) setSelection({ kind: 'property', index: propertyAt });
-  };
+  const selectBySubject = useCallback(
+    (subject: string) => {
+      const classAt = draft.entities.findIndex(
+        (item) => String(item.type ?? '').trim() === subject,
+      );
+      if (classAt >= 0) {
+        setSelection({ kind: 'entity', index: classAt });
+        return;
+      }
+      const propertyAt = properties.findIndex(
+        (item) => String(item.type ?? '').trim() === subject,
+      );
+      if (propertyAt >= 0)
+        setSelection({ kind: 'property', index: propertyAt });
+    },
+    [draft.entities, properties],
+  );
 
   const selectedBundle =
     selection?.kind === 'bundle'
@@ -961,11 +958,12 @@ export function OntologyCanvasEditor({
     justRewired.current = true;
     // The click after the drop belongs to the drag. It may arrive on the entity
     // (and would move the selection off the property) or on the canvas, so the
-    // flag is cleared on the next task instead of waiting for a click that might
-    // never come — otherwise the NEXT click on an entity would be swallowed.
-    window.setTimeout(() => {
+    // flag is cleared on the next frame instead of waiting for a click that
+    // might never come — otherwise the NEXT click on an entity would be
+    // swallowed.
+    window.requestAnimationFrame(() => {
       justRewired.current = false;
-    }, 0);
+    });
     setSelection({ kind: 'property', index: active.propertyIndex });
   };
 
@@ -998,6 +996,257 @@ export function OntologyCanvasEditor({
     setSelection({ kind: 'property', index: created });
   };
 
+  const handleRailTabChange = useCallback((value: string) => {
+    setRailTab(value as 'entities' | 'relations' | 'rules');
+  }, []);
+
+  const handleAutoArrange = useCallback(() => {
+    setPositions({});
+  }, []);
+
+  const handleIssueClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      selectBySubject(event.currentTarget.dataset.subject ?? '');
+    },
+    [selectBySubject],
+  );
+
+  const handleEntityListClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      const index = Number(event.currentTarget.dataset.index ?? '-1');
+      if (index >= 0) {
+        setSelection({ kind: 'entity', index });
+      }
+    },
+    [],
+  );
+
+  const handlePropertyLinkClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      const index = Number(event.currentTarget.dataset.index ?? '-1');
+      if (index >= 0) {
+        setSelection({ kind: 'property', index });
+      }
+    },
+    [],
+  );
+
+  const handleEdgeClick = useCallback((event: ReactMouseEvent<SVGGElement>) => {
+    const rawIndex = event.currentTarget.dataset.propertyIndex ?? '';
+    if (rawIndex !== '') {
+      setSelection({ kind: 'property', index: Number(rawIndex) });
+      return;
+    }
+    const key = event.currentTarget.dataset.edgeKey ?? '';
+    if (key) {
+      setSelection({ kind: 'bundle', key });
+    }
+  }, []);
+
+  const handleNodeClick = useCallback((event: ReactMouseEvent<SVGGElement>) => {
+    if (justRewired.current) {
+      justRewired.current = false;
+      return;
+    }
+    if (justLinked.current) {
+      justLinked.current = false;
+      return;
+    }
+    const index = Number(event.currentTarget.dataset.index ?? '-1');
+    if (index >= 0) {
+      setSelection({ kind: 'entity', index });
+    }
+  }, []);
+
+  const handleNodePointerDown = (event: ReactPointerEvent<SVGGElement>) => {
+    if (linking || rewiring) return;
+    dragging.current = {
+      id: event.currentTarget.dataset.nodeId ?? '',
+      x: event.clientX,
+      y: event.clientY,
+    };
+  };
+
+  const handleNodePointerUp = (event: ReactPointerEvent<SVGGElement>) => {
+    const nodeId = event.currentTarget.dataset.nodeId ?? '';
+    // The arrowhead wins over a new relation: a drag that started on a grip is
+    // not a drag that started on a node anchor.
+    if (rewiring) {
+      event.stopPropagation();
+      finishRewire(nodeId);
+      return;
+    }
+    if (!linking) return;
+    event.stopPropagation();
+    finishLink(nodeId);
+  };
+
+  const handleEdgeGripPointerDown = (
+    event: ReactPointerEvent<SVGCircleElement>,
+  ) => {
+    const rawIndex = event.currentTarget.dataset.propertyIndex ?? '-1';
+    startRewire(
+      Number(rawIndex),
+      event.currentTarget.dataset.fromId ?? '',
+      event,
+    );
+  };
+
+  const handleLinkAnchorPointerDown = (
+    event: ReactPointerEvent<SVGGElement>,
+  ) => {
+    startLink(event.currentTarget.dataset.nodeId ?? '', event);
+  };
+
+  const handleCanvasPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (rewiring) {
+      const point = svgPoint(event);
+      setRewiring({ ...rewiring, x: point.x, y: point.y });
+      return;
+    }
+    if (linking) {
+      const point = svgPoint(event);
+      setLinking({ ...linking, x: point.x, y: point.y });
+      return;
+    }
+    const active = dragging.current;
+    if (!active) return;
+    const dx = event.clientX - active.x;
+    const dy = event.clientY - active.y;
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+    const node = byId.get(active.id);
+    if (!node) return;
+    dragging.current = {
+      id: active.id,
+      x: event.clientX,
+      y: event.clientY,
+    };
+    setPositions((current) => ({
+      ...current,
+      [active.id]: { x: node.x + dx, y: node.y + dy },
+    }));
+  };
+
+  const handleCanvasPointerLeave = () => {
+    dragging.current = null;
+    setLinking(null);
+    setRewiring(null);
+  };
+
+  const handleCanvasPointerUp = () => {
+    dragging.current = null;
+    // Released over empty canvas: the drag is abandoned rather than landing a
+    // relation on whichever entity happens to be first. An arrowhead released
+    // there keeps pointing where it already did.
+    setLinking(null);
+    setRewiring(null);
+  };
+
+  const handleEntityInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const field = event.currentTarget.dataset.field ?? '';
+      if (entityIndex < 0 || !field) return;
+      editClass(entityIndex, { [field]: event.target.value });
+    },
+    [editClass, entityIndex],
+  );
+
+  const handleEntityParentChange = useCallback(
+    (value: string) => {
+      if (entityIndex < 0) return;
+      editClass(entityIndex, {
+        parent: replaceFirstType(selectedEntity?.parent, value),
+      });
+    },
+    [editClass, entityIndex, selectedEntity?.parent],
+  );
+
+  const handleContractFieldToggle = useCallback(
+    (name: string, checked: boolean) => {
+      if (entityIndex < 0) return;
+      const current = declaredContractFields(selectedEntity?.contract);
+      const nextList = checked
+        ? [...new Set([...current, name])]
+        : current.filter((item) => item !== name);
+      editClass(entityIndex, { contract: nextList.join('|') });
+    },
+    [editClass, entityIndex, selectedEntity?.contract],
+  );
+
+  const handleDeleteEntity = useCallback(() => {
+    if (entityIndex < 0) return;
+    write(removeEntity(draft, entityIndex));
+    setSelection(null);
+  }, [draft, entityIndex, write]);
+
+  const handlePropertyInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const field = event.currentTarget.dataset.field ?? '';
+      if (propertyIndex < 0 || !field) return;
+      editProperty(propertyIndex, { [field]: event.target.value });
+    },
+    [editProperty, propertyIndex],
+  );
+
+  const handlePropertyKindChange = useCallback(
+    (value: string) => {
+      if (propertyIndex < 0) return;
+      editProperty(propertyIndex, { kind: value });
+    },
+    [editProperty, propertyIndex],
+  );
+
+  const handlePropertyDomainChange = useCallback(
+    (value: string) => {
+      if (propertyIndex < 0) return;
+      editProperty(propertyIndex, {
+        domain: replaceFirstType(selectedProperty?.domain, value),
+      });
+    },
+    [editProperty, propertyIndex, selectedProperty?.domain],
+  );
+
+  const handlePropertyRangeChange = useCallback(
+    (value: string) => {
+      if (propertyIndex < 0) return;
+      editProperty(propertyIndex, {
+        range: replaceFirstType(selectedProperty?.range, value),
+      });
+    },
+    [editProperty, propertyIndex, selectedProperty?.range],
+  );
+
+  const handlePropertyRequiredChange = useCallback(
+    (value: string) => {
+      if (propertyIndex < 0) return;
+      editProperty(propertyIndex, { required: value });
+    },
+    [editProperty, propertyIndex],
+  );
+
+  const handlePropertyViaChange = useCallback(
+    (value: string) => {
+      if (propertyIndex < 0) return;
+      editProperty(propertyIndex, { via: value });
+    },
+    [editProperty, propertyIndex],
+  );
+
+  const handleDatatypeClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      const datatype = event.currentTarget.dataset.datatype ?? '';
+      if (propertyIndex < 0 || !datatype) return;
+      editProperty(propertyIndex, { datatype });
+    },
+    [editProperty, propertyIndex],
+  );
+
+  const handleDeleteProperty = useCallback(() => {
+    if (propertyIndex < 0) return;
+    write(removeProperty(draft, propertyIndex));
+    setSelection(null);
+  }, [draft, propertyIndex, write]);
+
   const entityOptions = [...entitySet]
     .sort()
     .map((name) => ({ label: name, value: name }));
@@ -1009,7 +1258,7 @@ export function OntologyCanvasEditor({
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => setPositions({})}
+          onClick={handleAutoArrange}
         >
           {t('knowledgeCompilation.ontologyAutoArrange', {
             defaultValue: 'Auto arrange',
@@ -1084,1105 +1333,1002 @@ export function OntologyCanvasEditor({
               One flat list made entities the only visible noun, so a relation had
               no home outside a canvas label and a declared problem had none at
               all. */}
-          <div className="flex shrink-0 items-center gap-1" role="tablist">
-            {(
-              [
-                {
-                  key: 'entities',
-                  label: t('knowledgeCompilation.ontologyRailEntities', {
-                    defaultValue: 'Entities',
-                  }),
-                },
-                {
-                  key: 'relations',
-                  label: t('knowledgeCompilation.ontologyRailRelations', {
-                    defaultValue: 'Relations',
-                  }),
-                },
-                {
-                  key: 'rules',
-                  label: t('knowledgeCompilation.ontologyRailRules', {
-                    defaultValue: 'Issues',
-                  }),
-                },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={railTab === item.key}
-                data-testid={`ontology-rail-tab-${item.key}`}
-                onClick={() => setRailTab(item.key)}
-                className={cn(
-                  'flex-1 rounded px-1 py-1 text-xs',
-                  railTab === item.key
-                    ? 'bg-bg-card font-medium text-text-primary'
-                    : 'text-text-secondary hover:bg-bg-card',
-                )}
-              >
-                {item.label}
-                {item.key === 'rules' && issues.length > 0
-                  ? ` (${issues.length})`
-                  : ''}
-              </button>
-            ))}
-          </div>
+          <Tabs
+            value={railTab}
+            onValueChange={handleRailTabChange}
+            className="flex min-h-0 flex-1 flex-col gap-2"
+          >
+            <TabsList className="h-auto shrink-0 rounded-md bg-transparent p-0">
+              {(
+                [
+                  {
+                    key: 'entities',
+                    label: t('knowledgeCompilation.ontologyRailEntities', {
+                      defaultValue: 'Entities',
+                    }),
+                  },
+                  {
+                    key: 'relations',
+                    label: t('knowledgeCompilation.ontologyRailRelations', {
+                      defaultValue: 'Relations',
+                    }),
+                  },
+                  {
+                    key: 'rules',
+                    label: t('knowledgeCompilation.ontologyRailRules', {
+                      defaultValue: 'Issues',
+                    }),
+                  },
+                ] as const
+              ).map((item) => (
+                <TabsTrigger
+                  key={item.key}
+                  value={item.key}
+                  data-testid={`ontology-rail-tab-${item.key}`}
+                  className="rounded-md px-1 py-1 text-xs"
+                >
+                  {item.label}
+                  {item.key === 'rules' && issues.length > 0
+                    ? ` (${issues.length})`
+                    : ''}
+                </TabsTrigger>
+              ))}
+            </TabsList>
 
-          {railTab === 'entities' && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="ontology-add-entity"
-                onClick={handleAddEntity}
-              >
-                {t('knowledgeCompilation.ontologyAddEntity', {
-                  defaultValue: '+ Entity',
-                })}
-              </Button>
-              <span className="px-1 text-xs text-text-secondary">
-                {t('knowledgeCompilation.ontologyEntityList', {
-                  count: entityNodes.length,
-                  defaultValue: 'Entities ({{count}})',
-                })}
-              </span>
-              {entityNodes.map(renderEntityRow)}
-              {/* Actions are instances of the ontology too, but they are read and
+            {railTab === 'entities' && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ontology-add-entity"
+                  onClick={handleAddEntity}
+                >
+                  {t('knowledgeCompilation.ontologyAddEntity', {
+                    defaultValue: '+ Entity',
+                  })}
+                </Button>
+                <span className="px-1 text-xs text-text-secondary">
+                  {t('knowledgeCompilation.ontologyEntityList', {
+                    count: entityNodes.length,
+                    defaultValue: 'Entities ({{count}})',
+                  })}
+                </span>
+                {entityNodes.map(renderEntityRow)}
+                {/* Actions are instances of the ontology too, but they are read and
                   operated differently from everything else — their own group keeps
                   them from being lost among the forty other classes. */}
-              {actionNodes.length > 0 && (
-                <>
-                  <span className="mt-2 px-1 text-xs text-text-secondary">
-                    {t('knowledgeCompilation.ontologyActionList', {
-                      count: actionNodes.length,
-                      defaultValue: 'Actions ({{count}})',
-                    })}
-                  </span>
-                  {actionNodes.map(renderEntityRow)}
-                </>
-              )}
-            </>
-          )}
-
-          {railTab === 'relations' && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="ontology-add-relation"
-                onClick={handleAddRelation}
-              >
-                {t('knowledgeCompilation.ontologyAddRelation', {
-                  defaultValue: '+ Relation',
-                })}
-              </Button>
-              {objectProperties.length === 0 ? (
-                <span className="px-1 text-xs text-text-disabled">
-                  {t('knowledgeCompilation.ontologyNoRelations', {
-                    defaultValue: 'No relations yet.',
-                  })}
-                </span>
-              ) : (
-                objectProperties.map((property) => {
-                  const isSelected =
-                    selection?.kind === 'property' &&
-                    selection.index === property.index;
-                  return (
-                    <button
-                      key={`relation-list-${property.index}`}
-                      type="button"
-                      data-testid={`ontology-relation-list-item-${property.name}`}
-                      onClick={() =>
-                        setSelection({
-                          kind: 'property',
-                          index: property.index,
-                        })
-                      }
-                      className={cn(
-                        'flex flex-col rounded px-2 py-1 text-start text-xs',
-                        isSelected
-                          ? 'bg-bg-card text-text-primary'
-                          : 'text-text-secondary hover:bg-bg-card',
-                      )}
-                    >
-                      <span className="w-full truncate">{property.name}</span>
-                      <span className="w-full truncate text-text-disabled">
-                        {`${property.domain || '?'} → ${property.range || '?'}`}
-                      </span>
-                      {property.polymorphic && (
-                        <span className="w-full truncate text-text-disabled">
-                          {t('knowledgeCompilation.ontologyPolymorphicRow', {
-                            defaultValue: 'not drawn: several endpoints',
-                          })}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </>
-          )}
-
-          {railTab === 'rules' && (
-            <>
-              {issues.length === 0 ? (
-                <span className="px-1 text-xs text-text-disabled">
-                  {t('knowledgeCompilation.ontologyNoRules', {
-                    defaultValue: 'No problems found.',
-                  })}
-                </span>
-              ) : (
-                <ul className="flex flex-col gap-1 px-1 text-xs text-[#F0A020]">
-                  {issues.map((issue, at) => (
-                    <li key={`${issue.code}-${issue.subject}-${at}`}>
-                      <button
-                        type="button"
-                        data-testid={`ontology-issue-${issue.code}`}
-                        className="text-left hover:underline"
-                        onClick={() => selectBySubject(issue.subject)}
-                      >
-                        {issueLabel(issue, t)}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </aside>
-        <div
-          ref={canvasBoxRef}
-          className="min-h-0 min-w-0 flex-1 overflow-auto rounded border border-border-button bg-bg-canvas"
-          // The dot grid is the canvas's own texture, drawn from the lightest
-          // border token so it exists in both themes instead of being a light-mode
-          // artifact that turns into grey noise on black.
-          style={{
-            backgroundImage:
-              'radial-gradient(circle, var(--border-button) 1px, transparent 1px)',
-            backgroundSize: '16px 16px',
-          }}
-        >
-          <svg
-            width={canvasWidth}
-            height={canvasHeight}
-            role="img"
-            aria-label={t('knowledgeCompilation.ontologyCanvas', {
-              defaultValue: 'Ontology canvas',
-            })}
-            className="text-text-primary"
-            onPointerMove={(event) => {
-              if (rewiring) {
-                const point = svgPoint(event);
-                setRewiring({ ...rewiring, x: point.x, y: point.y });
-                return;
-              }
-              if (linking) {
-                const point = svgPoint(event);
-                setLinking({ ...linking, x: point.x, y: point.y });
-                return;
-              }
-              const active = dragging.current;
-              if (!active) return;
-              const dx = event.clientX - active.x;
-              const dy = event.clientY - active.y;
-              if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-              const node = byId.get(active.id);
-              if (!node) return;
-              dragging.current = {
-                id: active.id,
-                x: event.clientX,
-                y: event.clientY,
-              };
-              setPositions((current) => ({
-                ...current,
-                [active.id]: { x: node.x + dx, y: node.y + dy },
-              }));
-            }}
-            onPointerLeave={() => {
-              dragging.current = null;
-              setLinking(null);
-              setRewiring(null);
-            }}
-            onPointerUp={() => {
-              dragging.current = null;
-              // Released over empty canvas: the drag is abandoned rather than
-              // landing a relation on whichever entity happens to be first. An
-              // arrowhead released there keeps pointing where it already did.
-              setLinking(null);
-              setRewiring(null);
-            }}
-          >
-            <defs>
-              <marker
-                id="ontology-arrow"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="7"
-                markerHeight="7"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" />
-              </marker>
-            </defs>
-
-            {nodes.flatMap((node) =>
-              node.parents.map((parent) => {
-                const to = byId.get(parent);
-                if (!to) return null;
-                // Routed exactly like a property edge: an inheritance line that
-                // cuts diagonally across a grid of boxes reads as a different kind
-                // of thing, and it is not one.
-                const route = routeEdge(
-                  nodeBox(to),
-                  nodeBox(node),
-                  nodes
-                    .filter(
-                      (other) => other.id !== node.id && other.id !== to.id,
-                    )
-                    .map((other) => nodeBox(other)),
-                );
-                return (
-                  <path
-                    key={`inherit-${parent}-${node.id}`}
-                    data-testid={`ontology-inheritance-${parent}-${node.id}`}
-                    className="text-text-secondary"
-                    d={toPath(route.points)}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeDasharray="4 3"
-                    strokeLinejoin="round"
-                    markerEnd="url(#ontology-arrow)"
-                  />
-                );
-              }),
+                {actionNodes.length > 0 && (
+                  <>
+                    <span className="mt-2 px-1 text-xs text-text-secondary">
+                      {t('knowledgeCompilation.ontologyActionList', {
+                        count: actionNodes.length,
+                        defaultValue: 'Actions ({{count}})',
+                      })}
+                    </span>
+                    {actionNodes.map(renderEntityRow)}
+                  </>
+                )}
+              </>
             )}
 
-            {linking &&
-              byId.get(linking.from) &&
-              (() => {
-                const box = nodeBox(byId.get(linking.from)!);
-                return (
-                  <line
-                    data-testid="ontology-linking-line"
-                    className="text-accent-primary"
-                    x1={box.right}
-                    y1={box.cy}
-                    x2={linking.x}
-                    y2={linking.y}
-                    stroke="currentColor"
-                    strokeWidth={1.5}
-                    strokeDasharray="6 4"
-                    pointerEvents="none"
-                  />
-                );
-              })()}
-
-            {rewiring &&
-              byId.get(rewiring.from) &&
-              (() => {
-                const box = nodeBox(byId.get(rewiring.from)!);
-                return (
-                  <line
-                    data-testid="ontology-rewiring-line"
-                    className="text-accent-primary"
-                    x1={box.right}
-                    y1={box.cy}
-                    x2={rewiring.x}
-                    y2={rewiring.y}
-                    stroke="currentColor"
-                    strokeWidth={1.5}
-                    strokeDasharray="6 4"
-                    pointerEvents="none"
-                  />
-                );
-              })()}
-
-            {edges.map((edge) => {
-              const selected =
-                (selection?.kind === 'bundle' && selection.key === edge.key) ||
-                (propertyIndex >= 0 &&
-                  edge.items.some((item) => item.index === propertyIndex));
-              // A self-loop has no two endpoints to join, so both ends sit on the
-              // node's right edge and the path bulges out of it; a zero-length line
-              // would make `domain == range` invisible on the canvas.
-              // A self-loop is squared off too, so the whole picture keeps one
-              // geometry: up out of the top edge, around, and back down into it.
-              // The right edge belongs to the link handle, and above the box is
-              // empty — no rows, no handle.
-              const loopHalf = 14;
-              const loopTop = edge.fromBox.top - LoopBulge;
-              const points = edge.route
-                ? edge.route.points
-                : [
-                    { x: edge.fromBox.cx - loopHalf, y: edge.fromBox.top },
-                    { x: edge.fromBox.cx - loopHalf, y: loopTop },
-                    { x: edge.fromBox.cx + loopHalf, y: loopTop },
-                    { x: edge.fromBox.cx + loopHalf, y: edge.fromBox.top },
-                  ];
-              const path = toPath(points);
-              // One arrowhead is one declaration. A bundle of several properties
-              // has no single range to drag, so it keeps the panel as its editor.
-              const grip =
-                edge.items.length === 1 ? endpointHandle(points) : null;
-              // Beside the loop, level with its middle. `labelY` is the position
-              // BEFORE the shared lift is applied, so it has to add that back.
-              const labelX = edge.route
-                ? edge.route.label.x
-                : edge.fromBox.cx + loopHalf + 8;
-              const labelY = edge.route
-                ? edge.route.label.y
-                : loopTop + LoopBulge / 2 + 4 + EdgeLabelLift;
-              // A routed label sits centred on its segment; a loop's label starts
-              // to the right of the loop.
-              const labelAnchor = edge.route ? 'middle' : 'start';
-              return (
-                <g
-                  key={`edge-${edge.key}`}
-                  data-testid={`ontology-edge-${edge.id}`}
-                  className={cn(
-                    'cursor-pointer',
-                    selected ? 'text-text-primary' : 'text-text-secondary',
-                  )}
-                  onClick={() =>
-                    edge.items.length === 1
-                      ? setSelection({
-                          kind: 'property',
-                          index: edge.items[0].index,
-                        })
-                      : setSelection({ kind: 'bundle', key: edge.key })
-                  }
+            {railTab === 'relations' && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ontology-add-relation"
+                  onClick={handleAddRelation}
                 >
-                  {edge.items.length > 1 && (
-                    <title>
-                      {edge.items.map((item) => item.label).join(', ')}
-                    </title>
-                  )}
-                  {/* An invisible wide stroke, because a 1px line is a 1px click
-                      target: the edge could be seen but not selected, so the panel
-                      behind it was unreachable. 12px each side matches what the
-                      reference canvas uses. */}
-                  <path
-                    d={path}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={12}
-                    pointerEvents="stroke"
-                  />
-                  <path
-                    d={path}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={selected ? 2 : 1}
-                    // Round joins, so a detour reads as a bent connector rather
-                    // than a glyph.
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    markerEnd="url(#ontology-arrow)"
-                    // Both ends, when the bundle holds a property in each
-                    // direction; the marker is `auto-start-reverse`, so it points
-                    // the right way at each end.
-                    markerStart={
-                      edge.mixed ? 'url(#ontology-arrow)' : undefined
-                    }
-                  />
-                  {/* The label carries a halo of the canvas colour instead of a
-                      background rectangle: a rect would need the text measured,
-                      and a measured width drifts with the font. paintOrder draws
-                      the stroke first, so dense graphs still read and the halo
-                      follows the theme on its own. */}
-                  <text
-                    x={labelX}
-                    y={labelY - EdgeLabelLift}
-                    fontSize={11}
-                    textAnchor={labelAnchor}
-                    fill="currentColor"
-                    stroke="var(--bg-base)"
-                    strokeWidth={3.5}
-                    strokeLinejoin="round"
-                    paintOrder="stroke"
-                  >
-                    {edge.text}
-                  </text>
-                  {/* The arrowhead is a handle: drag it onto another entity and
-                      the property's range follows. It only exists while the edge
-                      is selected — a grip on every edge would turn the canvas
-                      into a row of dots. */}
-                  {selected && grip && (
-                    <circle
-                      data-testid={`ontology-edge-grip-${edge.id}`}
-                      className="cursor-crosshair text-accent-primary"
-                      cx={grip.x}
-                      cy={grip.y}
-                      r={6}
-                      fill="var(--bg-base)"
-                      stroke="currentColor"
-                      strokeWidth={2}
-                      onPointerDown={(event) =>
-                        startRewire(edge.items[0].index, edge.from.id, event)
-                      }
-                    >
-                      <title>
-                        {t('knowledgeCompilation.ontologyEdgeGrip', {
-                          defaultValue:
-                            'Drag the arrowhead to the entity this relation points at. Drop it on the same entity to make it point at itself.',
-                        })}
-                      </title>
-                    </circle>
-                  )}
-                </g>
-              );
-            })}
-
-            {nodes.map((node, index) => {
-              const selected = entityIndex === index;
-              return (
-                <g
-                  key={`node-${node.id}`}
-                  data-testid={`ontology-node-${node.id}`}
-                  className="group cursor-move"
-                  onPointerDown={(event) => {
-                    if (linking || rewiring) return;
-                    dragging.current = {
-                      id: node.id,
-                      x: event.clientX,
-                      y: event.clientY,
-                    };
-                  }}
-                  onPointerUp={(event) => {
-                    // The arrowhead wins over a new relation: a drag that started
-                    // on a grip is not a drag that started on a node anchor.
-                    if (rewiring) {
-                      event.stopPropagation();
-                      finishRewire(node.id);
-                      return;
-                    }
-                    if (!linking) return;
-                    event.stopPropagation();
-                    finishLink(node.id);
-                  }}
-                  onClick={() => {
-                    if (justRewired.current) {
-                      justRewired.current = false;
-                      return;
-                    }
-                    if (justLinked.current) {
-                      justLinked.current = false;
-                      return;
-                    }
-                    setSelection({ kind: 'entity', index });
-                  }}
-                >
-                  {/* An HTML card, not positioned <text>: a node is a small
-                      document (title, identifier, one row per attribute) and
-                      rendering that with <text> meant hand-placing a baseline
-                      per row. foreignObject keeps the SVG coordinate system, so
-                      the connectors, the drag maths and the hit areas are
-                      untouched — only what the node looks like changes. */}
-                  <foreignObject
-                    x={node.x}
-                    y={node.y}
-                    width={NodeWidth}
-                    height={
-                      NodeHeaderHeight +
-                      node.attributes.length * AttributeRowHeight
-                    }
-                  >
-                    <div
-                      {...{ xmlns: 'http://www.w3.org/1999/xhtml' }}
-                      className={cn(
-                        'flex h-full flex-col overflow-hidden rounded-lg border bg-bg-component shadow-card',
-                        selected
-                          ? 'border-text-accent ring-1 ring-text-accent'
-                          : 'border-border-button',
-                      )}
-                    >
-                      {/* The title band is tinted and ruled off from the rows
-                          below it: on one background the entity name reads as just
-                          another line of the card, and the name is the one row a
-                          reader scans for. 44px + the rows' 8px padding is the
-                          52px the edge geometry expects above the first row. */}
-                      <div
-                        data-testid={`ontology-node-title-${node.id}`}
-                        className={cn(
-                          'flex h-11 shrink-0 flex-col justify-center border-b bg-accent-primary/10 px-2 dark:bg-accent-primary/15',
-                          selected
-                            ? 'border-text-accent'
-                            : 'border-border-button',
-                        )}
-                      >
-                        <span className="truncate text-[13px] font-semibold leading-4 text-text-primary">
-                          {node.label}
-                        </span>
-                        <span className="truncate text-[10px] leading-3 text-text-secondary">
-                          {node.id}
-                        </span>
-                      </div>
-                      {node.attributes.length > 0 && (
-                        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-hidden px-2 py-1">
-                          {node.attributes.map((attribute) => (
-                            <span
-                              key={`${node.id}-${attribute.name}`}
-                              className="truncate text-[10px] leading-3 text-text-secondary"
-                            >
-                              {attribute.name}
-                              {attribute.datatype
-                                ? `: ${attribute.datatype}`
-                                : ''}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </foreignObject>
-                  {/* The link anchor: a dot on the node's right edge that appears
-                      on hover. Dragging from it to another entity declares the
-                      relation — the gesture the canvas was missing. */}
-                  <g
-                    data-testid={`ontology-link-anchor-${node.id}`}
-                    className="text-accent-primary opacity-40 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                    onPointerDown={(event) => startLink(node.id, event)}
-                  >
-                    <title>
-                      {t('knowledgeCompilation.ontologyLinkAnchor', {
-                        defaultValue:
-                          'Drag to another entity to declare a relation.',
-                      })}
-                    </title>
-                    <circle
-                      cx={node.x + NodeWidth}
-                      cy={node.y + NodeHeaderHeight / 2}
-                      r={12}
-                      fill="transparent"
-                    />
-                    <circle
-                      cx={node.x + NodeWidth}
-                      cy={node.y + NodeHeaderHeight / 2}
-                      r={5}
-                      fill="currentColor"
-                      stroke="var(--bg-canvas)"
-                      strokeWidth={2}
-                    />
-                  </g>
-                </g>
-              );
-            })}
-          </svg>
-        </div>
-
-        {/* A real control, not decoration: drag it, or focus it and use the arrow
-            keys, or double-click to go back to the default width. A fixed split
-            forces the reader to choose between reading the graph and reading the
-            form, and which one they need changes as they work. */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t('knowledgeCompilation.ontologyResizePanel', {
-            defaultValue: 'Resize the panel',
-          })}
-          title={t('knowledgeCompilation.ontologyResizePanelHint', {
-            defaultValue: 'Drag to resize; double-click to reset.',
-          })}
-          tabIndex={0}
-          data-testid="ontology-panel-resizer"
-          className="group flex w-2 shrink-0 cursor-col-resize items-center justify-center rounded hover:bg-bg-card focus-visible:outline focus-visible:outline-1"
-          onPointerDown={beginResize}
-          onPointerMove={applyResize}
-          onPointerUp={endResize}
-          onPointerCancel={endResize}
-          onMouseDown={beginResize}
-          onMouseMove={applyResize}
-          onMouseUp={endResize}
-          onDoubleClick={() => setPanelWidth(DefaultPanelWidth)}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowLeft') {
-              // Left widens: the divider moves left, so the panel grows.
-              event.preventDefault();
-              nudgePanel(PanelResizeStep);
-            } else if (event.key === 'ArrowRight') {
-              event.preventDefault();
-              nudgePanel(-PanelResizeStep);
-            }
-          }}
-        >
-          <span className="h-8 w-0.5 rounded bg-border-button group-hover:bg-text-secondary" />
-        </div>
-
-        <aside
-          data-testid="ontology-detail-panel"
-          style={{ width: `${panelWidth}px` }}
-          className="flex max-h-full min-h-0 shrink-0 flex-col gap-2 overflow-y-auto rounded border border-border-button p-3 text-xs"
-        >
-          {!selection && (
-            <p className="text-text-secondary">
-              {t('knowledgeCompilation.ontologySelectHint', {
-                defaultValue: 'Select an entity or a property on the canvas.',
-              })}
-            </p>
-          )}
-
-          {selectedEntity && (
-            <>
-              <strong>
-                {t('knowledgeCompilation.ontologyClass', {
-                  defaultValue: 'Entity',
-                })}
-              </strong>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldType')}
-                <Input
-                  value={String(selectedEntity.type ?? '')}
-                  data-testid="ontology-entity-type"
-                  onChange={(event) =>
-                    editClass(entityIndex, { type: event.target.value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldLabel')}
-                <Input
-                  value={String(selectedEntity.label ?? '')}
-                  onChange={(event) =>
-                    editClass(entityIndex, { label: event.target.value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.description')}
-                <Textarea
-                  rows={2}
-                  value={String(selectedEntity.description ?? '')}
-                  data-testid="ontology-entity-description"
-                  onChange={(event) =>
-                    editClass(entityIndex, { description: event.target.value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldParent')}
-                <SelectWithSearch
-                  value={splitTypeList(selectedEntity.parent)[0] ?? ''}
-                  options={[{ label: '—', value: '' }, ...entityOptions]}
-                  onChange={(value) =>
-                    editClass(entityIndex, { parent: value })
-                  }
-                />
-              </label>
-              {/* The other names this entity is known by. They reach the prompt as
-                  a hint and are resolved back to `type` on the way in, so a model
-                  answering "company" for a declared `organization` does not create
-                  a second spelling of the same entity. */}
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldAliases', {
-                  defaultValue: 'Aliases (| separated)',
-                })}
-                <Input
-                  value={valueListText(selectedEntity.aliases)}
-                  data-testid="ontology-entity-aliases"
-                  onChange={(event) =>
-                    editClass(entityIndex, { aliases: event.target.value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldRule')}
-                <Textarea
-                  rows={3}
-                  value={String(selectedEntity.rule ?? '')}
-                  onChange={(event) =>
-                    editClass(entityIndex, { rule: event.target.value })
-                  }
-                />
-              </label>
-              {/* An action's contract is part of its declaration, so it is edited
-                  here rather than on an instance: which of the six fields this
-                  model requires is a property of the model, while the values
-                  belong to each action row. */}
-              {String(selectedEntity.type ?? '').trim() === 'action' && (
-                <div
-                  className="flex flex-col gap-1 rounded border border-border-button p-2"
-                  data-testid="ontology-entity-contract"
-                >
-                  <span className="font-medium">
-                    {t('knowledgeCompilation.ontologyContractFields', {
-                      defaultValue: 'Required contract fields',
-                    })}
-                  </span>
-                  {ACTION_CONTRACT_FIELD_ORDER.map((name) => {
-                    // The declaration is read through the same normalisation the
-                    // server uses, so the boxes cannot show a field as dropped
-                    // that the extractor is still asked for.
-                    const declared = declaredContractFields(
-                      selectedEntity.contract,
-                    );
-                    const checked = declared.includes(name);
-                    // Authorization decides whether the action may ever run
-                    // unattended, and a field the extractor was never asked for
-                    // cannot be stated — so it is not narrowable away.
-                    const locked = name === 'authorization';
-                    return (
-                      <label key={name} className="flex items-center gap-2">
-                        <Checkbox
-                          checked={checked}
-                          disabled={locked}
-                          data-testid={`ontology-contract-field-${name}`}
-                          onCheckedChange={(next) => {
-                            const current = declaredContractFields(
-                              selectedEntity.contract,
-                            );
-                            const nextList =
-                              next === true
-                                ? [...new Set([...current, name])]
-                                : current.filter((item) => item !== name);
-                            editClass(entityIndex, {
-                              contract: nextList.join('|'),
-                            });
-                          }}
-                        />
-                        <span>{contractFieldLabel(name, t)}</span>
-                      </label>
-                    );
+                  {t('knowledgeCompilation.ontologyAddRelation', {
+                    defaultValue: '+ Relation',
                   })}
-                  <p className="text-text-disabled">
-                    {t('knowledgeCompilation.ontologyContractFieldsHint', {
-                      defaultValue:
-                        'Nothing ticked means no requirement, which reads as all six. Authorization is always asked: it decides whether the action may run. The entity rule should also state that an action needs an actor and an object.',
-                    })}
-                  </p>
-                </div>
-              )}
-              {/* The entity's own properties, listed where the reader already is.
-                  A property with no domain was findable nowhere, which is why
-                  "which entity does this belong to" had no answer. */}
-              <div
-                className="flex flex-col gap-1"
-                data-testid="ontology-own-properties"
-              >
-                <span className="text-text-secondary">
-                  {t('knowledgeCompilation.ontologyOwnProperties', {
-                    defaultValue: 'Properties of this entity',
-                  })}
-                </span>
-                {ownProperties.length === 0 ? (
-                  <span className="text-text-secondary">
-                    {t('knowledgeCompilation.ontologyNoOwnProperties', {
-                      defaultValue: 'None yet.',
+                </Button>
+                {objectProperties.length === 0 ? (
+                  <span className="px-1 text-xs text-text-disabled">
+                    {t('knowledgeCompilation.ontologyNoRelations', {
+                      defaultValue: 'No relations yet.',
                     })}
                   </span>
                 ) : (
-                  <ul className="flex flex-col gap-0.5">
-                    {ownProperties.map((own) => (
-                      <li key={`${own.index}-${own.label}`}>
+                  objectProperties.map((property) => {
+                    const isSelected =
+                      selection?.kind === 'property' &&
+                      selection.index === property.index;
+                    return (
+                      <button
+                        key={`relation-list-${property.index}`}
+                        type="button"
+                        data-testid={`ontology-relation-list-item-${property.name}`}
+                        data-index={property.index}
+                        onClick={handlePropertyLinkClick}
+                        className={cn(
+                          'flex flex-col rounded px-2 py-1 text-start text-xs',
+                          isSelected
+                            ? 'bg-bg-card text-text-primary'
+                            : 'text-text-secondary hover:bg-bg-card',
+                        )}
+                      >
+                        <span className="w-full truncate">{property.name}</span>
+                        <span className="w-full truncate text-text-disabled">
+                          {`${property.domain || '?'} → ${property.range || '?'}`}
+                        </span>
+                        {property.polymorphic && (
+                          <span className="w-full truncate text-text-disabled">
+                            {t('knowledgeCompilation.ontologyPolymorphicRow', {
+                              defaultValue: 'not drawn: several endpoints',
+                            })}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </>
+            )}
+
+            {railTab === 'rules' && (
+              <>
+                {issues.length === 0 ? (
+                  <span className="px-1 text-xs text-text-disabled">
+                    {t('knowledgeCompilation.ontologyNoRules', {
+                      defaultValue: 'No problems found.',
+                    })}
+                  </span>
+                ) : (
+                  <ul className="flex flex-col gap-1 px-1 text-xs text-state-warning">
+                    {issues.map((issue, at) => (
+                      <li key={`${issue.code}-${issue.subject}-${at}`}>
                         <button
                           type="button"
-                          className="w-full truncate text-left hover:text-text-primary"
-                          onClick={() =>
-                            setSelection({ kind: 'property', index: own.index })
-                          }
+                          data-testid={`ontology-issue-${issue.code}`}
+                          data-subject={issue.subject}
+                          className="text-left hover:underline"
+                          onClick={handleIssueClick}
                         >
-                          {own.label}
-                          {own.target ? (
-                            <span className="opacity-60">{` → ${own.target}`}</span>
-                          ) : null}
+                          {issueLabel(issue, t)}
                         </button>
                       </li>
                     ))}
                   </ul>
                 )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="ontology-add-own-attribute"
-                  onClick={addOwnAttribute}
-                >
-                  {t('knowledgeCompilation.ontologyAddOwnAttribute', {
-                    defaultValue: '+ Attribute',
-                  })}
-                </Button>
-                <span className="text-text-secondary">
-                  {t('knowledgeCompilation.ontologyRelationsViaRail', {
-                    defaultValue:
-                      'Drag from an entity’s edge dot to another entity, or add one in the Relations tab.',
-                  })}
-                </span>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  write(removeEntity(draft, entityIndex));
-                  setSelection(null);
-                }}
+              </>
+            )}
+          </Tabs>
+        </aside>
+        <ResizablePanelGroup
+          direction="horizontal"
+          className="min-h-0 min-w-0 flex-1"
+        >
+          <ResizablePanel
+            defaultSize={100 - DefaultPanelSize}
+            minSize={MinCanvasSize}
+            className="min-h-0 min-w-0"
+          >
+            <div
+              ref={canvasBoxRef}
+              className="h-full min-h-0 min-w-0 overflow-auto rounded border border-border-button bg-bg-canvas"
+              // The dot grid is the canvas's own texture, drawn from the lightest
+              // border token so it exists in both themes instead of being a light-mode
+              // artifact that turns into grey noise on black.
+              style={{
+                backgroundImage:
+                  'radial-gradient(circle, var(--border-button) 1px, transparent 1px)',
+                backgroundSize: '16px 16px',
+              }}
+            >
+              <svg
+                width={canvasWidth}
+                height={canvasHeight}
+                role="img"
+                aria-label={t('knowledgeCompilation.ontologyCanvas', {
+                  defaultValue: 'Ontology canvas',
+                })}
+                className="text-text-primary"
+                onPointerMove={handleCanvasPointerMove}
+                onPointerLeave={handleCanvasPointerLeave}
+                onPointerUp={handleCanvasPointerUp}
               >
-                {t('knowledgeCompilation.ontologyDeleteClass', {
-                  defaultValue: 'Delete entity',
-                })}
-              </Button>
-            </>
-          )}
+                <defs>
+                  <marker
+                    id="ontology-arrow"
+                    viewBox="0 0 10 10"
+                    refX="9"
+                    refY="5"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" />
+                  </marker>
+                </defs>
 
-          {selectedBundle && (
-            <>
-              <strong>
-                {t('knowledgeCompilation.ontologyBundleHeader', {
-                  count: selectedBundle.items.length,
-                  defaultValue: '{{count}} properties share this edge',
-                })}
-              </strong>
-              <ul className="flex flex-col gap-0.5">
-                {selectedBundle.items.map((item) => (
-                  <li key={item.index}>
-                    <button
-                      type="button"
-                      className="w-full truncate text-left hover:text-text-primary"
-                      onClick={() =>
-                        setSelection({ kind: 'property', index: item.index })
-                      }
-                    >
-                      {item.label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <span className="text-text-secondary">
-                {t('knowledgeCompilation.ontologyBundleHint', {
-                  defaultValue: 'Pick one to edit it.',
-                })}
-              </span>
-            </>
-          )}
-
-          {selectedProperty && (
-            <>
-              <strong>
-                {t('knowledgeCompilation.ontologyProperty', {
-                  defaultValue: 'Property',
-                })}
-              </strong>
-              <span
-                className="text-text-secondary"
-                data-testid="ontology-property-owner"
-              >
-                {t('knowledgeCompilation.ontologyBelongsTo', {
-                  defaultValue: 'Belongs to',
-                })}
-                {': '}
-                {selectedPropertyDomain ? (
-                  selectedPropertyRange ? (
-                    `${selectedPropertyDomain} → ${selectedPropertyRange}`
-                  ) : (
-                    selectedPropertyDomain
-                  )
-                ) : (
-                  <span className="text-[#F0A020]">
-                    {t('knowledgeCompilation.ontologyNoDomain', {
-                      defaultValue:
-                        'no entity yet — the canvas draws nothing for it',
-                    })}
-                  </span>
+                {nodes.flatMap((node) =>
+                  node.parents.map((parent) => {
+                    const to = byId.get(parent);
+                    if (!to) return null;
+                    // Routed exactly like a property edge: an inheritance line that
+                    // cuts diagonally across a grid of boxes reads as a different kind
+                    // of thing, and it is not one.
+                    const route = routeEdge(
+                      nodeBox(to),
+                      nodeBox(node),
+                      nodes
+                        .filter(
+                          (other) => other.id !== node.id && other.id !== to.id,
+                        )
+                        .map((other) => nodeBox(other)),
+                    );
+                    return (
+                      <path
+                        key={`inherit-${parent}-${node.id}`}
+                        data-testid={`ontology-inheritance-${parent}-${node.id}`}
+                        className="text-text-secondary"
+                        d={toPath(route.points)}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeDasharray="4 3"
+                        strokeLinejoin="round"
+                        markerEnd="url(#ontology-arrow)"
+                      />
+                    );
+                  }),
                 )}
-              </span>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldType')}
-                <Input
-                  value={String(selectedProperty.type ?? '')}
-                  data-testid="ontology-property-type"
-                  onChange={(event) =>
-                    editProperty(propertyIndex, { type: event.target.value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldAliases', {
-                  defaultValue: 'Aliases (| separated)',
-                })}
-                <Input
-                  value={valueListText(selectedProperty.aliases)}
-                  data-testid="ontology-property-aliases"
-                  onChange={(event) =>
-                    editProperty(propertyIndex, { aliases: event.target.value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldKind')}
-                <SelectWithSearch
-                  value={selectedKind}
-                  options={[
-                    { label: OntologyKind.Object, value: OntologyKind.Object },
-                    {
-                      label: OntologyKind.Datatype,
-                      value: OntologyKind.Datatype,
-                    },
-                  ]}
-                  onChange={(value) =>
-                    editProperty(propertyIndex, { kind: value })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldDomain')}
-                <SelectWithSearch
-                  value={splitTypeList(selectedProperty.domain)[0] ?? ''}
-                  options={[{ label: '—', value: '' }, ...entityOptions]}
-                  onChange={(value) =>
-                    editProperty(propertyIndex, { domain: value })
-                  }
-                />
-              </label>
-              {selectedKind === OntologyKind.Object && (
-                <label className="flex flex-col gap-1">
-                  {t('knowledgeCompilation.fieldRange')}
-                  <SelectWithSearch
-                    value={splitTypeList(selectedProperty.range)[0] ?? ''}
-                    options={[{ label: '—', value: '' }, ...entityOptions]}
-                    onChange={(value) =>
-                      editProperty(propertyIndex, { range: value })
-                    }
-                  />
-                </label>
-              )}
-              {selectedKind === OntologyKind.Datatype && (
-                <>
-                  <div className="flex flex-col gap-1">
-                    <span>{t('knowledgeCompilation.fieldDatatype')}</span>
-                    {/* Two columns rather than a dropdown: the seven kinds fit, and
-                        one click beats open-then-pick on the field people change
-                        most often when adding a data property. */}
-                    <div className="grid grid-cols-2 gap-1">
-                      {OntologyDatatypeKinds.map((kind) => (
-                        <Button
-                          key={kind}
-                          type="button"
-                          size="sm"
-                          variant={
-                            String(selectedProperty.datatype ?? '') === kind
-                              ? 'default'
-                              : 'outline'
-                          }
-                          onClick={() =>
-                            editProperty(propertyIndex, { datatype: kind })
-                          }
-                        >
-                          {kind}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                  {/* A closed value set: stated to the model so it cannot invent a
-                      category, and enforced on the stored value so a stray one
-                      never reaches a filter. */}
-                  <label className="flex flex-col gap-1">
-                    {t('knowledgeCompilation.fieldEnum', {
-                      defaultValue: 'Allowed values (| separated)',
-                    })}
-                    <Input
-                      value={valueListText(selectedProperty.enum)}
-                      data-testid="ontology-property-enum"
-                      onChange={(event) =>
-                        editProperty(propertyIndex, {
-                          enum: event.target.value,
-                        })
+
+                {linking &&
+                  byId.get(linking.from) &&
+                  (() => {
+                    const box = nodeBox(byId.get(linking.from)!);
+                    return (
+                      <line
+                        data-testid="ontology-linking-line"
+                        className="text-accent-primary"
+                        x1={box.right}
+                        y1={box.cy}
+                        x2={linking.x}
+                        y2={linking.y}
+                        stroke="currentColor"
+                        strokeWidth={1.5}
+                        strokeDasharray="6 4"
+                        pointerEvents="none"
+                      />
+                    );
+                  })()}
+
+                {rewiring &&
+                  byId.get(rewiring.from) &&
+                  (() => {
+                    const box = nodeBox(byId.get(rewiring.from)!);
+                    return (
+                      <line
+                        data-testid="ontology-rewiring-line"
+                        className="text-accent-primary"
+                        x1={box.right}
+                        y1={box.cy}
+                        x2={rewiring.x}
+                        y2={rewiring.y}
+                        stroke="currentColor"
+                        strokeWidth={1.5}
+                        strokeDasharray="6 4"
+                        pointerEvents="none"
+                      />
+                    );
+                  })()}
+
+                {edges.map((edge) => {
+                  const selected =
+                    (selection?.kind === 'bundle' &&
+                      selection.key === edge.key) ||
+                    (propertyIndex >= 0 &&
+                      edge.items.some((item) => item.index === propertyIndex));
+                  // A self-loop has no two endpoints to join, so both ends sit on the
+                  // node's right edge and the path bulges out of it; a zero-length line
+                  // would make `domain == range` invisible on the canvas.
+                  // A self-loop is squared off too, so the whole picture keeps one
+                  // geometry: up out of the top edge, around, and back down into it.
+                  // The right edge belongs to the link handle, and above the box is
+                  // empty — no rows, no handle.
+                  const loopHalf = 14;
+                  const loopTop = edge.fromBox.top - LoopBulge;
+                  const points = edge.route
+                    ? edge.route.points
+                    : [
+                        { x: edge.fromBox.cx - loopHalf, y: edge.fromBox.top },
+                        { x: edge.fromBox.cx - loopHalf, y: loopTop },
+                        { x: edge.fromBox.cx + loopHalf, y: loopTop },
+                        { x: edge.fromBox.cx + loopHalf, y: edge.fromBox.top },
+                      ];
+                  const path = toPath(points);
+                  // One arrowhead is one declaration. A bundle of several properties
+                  // has no single range to drag, so it keeps the panel as its editor.
+                  const grip =
+                    edge.items.length === 1 ? endpointHandle(points) : null;
+                  // Beside the loop, level with its middle. `labelY` is the position
+                  // BEFORE the shared lift is applied, so it has to add that back.
+                  const labelX = edge.route
+                    ? edge.route.label.x
+                    : edge.fromBox.cx + loopHalf + 8;
+                  const labelY = edge.route
+                    ? edge.route.label.y
+                    : loopTop + LoopBulge / 2 + 4 + EdgeLabelLift;
+                  // A routed label sits centred on its segment; a loop's label starts
+                  // to the right of the loop.
+                  const labelAnchor = edge.route ? 'middle' : 'start';
+                  return (
+                    <g
+                      key={`edge-${edge.key}`}
+                      data-testid={`ontology-edge-${edge.id}`}
+                      data-property-index={
+                        edge.items.length === 1
+                          ? String(edge.items[0].index)
+                          : undefined
                       }
+                      data-edge-key={edge.key}
+                      className={cn(
+                        'cursor-pointer',
+                        selected ? 'text-text-primary' : 'text-text-secondary',
+                      )}
+                      onClick={handleEdgeClick}
+                    >
+                      {edge.items.length > 1 && (
+                        <title>
+                          {edge.items.map((item) => item.label).join(', ')}
+                        </title>
+                      )}
+                      {/* An invisible wide stroke, because a 1px line is a 1px click
+                      target: the edge could be seen but not selected, so the panel
+                      behind it was unreachable. 12px each side matches what the
+                      reference canvas uses. */}
+                      <path
+                        d={path}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={12}
+                        pointerEvents="stroke"
+                      />
+                      <path
+                        d={path}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={selected ? 2 : 1}
+                        // Round joins, so a detour reads as a bent connector rather
+                        // than a glyph.
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        markerEnd="url(#ontology-arrow)"
+                        // Both ends, when the bundle holds a property in each
+                        // direction; the marker is `auto-start-reverse`, so it points
+                        // the right way at each end.
+                        markerStart={
+                          edge.mixed ? 'url(#ontology-arrow)' : undefined
+                        }
+                      />
+                      {/* The label carries a halo of the canvas colour instead of a
+                      background rectangle: a rect would need the text measured,
+                      and a measured width drifts with the font. paintOrder draws
+                      the stroke first, so dense graphs still read and the halo
+                      follows the theme on its own. */}
+                      <text
+                        x={labelX}
+                        y={labelY - EdgeLabelLift}
+                        fontSize={11}
+                        textAnchor={labelAnchor}
+                        fill="currentColor"
+                        stroke="var(--bg-base)"
+                        strokeWidth={3.5}
+                        strokeLinejoin="round"
+                        paintOrder="stroke"
+                      >
+                        {edge.text}
+                      </text>
+                      {/* The arrowhead is a handle: drag it onto another entity and
+                      the property's range follows. It only exists while the edge
+                      is selected — a grip on every edge would turn the canvas
+                      into a row of dots. */}
+                      {selected && grip && (
+                        <circle
+                          data-testid={`ontology-edge-grip-${edge.id}`}
+                          data-property-index={edge.items[0].index}
+                          data-from-id={edge.from.id}
+                          className="cursor-crosshair text-accent-primary"
+                          cx={grip.x}
+                          cy={grip.y}
+                          r={6}
+                          fill="var(--bg-base)"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                          onPointerDown={handleEdgeGripPointerDown}
+                        >
+                          <title>
+                            {t('knowledgeCompilation.ontologyEdgeGrip', {
+                              defaultValue:
+                                'Drag the arrowhead to the entity this relation points at. Drop it on the same entity to make it point at itself.',
+                            })}
+                          </title>
+                        </circle>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {nodes.map((node, index) => {
+                  const selected = entityIndex === index;
+                  return (
+                    <g
+                      key={`node-${node.id}`}
+                      data-testid={`ontology-node-${node.id}`}
+                      data-index={index}
+                      data-node-id={node.id}
+                      className="group cursor-move"
+                      onPointerDown={handleNodePointerDown}
+                      onPointerUp={handleNodePointerUp}
+                      onClick={handleNodeClick}
+                    >
+                      {/* An HTML card, not positioned <text>: a node is a small
+                      document (title, identifier, one row per attribute) and
+                      rendering that with <text> meant hand-placing a baseline
+                      per row. foreignObject keeps the SVG coordinate system, so
+                      the connectors, the drag maths and the hit areas are
+                      untouched — only what the node looks like changes. */}
+                      <foreignObject
+                        x={node.x}
+                        y={node.y}
+                        width={NodeWidth}
+                        height={
+                          NodeHeaderHeight +
+                          node.attributes.length * AttributeRowHeight
+                        }
+                      >
+                        <div
+                          {...{ xmlns: 'http://www.w3.org/1999/xhtml' }}
+                          className={cn(
+                            'flex h-full flex-col overflow-hidden rounded-lg border bg-bg-component shadow-sm',
+                            selected
+                              ? 'border-text-accent ring-1 ring-text-accent'
+                              : 'border-border-button',
+                          )}
+                        >
+                          {/* The title band is tinted and ruled off from the rows
+                          below it: on one background the entity name reads as just
+                          another line of the card, and the name is the one row a
+                          reader scans for. 44px + the rows' 8px padding is the
+                          52px the edge geometry expects above the first row. */}
+                          <div
+                            data-testid={`ontology-node-title-${node.id}`}
+                            className={cn(
+                              'flex h-11 shrink-0 flex-col justify-center border-b bg-accent-primary/10 px-2 dark:bg-accent-primary/15',
+                              selected
+                                ? 'border-text-accent'
+                                : 'border-border-button',
+                            )}
+                          >
+                            <span className="truncate text-[13px] font-semibold leading-4 text-text-primary">
+                              {node.label}
+                            </span>
+                            <span className="truncate text-[10px] leading-3 text-text-secondary">
+                              {node.id}
+                            </span>
+                          </div>
+                          {node.attributes.length > 0 && (
+                            <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-hidden px-2 py-1">
+                              {node.attributes.map((attribute) => (
+                                <span
+                                  key={`${node.id}-${attribute.name}`}
+                                  className="truncate text-[10px] leading-3 text-text-secondary"
+                                >
+                                  {attribute.name}
+                                  {attribute.datatype
+                                    ? `: ${attribute.datatype}`
+                                    : ''}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </foreignObject>
+                      {/* The link anchor: a dot on the node's right edge that appears
+                      on hover. Dragging from it to another entity declares the
+                      relation — the gesture the canvas was missing. */}
+                      <g
+                        data-testid={`ontology-link-anchor-${node.id}`}
+                        data-node-id={node.id}
+                        className="text-accent-primary opacity-40 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                        onPointerDown={handleLinkAnchorPointerDown}
+                      >
+                        <title>
+                          {t('knowledgeCompilation.ontologyLinkAnchor', {
+                            defaultValue:
+                              'Drag to another entity to declare a relation.',
+                          })}
+                        </title>
+                        <circle
+                          cx={node.x + NodeWidth}
+                          cy={node.y + NodeHeaderHeight / 2}
+                          r={12}
+                          fill="transparent"
+                        />
+                        <circle
+                          cx={node.x + NodeWidth}
+                          cy={node.y + NodeHeaderHeight / 2}
+                          r={5}
+                          fill="currentColor"
+                          stroke="var(--bg-canvas)"
+                          strokeWidth={2}
+                        />
+                      </g>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          </ResizablePanel>
+
+          {/* A real control, not decoration: drag it to trade canvas width for the
+            detail panel. The shared panel group owns the pointer, keyboard and
+            double-click behaviour instead of a hand-written separator. */}
+          <ResizableHandle
+            withHandle
+            data-testid="ontology-panel-resizer"
+            aria-label={t('knowledgeCompilation.ontologyResizePanel', {
+              defaultValue: 'Resize the panel',
+            })}
+            className="mx-1"
+          />
+
+          <ResizablePanel
+            defaultSize={DefaultPanelSize}
+            minSize={MinPanelSize}
+            className="min-h-0 min-w-0"
+          >
+            <aside
+              data-testid="ontology-detail-panel"
+              className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto rounded border border-border-button p-3 text-xs"
+            >
+              {!selection && (
+                <p className="text-text-secondary">
+                  {t('knowledgeCompilation.ontologySelectHint', {
+                    defaultValue:
+                      'Select an entity or a property on the canvas.',
+                  })}
+                </p>
+              )}
+
+              {selectedEntity && (
+                <>
+                  <strong>
+                    {t('knowledgeCompilation.ontologyClass', {
+                      defaultValue: 'Entity',
+                    })}
+                  </strong>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldType')}
+                    <Input
+                      value={String(selectedEntity.type ?? '')}
+                      data-testid="ontology-entity-type"
+                      data-field="type"
+                      onChange={handleEntityInputChange}
                     />
                   </label>
-                  {/* Acceptance only: this is never rendered into the prompt,
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldLabel')}
+                    <Input
+                      value={String(selectedEntity.label ?? '')}
+                      data-field="label"
+                      onChange={handleEntityInputChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.description')}
+                    <Textarea
+                      rows={2}
+                      value={String(selectedEntity.description ?? '')}
+                      data-testid="ontology-entity-description"
+                      data-field="description"
+                      onChange={handleEntityInputChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldParent')}
+                    <SelectWithSearch
+                      value={splitTypeList(selectedEntity.parent)[0] ?? ''}
+                      options={[{ label: '—', value: '' }, ...entityOptions]}
+                      onChange={handleEntityParentChange}
+                    />
+                    {splitTypeList(selectedEntity.parent).length > 1 && (
+                      <span className="text-text-disabled">
+                        {splitTypeList(selectedEntity.parent).join(' | ')}
+                      </span>
+                    )}
+                  </label>
+                  {/* The other names this entity is known by. They reach the prompt as
+                  a hint and are resolved back to `type` on the way in, so a model
+                  answering "company" for a declared `organization` does not create
+                  a second spelling of the same entity. */}
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldAliases', {
+                      defaultValue: 'Aliases (| separated)',
+                    })}
+                    <Input
+                      value={valueListText(selectedEntity.aliases)}
+                      data-testid="ontology-entity-aliases"
+                      data-field="aliases"
+                      onChange={handleEntityInputChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldRule')}
+                    <Textarea
+                      rows={3}
+                      value={String(selectedEntity.rule ?? '')}
+                      data-field="rule"
+                      onChange={handleEntityInputChange}
+                    />
+                  </label>
+                  {/* An action's contract is part of its declaration, so it is edited
+                  here rather than on an instance: which of the six fields this
+                  model requires is a property of the model, while the values
+                  belong to each action row. */}
+                  {String(selectedEntity.type ?? '').trim() === 'action' && (
+                    <div
+                      className="flex flex-col gap-1 rounded border border-border-button p-2"
+                      data-testid="ontology-entity-contract"
+                    >
+                      <span className="font-medium">
+                        {t('knowledgeCompilation.ontologyContractFields', {
+                          defaultValue: 'Required contract fields',
+                        })}
+                      </span>
+                      {ACTION_CONTRACT_FIELD_ORDER.map((name) => {
+                        // The declaration is read through the same normalisation the
+                        // server uses, so the boxes cannot show a field as dropped
+                        // that the extractor is still asked for.
+                        const declared = declaredContractFields(
+                          selectedEntity.contract,
+                        );
+                        const checked = declared.includes(name);
+                        // Authorization decides whether the action may ever run
+                        // unattended, and a field the extractor was never asked for
+                        // cannot be stated — so it is not narrowable away.
+                        const locked = name === 'authorization';
+                        return (
+                          <label key={name} className="flex items-center gap-2">
+                            <ContractFieldCheckbox
+                              name={name}
+                              checked={checked}
+                              locked={locked}
+                              onToggle={handleContractFieldToggle}
+                            />
+                            <span>{contractFieldLabel(name, t)}</span>
+                          </label>
+                        );
+                      })}
+                      <p className="text-text-disabled">
+                        {t('knowledgeCompilation.ontologyContractFieldsHint', {
+                          defaultValue:
+                            'Nothing ticked means no requirement, which reads as all six. Authorization is always asked: it decides whether the action may run. The entity rule should also state that an action needs an actor and an object.',
+                        })}
+                      </p>
+                    </div>
+                  )}
+                  {/* The entity's own properties, listed where the reader already is.
+                  A property with no domain was findable nowhere, which is why
+                  "which entity does this belong to" had no answer. */}
+                  <div
+                    className="flex flex-col gap-1"
+                    data-testid="ontology-own-properties"
+                  >
+                    <span className="text-text-secondary">
+                      {t('knowledgeCompilation.ontologyOwnProperties', {
+                        defaultValue: 'Properties of this entity',
+                      })}
+                    </span>
+                    {ownProperties.length === 0 ? (
+                      <span className="text-text-secondary">
+                        {t('knowledgeCompilation.ontologyNoOwnProperties', {
+                          defaultValue: 'None yet.',
+                        })}
+                      </span>
+                    ) : (
+                      <ul className="flex flex-col gap-0.5">
+                        {ownProperties.map((own) => (
+                          <li key={`${own.index}-${own.label}`}>
+                            <button
+                              type="button"
+                              className="w-full truncate text-left hover:text-text-primary"
+                              data-index={own.index}
+                              onClick={handlePropertyLinkClick}
+                            >
+                              {own.label}
+                              {own.target ? (
+                                <span className="opacity-60">{` → ${own.target}`}</span>
+                              ) : null}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="ontology-add-own-attribute"
+                      onClick={addOwnAttribute}
+                    >
+                      {t('knowledgeCompilation.ontologyAddOwnAttribute', {
+                        defaultValue: '+ Attribute',
+                      })}
+                    </Button>
+                    <span className="text-text-secondary">
+                      {t('knowledgeCompilation.ontologyRelationsViaRail', {
+                        defaultValue:
+                          'Drag from an entity’s edge dot to another entity, or add one in the Relations tab.',
+                      })}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDeleteEntity}
+                  >
+                    {t('knowledgeCompilation.ontologyDeleteClass', {
+                      defaultValue: 'Delete entity',
+                    })}
+                  </Button>
+                </>
+              )}
+
+              {selectedBundle && (
+                <>
+                  <strong>
+                    {t('knowledgeCompilation.ontologyBundleHeader', {
+                      count: selectedBundle.items.length,
+                      defaultValue: '{{count}} properties share this edge',
+                    })}
+                  </strong>
+                  <ul className="flex flex-col gap-0.5">
+                    {selectedBundle.items.map((item) => (
+                      <li key={item.index}>
+                        <button
+                          type="button"
+                          className="w-full truncate text-left hover:text-text-primary"
+                          data-index={item.index}
+                          onClick={handlePropertyLinkClick}
+                        >
+                          {item.label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <span className="text-text-secondary">
+                    {t('knowledgeCompilation.ontologyBundleHint', {
+                      defaultValue: 'Pick one to edit it.',
+                    })}
+                  </span>
+                </>
+              )}
+
+              {selectedProperty && (
+                <>
+                  <strong>
+                    {t('knowledgeCompilation.ontologyProperty', {
+                      defaultValue: 'Property',
+                    })}
+                  </strong>
+                  <span
+                    className="text-text-secondary"
+                    data-testid="ontology-property-owner"
+                  >
+                    {t('knowledgeCompilation.ontologyBelongsTo', {
+                      defaultValue: 'Belongs to',
+                    })}
+                    {': '}
+                    {selectedPropertyDomain ? (
+                      selectedPropertyRange ? (
+                        `${selectedPropertyDomain} → ${selectedPropertyRange}`
+                      ) : (
+                        selectedPropertyDomain
+                      )
+                    ) : (
+                      <span className="text-state-warning">
+                        {t('knowledgeCompilation.ontologyNoDomain', {
+                          defaultValue:
+                            'no entity yet — the canvas draws nothing for it',
+                        })}
+                      </span>
+                    )}
+                  </span>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldType')}
+                    <Input
+                      value={String(selectedProperty.type ?? '')}
+                      data-testid="ontology-property-type"
+                      data-field="type"
+                      onChange={handlePropertyInputChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldAliases', {
+                      defaultValue: 'Aliases (| separated)',
+                    })}
+                    <Input
+                      value={valueListText(selectedProperty.aliases)}
+                      data-testid="ontology-property-aliases"
+                      data-field="aliases"
+                      onChange={handlePropertyInputChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldKind')}
+                    <SelectWithSearch
+                      value={selectedKind}
+                      options={[
+                        {
+                          label: OntologyKind.Object,
+                          value: OntologyKind.Object,
+                        },
+                        {
+                          label: OntologyKind.Datatype,
+                          value: OntologyKind.Datatype,
+                        },
+                      ]}
+                      onChange={handlePropertyKindChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldDomain')}
+                    <SelectWithSearch
+                      value={splitTypeList(selectedProperty.domain)[0] ?? ''}
+                      options={[{ label: '—', value: '' }, ...entityOptions]}
+                      onChange={handlePropertyDomainChange}
+                    />
+                    {splitTypeList(selectedProperty.domain).length > 1 && (
+                      <span className="text-text-disabled">
+                        {splitTypeList(selectedProperty.domain).join(' | ')}
+                      </span>
+                    )}
+                  </label>
+                  {selectedKind === OntologyKind.Object && (
+                    <label className="flex flex-col gap-1">
+                      {t('knowledgeCompilation.fieldRange')}
+                      <SelectWithSearch
+                        value={splitTypeList(selectedProperty.range)[0] ?? ''}
+                        options={[{ label: '—', value: '' }, ...entityOptions]}
+                        onChange={handlePropertyRangeChange}
+                      />
+                      {splitTypeList(selectedProperty.range).length > 1 && (
+                        <span className="text-text-disabled">
+                          {splitTypeList(selectedProperty.range).join(' | ')}
+                        </span>
+                      )}
+                    </label>
+                  )}
+                  {selectedKind === OntologyKind.Datatype && (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <span>{t('knowledgeCompilation.fieldDatatype')}</span>
+                        {/* Two columns rather than a dropdown: the seven kinds fit, and
+                        one click beats open-then-pick on the field people change
+                        most often when adding a data property. */}
+                        <div className="grid grid-cols-2 gap-1">
+                          {OntologyDatatypeKinds.map((kind) => (
+                            <Button
+                              key={kind}
+                              type="button"
+                              size="sm"
+                              data-datatype={kind}
+                              variant={
+                                String(selectedProperty.datatype ?? '') === kind
+                                  ? 'default'
+                                  : 'outline'
+                              }
+                              onClick={handleDatatypeClick}
+                            >
+                              {kind}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      {/* A closed value set: stated to the model so it cannot invent a
+                      category, and enforced on the stored value so a stray one
+                      never reaches a filter. */}
+                      <label className="flex flex-col gap-1">
+                        {t('knowledgeCompilation.fieldEnum', {
+                          defaultValue: 'Allowed values (| separated)',
+                        })}
+                        <Input
+                          value={valueListText(selectedProperty.enum)}
+                          data-testid="ontology-property-enum"
+                          data-field="enum"
+                          onChange={handlePropertyInputChange}
+                        />
+                      </label>
+                      {/* Acceptance only: this is never rendered into the prompt,
                       because a model told an attribute is mandatory supplies one
                       instead of leaving a gap. It is judged on the stored rows and
                       reported as `missing` on the entity's attribute list. */}
-                  <label className="flex flex-col gap-1">
-                    {t('knowledgeCompilation.fieldRequired', {
-                      defaultValue: 'Required on every instance',
-                    })}
-                    <SelectWithSearch
-                      value={
-                        valueListTruthy(selectedProperty.required) ? 'true' : ''
-                      }
-                      options={[
-                        { label: '—', value: '' },
-                        { label: 'true', value: 'true' },
-                      ]}
-                      onChange={(value) =>
-                        editProperty(propertyIndex, { required: value })
-                      }
-                    />
-                  </label>
-                </>
-              )}
-              {/* A relation with its own attributes (who, in what role, over what
+                      <label className="flex flex-col gap-1">
+                        {t('knowledgeCompilation.fieldRequired', {
+                          defaultValue: 'Required on every instance',
+                        })}
+                        <SelectWithSearch
+                          value={
+                            valueListTruthy(selectedProperty.required)
+                              ? 'true'
+                              : ''
+                          }
+                          options={[
+                            { label: '—', value: '' },
+                            { label: 'true', value: 'true' },
+                          ]}
+                          onChange={handlePropertyRequiredChange}
+                        />
+                      </label>
+                    </>
+                  )}
+                  {/* A relation with its own attributes (who, in what role, over what
                   interval) is carried by an instance of a declared class rather
                   than by the edge. The value must name a declared class, so it is
                   picked instead of typed: a typo would otherwise only surface as
                   a publish-time error. */}
-              {selectedKind === OntologyKind.Object && (
-                <label className="flex flex-col gap-1">
-                  {t('knowledgeCompilation.fieldVia', {
-                    defaultValue: 'Reified by class',
-                  })}
-                  <SelectWithSearch
-                    value={String(selectedProperty.via ?? '')}
-                    data-testid="ontology-property-via"
-                    options={[{ label: '—', value: '' }, ...entityOptions]}
-                    onChange={(value) =>
-                      editProperty(propertyIndex, { via: value })
-                    }
-                  />
-                </label>
+                  {selectedKind === OntologyKind.Object && (
+                    <label className="flex flex-col gap-1">
+                      {t('knowledgeCompilation.fieldVia', {
+                        defaultValue: 'Reified by class',
+                      })}
+                      <SelectWithSearch
+                        value={String(selectedProperty.via ?? '')}
+                        data-testid="ontology-property-via"
+                        options={[{ label: '—', value: '' }, ...entityOptions]}
+                        onChange={handlePropertyViaChange}
+                      />
+                    </label>
+                  )}
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.description')}
+                    <Textarea
+                      rows={2}
+                      value={String(selectedProperty.description ?? '')}
+                      data-testid="ontology-property-description"
+                      data-field="description"
+                      onChange={handlePropertyInputChange}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    {t('knowledgeCompilation.fieldRule')}
+                    <Textarea
+                      rows={3}
+                      value={String(selectedProperty.rule ?? '')}
+                      data-field="rule"
+                      onChange={handlePropertyInputChange}
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDeleteProperty}
+                  >
+                    {t('knowledgeCompilation.ontologyDeleteProperty', {
+                      defaultValue: 'Delete property',
+                    })}
+                  </Button>
+                </>
               )}
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.description')}
-                <Textarea
-                  rows={2}
-                  value={String(selectedProperty.description ?? '')}
-                  data-testid="ontology-property-description"
-                  onChange={(event) =>
-                    editProperty(propertyIndex, {
-                      description: event.target.value,
-                    })
-                  }
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                {t('knowledgeCompilation.fieldRule')}
-                <Textarea
-                  rows={3}
-                  value={String(selectedProperty.rule ?? '')}
-                  onChange={(event) =>
-                    editProperty(propertyIndex, { rule: event.target.value })
-                  }
-                />
-              </label>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  write(removeProperty(draft, propertyIndex));
-                  setSelection(null);
-                }}
-              >
-                {t('knowledgeCompilation.ontologyDeleteProperty', {
-                  defaultValue: 'Delete property',
-                })}
-              </Button>
-            </>
-          )}
 
-          {selectedIssues.length > 0 && (
-            <ul className="flex flex-col gap-1 text-[#F0A020]">
-              {selectedIssues.map((issue, at) => (
-                <li key={`${issue.code}-${at}`}>{issueLabel(issue, t)}</li>
-              ))}
-            </ul>
-          )}
-        </aside>
+              {selectedIssues.length > 0 && (
+                <ul className="flex flex-col gap-1 text-state-warning">
+                  {selectedIssues.map((issue, at) => (
+                    <li key={`${issue.code}-${at}`}>{issueLabel(issue, t)}</li>
+                  ))}
+                </ul>
+              )}
+            </aside>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
     </div>
   );

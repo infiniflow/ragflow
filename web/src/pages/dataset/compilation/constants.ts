@@ -26,6 +26,7 @@ import {
 import { GenerateType, ProcessingType } from '@/constants/knowledge';
 import {
   BookOpenText,
+  Layers,
   ListIndentDecrease,
   ListTree,
   Waypoints,
@@ -79,6 +80,7 @@ export const ViewModeIconMap: Partial<Record<ViewMode, LucideIcon>> = {
   [ViewMode.Tree]: ListTree,
   [ViewMode.Graph]: Waypoints,
   [ViewMode.MindMap]: ListIndentDecrease,
+  [ViewMode.Ontology]: Layers,
   ...PrivateViewModeIconMap,
 };
 
@@ -117,5 +119,6 @@ export const ViewModePresenceKindMap: Partial<Record<ViewMode, string>> = {
   [ViewMode.Tree]: 'tree',
   [ViewMode.Graph]: 'graph',
   [ViewMode.MindMap]: 'mindmap',
+  [ViewMode.Ontology]: 'ontology',
   ...PrivateViewModePresenceKindMap,
 };

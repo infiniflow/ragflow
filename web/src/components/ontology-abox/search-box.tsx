@@ -18,9 +18,40 @@ import { Input } from '@/components/ui/input';
 import type { IArtifactGraphEntity } from '@/interfaces/database/dataset';
 import { cn } from '@/lib/utils';
 import { Search } from 'lucide-react';
+import { type ChangeEvent, type KeyboardEvent, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { classColor } from './adapters';
+
+function SearchResultItem({
+  entity,
+  onPick,
+}: {
+  entity: IArtifactGraphEntity;
+  onPick: (entity: IArtifactGraphEntity) => void;
+}) {
+  const handleClick = useCallback(() => {
+    onPick(entity);
+  }, [entity, onPick]);
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={handleClick}
+        className="flex w-full items-center gap-2 px-2 py-1 text-start text-xs hover:bg-bg-component"
+      >
+        <span
+          className={cn('size-1.5 flex-none rounded-full')}
+          style={{ backgroundColor: classColor(entity.type) }}
+        />
+        <span className="truncate">{entity.name}</span>
+        <span className="ml-auto truncate text-[10px] text-text-secondary">
+          {entity.type}
+        </span>
+      </button>
+    </li>
+  );
+}
 
 /**
  * Search over the canvas that is already on screen.
@@ -46,6 +77,23 @@ export function AboxSearchBox({
 }) {
   const { t } = useTranslation();
   const open = value.trim().length > 0;
+  const handleChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      onChange(event.target.value);
+    },
+    [onChange],
+  );
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter' && results[0]) {
+        onPick(results[0]);
+      }
+      if (event.key === 'Escape') {
+        onChange('');
+      }
+    },
+    [onChange, onPick, results],
+  );
 
   return (
     <div className="absolute left-3 top-3 z-10 w-60">
@@ -53,15 +101,8 @@ export function AboxSearchBox({
         <Search className="pointer-events-none absolute left-2 top-1.5 size-3.5 text-text-secondary" />
         <Input
           value={value}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && results[0]) {
-              onPick(results[0]);
-            }
-            if (event.key === 'Escape') {
-              onChange('');
-            }
-          }}
+          onChange={handleChange}
+          onKeyDown={handleKeyDown}
           placeholder={t('knowledgeCompilation.aboxSearchPlaceholder', {
             defaultValue: 'Search instances on this canvas',
           })}
@@ -80,22 +121,11 @@ export function AboxSearchBox({
           ) : (
             <ul className="max-h-56 overflow-auto">
               {results.map((entity) => (
-                <li key={entity.slug}>
-                  <button
-                    type="button"
-                    onClick={() => onPick(entity)}
-                    className="flex w-full items-center gap-2 px-2 py-1 text-start text-xs hover:bg-bg-component"
-                  >
-                    <span
-                      className={cn('size-1.5 flex-none rounded-full')}
-                      style={{ backgroundColor: classColor(entity.type) }}
-                    />
-                    <span className="truncate">{entity.name}</span>
-                    <span className="ml-auto truncate text-[10px] text-text-secondary">
-                      {entity.type}
-                    </span>
-                  </button>
-                </li>
+                <SearchResultItem
+                  key={entity.slug}
+                  entity={entity}
+                  onPick={onPick}
+                />
               ))}
             </ul>
           )}

@@ -78,13 +78,6 @@ export const restoreDriftFinding = (
 ) => request.delete(api.ontologyDriftDismissal(id, datasetId, className));
 
 /**
- * Rehearses a model change over real documents.
- *
- * It is a POST because it is not a read: the server compiles sampled documents
- * with the draft model, which costs an LLM pass per document.
- */
-
-/**
  * Reads the assertions of a model that still need a verdict.
  *
  * A read like the inspection above, and it shares its shape on purpose: the

@@ -34,7 +34,13 @@ import {
 } from '@/interfaces/database/ontology-model';
 import { useUpdateActionContract } from '@/hooks/use-ontology-action-request';
 import message from '@/components/ui/message';
-import { ReactNode, useCallback, useMemo, useState } from 'react';
+import {
+  ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+  type ChangeEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 /** Reads a field's current value into the editor's string form. */
@@ -134,6 +140,19 @@ export function ActionContractEditor({
     return out;
   }, [draft, initial]);
 
+  const handleFieldChange =
+    (name: string) => (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setDraft((prev) => ({ ...prev, [name]: event.target.value }));
+    };
+
+  const handleReasonChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    setReason(event.target.value);
+  };
+
+  const handleClose = () => {
+    setOpen(false);
+  };
+
   const handleSubmit = useCallback(async () => {
     const reasonText = reason.trim();
     if (!reasonText) {
@@ -156,6 +175,7 @@ export function ActionContractEditor({
       const saved = await updateContract({
         id: templateId,
         actionId: action.id,
+        actionName: action.name,
         datasetId: action.dataset_id,
         contract: changed,
         reason: reasonText,
@@ -231,9 +251,7 @@ export function ActionContractEditor({
                   value={draft[name] ?? ''}
                   rows={2}
                   className="text-xs"
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, [name]: e.target.value }))
-                  }
+                  onChange={handleFieldChange(name)}
                 />
                 {field?.quote && (
                   <blockquote className="border-l-2 border-border-button pl-2 text-text-secondary">
@@ -255,13 +273,13 @@ export function ActionContractEditor({
               value={reason}
               rows={2}
               className="text-xs"
-              onChange={(e) => setReason(e.target.value)}
+              onChange={handleReasonChange}
             />
           </div>
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => setOpen(false)}>
+          <Button variant="outline" onClick={handleClose}>
             {t('common.cancel')}
           </Button>
           <Button loading={loading} onClick={handleSubmit}>

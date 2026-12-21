@@ -28,34 +28,77 @@ import type { AboxClassOption, AboxPropertyOption } from './types';
  * palette cannot be enumerated — hashing the class name is what guarantees
  * "same class, same colour; different class, different colour" without a
  * registry, and keeps a colour stable across reloads.
+ *
+ * The palette is the shared graph-node token set from tailwind.css, so the ABox
+ * bubbles, the structure graph and the light/dark themes cannot drift apart.
  */
-const Palette = [
-  '#3b82f6',
-  '#f59e0b',
-  '#10b981',
-  '#8b5cf6',
-  '#06b6d4',
-  '#ec4899',
-  '#64748b',
-  '#ef4444',
-  '#84cc16',
-  '#f97316',
-  '#a855f7',
-  '#14b8a6',
+const GraphNodeTokens = [
+  '--graph-node-1',
+  '--graph-node-2',
+  '--graph-node-3',
+  '--graph-node-4',
+  '--graph-node-5',
+  '--graph-node-6',
+  '--graph-node-7',
+  '--graph-node-8',
+  '--graph-node-9',
+  '--graph-node-10',
+] as const;
+
+const FallbackPalette = [
+  '#4e79a7',
+  '#b96b1d',
+  '#c44e52',
+  '#268985',
+  '#4e8638',
+  '#9a7b00',
+  '#9165a0',
+  '#b55b89',
+  '#8a6f55',
+  '#677d8d',
 ];
 
-/** A class with no unit in scope (or no class at all) gets the neutral grey. */
-const Unclassified = '#cbd5e1';
+const FallbackOther = '#777777';
+
+let paletteCache: string[] | null = null;
+let otherCache: string | null = null;
+
+const readToken = (name: string, fallback: string): string => {
+  if (typeof document === 'undefined') {
+    return fallback;
+  }
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(name)
+    .trim();
+  return value || fallback;
+};
+
+const palette = (): string[] => {
+  if (!paletteCache) {
+    paletteCache = GraphNodeTokens.map((token, index) =>
+      readToken(token, FallbackPalette[index]),
+    );
+  }
+  return paletteCache;
+};
+
+const unclassified = (): string => {
+  if (!otherCache) {
+    otherCache = readToken('--graph-node-other', FallbackOther);
+  }
+  return otherCache;
+};
 
 export const classColor = (type?: string): string => {
   if (!type) {
-    return Unclassified;
+    return unclassified();
   }
   let hash = 0;
   for (let i = 0; i < type.length; i += 1) {
     hash = (hash * 31 + type.charCodeAt(i)) >>> 0;
   }
-  return Palette[hash % Palette.length];
+  const colors = palette();
+  return colors[hash % colors.length];
 };
 
 /** Names repeat across classes, so the identity of an instance is type + name. */
@@ -124,13 +167,20 @@ export function instanceGraphFrom(
   if (!page) {
     return undefined;
   }
-  const slugByName = new Map<string, string>();
+  // Name alone is not identity: two classes may share an instance name. The
+  // typed map resolves an edge endpoint exactly; the by-name map is only a
+  // fallback for relations that do not carry endpoint types, and it refuses
+  // ambiguous names instead of attaching the edge to the wrong class.
+  const slugByTypedName = new Map<string, string>();
+  const slugsByName = new Map<string, Set<string>>();
   const entities: IArtifactGraphEntity[] = page.entities.map((entity) => {
     const slug = entitySlug(entity.type, entity.name ?? '');
+    const typedKey = `${entity.type ?? ''}\u0000${normalizeName(entity.name)}`;
+    slugByTypedName.set(typedKey, slug);
     const key = normalizeName(entity.name);
-    if (!slugByName.has(key)) {
-      slugByName.set(key, slug);
-    }
+    const bucket = slugsByName.get(key) ?? new Set<string>();
+    bucket.add(slug);
+    slugsByName.set(key, bucket);
     return {
       slug,
       name: entity.name ?? '',
@@ -141,11 +191,19 @@ export function instanceGraphFrom(
     };
   });
 
+  const resolveSlug = (name: string, type?: string): string | undefined => {
+    if (type) {
+      return slugByTypedName.get(`${type}\u0000${normalizeName(name)}`);
+    }
+    const bucket = slugsByName.get(normalizeName(name));
+    return bucket && bucket.size === 1 ? [...bucket][0] : undefined;
+  };
+
   const present = new Set(entities.map((entity) => entity.slug));
   const relations = page.relations
     .map((relation) => ({
-      from: slugByName.get(normalizeName(relation.from)),
-      to: slugByName.get(normalizeName(relation.to)),
+      from: resolveSlug(relation.from, relation.source_type),
+      to: resolveSlug(relation.to, relation.target_type),
       type: relation.type ?? '',
     }))
     .filter(

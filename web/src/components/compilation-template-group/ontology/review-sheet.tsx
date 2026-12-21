@@ -24,6 +24,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import message from '@/components/ui/message';
+import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   ResizableHandle,
   ResizablePanel,
@@ -466,6 +468,9 @@ export function OntologyReviewSheet({
     // Page 3 of the previous question does not mean anything in this one.
     setOffset(0);
   }, []);
+  const handlePageChange = useCallback((nextPage: number) => {
+    setOffset(Math.max(0, nextPage - 1) * ReviewPageSize);
+  }, []);
   const handleClassChange = useCallback((value: string) => {
     setClassType(value);
     setOffset(0);
@@ -793,6 +798,9 @@ export function OntologyReviewSheet({
   const activeQuotes = activeItem?.evidence ?? [];
   const activeHasSource =
     activeQuotes.length > 0 || (activeItem?.source_chunk_ids?.length ?? 0) > 0;
+  const handleInteractOutside = useCallback((event: Event) => {
+    event.preventDefault();
+  }, []);
 
   return (
     <Sheet open={sheetOpen} onOpenChange={handleOpenChange} modal={false}>
@@ -800,7 +808,7 @@ export function OntologyReviewSheet({
 
       <SheetContent
         className="w-[80%] max-w-[1200px] flex flex-col"
-        onInteractOutside={(e) => e.preventDefault()}
+        onInteractOutside={handleInteractOutside}
       >
         <SheetHeader>
           <SheetTitle>
@@ -835,29 +843,27 @@ export function OntologyReviewSheet({
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="flex items-center gap-1"
-              role="tablist"
-              aria-label={t(
-                'knowledgeCompilation.ontologyInspect.reviewViews',
-                {
-                  defaultValue: 'Queue view',
-                },
-              )}
-            >
-              {viewOptions.map((option) => (
-                <Button
-                  key={option.value}
-                  role="tab"
-                  aria-selected={view === option.value}
-                  variant={view === option.value ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => handleViewChange(option.value)}
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </div>
+            <Tabs value={view} onValueChange={handleViewChange}>
+              <TabsList
+                className="h-8 rounded-md bg-transparent p-0"
+                aria-label={t(
+                  'knowledgeCompilation.ontologyInspect.reviewViews',
+                  {
+                    defaultValue: 'Queue view',
+                  },
+                )}
+              >
+                {viewOptions.map((option) => (
+                  <TabsTrigger
+                    key={option.value}
+                    value={option.value}
+                    className="h-7 rounded-md px-3 text-xs"
+                  >
+                    {option.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
             <SelectWithSearch
               value={entityType}
               options={[{ label: '—', value: '' }, ...classOptions]}
@@ -901,36 +907,13 @@ export function OntologyReviewSheet({
               to move it: a queue that always shows the first fifty rows cannot
               be worked through. */}
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-text-secondary">
-              {t('knowledgeCompilation.ontologyInspect.reviewRange', {
-                start: queue && items.length > 0 ? offset + 1 : 0,
-                end: offset + items.length,
-                total: queue?.total ?? 0,
-                defaultValue: '{{start}}–{{end}} of {{total}}',
-              })}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={loading || offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - ReviewPageSize))}
-            >
-              {t('knowledgeCompilation.ontologyInspect.reviewPrev', {
-                defaultValue: 'Previous',
-              })}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={
-                loading || offset + ReviewPageSize >= (queue?.total ?? 0)
-              }
-              onClick={() => setOffset(offset + ReviewPageSize)}
-            >
-              {t('knowledgeCompilation.ontologyInspect.reviewNext', {
-                defaultValue: 'Next',
-              })}
-            </Button>
+            <RAGFlowPagination
+              current={Math.floor(offset / ReviewPageSize) + 1}
+              pageSize={ReviewPageSize}
+              total={queue?.total ?? 0}
+              onChange={handlePageChange}
+              showSizeChanger={false}
+            />
           </div>
 
           {queue?.truncated && (

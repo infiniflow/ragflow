@@ -74,15 +74,7 @@ interface ProcessLogModalProps {
 
 type ProcessLogContentProps = Pick<
   ProcessLogModalProps,
-  // detailsLabel travels with the content: the modal renders the log through
-  // this component, so the label has to be part of its props or the label the
-  // caller passed is dropped.
-  | 'visible'
-  | 'logInfo'
-  | 'translateKey'
-  | 'detailsLabel'
-  | 'datasetId'
-  | 'logId'
+  'visible' | 'logInfo' | 'translateKey' | 'datasetId' | 'logId'
 >;
 
 const MissingStorageFilePattern =
@@ -269,10 +261,7 @@ export const ProcessLogContent: React.FC<ProcessLogContentProps> = ({
             return (
               <div className="w-full  mt-2" key={key}>
                 <InfoItem
-                  // A caller that shows this log under a narrower name (the
-                  // parsing log vs. the ingestion log) names the block itself;
-                  // otherwise the generic details label applies.
-                  label={detailsLabel ?? t(key)}
+                  label={t(key)}
                   value={
                     <div className="w-full  whitespace-pre-line text-wrap bg-bg-card rounded-lg h-fit max-h-[350px] overflow-y-auto scrollbar-auto p-2.5">
                       {replaceText(logInfo.details)}
@@ -330,7 +319,6 @@ const ProcessLogModal: React.FC<ProcessLogModalProps> = ({
   logInfo,
   title,
   translateKey,
-  detailsLabel,
   datasetId,
   logId,
 }) => {
@@ -352,7 +340,6 @@ const ProcessLogModal: React.FC<ProcessLogModalProps> = ({
         visible={visible}
         logInfo={logInfo}
         translateKey={translateKey}
-        detailsLabel={detailsLabel}
         datasetId={datasetId}
         logId={logId}
       />

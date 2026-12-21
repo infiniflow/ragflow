@@ -14,7 +14,12 @@
  *  limitations under the License.
  */
 
-import { useState, type MouseEvent, type ReactNode } from 'react';
+import {
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -25,10 +30,7 @@ import {
   IOntologyInsightField,
 } from '@/interfaces/database/ontology-insight';
 import { IOntologyModelPendingChanges } from '@/interfaces/database/ontology-model';
-
-/** The measurement time, rendered the way a reader checks it. */
-const formatAsOf = (milliseconds: number): string =>
-  milliseconds ? new Date(milliseconds).toLocaleString() : '—';
+import { formatDate } from '@/utils/date';
 
 const percent = (rate: number): string => `${Math.round((rate || 0) * 100)}%`;
 
@@ -337,6 +339,57 @@ export const OntologyDriftPanel = ({
     onLocate?.(className);
   };
 
+  const handleDeclareClick =
+    (item: IOntologyInsightClass) => (event: MouseEvent) => {
+      event.stopPropagation();
+      onDeclare?.(
+        item.type,
+        (item.fields ?? []).map((field) => field.type).filter(Boolean),
+      );
+    };
+
+  const handleDescribeClassClick =
+    (className: string) => (event: MouseEvent) => {
+      event.stopPropagation();
+      onDescribeClass?.(className);
+    };
+
+  const handleRemoveClassClick = (className: string) => (event: MouseEvent) => {
+    event.stopPropagation();
+    onRemoveClass?.(className);
+  };
+
+  const handleRemovePropertyClick =
+    (propertyType: string) => (event: MouseEvent) => {
+      event.stopPropagation();
+      onRemoveProperty?.(propertyType);
+    };
+
+  const handleDescribePropertyClick =
+    (className: string, propertyType: string) => () => {
+      onDescribeProperty?.(className, propertyType);
+    };
+
+  const handleLocateClick = (className: string) => () => {
+    onLocate?.(className);
+  };
+
+  const handleRestoreClick = (className: string) => () => {
+    onRestore?.(className);
+  };
+
+  const handleDismissClick = () => {
+    if (active.dismissable) {
+      onDismiss?.(active.className);
+    }
+  };
+
+  const handleReviewClick = () => {
+    if (active.key) {
+      onReview?.(active.className);
+    }
+  };
+
   const row = (
     key: string,
     className: string,
@@ -346,45 +399,51 @@ export const OntologyDriftPanel = ({
     locate: string = className,
     dismissable: boolean = true,
     action?: ReactNode,
-  ) => (
-    <div
-      key={key}
-      role="button"
-      tabIndex={0}
-      className={cn(
-        'flex cursor-pointer items-start gap-[7px] px-3 py-1.5 text-[11.5px] hover:bg-bg-card',
-        active.key === key &&
-          'bg-state-warning/5 shadow-[inset_2px_0_0_rgb(var(--state-warning))]',
-      )}
-      onClick={() => select(key, locate, dismissable)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          select(key, locate, dismissable);
-        }
-      }}
-    >
-      <span
+  ) => {
+    const handleRowClick = () => select(key, locate, dismissable);
+    const handleRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        select(key, locate, dismissable);
+      }
+    };
+    return (
+      <div
+        key={key}
+        role="button"
+        tabIndex={0}
         className={cn(
-          'mt-1.5 size-1.5 shrink-0 rounded-full',
-          tone === 'amber' ? 'bg-state-warning' : 'bg-text-disabled',
+          'flex cursor-pointer items-start gap-[7px] px-3 py-1.5 text-[11.5px] hover:bg-bg-card',
+          active.key === key &&
+            'bg-state-warning/5 shadow-[inset_2px_0_0_rgb(var(--state-warning))]',
         )}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-1.5">
-          <span className="truncate font-semibold text-text-primary">
-            {className}
-          </span>
-          <span className="shrink-0 text-[10.5px] text-text-disabled">
-            {meta}
-          </span>
-          {/* The fix lives on the row, not behind a selection: a finding the
+        onClick={handleRowClick}
+        onKeyDown={handleRowKeyDown}
+      >
+        <span
+          className={cn(
+            'mt-1.5 size-1.5 shrink-0 rounded-full',
+            tone === 'amber' ? 'bg-state-warning' : 'bg-text-disabled',
+          )}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-1.5">
+            <span className="truncate font-semibold text-text-primary">
+              {className}
+            </span>
+            <span className="shrink-0 text-[10.5px] text-text-disabled">
+              {meta}
+            </span>
+            {/* The fix lives on the row, not behind a selection: a finding the
               reader cannot act on is a finding they will stop reading. */}
-          {action && <span className="ml-auto shrink-0">{action}</span>}
+            {action && <span className="ml-auto shrink-0">{action}</span>}
+          </div>
+          <div className="text-[10.5px] leading-4 text-text-secondary">
+            {why}
+          </div>
         </div>
-        <div className="text-[10.5px] leading-4 text-text-secondary">{why}</div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const samplesBlock = (item: IOntologyInsightClass) => {
     if (samples?.className !== item.type) {
@@ -412,7 +471,7 @@ export const OntologyDriftPanel = ({
             variant="outline"
             size="sm"
             className="h-6 px-2 text-[11px]"
-            onClick={() => onLocate?.(item.type)}
+            onClick={handleLocateClick(item.type)}
           >
             {t('knowledgeCompilation.ontologyDriftSeeSamples', {
               defaultValue: 'See these {{count}}',
@@ -472,15 +531,7 @@ export const OntologyDriftPanel = ({
                     size="sm"
                     className="h-6 px-2 text-[11px]"
                     disabled={disabled}
-                    onClick={(event: MouseEvent) => {
-                      event.stopPropagation();
-                      onDeclare(
-                        item.type,
-                        (item.fields ?? [])
-                          .map((field) => field.type)
-                          .filter(Boolean),
-                      );
-                    }}
+                    onClick={handleDeclareClick(item)}
                   >
                     {t('knowledgeCompilation.ontologyDriftDeclare', {
                       defaultValue: 'Declare {{name}}',
@@ -523,10 +574,7 @@ export const OntologyDriftPanel = ({
                     size="sm"
                     className="h-6 px-2 text-[11px]"
                     disabled={disabled}
-                    onClick={(event: MouseEvent) => {
-                      event.stopPropagation();
-                      onDescribeClass(item.type);
-                    }}
+                    onClick={handleDescribeClassClick(item.type)}
                   >
                     {t('knowledgeCompilation.ontologyDriftDescribe', {
                       defaultValue: 'Describe',
@@ -539,10 +587,7 @@ export const OntologyDriftPanel = ({
                     size="sm"
                     className="h-6 px-2 text-[11px] text-state-error"
                     disabled={disabled}
-                    onClick={(event: MouseEvent) => {
-                      event.stopPropagation();
-                      onRemoveClass(item.type);
-                    }}
+                    onClick={handleRemoveClassClick(item.type)}
                   >
                     {t('knowledgeCompilation.ontologyDriftRemoveClass', {
                       defaultValue: 'Delete class',
@@ -572,10 +617,7 @@ export const OntologyDriftPanel = ({
                 size="sm"
                 className="h-6 px-2 text-[11px] text-state-error"
                 disabled={disabled}
-                onClick={(event: MouseEvent) => {
-                  event.stopPropagation();
-                  onRemoveProperty(item.type);
-                }}
+                onClick={handleRemovePropertyClick(item.type)}
               >
                 {t('knowledgeCompilation.ontologyDriftRemoveProperty', {
                   defaultValue: 'Delete relation',
@@ -624,9 +666,10 @@ export const OntologyDriftPanel = ({
                         size="sm"
                         className="h-6 shrink-0 px-2 text-[11px]"
                         disabled={disabled}
-                        onClick={() =>
-                          onDescribeProperty(item.type, field.type)
-                        }
+                        onClick={handleDescribePropertyClick(
+                          item.type,
+                          field.type,
+                        )}
                       >
                         {t('knowledgeCompilation.ontologyDriftDescribe', {
                           defaultValue: 'Describe',
@@ -677,7 +720,7 @@ export const OntologyDriftPanel = ({
                         size="sm"
                         className="ml-auto h-6 px-2 text-[11px] font-normal"
                         disabled={disabled}
-                        onClick={() => onRestore(item.className)}
+                        onClick={handleRestoreClick(item.className)}
                       >
                         {t('knowledgeCompilation.ontologyDriftRestore', {
                           defaultValue: 'Lift',
@@ -704,7 +747,7 @@ export const OntologyDriftPanel = ({
             version: insight.version || '—',
           })}
           {' · '}
-          {formatAsOf(insight.as_of)}
+          {formatDate(insight.as_of) || '—'}
         </div>
         <div>
           {t('knowledgeCompilation.ontologyDriftTotals', {
@@ -751,7 +794,7 @@ export const OntologyDriftPanel = ({
               size="sm"
               className="h-6 px-2 text-[11px]"
               disabled={!active.dismissable || disabled}
-              onClick={() => active.dismissable && onDismiss(active.className)}
+              onClick={handleDismissClick}
             >
               {t('knowledgeCompilation.ontologyDriftDismiss', {
                 defaultValue: 'Ignore with a reason',
@@ -764,7 +807,7 @@ export const OntologyDriftPanel = ({
               size="sm"
               className="h-6 px-2 text-[11px]"
               disabled={!active.key}
-              onClick={() => active.key && onReview(active.className)}
+              onClick={handleReviewClick}
             >
               {t('knowledgeCompilation.ontologyDriftReview', {
                 defaultValue: 'Open review queue',

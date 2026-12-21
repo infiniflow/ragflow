@@ -27,8 +27,10 @@ const config: Config = {
   // d3-force and its d3-* dependencies ship as ESM only. The ontology layout
   // imports them at module scope, so without this jest cannot even parse the
   // module under test — the failure looks like a syntax error in the test file.
+  // react-resizable-panels ships ESM too, and the canvas editor uses the shared
+  // resizable primitives.
   transformIgnorePatterns: [
-    '/node_modules/(?!(d3-force|d3-dispatch|d3-quadtree|d3-timer)/)',
+    '/node_modules/(?!(d3-force|d3-dispatch|d3-quadtree|d3-timer|react-resizable-panels)/)',
   ],
   setupFilesAfterEnv: ['<rootDir>/jest-setup.ts'],
   collectCoverageFrom: [

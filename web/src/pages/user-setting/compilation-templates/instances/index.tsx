@@ -16,7 +16,6 @@
 
 import BackButton from '@/components/back-button';
 import { OntologyAboxPanel } from '@/components/ontology-abox';
-import { useOntologyRows } from '@/components/ontology-abox/hooks';
 import {
   withClassDescription,
   withDeclaredClassAndAttributes,
@@ -36,7 +35,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import message from '@/components/ui/message';
+import { Textarea } from '@/components/ui/textarea';
+import { useOntologyRows } from '@/hooks/use-ontology-abox-request';
 import {
   useDismissDriftFinding,
   useFetchDriftDismissals,
@@ -62,7 +64,13 @@ import {
   ReviewSourceActions,
   ReviewSourceParam,
 } from '@/utils/compilation-template-util';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 
@@ -299,10 +307,13 @@ export default function CompilationTemplateInstancesPage() {
       }
       // The whole template list travels because the group is saved as a unit;
       // each entry keeps its own name/description, which the endpoint validates.
-      await updateGroup(
+      const result = await updateGroup(
         id,
         buildGroupUpdatePayload(group.templates, templateId, () => next),
       );
+      if (result?.code !== 0) {
+        return;
+      }
       // The panel keeps showing the published measurement, so the write would
       // otherwise look like it did nothing.
       message.success(
@@ -511,6 +522,100 @@ export default function CompilationTemplateInstancesPage() {
     [datasets],
   );
 
+  const handleToggleDrift = useCallback(() => {
+    setDriftOpen((open) => !open);
+  }, []);
+
+  const handleRemoveClassRequest = useCallback((className: string) => {
+    setRemoveTarget({ kind: 'class', name: className });
+  }, []);
+
+  const handleRemovePropertyRequest = useCallback((propertyType: string) => {
+    setRemoveTarget({ kind: 'property', name: propertyType });
+  }, []);
+
+  const handleDescribePropertyRequest = useCallback(
+    (className: string, property: string) => {
+      setDescribeDraft({ description: '', enumValues: '' });
+      setDescribeTarget({ kind: 'attribute', className, property });
+    },
+    [],
+  );
+
+  const handleDescribeClassRequest = useCallback((className: string) => {
+    setDescribeDraft({ description: '', enumValues: '' });
+    setDescribeTarget({ kind: 'class', className });
+  }, []);
+
+  const handleReviewRequest = useCallback((className: string) => {
+    setReviewFilter(className);
+    setReviewOpen(true);
+  }, []);
+
+  const handleViewChanges = useCallback(() => {
+    setChangesOpen(true);
+  }, []);
+
+  const handleLocate = useCallback((className: string) => {
+    setLocatedClass(className);
+  }, []);
+
+  const handleDismissRequest = useCallback((className: string) => {
+    setDismissReason('');
+    setDismissTarget(className);
+  }, []);
+
+  const handleDismissDialogOpenChange = useCallback((open: boolean) => {
+    if (!open) setDismissTarget('');
+  }, []);
+
+  const handleDismissReasonChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setDismissReason(event.target.value);
+    },
+    [],
+  );
+
+  const handleCancelDismiss = useCallback(() => {
+    setDismissTarget('');
+  }, []);
+
+  const handleDescribeDialogOpenChange = useCallback((open: boolean) => {
+    if (!open) setDescribeTarget(null);
+  }, []);
+
+  const handleDescribeDescriptionChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setDescribeDraft((draft) => ({
+        ...draft,
+        description: event.target.value,
+      }));
+    },
+    [],
+  );
+
+  const handleDescribeEnumChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      setDescribeDraft((draft) => ({
+        ...draft,
+        enumValues: event.target.value,
+      }));
+    },
+    [],
+  );
+
+  const handleCancelDescribe = useCallback(() => {
+    setDescribeTarget(null);
+  }, []);
+
+  const handleRemoveDialogOpenChange = useCallback((open: boolean) => {
+    if (!open) setRemoveTarget(null);
+  }, []);
+
+  const handleCancelRemove = useCallback(() => {
+    setRemoveTarget(null);
+  }, []);
+
   const backTo = `${Routes.CompilationTemplatesEditNext}/${id}`;
 
   return (
@@ -539,7 +644,7 @@ export default function CompilationTemplateInstancesPage() {
             variant={driftOpen ? 'default' : 'outline'}
             size="sm"
             disabled={!datasetId}
-            onClick={() => setDriftOpen((open) => !open)}
+            onClick={handleToggleDrift}
           >
             {t('knowledgeCompilation.ontologyDrift', {
               defaultValue: 'Schema drift',
@@ -595,45 +700,26 @@ export default function CompilationTemplateInstancesPage() {
           // explicit way to spend that scan.
           <div className="w-[292px] shrink-0 overflow-hidden rounded border border-border-button">
             <OntologyDriftPanel
+              key={datasetId}
               insight={insight}
               loading={insightLoading}
               refreshing={refreshing}
               disabled={savingGroup}
               onRefresh={handleRefreshDrift}
               onDeclare={handleDeclareClass}
-              onRemoveClass={(className) =>
-                setRemoveTarget({ kind: 'class', name: className })
-              }
-              onRemoveProperty={(propertyType) =>
-                setRemoveTarget({ kind: 'property', name: propertyType })
-              }
-              onDescribeProperty={(className, property) => {
-                setDescribeDraft({ description: '', enumValues: '' });
-                setDescribeTarget({
-                  kind: 'attribute',
-                  className,
-                  property,
-                });
-              }}
-              onDescribeClass={(className) => {
-                setDescribeDraft({ description: '', enumValues: '' });
-                setDescribeTarget({ kind: 'class', className });
-              }}
+              onRemoveClass={handleRemoveClassRequest}
+              onRemoveProperty={handleRemovePropertyRequest}
+              onDescribeProperty={handleDescribePropertyRequest}
+              onDescribeClass={handleDescribeClassRequest}
               samples={samples}
-              onReview={(className) => {
-                setReviewFilter(className);
-                setReviewOpen(true);
-              }}
+              onReview={handleReviewRequest}
               pending={pending}
-              onViewChanges={() => setChangesOpen(true)}
+              onViewChanges={handleViewChanges}
               onSubmitReview={
                 submittingForReview ? undefined : handleSubmitReview
               }
-              onLocate={(className) => setLocatedClass(className)}
-              onDismiss={(className) => {
-                setDismissReason('');
-                setDismissTarget(className);
-              }}
+              onLocate={handleLocate}
+              onDismiss={handleDismissRequest}
               dismissedClasses={dismissed}
               dismissals={dismissedRows}
               onRestore={handleRestoreDismissal}
@@ -718,9 +804,7 @@ export default function CompilationTemplateInstancesPage() {
           decision from an oversight, and the finding comes back next compile. */}
       <Dialog
         open={!!dismissTarget}
-        onOpenChange={(open) => {
-          if (!open) setDismissTarget('');
-        }}
+        onOpenChange={handleDismissDialogOpenChange}
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
@@ -737,10 +821,10 @@ export default function CompilationTemplateInstancesPage() {
               })}
             </DialogDescription>
           </DialogHeader>
-          <textarea
-            className="min-h-[88px] w-full rounded border border-border-button bg-bg-base p-2 text-sm"
+          <Textarea
+            className="min-h-[88px]"
             value={dismissReason}
-            onChange={(event) => setDismissReason(event.target.value)}
+            onChange={handleDismissReasonChange}
             placeholder={t(
               'knowledgeCompilation.ontologyDriftDismissPlaceholder',
               {
@@ -750,11 +834,7 @@ export default function CompilationTemplateInstancesPage() {
             )}
           />
           <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setDismissTarget('')}
-            >
+            <Button variant="ghost" size="sm" onClick={handleCancelDismiss}>
               {t('common.cancel', { defaultValue: 'Cancel' })}
             </Button>
             <Button size="sm" onClick={confirmDismiss}>
@@ -770,9 +850,7 @@ export default function CompilationTemplateInstancesPage() {
           two keys below are the only ones on a property that reach the prompt. */}
       <Dialog
         open={!!describeTarget}
-        onOpenChange={(open) => {
-          if (!open) setDescribeTarget(null);
-        }}
+        onOpenChange={handleDescribeDialogOpenChange}
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
@@ -808,15 +886,10 @@ export default function CompilationTemplateInstancesPage() {
             {t('knowledgeCompilation.ontologyDriftDescribeText', {
               defaultValue: 'Description',
             })}
-            <textarea
-              className="mt-1 min-h-[72px] w-full rounded border border-border-button bg-bg-base p-2 text-sm"
+            <Textarea
+              className="mt-1 min-h-[72px]"
               value={describeDraft.description}
-              onChange={(event) =>
-                setDescribeDraft((draft) => ({
-                  ...draft,
-                  description: event.target.value,
-                }))
-              }
+              onChange={handleDescribeDescriptionChange}
               placeholder={t(
                 'knowledgeCompilation.ontologyDriftDescribePlaceholder',
                 {
@@ -832,25 +905,16 @@ export default function CompilationTemplateInstancesPage() {
               {t('knowledgeCompilation.ontologyDriftEnumLabel', {
                 defaultValue: 'Allowed values (comma separated, optional)',
               })}
-              <input
-                className="mt-1 w-full rounded border border-border-button bg-bg-base p-2 text-sm"
+              <Input
+                className="mt-1"
                 value={describeDraft.enumValues}
-                onChange={(event) =>
-                  setDescribeDraft((draft) => ({
-                    ...draft,
-                    enumValues: event.target.value,
-                  }))
-                }
+                onChange={handleDescribeEnumChange}
                 placeholder="draft, signed, active, terminated"
               />
             </label>
           )}
           <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setDescribeTarget(null)}
-            >
+            <Button variant="ghost" size="sm" onClick={handleCancelDescribe}>
               {t('common.cancel', { defaultValue: 'Cancel' })}
             </Button>
             <Button size="sm" onClick={confirmDescribe}>
@@ -864,12 +928,7 @@ export default function CompilationTemplateInstancesPage() {
 
       {/* Deleting a declaration is the one fix that can lose work someone else
           did, so it asks first and says what the draft will look like after. */}
-      <Dialog
-        open={!!removeTarget}
-        onOpenChange={(open) => {
-          if (!open) setRemoveTarget(null);
-        }}
-      >
+      <Dialog open={!!removeTarget} onOpenChange={handleRemoveDialogOpenChange}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -896,11 +955,7 @@ export default function CompilationTemplateInstancesPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setRemoveTarget(null)}
-            >
+            <Button variant="ghost" size="sm" onClick={handleCancelRemove}>
               {t('common.cancel', { defaultValue: 'Cancel' })}
             </Button>
             <Button size="sm" onClick={confirmRemove}>

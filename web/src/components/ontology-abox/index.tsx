@@ -17,6 +17,12 @@
 import { ArtifactForceGraph } from '@/components/artifact-force-graph';
 import { OntologyEvidenceSheet } from '@/components/compilation-template-group/ontology/evidence-sheet';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  AboxPageSize,
+  useOntologyGraph,
+  useOntologyRows,
+} from '@/hooks/use-ontology-abox-request';
 import type { IArtifactGraphEntity } from '@/interfaces/database/dataset';
 import type {
   IOntologyGraphPage,
@@ -37,7 +43,6 @@ import {
   propertyOptionsFrom,
 } from './adapters';
 import { AboxDetail, type AboxNeighbour } from './detail';
-import { useOntologyGraph, useOntologyRows } from './hooks';
 import { AboxSearchBox } from './search-box';
 import { EntityTable, RelationTable } from './tables';
 import type { AboxClassOption, AboxPropertyOption, AboxTab } from './types';
@@ -126,7 +131,7 @@ export function OntologyAboxPanel({
   const [entityClass, setEntityClass] = useState(initialClass ?? '');
   const [property, setProperty] = useState(initialProperty ?? '');
   const [hop, setHop] = useState(1);
-  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState(1);
   const [activeKey, setActiveKey] = useState('');
 
   // A locate arrives from the drift panel, which only draws class bubbles. The
@@ -156,9 +161,9 @@ export function OntologyAboxPanel({
   }>({ open: false });
 
   // A filter change is a new list, not the next page of the old one: keeping
-  // the offset would open the new filter on an empty page past its end.
+  // the page number would open the new filter on an empty page past its end.
   useEffect(() => {
-    setOffset(0);
+    setPage(1);
     setActiveKey('');
   }, [tab, entityClass, property, documentId, datasetId, templateId]);
 
@@ -183,7 +188,7 @@ export function OntologyAboxPanel({
     property,
     sourceType: initialSource,
     targetType: initialTarget,
-    offset,
+    offset: (page - 1) * AboxPageSize,
     enabled: tab === 'entities' || tab === 'relations',
   });
   const rowsPage = rowsQuery.data?.data?.data as
@@ -323,46 +328,118 @@ export function OntologyAboxPanel({
   );
 
   const neighbours: AboxNeighbour[] = useMemo(() => {
-    const name = (selected as IStructureGraphEntity | undefined)?.name;
+    const entity = selected as IStructureGraphEntity | undefined;
+    const name = entity?.name;
+    const type = entity?.type;
     if (!name || !graphPage) {
       return [];
     }
+    const matchesEndpoint = (
+      endpointName: string,
+      endpointType?: string,
+    ): boolean =>
+      endpointName === name &&
+      (!endpointType || !type || endpointType === type);
     const out: AboxNeighbour[] = [];
     graphPage.relations.forEach((relation) => {
-      if (relation.from === name) {
+      if (matchesEndpoint(relation.from, relation.source_type)) {
         out.push({ type: relation.type ?? '', name: relation.to });
-      } else if (relation.to === name) {
+      } else if (matchesEndpoint(relation.to, relation.target_type)) {
         out.push({ type: relation.type ?? '', name: relation.from });
       }
     });
     return out;
   }, [graphPage, selected]);
 
-  const openEvidence = (
-    row: IStructureGraphEntity | IStructureGraphRelation,
-  ) => {
-    setEvidence({
-      open: true,
-      heading: isRelationRow(row) ? `${row.from} → ${row.to}` : row.name,
-      documentIds: row.document_ids,
-      chunkIds: row.source_chunk_ids,
-      quotes: row.evidence,
-    });
-  };
+  const openEvidence = useCallback(
+    (row: IStructureGraphEntity | IStructureGraphRelation) => {
+      setEvidence({
+        open: true,
+        heading: isRelationRow(row) ? `${row.from} → ${row.to}` : row.name,
+        documentIds: row.document_ids,
+        chunkIds: row.source_chunk_ids,
+        quotes: row.evidence,
+      });
+    },
+    [],
+  );
 
-  const handleGraphNodeClick = (node: IArtifactGraphEntity) => {
-    if (tab === 'classes') {
-      // A class bubble is a door, not a leaf: there is nothing to read on it.
-      setEntityClass(node.slug);
-      setTab('instances');
-      return;
-    }
-    const entity = graphPage?.entities.find((item) => item.name === node.name);
-    setSelected(entity);
-    // Picking a node is also "show me its surroundings": the graph dims what is
-    // outside the 1-hop neighbourhood, which is the read a bubble explains.
-    setHighlightSlug(node.slug);
-  };
+  const handleGraphNodeClick = useCallback(
+    (node: IArtifactGraphEntity) => {
+      if (tab === 'classes') {
+        // A class bubble is a door, not a leaf: there is nothing to read on it.
+        setEntityClass(node.slug);
+        setTab('instances');
+        return;
+      }
+      const entity = graphPage?.entities.find(
+        (item) => entitySlug(item.type, item.name ?? '') === node.slug,
+      );
+      setSelected(entity);
+      // Picking a node is also "show me its surroundings": the graph dims what
+      // is outside the 1-hop neighbourhood, which is the read a bubble explains.
+      setHighlightSlug(node.slug);
+    },
+    [graphPage?.entities, tab],
+  );
+
+  const handleTabChange = useCallback((value: string) => {
+    setTab(value as AboxTab);
+  }, []);
+
+  const handleEntityClassChange = useCallback((value: string) => {
+    setEntityClass(value ?? '');
+  }, []);
+
+  const handlePropertyChange = useCallback((value: string) => {
+    setProperty(value ?? '');
+  }, []);
+
+  const handleOpenRemainder = useCallback(() => {
+    setTab('entities');
+  }, []);
+
+  const handleToggleHop = useCallback(() => {
+    setHop((current) => (current >= 2 ? 1 : 2));
+  }, []);
+
+  const handleToggleEgoOnly = useCallback(() => {
+    setEgoOnly((current) => !current);
+  }, []);
+
+  const handleOpenInList = useCallback(
+    (row: IStructureGraphEntity | IStructureGraphRelation) => {
+      // The list is the only view that can reach every row, so a node the
+      // canvas could not draw leads here with its class already filtered.
+      setTab('entities');
+      if ('from' in row) {
+        setEntityClass(row.source_type ?? entityClass);
+        return;
+      }
+      setEntityClass(row.type ?? entityClass);
+    },
+    [entityClass],
+  );
+
+  const handleEntitySelect = useCallback(
+    (row: IStructureGraphEntity, key: string) => {
+      setSelected(row);
+      setActiveKey(key);
+    },
+    [],
+  );
+
+  const handleRelationSelect = useCallback(
+    (row: IStructureGraphRelation, key: string) => {
+      setSelected(row);
+      setActiveKey(key);
+    },
+    [],
+  );
+
+  const handleEvidenceOpenChange = useCallback((open: boolean) => {
+    setEvidence((prev) => ({ ...prev, open }));
+  }, []);
 
   const budget = graphPage
     ? t('knowledgeCompilation.aboxBudget', {
@@ -379,258 +456,242 @@ export function OntologyAboxPanel({
     // row below resolves to 0, and the force canvas — which sizes itself from
     // its container — draws in a sliver instead of the page.
     <section className={cn('flex h-full min-h-0 w-full flex-col', className)}>
-      <header className="flex flex-none items-center gap-2 border-b border-border-button pb-2">
-        <div className="flex overflow-hidden rounded-md border border-border-button">
-          {RowTabs.map((item) => (
-            <button
-              key={item}
-              type="button"
-              onClick={() => setTab(item)}
-              className={cn(
-                'h-7 px-3 text-xs',
-                tab === item
-                  ? 'bg-bg-base font-semibold'
-                  : 'text-text-secondary hover:bg-bg-base',
-              )}
-            >
-              {item === 'classes' &&
-                t('knowledgeCompilation.aboxClassesTab', {
-                  defaultValue: 'Classes',
-                })}
-              {item === 'instances' &&
-                t('knowledgeCompilation.aboxInstancesTab', {
-                  defaultValue: 'Instances',
-                })}
-              {item === 'entities' &&
-                t('knowledgeCompilation.aboxRowsTab', {
-                  defaultValue: 'Rows',
-                })}
-              {item === 'relations' &&
-                t('knowledgeCompilation.aboxRelationsTab', {
-                  defaultValue: 'Relations',
-                })}
-            </button>
-          ))}
-        </div>
+      <Tabs
+        value={tab}
+        onValueChange={handleTabChange}
+        className="flex h-full min-h-0 w-full flex-col"
+      >
+        <header className="flex flex-none items-center gap-2 border-b border-border-button pb-2">
+          <TabsList className="h-7 rounded-md bg-transparent p-0">
+            {RowTabs.map((item) => (
+              <TabsTrigger
+                key={item}
+                value={item}
+                className="h-7 rounded-md px-3 text-xs"
+              >
+                {item === 'classes' &&
+                  t('knowledgeCompilation.aboxClassesTab', {
+                    defaultValue: 'Classes',
+                  })}
+                {item === 'instances' &&
+                  t('knowledgeCompilation.aboxInstancesTab', {
+                    defaultValue: 'Instances',
+                  })}
+                {item === 'entities' &&
+                  t('knowledgeCompilation.aboxRowsTab', {
+                    defaultValue: 'Rows',
+                  })}
+                {item === 'relations' &&
+                  t('knowledgeCompilation.aboxRelationsTab', {
+                    defaultValue: 'Relations',
+                  })}
+              </TabsTrigger>
+            ))}
+          </TabsList>
 
-        {(tab === 'instances' || tab === 'entities') &&
-          classOptions.length > 0 && (
+          {(tab === 'instances' || tab === 'entities') &&
+            classOptions.length > 0 && (
+              <SelectWithSearch
+                value={entityClass}
+                onChange={handleEntityClassChange}
+                options={classOptions}
+                allowClear
+                placeholder={t('knowledgeCompilation.aboxAllClasses', {
+                  defaultValue: 'All classes',
+                })}
+                triggerClassName="w-48"
+              />
+            )}
+
+          {tab === 'relations' && propertyOptions.length > 0 && (
             <SelectWithSearch
-              value={entityClass}
-              onChange={(value) => setEntityClass(value ?? '')}
-              options={classOptions}
+              value={property}
+              onChange={handlePropertyChange}
+              options={propertyOptions}
               allowClear
-              placeholder={t('knowledgeCompilation.aboxAllClasses', {
-                defaultValue: 'All classes',
+              placeholder={t('knowledgeCompilation.aboxAllProperties', {
+                defaultValue: 'All properties',
               })}
               triggerClassName="w-48"
             />
           )}
 
-        {tab === 'relations' && propertyOptions.length > 0 && (
-          <SelectWithSearch
-            value={property}
-            onChange={(value) => setProperty(value ?? '')}
-            options={propertyOptions}
-            allowClear
-            placeholder={t('knowledgeCompilation.aboxAllProperties', {
-              defaultValue: 'All properties',
-            })}
-            triggerClassName="w-48"
-          />
-        )}
-
-        <div className="ml-auto flex items-center gap-3 text-xs text-text-secondary">
-          {tab === 'instances' && graphPage && (
-            <span className="tabular-nums">
-              {budget}
-              {graphPage.truncated && (
+          <div className="ml-auto flex items-center gap-3 text-xs text-text-secondary">
+            {tab === 'instances' && graphPage && (
+              <span className="tabular-nums">
+                {budget}
+                {graphPage.truncated && (
+                  <button
+                    type="button"
+                    className="ml-2 text-text-accent hover:underline"
+                    onClick={handleOpenRemainder}
+                  >
+                    {t('knowledgeCompilation.aboxOpenRemainder', {
+                      defaultValue: 'Rest in list →',
+                    })}
+                  </button>
+                )}
+              </span>
+            )}
+            {tab === 'instances' && (
+              <>
+                {/* Two different expansions, two different buttons. This one
+                    widens the walk to one more ring of classes (a new request);
+                    the ego toggle below narrows the canvas to the selected
+                    node's drawn neighbourhood (no request). */}
                 <button
                   type="button"
-                  className="ml-2 text-text-accent hover:underline"
-                  onClick={() => setTab('entities')}
+                  onClick={handleToggleHop}
+                  className={cn(
+                    'h-7 rounded border border-border-button px-2',
+                    hop >= 2 && 'bg-bg-base font-semibold',
+                  )}
+                  title={t('knowledgeCompilation.aboxExpandHopHint', {
+                    defaultValue:
+                      'Widens the walk by one ring of neighbouring classes',
+                  })}
                 >
-                  {t('knowledgeCompilation.aboxOpenRemainder', {
-                    defaultValue: 'Rest in list →',
+                  {t('knowledgeCompilation.aboxExpandHop', {
+                    defaultValue: 'One more ring',
                   })}
                 </button>
-              )}
-            </span>
-          )}
-          {tab === 'instances' && (
-            <>
-              {/* Two different expansions, two different buttons. This one
-                  widens the walk to one more ring of classes (a new request);
-                  the ego toggle below narrows the canvas to the selected
-                  node's drawn neighbourhood (no request). */}
-              <button
-                type="button"
-                onClick={() => setHop(hop >= 2 ? 1 : 2)}
-                className={cn(
-                  'h-7 rounded border border-border-button px-2',
-                  hop >= 2 && 'bg-bg-base font-semibold',
-                )}
-                title={t('knowledgeCompilation.aboxExpandHopHint', {
-                  defaultValue:
-                    'Widens the walk by one ring of neighbouring classes',
-                })}
-              >
-                {t('knowledgeCompilation.aboxExpandHop', {
-                  defaultValue: 'One more ring',
-                })}
-              </button>
-              <button
-                type="button"
-                disabled={!selectedSlug}
-                onClick={() => setEgoOnly(!egoOnly)}
-                className={cn(
-                  'h-7 rounded border border-border-button px-2 disabled:opacity-40',
-                  egoOnly && 'bg-bg-base font-semibold',
-                )}
-                title={t('knowledgeCompilation.aboxEgoOnlyHint', {
-                  defaultValue:
-                    'Keeps only the selected node and the neighbours this canvas already drew',
-                })}
-              >
-                {t('knowledgeCompilation.aboxEgoOnly', {
-                  defaultValue: 'One hop only',
-                })}
-              </button>
-            </>
-          )}
-        </div>
-      </header>
+                <button
+                  type="button"
+                  disabled={!selectedSlug}
+                  onClick={handleToggleEgoOnly}
+                  className={cn(
+                    'h-7 rounded border border-border-button px-2 disabled:opacity-40',
+                    egoOnly && 'bg-bg-base font-semibold',
+                  )}
+                  title={t('knowledgeCompilation.aboxEgoOnlyHint', {
+                    defaultValue:
+                      'Keeps only the selected node and the neighbours this canvas already drew',
+                  })}
+                >
+                  {t('knowledgeCompilation.aboxEgoOnly', {
+                    defaultValue: 'One hop only',
+                  })}
+                </button>
+              </>
+            )}
+          </div>
+        </header>
 
-      {/* The canvas tabs share one row (graph + detail panel); the row tabs stack
+        {/* The canvas tabs share one row (graph + detail panel); the row tabs stack
           their table above the pager. One container, two directions — a single
           `flex` row put the pager beside the table as a narrow column. */}
-      <div
-        className={cn(
-          'flex min-h-0 flex-1',
-          (tab === 'entities' || tab === 'relations') && 'flex-col',
-        )}
-      >
-        {tab === 'classes' && (
-          // `min-w-0` lets this column shrink when a side panel opens: the
-          // canvas inside carries an explicit pixel width, and a flex item's
-          // default `min-width: auto` would otherwise hold the column at the
-          // width measured before the panel existed.
-          <div className="relative min-h-0 flex-1 min-w-0">
-            <ArtifactForceGraph
-              show
-              data={classGraph}
-              getNodeId={nodeIdOf}
-              // A class counted at zero is drawn, but dimmed: the declaration
-              // promises it and the corpus has nothing for it, and that gap is
-              // the finding, not a reason to hide the bubble. A class with no
-              // count at all keeps its colour — absence of a measurement is not
-              // evidence of an empty class.
-              getNodeColor={classNodeColor}
-              getNodeLabel={classNodeLabel}
-              highlightNodeId={highlightClass}
-              getNodeRadius={classNodeRadius}
-              onNodeClick={handleGraphNodeClick}
-            />
-            <AboxSearchBox
-              value={search}
-              onChange={setSearch}
-              results={searchResults}
-              onPick={pickFromSearch}
-            />
-          </div>
-        )}
-
-        {tab === 'instances' && (
-          <>
+        <div
+          className={cn(
+            'flex min-h-0 flex-1',
+            (tab === 'entities' || tab === 'relations') && 'flex-col',
+          )}
+        >
+          {tab === 'classes' && (
+            // `min-w-0` lets this column shrink when a side panel opens: the
+            // canvas inside carries an explicit pixel width, and a flex item's
+            // default `min-width: auto` would otherwise hold the column at the
+            // width measured before the panel existed.
             <div className="relative min-h-0 flex-1 min-w-0">
-              {activeGraph && activeGraph.entities.length > 0 ? (
-                <ArtifactForceGraph
-                  show
-                  data={activeGraph}
-                  getNodeId={nodeIdOf}
-                  getNodeColor={instanceNodeColor}
-                  getNodeLabel={instanceNodeLabel}
-                  getNodeRadius={instanceNodeRadius}
-                  onNodeClick={handleGraphNodeClick}
-                  highlightNodeId={highlightSlug}
-                  totalEntities={graphPage?.total}
-                  returnedEntities={graphPage?.drawn}
-                />
-              ) : (
-                <div className="flex h-full items-center justify-center text-xs text-text-secondary">
-                  {t('knowledgeCompilation.ontologyInstancesEmpty', {
-                    defaultValue: 'Nothing compiled for this filter yet.',
-                  })}
-                </div>
-              )}
+              <ArtifactForceGraph
+                show
+                data={classGraph}
+                getNodeId={nodeIdOf}
+                // A class counted at zero is drawn, but dimmed: the declaration
+                // promises it and the corpus has nothing for it, and that gap is
+                // the finding, not a reason to hide the bubble. A class with no
+                // count at all keeps its colour — absence of a measurement is not
+                // evidence of an empty class.
+                getNodeColor={classNodeColor}
+                getNodeLabel={classNodeLabel}
+                highlightNodeId={highlightClass}
+                getNodeRadius={classNodeRadius}
+                onNodeClick={handleGraphNodeClick}
+              />
               <AboxSearchBox
                 value={search}
                 onChange={setSearch}
                 results={searchResults}
                 onPick={pickFromSearch}
               />
-              {egoOnly && (
-                <div className="pointer-events-none absolute left-3 top-12 rounded bg-bg-base/90 px-2 py-1 text-[10px] text-text-secondary">
-                  {t('knowledgeCompilation.aboxEgoHint', {
-                    defaultValue:
-                      'Showing one hop around the selected node, from what this canvas drew.',
-                  })}
-                </div>
-              )}
             </div>
-            <AboxDetail
-              row={selected}
-              neighbours={neighbours}
+          )}
+
+          {tab === 'instances' && (
+            <>
+              <div className="relative min-h-0 flex-1 min-w-0">
+                {activeGraph && activeGraph.entities.length > 0 ? (
+                  <ArtifactForceGraph
+                    show
+                    data={activeGraph}
+                    getNodeId={nodeIdOf}
+                    getNodeColor={instanceNodeColor}
+                    getNodeLabel={instanceNodeLabel}
+                    getNodeRadius={instanceNodeRadius}
+                    onNodeClick={handleGraphNodeClick}
+                    highlightNodeId={highlightSlug}
+                    totalEntities={graphPage?.total}
+                    returnedEntities={graphPage?.drawn}
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-xs text-text-secondary">
+                    {t('knowledgeCompilation.ontologyInstancesEmpty', {
+                      defaultValue: 'Nothing compiled for this filter yet.',
+                    })}
+                  </div>
+                )}
+                <AboxSearchBox
+                  value={search}
+                  onChange={setSearch}
+                  results={searchResults}
+                  onPick={pickFromSearch}
+                />
+                {egoOnly && (
+                  <div className="pointer-events-none absolute left-3 top-12 rounded bg-bg-base/90 px-2 py-1 text-[10px] text-text-secondary">
+                    {t('knowledgeCompilation.aboxEgoHint', {
+                      defaultValue:
+                        'Showing one hop around the selected node, from what this canvas drew.',
+                    })}
+                  </div>
+                )}
+              </div>
+              <AboxDetail
+                row={selected}
+                neighbours={neighbours}
+                onOpenEvidence={openEvidence}
+                onOpenInList={handleOpenInList}
+              />
+            </>
+          )}
+
+          {tab === 'entities' && (
+            <EntityTable
+              rows={rowsPage?.entities ?? []}
+              total={rowsPage?.total ?? 0}
+              page={page}
+              onPage={setPage}
+              activeKey={activeKey}
+              onSelect={handleEntitySelect}
               onOpenEvidence={openEvidence}
-              onOpenInList={(row) => {
-                // The list is the only view that can reach every row, so a
-                // node the canvas could not draw leads here with its class
-                // already filtered.
-                setTab('entities');
-                if ('from' in row) {
-                  setEntityClass(row.source_type ?? entityClass);
-                  return;
-                }
-                setEntityClass(row.type ?? entityClass);
-              }}
             />
-          </>
-        )}
+          )}
 
-        {tab === 'entities' && (
-          <EntityTable
-            rows={rowsPage?.entities ?? []}
-            total={rowsPage?.total ?? 0}
-            offset={offset}
-            onOffset={setOffset}
-            activeKey={activeKey}
-            onSelect={(row, key) => {
-              setSelected(row);
-              setActiveKey(key);
-            }}
-            onOpenEvidence={openEvidence}
-          />
-        )}
-
-        {tab === 'relations' && (
-          <RelationTable
-            rows={rowsPage?.relations ?? []}
-            total={rowsPage?.total ?? 0}
-            offset={offset}
-            onOffset={setOffset}
-            activeKey={activeKey}
-            onSelect={(row, key) => {
-              setSelected(row);
-              setActiveKey(key);
-            }}
-            onOpenEvidence={openEvidence}
-          />
-        )}
-      </div>
+          {tab === 'relations' && (
+            <RelationTable
+              rows={rowsPage?.relations ?? []}
+              total={rowsPage?.total ?? 0}
+              page={page}
+              onPage={setPage}
+              activeKey={activeKey}
+              onSelect={handleRelationSelect}
+              onOpenEvidence={openEvidence}
+            />
+          )}
+        </div>
+      </Tabs>
 
       <OntologyEvidenceSheet
         open={evidence.open}
-        onOpenChange={(open) => setEvidence((prev) => ({ ...prev, open }))}
+        onOpenChange={handleEvidenceOpenChange}
         datasetId={datasetId}
         heading={evidence.heading}
         documentIds={evidence.documentIds}

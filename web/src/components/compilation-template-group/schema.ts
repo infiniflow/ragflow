@@ -16,6 +16,8 @@
 
 import { z } from 'zod';
 
+import { CompilationTemplateKind } from '@/constants/compilation';
+
 import { draftFromSections, validateDraft } from './ontology/model';
 
 /**
@@ -115,7 +117,7 @@ export const buildTemplateSchema = (t: (key: string) => string) =>
       // a silent dead button. The check runs here so the save is blocked while
       // the editor is already listing the same findings, and the reader is
       // looking at the reason.
-      if (template.kind !== 'ontology') return;
+      if (template.kind !== CompilationTemplateKind.Ontology) return;
       const config = template.config as {
         entity?: { fields?: Record<string, string>[] };
         relation?: { fields?: Record<string, string>[] };

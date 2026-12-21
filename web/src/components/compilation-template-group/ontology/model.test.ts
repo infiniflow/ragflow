@@ -241,6 +241,50 @@ describe('ontology editor model', () => {
     expect(validateDraft(d)).toEqual([]);
   });
 
+  it('rewrites parent and via references when an entity is renamed', () => {
+    const source: OntologyDraft = {
+      entities: [
+        { type: 'agent', description: 'Acts.' },
+        { type: 'person', description: 'Human.', parent: 'agent' },
+        { type: 'org', description: 'Group.' },
+      ],
+      properties: [
+        {
+          type: 'works_for',
+          kind: 'object',
+          domain: 'person',
+          range: 'org',
+          via: 'agent',
+        },
+      ],
+    };
+    const renamed = renameEntity(source, 0, 'actor');
+    expect(renamed.entities[1].parent).toBe('actor');
+    expect(renamed.properties[0].via).toBe('actor');
+  });
+
+  it('clears parent and via references when an entity is removed', () => {
+    const source: OntologyDraft = {
+      entities: [
+        { type: 'agent', description: 'Acts.' },
+        { type: 'person', description: 'Human.', parent: 'agent' },
+        { type: 'org', description: 'Group.' },
+      ],
+      properties: [
+        {
+          type: 'works_for',
+          kind: 'object',
+          domain: 'person',
+          range: 'org',
+          via: 'agent',
+        },
+      ],
+    };
+    const removed = removeEntity(source, 0);
+    expect(removed.entities[0].parent).toBe('');
+    expect(removed.properties[0].via).toBe('');
+  });
+
   it('deletes a property without touching the entities', () => {
     const d = removeProperty(draft(), 0);
     expect(d.properties).toHaveLength(1);

@@ -31,9 +31,9 @@ describe('classColor', () => {
     expect(classColor('bank_card')).not.toBe(classColor('customer'));
   });
 
-  it('falls back to the neutral grey without a class', () => {
-    expect(classColor(undefined)).toBe('#cbd5e1');
-    expect(classColor('')).toBe('#cbd5e1');
+  it('falls back to the neutral token without a class', () => {
+    expect(classColor(undefined)).toBe('#777777');
+    expect(classColor('')).toBe('#777777');
   });
 });
 

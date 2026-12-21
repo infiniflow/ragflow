@@ -214,7 +214,7 @@ describe('OntologyCanvasEditor', () => {
     ).toContain('relation(s) span several entities');
 
     // It is not lost: the Relations tab lists it with both endpoint lists.
-    fireEvent.click(screen.getByTestId('ontology-rail-tab-relations'));
+    fireEvent.mouseDown(screen.getByTestId('ontology-rail-tab-relations'));
     const row = screen.getByTestId('ontology-relation-list-item-part_of');
     expect(row.textContent).toContain('place | agent → place | agent');
     expect(row.textContent).toContain('not drawn: several endpoints');
@@ -520,7 +520,7 @@ describe('OntologyCanvasEditor', () => {
     });
     // It draws no edge, so the Rules tab is the only way in — which is why a
     // finding is clickable.
-    fireEvent.click(screen.getByTestId('ontology-rail-tab-rules'));
+    fireEvent.mouseDown(screen.getByTestId('ontology-rail-tab-rules'));
     fireEvent.click(screen.getByTestId('ontology-issue-missing_domain'));
 
     expect(screen.getByTestId('ontology-property-owner').textContent).toContain(
@@ -557,7 +557,7 @@ describe('OntologyCanvasEditor', () => {
       });
     });
 
-    fireEvent.click(screen.getByTestId('ontology-rail-tab-relations'));
+    fireEvent.mouseDown(screen.getByTestId('ontology-rail-tab-relations'));
 
     const item = screen.getByTestId('ontology-relation-list-item-employed_by');
     // The two ends are printed on the row: a relation whose ends are only in the
@@ -574,7 +574,7 @@ describe('OntologyCanvasEditor', () => {
   // entity that owns it, so the Relations tab must not offer it.
   it('keeps datatype properties out of the Relations tab', () => {
     renderEditor();
-    fireEvent.click(screen.getByTestId('ontology-rail-tab-relations'));
+    fireEvent.mouseDown(screen.getByTestId('ontology-rail-tab-relations'));
 
     expect(screen.queryByTestId('ontology-relation-list-item-birth_date')).toBe(
       null,
@@ -629,7 +629,7 @@ describe('OntologyCanvasEditor', () => {
   it('creates an object property from the Relations tab', () => {
     const form = renderEditor();
 
-    fireEvent.click(screen.getByTestId('ontology-rail-tab-relations'));
+    fireEvent.mouseDown(screen.getByTestId('ontology-rail-tab-relations'));
     fireEvent.click(screen.getByTestId('ontology-add-relation'));
 
     const fields = fieldsOf(form, 'relation').fields;
@@ -939,54 +939,21 @@ describe('OntologyCanvasEditor', () => {
     expect(Number(label.getAttribute('y'))).toBeLessThan(40);
   });
 
-  // The panel is a form, not a legend: it starts at the third column's width in the
-  // visual spec (260 / 1fr / 320) and the reader can trade canvas for it. The
-  // divider is a control, so it also works from the keyboard and resets on a
-  // double click.
-  it('resizes the panel from the divider', () => {
+  // The panel is a form, not a legend: it shares a resizable panel group with the
+  // canvas, so the reader can trade canvas width for it without a hand-written
+  // divider. The shared primitive owns drag, keyboard and double-click handling.
+  it('splits the canvas and the detail panel with the shared resizable group', () => {
     renderEditor();
     const panel = screen.getByTestId('ontology-detail-panel');
-    expect(panel.style.width).toBe('320px');
+    expect(panel).toBeInTheDocument();
 
     const divider = screen.getByTestId('ontology-panel-resizer');
-    // Mouse events, not pointer events: jsdom has no `PointerEvent` constructor, so
-    // a pointer-dispatched event loses `clientX` and nothing can be driven. The
-    // divider listens to both.
-    fireEvent.mouseDown(divider, { clientX: 1000 });
-    fireEvent.mouseMove(divider, { clientX: 940 });
-    fireEvent.mouseUp(divider);
-    // Dragging the divider left widens the panel.
-    expect(panel.style.width).toBe('380px');
+    expect(divider).toHaveAttribute('data-slot', 'resizable-handle');
 
-    fireEvent.keyDown(divider, { key: 'ArrowRight' });
-    expect(panel.style.width).toBe('364px');
-    fireEvent.keyDown(divider, { key: 'ArrowLeft' });
-    expect(panel.style.width).toBe('380px');
-
-    fireEvent.doubleClick(divider);
-    expect(panel.style.width).toBe('320px');
-  });
-
-  // Neither end can be squeezed away: the panel keeps its minimum, and the canvas
-  // keeps `MinCanvasWidth`. The mock reports a 900px canvas, so the ceiling is
-  // 320 + 900 - 280 = 940.
-  it('keeps both the panel and the canvas usable', () => {
-    renderEditor();
-    const panel = screen.getByTestId('ontology-detail-panel');
-    const divider = screen.getByTestId('ontology-panel-resizer');
-
-    fireEvent.mouseDown(divider, { clientX: 0 });
-    fireEvent.mouseMove(divider, { clientX: 4000 });
-    fireEvent.mouseUp(divider);
-    expect(panel.style.width).toBe('260px');
-
-    // Back the other way: the ceiling is measured from the state at the START of
-    // the drag, so a 260px panel beside a 900px canvas may grow to 260 + 900 - 280
-    // = 880 before the canvas would drop under its minimum.
-    fireEvent.mouseDown(divider, { clientX: 4000 });
-    fireEvent.mouseMove(divider, { clientX: 0 });
-    fireEvent.mouseUp(divider);
-    expect(panel.style.width).toBe('880px');
+    const group = divider.closest('[data-slot="resizable-panel-group"]');
+    expect(group).not.toBeNull();
+    expect(group).toHaveAttribute('data-panel-group-direction', 'horizontal');
+    expect(panel.closest('[data-slot="resizable-panel"]')).not.toBeNull();
   });
 
   it('edits the selected entity through the panel', () => {

@@ -299,18 +299,6 @@ const routeConfigOptions = [
       },
     ],
   },
-  {
-    path: Routes.CompilationTemplatesEditNext,
-    layout: false,
-    Component: () =>
-      import('@/pages/user-setting/compilation-templates/edit-next'),
-  },
-  {
-    path: `${Routes.CompilationTemplatesEditNext}/:id`,
-    layout: false,
-    Component: () =>
-      import('@/pages/user-setting/compilation-templates/edit-next'),
-  },
   // The three workspaces that outgrew the editor's header. Instances and actions
   // are separate routes because they answer different questions for different
   // roles, and the audit is read-only by design.

@@ -54,7 +54,14 @@ import {
   IActionCallResult,
   IModelAction,
 } from '@/interfaces/database/ontology-model';
-import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 /** The mapping is stored as strings; anything else is normalised on submit. */
@@ -374,6 +381,60 @@ export function ActionRunTest({
     }
   }, [binding, deleteBinding, templateId, action.name, t]);
 
+  const handleServerChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      setServer(event.target.value);
+    },
+    [],
+  );
+
+  const handleToolChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      setTool(event.target.value);
+    },
+    [],
+  );
+
+  const handleRefetchTools = useCallback(() => {
+    void refetchTools();
+  }, [refetchTools]);
+
+  const handleMappingTextChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setMappingText(event.target.value);
+    },
+    [],
+  );
+
+  const handleReadOnlyChange = useCallback(
+    (next: boolean | 'indeterminate') => {
+      setReadOnly(next === true);
+    },
+    [],
+  );
+
+  const handleQaCallableChange = useCallback(
+    (next: boolean | 'indeterminate') => {
+      setQaCallable(next === true);
+    },
+    [],
+  );
+
+  const handleRiskAckChange = useCallback((next: boolean | 'indeterminate') => {
+    setRiskAck(next === true);
+  }, []);
+
+  const handleReasonChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      setReason(event.target.value);
+    },
+    [],
+  );
+
+  const handleClose = useCallback(() => {
+    setOpen(false);
+  }, []);
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
@@ -431,7 +492,7 @@ export function ActionRunTest({
               value={server}
               className="h-8 font-mono text-xs"
               placeholder={knownServers[0] ?? 'http://127.0.0.1:18080/mcp'}
-              onChange={(e) => setServer(e.target.value)}
+              onChange={handleServerChange}
             />
             <datalist id="run-test-server-options">
               {knownServers.map((item) => (
@@ -474,7 +535,7 @@ export function ActionRunTest({
                   value={tool}
                   className="h-8 text-xs"
                   placeholder="get_weather"
-                  onChange={(e) => setTool(e.target.value)}
+                  onChange={handleToolChange}
                 />
                 {toolsError ? (
                   <span className="text-state-error break-all">
@@ -506,7 +567,7 @@ export function ActionRunTest({
                   variant="outline"
                   size="sm"
                   className="self-start"
-                  onClick={() => refetchTools()}
+                  onClick={handleRefetchTools}
                 >
                   {t(
                     'knowledgeCompilation.ontologyInspect.actionBindingToolsRefresh',
@@ -553,7 +614,7 @@ export function ActionRunTest({
               rows={5}
               className="font-mono text-xs"
               placeholder={'{\n  "query": "contract.preconditions"\n}'}
-              onChange={(e) => setMappingText(e.target.value)}
+              onChange={handleMappingTextChange}
             />
             <span className="text-text-disabled">
               {t(
@@ -569,7 +630,7 @@ export function ActionRunTest({
           <label className="flex items-start gap-2">
             <Checkbox
               checked={readOnly}
-              onCheckedChange={(next) => setReadOnly(!!next)}
+              onCheckedChange={handleReadOnlyChange}
             />
             <span>
               {t('knowledgeCompilation.ontologyInspect.actionRunTestReadOnly', {
@@ -582,7 +643,7 @@ export function ActionRunTest({
           <label className="flex items-start gap-2">
             <Checkbox
               checked={qaCallable}
-              onCheckedChange={(next) => setQaCallable(!!next)}
+              onCheckedChange={handleQaCallableChange}
             />
             <span>
               {t(
@@ -599,7 +660,7 @@ export function ActionRunTest({
             <label className="flex items-start gap-2 rounded border border-state-warning p-2 text-state-warning">
               <Checkbox
                 checked={riskAck}
-                onCheckedChange={(next) => setRiskAck(!!next)}
+                onCheckedChange={handleRiskAckChange}
               />
               <span>
                 {t(
@@ -625,7 +686,7 @@ export function ActionRunTest({
                 value={reason}
                 rows={2}
                 className="text-xs"
-                onChange={(e) => setReason(e.target.value)}
+                onChange={handleReasonChange}
               />
             </div>
           )}
@@ -689,7 +750,7 @@ export function ActionRunTest({
               })}
             </Button>
           )}
-          <Button variant="outline" onClick={() => setOpen(false)}>
+          <Button variant="outline" onClick={handleClose}>
             {t('common.cancel')}
           </Button>
           {/* A binding without a tool is refused by the server, so the button

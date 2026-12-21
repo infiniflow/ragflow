@@ -14,7 +14,14 @@
  *  limitations under the License.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -212,6 +219,40 @@ export const CompetencyQuestionsPanel = ({
     measuredElements?.[0] ??
     declaredElements[0];
 
+  const handlePickQuestion = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      const type = event.currentTarget.dataset.type ?? '';
+      if (type) {
+        setActiveId(type);
+      }
+    },
+    [],
+  );
+
+  const handleEditActive = useCallback(() => {
+    if (active) {
+      onEdit(active.question);
+    }
+  }, [active, onEdit]);
+
+  const handleDeleteActive = useCallback(() => {
+    if (active) {
+      onDelete(active.question.type);
+    }
+  }, [active, onDelete]);
+
+  const handleDeriveActive = useCallback(() => {
+    if (active) {
+      onDerive?.(active.question);
+    }
+  }, [active, onDerive]);
+
+  const handleLocateElement = useCallback(() => {
+    if (locateElement) {
+      onLocate?.(`${locateElement.kind}:${locateElement.name}`);
+    }
+  }, [locateElement, onLocate]);
+
   if (loading && rows.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-text-secondary">
@@ -247,7 +288,8 @@ export const CompetencyQuestionsPanel = ({
             <button
               key={row.question.type}
               type="button"
-              onClick={() => setActiveId(row.question.type)}
+              data-type={row.question.type}
+              onClick={handlePickQuestion}
               className={`flex w-full flex-col gap-1 border-b border-border-button px-4 py-3 text-left transition-colors ${
                 isActive ? 'bg-bg-card' : 'hover:bg-bg-card/60'
               }`}
@@ -297,7 +339,7 @@ export const CompetencyQuestionsPanel = ({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => onEdit(active.question)}
+                  onClick={handleEditActive}
                   disabled={disabled}
                 >
                   {t('knowledgeCompilation.ontologyCqEdit', {
@@ -307,7 +349,7 @@ export const CompetencyQuestionsPanel = ({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => onDelete(active.question.type)}
+                  onClick={handleDeleteActive}
                   disabled={disabled}
                 >
                   {t('knowledgeCompilation.ontologyCqDelete', {
@@ -401,7 +443,7 @@ export const CompetencyQuestionsPanel = ({
                       variant="outline"
                       size="sm"
                       disabled={disabled}
-                      onClick={() => onDerive(active.question)}
+                      onClick={handleDeriveActive}
                     >
                       {t('knowledgeCompilation.ontologyCqDerive', {
                         defaultValue: 'Derive elements',
@@ -426,9 +468,7 @@ export const CompetencyQuestionsPanel = ({
                   variant="outline"
                   size="sm"
                   disabled={disabled}
-                  onClick={() =>
-                    onLocate(`${locateElement.kind}:${locateElement.name}`)
-                  }
+                  onClick={handleLocateElement}
                 >
                   {t('knowledgeCompilation.ontologyCqLocate', {
                     defaultValue: 'Locate {{name}} in canvas',
@@ -621,6 +661,36 @@ export const CompetencyQuestionDialog = ({
       elements: toggleCompetencyElement(prev.elements, clause),
     }));
   };
+  const handlePickSuggestion = (event: MouseEvent<HTMLButtonElement>) => {
+    pickElement(event.currentTarget.dataset.clause ?? '');
+  };
+  const handleTypeChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setDraft((prev) => ({ ...prev, type: event.target.value }));
+  };
+  const handleQuestionInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    onQuestionChange(event.target.value);
+  };
+  const handleElementsChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    setElementsEdited(true);
+    setDraft((prev) => ({ ...prev, elements: event.target.value }));
+  };
+  const handleCancel = () => {
+    onOpenChange(false);
+  };
+  const handleSubmit = () => {
+    // The button is disabled without an element, so this only guards the path
+    // where the derivation effect has not flushed yet. An empty list must never
+    // reach the template: the backend reads it as "nothing required" and would
+    // report the question as answered.
+    const elements =
+      draft.elements.trim() ||
+      traceCompetencyElements(draft.question, vocabulary).elements;
+    onSubmit({
+      type: draft.type.trim(),
+      question: draft.question.trim(),
+      elements,
+    });
+  };
   const invalid =
     !draft.type.trim() || !draft.question.trim() || duplicate || noElements;
 
@@ -643,9 +713,7 @@ export const CompetencyQuestionDialog = ({
             {t('knowledgeCompilation.ontologyCqId', { defaultValue: 'ID' })}
             <Input
               value={draft.type}
-              onChange={(event) =>
-                setDraft((prev) => ({ ...prev, type: event.target.value }))
-              }
+              onChange={handleTypeChange}
               className="font-mono"
             />
             {duplicate && (
@@ -662,7 +730,7 @@ export const CompetencyQuestionDialog = ({
             })}
             <Input
               value={draft.question}
-              onChange={(event) => onQuestionChange(event.target.value)}
+              onChange={handleQuestionInputChange}
             />
           </label>
           <div className="flex flex-col gap-1 text-xs text-text-secondary">
@@ -696,10 +764,7 @@ export const CompetencyQuestionDialog = ({
               value={draft.elements}
               rows={3}
               placeholder={CompetencyElementGrammar}
-              onChange={(event) => {
-                setElementsEdited(true);
-                setDraft((prev) => ({ ...prev, elements: event.target.value }));
-              }}
+              onChange={handleElementsChange}
               className="font-mono text-xs"
             />
             {suggestions.length > 0 && (
@@ -718,7 +783,8 @@ export const CompetencyQuestionDialog = ({
                       title={
                         suggestion.aliases.join(' / ') || suggestion.clause
                       }
-                      onClick={() => pickElement(suggestion.clause)}
+                      data-clause={suggestion.clause}
+                      onClick={handlePickSuggestion}
                       className={
                         selectedClauses.has(suggestion.clause)
                           ? 'rounded border border-state-success px-1.5 py-0.5 text-[11px] text-state-success'
@@ -761,26 +827,10 @@ export const CompetencyQuestionDialog = ({
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={handleCancel}>
             {t('common.cancel', { defaultValue: 'Cancel' })}
           </Button>
-          <Button
-            disabled={invalid || saving}
-            onClick={() => {
-              // The button is disabled without an element, so this only guards
-              // the path where the derivation effect has not flushed yet. An
-              // empty list must never reach the template: the backend reads it
-              // as "nothing required" and would report the question as answered.
-              const elements =
-                draft.elements.trim() ||
-                traceCompetencyElements(draft.question, vocabulary).elements;
-              onSubmit({
-                type: draft.type.trim(),
-                question: draft.question.trim(),
-                elements,
-              });
-            }}
-          >
+          <Button disabled={invalid || saving} onClick={handleSubmit}>
             {t('common.save', { defaultValue: 'Save' })}
           </Button>
         </DialogFooter>

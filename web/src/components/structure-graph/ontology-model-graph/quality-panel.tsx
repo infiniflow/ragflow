@@ -346,6 +346,30 @@ export function OntologyQualityPanel({
    * be interrupted — or reset by a refetch — is what turns a deliberate
    * selection into a click that does nothing.
    */
+  const toggleFix = (fix: OntologyFixAction) => () => {
+    setSelected((current) =>
+      current.some((item) => fixKey(item) === fixKey(fix))
+        ? current.filter((item) => fixKey(item) !== fixKey(fix))
+        : [...current, fix],
+    );
+  };
+
+  const handleRunBatch = () => {
+    void runBatch();
+  };
+
+  const handleClearSelection = () => {
+    setSelected([]);
+  };
+
+  const handleFocusClassClick = (target: string) => () => {
+    onFocusClass?.(target);
+  };
+
+  const handleToggleOpen = () => {
+    setOpen((current) => !current);
+  };
+
   const selectControl = (key: string, fix: OntologyFixAction): ReactNode => {
     if (!onApplyFixes) return null;
     const checked = selected.some((item) => fixKey(item) === fixKey(fix));
@@ -355,13 +379,7 @@ export function OntologyQualityPanel({
           type="checkbox"
           data-testid={`ontology-quality-select-${key}`}
           checked={checked}
-          onChange={() =>
-            setSelected((current) =>
-              current.some((item) => fixKey(item) === fixKey(fix))
-                ? current.filter((item) => fixKey(item) !== fixKey(fix))
-                : [...current, fix],
-            )
-          }
+          onChange={toggleFix(fix)}
         />
         {t('knowledgeCompilation.ontologyQualitySelect', {
           defaultValue: 'Select',
@@ -390,7 +408,7 @@ export function OntologyQualityPanel({
           data-testid="ontology-quality-apply-batch"
           disabled={selected.length === 0 || applying}
           className="underline decoration-dotted disabled:opacity-50"
-          onClick={() => void runBatch()}
+          onClick={handleRunBatch}
         >
           {applying
             ? t('knowledgeCompilation.ontologyQualityApplying', {
@@ -413,7 +431,7 @@ export function OntologyQualityPanel({
             type="button"
             data-testid="ontology-quality-clear-selection"
             className="text-text-secondary underline decoration-dotted"
-            onClick={() => setSelected([])}
+            onClick={handleClearSelection}
           >
             {t('knowledgeCompilation.ontologyQualityClearSelection', {
               defaultValue: 'Clear',
@@ -429,7 +447,7 @@ export function OntologyQualityPanel({
       <button
         type="button"
         className="text-left underline decoration-dotted"
-        onClick={() => onFocusClass(target)}
+        onClick={handleFocusClassClick(target)}
       >
         {name}
       </button>
@@ -450,7 +468,9 @@ export function OntologyQualityPanel({
       className="flex flex-col"
     >
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className={count > 0 ? 'text-[#F0A020]' : 'text-text-secondary'}>
+        <span
+          className={count > 0 ? 'text-state-warning' : 'text-text-secondary'}
+        >
           {label}
         </span>
         <span className="font-medium text-text-primary">{count}</span>
@@ -499,7 +519,7 @@ export function OntologyQualityPanel({
         {nothingMeasured && (
           <span
             data-testid="ontology-quality-nothing-measured"
-            className="text-[#F0A020]"
+            className="text-state-warning"
           >
             {t('knowledgeCompilation.ontologyQualityNothingMeasured', {
               entities: compiledInstances,
@@ -514,7 +534,7 @@ export function OntologyQualityPanel({
           // an effect that cannot happen: nothing was applied yet.
           <span
             data-testid="ontology-quality-pending"
-            className="text-[#F0A020]"
+            className="text-state-warning"
           >
             {t('knowledgeCompilation.ontologyQualityPending', {
               count: selected.length,
@@ -526,7 +546,7 @@ export function OntologyQualityPanel({
           type="button"
           data-testid="ontology-quality-toggle"
           className="underline decoration-dotted"
-          onClick={() => setOpen((current) => !current)}
+          onClick={handleToggleOpen}
         >
           {open
             ? t('knowledgeCompilation.ontologyQualityHide', {
@@ -824,7 +844,7 @@ export function OntologyQualityPanel({
           )}
 
           {applyError && (
-            <span className="text-[#F0A020]">
+            <span className="text-state-warning">
               {t('knowledgeCompilation.ontologyQualityApplyFailed', {
                 message: applyError,
                 defaultValue: 'The template was not changed: {{message}}',

@@ -228,10 +228,10 @@ export const useFetchOntologyModelVersions = (id?: string) => {
  * the listing: the listing shows every model at once, and the datasets are a
  * decision about one of them.
  */
-export const useFetchOntologyModelImpact = (id?: string) => {
+export const useFetchOntologyModelImpact = (id?: string, enabled = true) => {
   const { data, isFetching: loading } = useQuery<IOntologyModelImpact>({
     queryKey: OntologyModelKeys.datasets(id),
-    enabled: !!id,
+    enabled: !!id && enabled,
     gcTime: 0,
     queryFn: async () => {
       const { data } = await listOntologyModelDatasets(id!);

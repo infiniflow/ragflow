@@ -21,10 +21,9 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import { useOntologyEvidenceChunks } from '@/hooks/use-ontology-abox-request';
 import { IOntologyEvidence } from '@/interfaces/database/ontology-model';
-import kbService from '@/services/knowledge-service';
-import { useQueries } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 interface OntologyEvidenceSheetProps {
@@ -40,44 +39,12 @@ interface OntologyEvidenceSheetProps {
   evidence?: IOntologyEvidence[];
 }
 
-export interface EvidenceChunk {
-  id: string;
-  text: string;
-}
-
 /**
  * Characters of source kept on each side of a quote. Enough to read the quote in
  * the sentence it belongs to — which is the whole reason to show the source —
  * without turning the panel into a document reader.
  */
 const contextWindow = 180;
-
-/**
- * One request per document, because the chunk endpoint is document-scoped and a
- * dataset-scope row's chunks come from every document that mentioned the
- * instance. Asking once per document is what keeps the sheet honest about "this
- * instance was read in three documents" instead of showing one of them.
- */
-export const loadEvidenceChunks = async (
-  datasetId: string,
-  documentId: string,
-  chunkIds: string[],
-): Promise<EvidenceChunk[]> => {
-  const response = await kbService.chunkList({
-    dataset_id: datasetId,
-    document_id: documentId,
-    chunk_ids: chunkIds,
-    page_size: 100,
-  });
-  const chunks = (response?.data?.data?.chunks ?? []) as Record<
-    string,
-    unknown
-  >[];
-  return chunks.map((chunk) => ({
-    id: String(chunk.chunk_id ?? chunk.id ?? ''),
-    text: String(chunk.content_with_weight ?? ''),
-  }));
-};
 
 /**
  * Shows the text an instance or an assertion was extracted from.
@@ -105,12 +72,15 @@ export function OntologyEvidenceSheet({
   evidence,
 }: OntologyEvidenceSheetProps) {
   const { t } = useTranslation();
+  const handleInteractOutside = useCallback((event: Event) => {
+    event.preventDefault();
+  }, []);
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange} modal={false}>
       <SheetContent
         className="w-1/2 max-w-[700px] flex flex-col"
-        onInteractOutside={(e) => e.preventDefault()}
+        onInteractOutside={handleInteractOutside}
       >
         <SheetHeader>
           <SheetTitle>
@@ -180,16 +150,12 @@ export function OntologyEvidenceView({
     return Array.from(set);
   }, [chunkIds, quotes]);
 
-  const queries = useQueries({
-    queries: documents.map((documentId) => ({
-      queryKey: ['ontology-evidence', datasetId, documentId, ids],
-      enabled: open && !!datasetId && ids.length > 0,
-      queryFn: () => loadEvidenceChunks(datasetId as string, documentId, ids),
-    })),
+  const { chunks, loading } = useOntologyEvidenceChunks({
+    open,
+    datasetId,
+    documentIds: documents,
+    chunkIds: ids,
   });
-
-  const chunks = queries.flatMap((query) => query.data ?? []);
-  const loading = queries.some((query) => query.isLoading);
   const textByChunkId = useMemo(() => {
     const map = new Map<string, string>();
     chunks.forEach((chunk) => {
