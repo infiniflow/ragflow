@@ -465,7 +465,7 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
 	for _, c := range chunks {
-		fmt.Fprintf(&sb, "[ID:%s] %s\n", c.ID, c.Content)
+		fmt.Fprintf(&sb, "[ID:%s] %s\n", c.ID, c.Content+c.ImageEvidence)
 	}
 	return sb.String()
 }
@@ -504,6 +504,9 @@ func referenceChunksFromRetrieval(chunks []RetrievalChunk) []map[string]any {
 			"similarity":          c.Score,
 			"term_similarity":     c.TermSimilarity,
 			"vector_similarity":   c.VectorSimilarity,
+		}
+		if len(c.ImageRefs) > 0 {
+			chunk["image_refs"] = c.ImageRefs
 		}
 		if c.URL != "" {
 			chunk["url"] = c.URL
