@@ -170,6 +170,7 @@ func decisionBackendFromEnv() *decisionBackend {
 // Each backend also gets its own breaker, which is what keeps one broken
 // instance from silencing the gate for every other tenant.
 func newDecisionBackend(url, key, model string) *decisionBackend {
+	apiKeyRef := key
 	return &decisionBackend{
 		url:      url,
 		key:      key,
@@ -179,7 +180,7 @@ func newDecisionBackend(url, key, model string) *decisionBackend {
 		// This configuration supplies the complete endpoint, including any
 		// custom path, rather than the provider's base URL.
 		driver:    models.NewSystemOneModel(map[string]string{"default": url}, models.URLSuffix{Decision: "/"}),
-		apiConfig: &models.APIConfig{ApiKey: &key},
+		apiConfig: &models.APIConfig{ApiKey: &apiKeyRef},
 		breaker:   newDecisionBreaker(),
 	}
 }
