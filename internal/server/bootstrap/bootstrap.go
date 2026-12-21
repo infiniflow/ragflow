@@ -91,6 +91,6 @@ func GetServerType(args *ServerArgs) common.ServerType {
 	case "migrate":
 		return common.ServerTypeMigrate
 	default:
-		return common.ServerTypeUnknown
+		return getEditionServerType(*args.Mode)
 	}
 }

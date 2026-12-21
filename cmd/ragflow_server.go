@@ -240,11 +240,6 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	serverName := "ragflow_standalone"
 	if arguments.Mode != nil {
 		serverType = bootstrap.GetServerType(arguments)
-		if serverType == common.ServerTypeUnknown {
-			if editionType, ok := editionServerType(*arguments.Mode); ok {
-				serverType = editionType
-			}
-		}
 		serverName = bootstrap.TempServerName(serverType, arguments.Name)
 	}
 
