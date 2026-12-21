@@ -317,6 +317,8 @@ func TestLuxorProvider_DestroyInstanceRetriesClose(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			p.instancesMu.Lock()
+			defer p.instancesMu.Unlock()
 			if calls.Load() != 2 || len(p.instances) != 0 {
 				t.Fatalf("close calls = %d, tracked instances = %d", calls.Load(), len(p.instances))
 			}
@@ -329,12 +331,21 @@ func TestLuxorProvider_DestroyInstanceReclaimsFailedClose(t *testing.T) {
 		p, inst := newLuxorCloseTestInstance(t, "http://127.0.0.1:1", &http.Client{})
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if err := p.DestroyInstance(ctx, inst); err == nil || len(p.instances) != 1 {
-			t.Fatalf("failed close = %v, tracked instances = %d", err, len(p.instances))
+		if err := p.DestroyInstance(ctx, inst); err == nil {
+			t.Fatal("expected canceled close to fail")
+		}
+		tracked := func() bool {
+			p.instancesMu.Lock()
+			defer p.instancesMu.Unlock()
+			_, ok := p.instances[inst.InstanceID]
+			return ok
+		}
+		if !tracked() {
+			t.Fatal("failed close lost its session")
 		}
 		time.Sleep(p.maxLifetime)
 		synctest.Wait()
-		if len(p.instances) != 0 {
+		if tracked() {
 			t.Fatal("expired session still tracked")
 		}
 	})
