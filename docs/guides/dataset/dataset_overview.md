@@ -25,7 +25,7 @@ The configuration page allows you to manage the core settings of a Dataset. Basi
 - **Avatar**: The avatar of the Dataset. Image uploads are supported, with a maximum file size of 4 MB.
 - **Description**: A description of the Dataset, used to explain its data scope, business purpose, or maintenance information.
 - **Permissions**: Controls access to the Dataset and the scope of allowed operations.
-- **Embedding model**: The model used to vectorize chunks. When chunks already exist, changing the model requires a compatibility check against existing vectors. Saving the change does not automatically re-embed existing chunks.
+- **Embedding model**: The model used to vectorize chunks. See [Dataset configuration](./configuration.md) for the compatibility check and model-switch requirements.
 - **PageRank**: Sets the PageRank score for the Dataset. During retrieval, this score is added to the hybrid similarity score of matching chunks from the Dataset, increasing their ranking weight. This is useful when searching across multiple Datasets, and you want to prioritize content from a specific Dataset.
 
 ## Dataset Page Overview

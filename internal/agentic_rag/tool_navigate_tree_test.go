@@ -194,7 +194,7 @@ func TestNavigateTreeToolAppliesBoundDocumentScope(t *testing.T) {
 	}})
 
 	tool := NewNavigateTreeTool([]string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	if _, err := tool.InvokableRun(ctx, `{"query":"q"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestNavigateTreeToolRejectsDocumentOutsideBoundScope(t *testing.T) {
 	}})
 
 	tool := NewNavigateTreeTool([]string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_scope":["d2"]}`)
 	if err != nil {
 		t.Fatalf("out-of-scope document must not abort the loop: %v", err)
@@ -232,7 +232,7 @@ func TestNavigateTreeToolWithEmptyDocumentScopeSkipsTheRoute(t *testing.T) {
 	}})
 
 	tool := NewNavigateTreeTool([]string{"kb1"})
-	ctx := WithConversationKey(withDocumentScope(context.Background(), []string{}), "test-nav-tree-empty-doc-scope")
+	ctx := WithConversationKey(WithDocumentScope(context.Background(), []string{}), "test-nav-tree-empty-doc-scope")
 	out, err := tool.InvokableRun(ctx, `{"query":"q"}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)

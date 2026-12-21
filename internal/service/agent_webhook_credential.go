@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -157,6 +159,9 @@ func (s *AgentWebhookCredentialService) Revoke(ctx context.Context, canvasID str
 	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if userID == "" {
 		return permission.ErrUnauthenticated
+	}
+	if err := permission.NewDatabaseChecker(s.db).CheckFeature(ctx, "agent", permission.ActionRead); err != nil {
+		return err
 	}
 	return dao.RevokeAgentWebhookCredential(ctx, s.db, canvasID, userID)
 }

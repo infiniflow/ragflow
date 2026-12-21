@@ -1,4 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { LlmSettingSchema } from '@/components/llm-setting-items/next';
+import { isExclusiveExtractor } from '@/ee/utils/extractor-params-private';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
@@ -7,7 +24,12 @@ import { z } from 'zod';
 const isGroupEnabled = (v: number | boolean | undefined) =>
   v === true || v === 1;
 
-export const FormSchema = z
+const modelSchema = z.object({
+  ...LlmSettingSchema,
+  llm_id: z.string().optional(),
+});
+
+const standardSchema = z
   .object({
     keywords: z
       .object({
@@ -45,13 +67,11 @@ export const FormSchema = z
         built_in_metadata: z.any().optional(),
       })
       .optional(),
-    ...LlmSettingSchema,
-    // No required mark on the model field — an LLM is optional for extraction.
-    llm_id: z.string().optional(),
+    ...modelSchema.shape,
   })
   .superRefine((data, ctx) => {
     // Same enabled-with-nothing-to-extract rules as the canvas checklist
-    // (pages/agent/utils/canvas-checklist.ts): a group switched on with
+    // (pages/agent/utils/canvas-checklist/required-fields.ts): a group switched on with
     // top_n < 1 fails the Go canvas build at parse time, and tags without
     // a tag file silently skip — catch both at save time instead.
     if (isGroupEnabled(data.keywords?.enabled)) {
@@ -90,4 +110,17 @@ export const FormSchema = z
     }
   });
 
-export type ExtractorFormSchemaType = z.infer<typeof FormSchema>;
+export type ExtractorFormSchemaType = z.infer<typeof standardSchema>;
+
+export const FormSchema = z
+  .custom<ExtractorFormSchemaType>()
+  .transform((values, ctx) => {
+    const result = (
+      isExclusiveExtractor(values) ? modelSchema : standardSchema
+    ).safeParse(values);
+    if (!result.success) {
+      result.error.issues.forEach((issue) => ctx.addIssue(issue));
+      return z.NEVER;
+    }
+    return { ...values, ...result.data };
+  });

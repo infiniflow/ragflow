@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,17 +199,14 @@ Create a concise and faithful summary of the provided text content.
 // RWMutex; tests swap it via SetExtractorChatInvoker.
 type ExtractorComponent struct {
 	Param schema.ExtractorParam
-	// resume holds the extraction mode attachResumeHook registered at
+	// exclusive holds the extraction mode attachExtractorHook registered at
 	// construction; nil when none is enabled.
-	resume resumeHook
+	exclusive extractorHook
+	disabled  bool
 }
 
-// resumeHook is an extraction mode: the enabled gate feeding the progress
-// split and the phase run itself. attachResumeHook attaches it at
-// construction; a nil hook means no mode runs. The hook stays unexported:
-// it is this package's internal phase wiring, not a public extension point.
-type resumeHook interface {
-	Enabled() bool
+// A non-nil hook owns extraction for this component.
+type extractorHook interface {
 	Run(ctx context.Context, db *gorm.DB, in extractorInputs, w progress.Window) error
 }
 
@@ -234,11 +232,19 @@ type resumeHook interface {
 // errors here surface as canvas compile failures so a malformed
 // param is caught at build time rather than mid-run.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
-	p := schema.ExtractorParam{}.Defaults()
+	c := &ExtractorComponent{Param: schema.ExtractorParam{}.Defaults()}
+	p := &c.Param
 	if params != nil {
 		if v, ok := params["llm_id"].(string); ok {
 			p.LLMID = v
 		}
+
+		if err := attachExtractorHook(c, params); err != nil {
+			return nil, err
+		}
+	}
+
+	if params != nil && c.exclusive == nil && !c.disabled {
 
 		// 1. Keywords
 		if kwRaw, ok := params["keywords"].(map[string]any); ok {
@@ -318,9 +324,6 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("extractor: param check: %w", err)
 	}
-	c := &ExtractorComponent{Param: p}
-	// Attaches the extraction mode when its params are configured.
-	attachResumeHook(c, params)
 	return c, nil
 }
 
@@ -369,8 +372,8 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 // consumers can wire into. Mirrors schema.ExtractorOutputs.
 //
 //	chunks         []map[string]any — input chunks, each augmented with
-//	                                 extracted modular fields (important_kwd,
-//	                                 question_kwd, tag_feas, summary, metadata).
+//	                                 extracted modular fields (keywords,
+//	                                 questions, tag_feas, summary, metadata).
 //
 // set_output contract
 //
@@ -381,7 +384,7 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 //	set_output("_ERROR", ...)).
 func (c *ExtractorComponent) Outputs() map[string]string {
 	return map[string]string{
-		"chunks": "Extraction results — input chunks, each enriched with modular extraction fields (important_kwd, question_kwd, tag_feas, summary, metadata).",
+		"chunks": "Extraction results — input chunks, each enriched with modular extraction fields (keywords, questions, tag_feas, summary, metadata).",
 		"_ERROR": "Optional short-circuit error message (reserved for the future TOC branch and other error paths).",
 	}
 }
@@ -480,17 +483,19 @@ type extractorResolvedTarget struct {
 	apiKey, baseURL string
 }
 
-// extractorModelCache memoizes per-run chat-model resolution. Within a single
-// ExtractorComponent.Invoke the llm_id is constant, so the chat target
-// (driver/model/apiKey/baseURL) and the context length are resolved once and
-// reused across every chunk / LLM call, avoiding thousands of redundant DAO
-// reads per document. It is scoped to one run via context (never package
-// global) so concurrent documents cannot leak state across tenants, and it is
-// concurrency-safe because the extractor pool runs chunk jobs in parallel.
+// extractorModelCache memoizes per-run chat-model resolution (and the metadata
+// warnings already reported). Within one ExtractorComponent.Invoke the llm_id is
+// constant, so the chat target and the context length are resolved once instead
+// of once per chunk / LLM call. It lives in the run's context (never a package
+// global), so concurrent documents cannot leak state across tenants.
 type extractorModelCache struct {
 	mu      sync.Mutex
 	targets map[string]extractorResolvedTarget
 	ctxLens map[string]int
+
+	// warned de-duplicates the metadata defects this run reported, keyed by
+	// model, key and reason, so a document logs each defect once.
+	warned map[string]struct{}
 
 	// resolveTarget / resolveCtxLen are the underlying resolvers, wired to the
 	// uncached implementations by newExtractorModelCache. Tests may replace
@@ -503,9 +508,29 @@ func newExtractorModelCache() *extractorModelCache {
 	return &extractorModelCache{
 		targets:       make(map[string]extractorResolvedTarget),
 		ctxLens:       make(map[string]int),
+		warned:        make(map[string]struct{}),
 		resolveTarget: resolveExtractorChatTargetUncached,
 		resolveCtxLen: extractorContextLengthUncached,
 	}
+}
+
+// firstWarn reports whether topic has not been reported yet in this run, and
+// marks it reported. A nil cache always reports, so a caller without one never
+// loses the log.
+func (m *extractorModelCache) firstWarn(topic string) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, seen := m.warned[topic]; seen {
+		return false
+	}
+	if m.warned == nil {
+		m.warned = make(map[string]struct{})
+	}
+	m.warned[topic] = struct{}{}
+	return true
 }
 
 // target returns the resolved chat target for llmID, computing and caching it
@@ -792,6 +817,9 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	// of being re-resolved in every callRaw / fitExtractorMessages.
 	ctx = withExtractorModelCache(ctx)
 	in := c.resolveInputs(inputs)
+	if c.disabled {
+		return map[string]any{"chunks": in.chunks}, ctx.Err()
+	}
 	if in.lang == "" {
 		in.lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
 	}
@@ -817,17 +845,25 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}, nil
 	}
 
-	resumeOn := c.resume != nil && c.resume.Enabled()
+	// Enrich the original rows in place. Image children are already model
+	// output and only need tokenization and embedding.
+	rows := in.chunks
+	isDescription := func(row map[string]any) bool { return entity.SourceImageID(row) != "" }
+	if slices.ContainsFunc(rows, isDescription) {
+		in.chunks = slices.DeleteFunc(slices.Clone(rows), isDescription)
+	}
+
+	exclusiveOn := c.exclusive != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled
-	phaseWindows := progress.NewSplit(resumeOn, keywordsOn, tagsOn, remainingOn)
+	phaseWindows := progress.NewSplit(exclusiveOn, keywordsOn, tagsOn, remainingOn)
 
-	// The attached mode runs first so its important_kwd and metadata are
+	// The attached mode runs first so its keywords and metadata are
 	// available to downstream stages without triggering generic summary
 	// shadowing.
-	if resumeOn {
-		if err := c.resume.Run(ctx, db, in, phaseWindows.Take(true).WithPhase("chunk:resume")); err != nil {
+	if exclusiveOn {
+		if err := c.exclusive.Run(ctx, db, in, phaseWindows.Take(true)); err != nil {
 			return nil, fmt.Errorf("extractor: %w", err)
 		}
 	}
@@ -863,17 +899,17 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks": in.chunks,
+		"chunks": rows,
 	}, nil
 }
 
 // extractorLLMCacheKey builds the cache key for one textual extraction. The
-// chunk id — not the chunk text — carries the chunk's identity: it already
-// derives from the text (component.ChunkID) and is the same handle the persist
-// stage uses, so the two stages agree on what "the same chunk" is. Returns ""
+// chunk id identifies the engine row, but an edit keeps that id while changing
+// the body, so the body text also participates in the key: a re-extraction for
+// edited content must not serve the previous body's cached result. Returns ""
 // when the chunk has no id, which makes the cache a no-op for that chunk.
-func extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID string) string {
-	return chunkcache.Key("extractor:"+taskType, modelID, chunkID, systemPrompt)
+func extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID, chunkText string) string {
+	return chunkcache.Key("extractor:"+taskType, modelID, chunkID, systemPrompt, chunkText)
 }
 
 // extractorCacheModelID returns the model identity the per-chunk extraction
@@ -909,7 +945,7 @@ func (c *ExtractorComponent) callTextCached(ctx context.Context, db *gorm.DB, in
 	if modelID == "" {
 		modelID = extractorCacheModelID(ctx, db, in.llmID)
 	}
-	key := extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID)
+	key := extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID, chunkText)
 	if cached, hit := chunkcache.Get(ctx, in.cache, key); hit {
 		return cached, nil
 	}
@@ -925,13 +961,13 @@ func (c *ExtractorComponent) callTextCached(ctx context.Context, db *gorm.DB, in
 }
 
 // runAutoKeywords extracts keywords for the current chunk and stores
-// them on ck["important_kwd"]. Keyword extraction pins
-// temperature to extractorTemperature (0.2) to mirror
+// them on ck["keywords"]; the Tokenizer derives the index fields from it.
+// Keyword extraction pins temperature to extractorTemperature (0.2).
 func (c *ExtractorComponent) runAutoKeywords(ctx context.Context, db *gorm.DB, in extractorInputs, ck map[string]any, chunkText string) error {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil
 	}
-	if _, exists := ck["important_kwd"]; exists {
+	if _, exists := ck["keywords"]; exists {
 		return nil
 	}
 	if !c.Param.Keywords.Enabled {
@@ -961,22 +997,17 @@ func (c *ExtractorComponent) runAutoKeywords(ctx context.Context, db *gorm.DB, i
 	if len(kwds) == 0 {
 		return nil
 	}
-	tok := tokenizer.New(in.lang)
-	tks, tkErr := tok.Tokenize(strings.Join(kwds, " "))
-	ck["important_kwd"] = kwds
-	if tkErr == nil {
-		ck["important_tks"] = tks
-	}
+	ck["keywords"] = kwds
 	return nil
 }
 
 // runAutoQuestions extracts questions for the current chunk and stores
-// them on ck["question_kwd"]. See runAutoKeywords for the temperature pin.
+// them on ck["questions"]. See runAutoKeywords for the temperature pin.
 func (c *ExtractorComponent) runAutoQuestions(ctx context.Context, db *gorm.DB, in extractorInputs, ck map[string]any, chunkText string) error {
 	if strings.TrimSpace(chunkText) == "" {
 		return nil
 	}
-	if _, exists := ck["question_kwd"]; exists {
+	if _, exists := ck["questions"]; exists {
 		return nil
 	}
 	if !c.Param.Questions.Enabled {
@@ -1014,12 +1045,7 @@ func (c *ExtractorComponent) runAutoQuestions(ctx context.Context, db *gorm.DB, 
 	if len(filtered) == 0 {
 		return nil
 	}
-	tok := tokenizer.New(in.lang)
-	tks, tkErr := tok.Tokenize(strings.Join(filtered, "\n"))
-	ck["question_kwd"] = filtered
-	if tkErr == nil {
-		ck["question_tks"] = tks
-	}
+	ck["questions"] = filtered
 	return nil
 }
 
@@ -1270,7 +1296,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 		modelID = extractorCacheModelID(ctx, db, in.llmID)
 	}
 	var parsed map[string]any
-	if cached, hit := getMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID); hit {
+	if cached, hit := getMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, chunkText); hit {
 		parsed = cached
 	} else {
 		metaTemp := extractorTemperature
@@ -1289,12 +1315,19 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 			// Non-JSON or empty response — nothing to extract, not an error.
 			return nil
 		}
-		parsed = filterMetadataToDeclaredKeys(parsed, c.Param.Metadata.Metadata)
+		parsed = filterMetadataToDeclaredKeys(ctx, modelID, parsed, c.Param.Metadata.Metadata)
 		if len(parsed) == 0 {
 			// Every key fell outside the declared field set — nothing to keep.
 			return nil
 		}
-		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, parsed)
+		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, chunkText, parsed)
+	}
+	// The declared type is part of the field contract, so what the model returned
+	// is brought to it before the merge: one field name must not store a string
+	// in one document and a list in the next.
+	parsed = coerceMetadataToDeclaredTypes(ctx, modelID, parsed, c.Param.Metadata.Metadata)
+	if len(parsed) == 0 {
+		return nil
 	}
 	// Merge into the chunk metadata map, preserving existing keys.
 	var meta map[string]any
@@ -1316,15 +1349,11 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 	return nil
 }
 
-// filterMetadataToDeclaredKeys drops every key that is not part of the
-// declared metadata field set.
-//
-// The rendered schema carries additionalProperties:false, but that is only a
-// hint to the model: a model that renames, pluralizes or invents a field still
-// returns a parseable object, and such a key would otherwise widen the
-// dataset's metadata schema through mergeChunkMetadata. The declared set is
-// therefore enforced here, in code.
-func filterMetadataToDeclaredKeys(parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+// filterMetadataToDeclaredKeys drops every key outside the declared field set.
+// additionalProperties:false in the schema is only a hint to the model, and a
+// key it invents would otherwise widen the dataset's metadata schema, so the set
+// is enforced here.
+func filterMetadataToDeclaredKeys(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
 	allowed := make(map[string]struct{}, len(fields))
 	for _, f := range fields {
 		allowed[f.Key] = struct{}{}
@@ -1332,15 +1361,80 @@ func filterMetadataToDeclaredKeys(parsed map[string]any, fields []common.Metadat
 	kept := make(map[string]any, len(parsed))
 	for k, v := range parsed {
 		if _, ok := allowed[k]; !ok {
-			common.Debug("extractor stage",
-				zap.String("component", componentNameExtractor),
-				zap.String("dropped_metadata_key", k),
-			)
+			warnDroppedMetadataKey(ctx, modelID, metadataDropUndeclaredKey, k, "")
 			continue
 		}
 		kept[k] = v
 	}
 	return kept
+}
+
+// coerceMetadataToDeclaredTypes normalizes the values a model returned to the
+// declared types: a list handed to a scalar field is folded rather than dropped,
+// and a value the type cannot represent is dropped, since keeping it would give
+// the field a second shape across documents. Keys without a supported declared
+// type pass through.
+func coerceMetadataToDeclaredTypes(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+	if len(parsed) == 0 || len(fields) == 0 {
+		return parsed
+	}
+	declared := make(map[string]string, len(fields))
+	for _, field := range fields {
+		fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+		if common.IsMetadataValueType(fieldType) {
+			declared[field.Key] = fieldType
+		}
+	}
+	if len(declared) == 0 {
+		return parsed
+	}
+
+	out := make(map[string]any, len(parsed))
+	for key, value := range parsed {
+		fieldType, ok := declared[key]
+		if !ok {
+			out[key] = value
+			continue
+		}
+		coerced, ok := common.CollapseMetadataListToScalar(value, fieldType)
+		if !ok {
+			warnDroppedMetadataKey(ctx, modelID, metadataDropUnrepresentable, key, fieldType)
+			continue
+		}
+		out[key] = coerced
+	}
+	return out
+}
+
+// Reasons a metadata key the model returned is not stored.
+const (
+	// metadataDropUndeclaredKey: the key is not part of the declared field set.
+	metadataDropUndeclaredKey = "undeclared_key"
+	// metadataDropUnrepresentable: the value cannot be represented as the
+	// declared type.
+	metadataDropUnrepresentable = "unrepresentable_value"
+)
+
+// warnDroppedMetadataKey reports a metadata key the extraction did not keep. The
+// report is de-duplicated per run, so a document logs each defect once instead
+// of once per chunk.
+func warnDroppedMetadataKey(ctx context.Context, modelID, reason, key, declaredType string) {
+	topic := modelID + "\x00" + key + "\x00" + reason
+	if !extractorModelCacheFromCtx(ctx).firstWarn(topic) {
+		return
+	}
+	fields := []zap.Field{
+		zap.String("component", componentNameExtractor),
+		zap.String("dropped_metadata_key", key),
+		zap.String("reason", reason),
+	}
+	if modelID != "" {
+		fields = append(fields, zap.String("model_id", modelID))
+	}
+	if declaredType != "" {
+		fields = append(fields, zap.String("declared_type", declaredType))
+	}
+	common.Warn("extractor stage", fields...)
 }
 
 // extractorChunkText resolves the body an extraction is run against.
@@ -1376,15 +1470,17 @@ func chunkCacheID(ck map[string]any) string {
 
 // metadataLLMCacheKey builds the cache key for one metadata extraction. The
 // schema is part of the key so editing the field set invalidates results
-// extracted against the previous one.
-func metadataLLMCacheKey(llmID, schemaJSON, chunkID string) string {
-	return chunkcache.Key("meta", llmID, chunkID, schemaJSON)
+// extracted against the previous one. The body text is part of it too: an edit
+// keeps the chunk id while changing the body, so metadata extracted for an
+// earlier body must not be served for the edited one.
+func metadataLLMCacheKey(llmID, schemaJSON, chunkID, chunkText string) string {
+	return chunkcache.Key("meta", llmID, chunkID, schemaJSON, chunkText)
 }
 
 // getMetadataLLMCache returns a cached extraction for the given chunk, or
 // (nil, false) on miss / cache unavailable / decode error. Best-effort.
-func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID string) (map[string]any, bool) {
-	data, hit := chunkcache.Get(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID))
+func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID, chunkText string) (map[string]any, bool) {
+	data, hit := chunkcache.Get(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID, chunkText))
 	if !hit {
 		return nil, false
 	}
@@ -1397,12 +1493,12 @@ func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, s
 
 // setMetadataLLMCache stores an extraction result. Best-effort: an unavailable
 // cache or a marshal error is silently ignored.
-func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID string, parsed map[string]any) {
+func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID, chunkText string, parsed map[string]any) {
 	data, err := json.Marshal(parsed)
 	if err != nil {
 		return
 	}
-	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID), string(data))
+	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID, chunkText), string(data))
 }
 
 // extractorChatTarget is one resolved chat endpoint: the driver, the invoked
@@ -1908,9 +2004,9 @@ func extractorContextLengthUncached(ctx context.Context, db *gorm.DB, llmID stri
 	return modelcontext.ResolveModelContentLength(ctx, db, tid, llmID, "", "")
 }
 
-// defaultChatModelRef returns the tenant's default chat model reference —
-// the tenant_model UUID when one is pinned, otherwise the composite
-// "model@provider" id — or "" when the tenant has no default chat model.
+// defaultChatModelRef returns the tenant's default chat model reference from
+// the authoritative llm_id column (backfilled to a tenant_model UUID or gp-
+// group reference), or "" when the tenant has no default chat model.
 func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) string {
 	if db == nil {
 		// No database to read the tenant's default chat model from.
@@ -1919,9 +2015,6 @@ func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) stri
 	membership, err := resolveDefaultModelMembership(ctx, db, tenantID)
 	if err != nil || membership == nil {
 		return ""
-	}
-	if membership.TenantLLMID != nil && *membership.TenantLLMID != "" {
-		return *membership.TenantLLMID
 	}
 	return membership.LLMID
 }
@@ -2098,9 +2191,8 @@ func mapInt(v interface{}) int {
 	return n
 }
 
-// init registers Extractor under CategoryIngestion (per plan §4
-// Phase 2.5). Metadata is derived from the Inputs()/Outputs()
-// methods on ExtractorComponent so the API layer (Phase 4) can
+// init registers Extractor under CategoryIngestion. Metadata is derived from
+// the Inputs()/Outputs() methods on ExtractorComponent so the API layer can
 // enumerate the catalog without instantiating the component.
 func init() {
 	c := &ExtractorComponent{}

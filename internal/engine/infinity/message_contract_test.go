@@ -23,7 +23,7 @@ import (
 
 func TestMessageSubstringFilterKeepsExactFilters(t *testing.T) {
 	got := equivalentConditionToStrRaw(map[string]interface{}{"session_id_contains": "part_%'x", "agent_id": "exact"}, nil, true)
-	if !strings.Contains(got, "regex(session_id") || !strings.Contains(got, `part_%\x27x`) || !strings.Contains(got, "agent_id='exact'") {
+	if !strings.Contains(got, "regex(session_id, 'part_%''x')") || !strings.Contains(got, "agent_id='exact'") {
 		t.Fatal(got)
 	}
 	exact := buildFilterFromConditionRaw(map[string]interface{}{"session_id": "part"}, nil)

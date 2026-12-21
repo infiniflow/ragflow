@@ -18,6 +18,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,7 +28,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   SearchDropdownGuard,
-  shouldShowSearchDropdown,
+  useCanManageSearch,
 } from '@/ee/pages/next-searches/search-dropdown-guard';
 import { PenLine, Trash2 } from 'lucide-react';
 import { MouseEventHandler, PropsWithChildren, useCallback } from 'react';
@@ -46,6 +47,10 @@ export function SearchDropdown({
 }) {
   const { t } = useTranslation();
   const { deleteSearch } = useDeleteSearch();
+  const canManage = useCanManageSearch(
+    dataset.operator_permission ?? 0,
+    dataset.tenant_id,
+  );
   const handleShowChatRenameModal: MouseEventHandler<HTMLDivElement> =
     useCallback(
       (e) => {
@@ -58,7 +63,7 @@ export function SearchDropdown({
     deleteSearch({ search_id: dataset.id });
   }, [dataset.id, deleteSearch]);
 
-  if (!shouldShowSearchDropdown(dataset)) {
+  if (!canManage) {
     return null;
   }
 
@@ -67,7 +72,7 @@ export function SearchDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <SearchDropdownGuard
-          dataset={dataset}
+          canManage={canManage}
           showPrivilegeModal={showPrivilegeModal}
           manageItems={
             <DropdownMenuItem
@@ -92,9 +97,8 @@ export function SearchDropdown({
                   ),
                 }}
               >
-                <DropdownMenuItem
+                <DeleteDropdownMenuItem
                   justifyBetween={false}
-                  className="text-state-error"
                   onSelect={(e) => {
                     e.preventDefault();
                   }}
@@ -103,7 +107,7 @@ export function SearchDropdown({
                   }}
                 >
                   <Trash2 /> {t('common.delete')}
-                </DropdownMenuItem>
+                </DeleteDropdownMenuItem>
               </ConfirmDeleteDialog>
             </>
           }

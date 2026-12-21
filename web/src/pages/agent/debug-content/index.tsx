@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import MarkdownContent from '@/components/next-markdown-content';
 import JsonEditor from '@/components/json-edit';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
@@ -117,17 +133,17 @@ const DebugContent = ({
 
     const BeginQueryTypeMap = {
       [BeginQueryType.Line]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <Input />
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Paragraph]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <Textarea rows={1} />
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Options]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <SelectWithSearch
             allowClear
             options={
@@ -140,7 +156,7 @@ const DebugContent = ({
         </RAGFlowFormItem>
       ),
       [BeginQueryType.File]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           {(field) => (
             <FileUploadDirectUpload
               value={field.value}
@@ -150,13 +166,13 @@ const DebugContent = ({
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Integer]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <Input type="number" />
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Boolean]: <SwitchFormField name={idx} label={label} />,
       [BeginQueryType.Object]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           {(field) => (
             <JsonEditor
               value={field.value ?? {}}

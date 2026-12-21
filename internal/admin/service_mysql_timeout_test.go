@@ -30,6 +30,7 @@ import (
 
 	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/server"
+	dbtestutil "ragflow/internal/testutil"
 )
 
 var probeDriverSeq atomic.Int64
@@ -83,7 +84,7 @@ func installDeadlineProbe(t *testing.T, pingErr error) *deadlinePingConn {
 	gormDB, err := gorm.Open(mysql.New(mysql.Config{
 		Conn:                      sqlDB,
 		SkipInitializeWithVersion: true,
-	}), &gorm.Config{})
+	}), &gorm.Config{Logger: dbtestutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("gorm.Open: %v", err)
 	}

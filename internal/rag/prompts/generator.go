@@ -23,19 +23,16 @@ import (
 	"strings"
 )
 
-// citationIDSuffix mirrors the tail rag/prompts/generator.citation_prompt
-// appends after rendering CITATION_PROMPT_TEMPLATE: the examples in the
-// template carry illustrative IDs, and without this the model can emit them
-// instead of the real chunk IDs it was given.
+// citationIDSuffix is appended after rendering the citation prompt template:
+// the examples in the template carry illustrative IDs, and without this
+// caveat the model can emit them instead of the real chunk IDs it was given.
 const citationIDSuffix = "\n\nIMPORTANT: The example IDs above (45, 46, 78, etc.) are illustrative only. Use the actual chunk IDs from the provided knowledge blocks." +
 	" Cite each source INDIVIDUALLY as [ID:i][ID:j]; NEVER merge consecutive citations into a range such as [ID:i-j]."
 
-// CitationPrompt mirrors Python rag/prompts/generator.citation_prompt: return
-// the citation-rules text the final answer must follow. The user-defined
-// override (citation_guidelines) REPLACES the template but Python still
-// appends the illustrative-IDs caveat to it (generator.py:227-228 — the
-// suffix is concatenated after whatever template rendered), so the same
-// caveat is appended here in both cases.
+// CitationPrompt returns the citation-rules text the final answer must follow.
+// A non-empty user-defined override (citation_guidelines) replaces the embedded
+// template, and citationIDSuffix is always appended in both cases so the
+// illustrative-IDs caveat still applies.
 func CitationPrompt(userDefined string) string {
 	if strings.TrimSpace(userDefined) != "" {
 		return userDefined + citationIDSuffix

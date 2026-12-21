@@ -128,7 +128,7 @@ export function MetadataSemiAutoFields({
                 onClick={() => remove(index)}
                 className="mt-0 h-8 w-10"
               >
-                <X className="size-4 text-text-sub-title-invert" />
+                <X className="size-4 text-text-secondary" />
               </Button>
             </section>
           );

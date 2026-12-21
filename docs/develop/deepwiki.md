@@ -42,12 +42,12 @@ For general usage of RAGFlow (configuring Datasets, running chat, etc.), the [Gu
 
 | Topic | What to look for |
 |---|---|
-| **Overall architecture** | High-level component diagram showing how `api/`, `rag/`, `deepdoc/`, `agent/`, and `web/` relate to each other |
-| **Document ingestion pipeline** | How files flow from upload → parsing (`deepdoc/`) → chunking → embedding → storage |
-| **Retrieval pipeline** | How queries are processed, how hybrid search (keyword + vector) works, and how reranking is applied |
-| **Agent framework** | How `agent/` orchestrates multi-step reasoning, tool calling, and memory |
-| **LLM / Embedding abstractions** | How `rag/llm/` wraps different model providers behind a unified interface |
-| **API layer** | How `api/apps/` Blueprint routes map to internal service calls |
+| **Overall architecture** | High-level component diagram showing how `cmd/`, `internal/`, and `web/` relate to each other |
+| **Document ingestion pipeline** | How files flow from upload → parsing (`internal/deepdoc/`, `internal/parser/`) → chunking → embedding → storage |
+| **Retrieval pipeline** | How queries are processed, how hybrid search (keyword + vector) works, and how reranking is applied (`internal/service/nlp/` for retrieval and reranking, `internal/engine/` for index backends) |
+| **Agent framework** | How `internal/agent/` orchestrates multi-step reasoning, tool calling, and memory, and how `internal/agentic_rag/` drives agentic retrieval |
+| **LLM / Embedding abstractions** | How `internal/entity/models/` wraps different model providers behind a unified interface |
+| **API layer** | How `internal/router/` and `internal/handler/` map HTTP routes to service calls |
 
 ## Using DeepWiki Alongside Local Development
 

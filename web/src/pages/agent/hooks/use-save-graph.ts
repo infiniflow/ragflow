@@ -1,15 +1,31 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import message from '@/components/ui/message';
 import { ModelTypeMap } from '@/components/model-tree-select';
 import { useModelValidIds } from '@/hooks/use-llm-request';
 import { Operator } from '../constant';
 import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
 import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
+import { useCanEditAgent } from '@/ee/pages/agent/can-edit-agent';
 import {
   GlobalVariableType,
   RAGFlowNodeType,
 } from '@/interfaces/database/agent';
 import { formatDate } from '@/utils/date';
-import { canEditAgent } from '@/ee/pages/agent/can-edit-agent';
 import i18n from '@/locales/config';
 import { useDebounceEffect } from 'ahooks';
 import { useCallback, useEffect, useState } from 'react';
@@ -23,6 +39,11 @@ export const useSaveGraph = (
   skipDetailRefresh: boolean = false,
 ) => {
   const { data } = useFetchAgent();
+  const { data: presence } = useFetchCanvasPresence();
+  const canEdit = useCanEditAgent(
+    presence.operator_permission ?? 0,
+    data?.tenant_id,
+  );
   const { saveAgent, loading } = useSaveAgent(showMessage, skipDetailRefresh);
   const { id } = useParams();
   const { buildDslData } = useBuildDslData();
@@ -38,7 +59,7 @@ export const useSaveGraph = (
       autosave?: boolean,
       alias?: string,
     ) => {
-      if (!id) {
+      if (!id || !canEdit) {
         return;
       }
 
@@ -73,16 +94,15 @@ export const useSaveGraph = (
         return undefined;
       }
     },
-    [id, data.title, buildDslData, saveAgent],
+    [id, data.title, buildDslData, saveAgent, canEdit],
   );
 
-  return { saveGraph, loading };
+  return { saveGraph, loading, canEdit };
 };
 
 export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
-  const { saveGraph, loading } = useSaveGraph();
+  const { saveGraph, loading, canEdit } = useSaveGraph();
   const { data: agent, loading: agentLoading } = useFetchAgent();
-  const { data: presence } = useFetchCanvasPresence();
   const { resolveValidIds } = useModelValidIds(
     ModelTypeMap.llm_id,
     agent?.tenant_id,
@@ -118,7 +138,7 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
         );
         return;
       }
-      if (canEditAgent(presence.operator_permission ?? 0)) {
+      if (canEdit) {
         const saveRet = await saveGraph(nextNodes, undefined, undefined, true);
         if (saveRet?.code !== 0) return;
       }
@@ -126,7 +146,7 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
       // Read-only operators run the persisted canvas without updating it.
       show();
     },
-    [saveGraph, show, resolveValidIds, presence.operator_permission],
+    [saveGraph, show, resolveValidIds, canEdit],
   );
 
   return { handleRun, loading };
@@ -165,9 +185,8 @@ export const useWatchAgentChange = (chatDrawerVisible: boolean) => {
   const { id } = useParams();
   const nodes = useGraphStore((state) => state.nodes);
   const edges = useGraphStore((state) => state.edges);
-  const { saveGraph } = useSaveGraph(false, true);
+  const { saveGraph, canEdit } = useSaveGraph(false, true);
   const { data: flowDetail } = useFetchAgent();
-  const { data: presence } = useFetchCanvasPresence();
 
   const setSaveTime = useCallback((updateTime: number) => {
     setTime(formatDate(updateTime));
@@ -186,7 +205,7 @@ export const useWatchAgentChange = (chatDrawerVisible: boolean) => {
         nodeCount: nodes.length,
         edgeCount: edges.length,
       }) ||
-      !canEditAgent(presence.operator_permission ?? 0)
+      !canEdit
     ) {
       return;
     }
@@ -202,7 +221,7 @@ export const useWatchAgentChange = (chatDrawerVisible: boolean) => {
     nodes.length,
     saveGraph,
     setSaveTime,
-    presence.operator_permission,
+    canEdit,
   ]);
 
   useDebounceEffect(

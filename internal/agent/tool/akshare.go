@@ -289,9 +289,8 @@ func cleanAkShareText(s string) string {
 }
 
 // formatAkShareArticles renders articles into a human-readable block.
-// NOTE: the upstream Python PR's _invoke dropped 文章来源 from the
-// format string (5 args but only 4 {} placeholders); we preserve all
-// five fields here (link, title, content, date, source).
+// Preserves all five fields (link, title, content, date, source),
+// including 文章来源.
 func formatAkShareArticles(articles []akshareArticle) string {
 	if len(articles) == 0 {
 		return ""
