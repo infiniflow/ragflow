@@ -280,20 +280,66 @@ type s3ObjectStore interface {
 	sourceName() string
 	listObjectPage(ctx context.Context, startAfter string, maxKeys int32) ([]s3Object, string, bool, error)
 	sourceID(key string) string
-	sourceDocument(sourceID string, object s3Object) (SourceDocument, bool)
+	sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool)
 	Fetch(ctx context.Context, ref FetchReference) ([]byte, error)
 }
 
 type s3SyncSession struct {
-	connector  s3ObjectStore
-	request    SyncRequest
-	batchSize  int
-	startAfter string
-	done       bool
+	connector     s3ObjectStore
+	request       SyncRequest
+	batchSize     int
+	startAfter    string
+	done          bool
+	basenameCount map[string]int // basename → occurrence count across full listing
+}
+
+// scanBasenames does a full listing pass to count how often each basename
+// appears. The result drives s3SemanticName: unique basenames use the
+// basename, colliding ones fall back to the relative path.
+func (s *s3SyncSession) scanBasenames(ctx context.Context) error {
+	count := make(map[string]int)
+	startAfter := ""
+	for {
+		objects, nextStartAfter, hasMore, err := s.connector.listObjectPage(ctx, startAfter, s3ListPageSize)
+		if err != nil {
+			return err
+		}
+		for _, obj := range objects {
+			if obj.Key == "" || strings.HasSuffix(obj.Key, "/") {
+				continue
+			}
+			count[path.Base(obj.Key)]++
+		}
+		if !hasMore {
+			break
+		}
+		prefix := s.connector.sourceID("")
+		startAfter = strings.TrimPrefix(nextStartAfter, prefix)
+	}
+	s.basenameCount = count
+	return nil
+}
+
+// s3SemanticName returns the display name for an S3 key: the basename when it
+// is unique in the bucket listing, the relative path (prefix stripped,
+// slashes replaced by " / ") when two or more keys share the same basename.
+// This mirrors the Python v0.27.1 _get_semantic_id disambiguation rule.
+func s3SemanticName(key, prefix string, basenameCount map[string]int) string {
+	base := path.Base(key)
+	if basenameCount[base] <= 1 {
+		return base
+	}
+	rel := strings.TrimPrefix(key, prefix)
+	return strings.ReplaceAll(rel, "/", " / ")
 }
 
 // NextBatch returns the next S3 or S3-compatible document batch.
 func (s *s3SyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
+	if s.basenameCount == nil {
+		if err := s.scanBasenames(ctx); err != nil {
+			return SyncBatch{}, err
+		}
+	}
 	for {
 		if s.done {
 			return SyncBatch{}, io.EOF
@@ -319,7 +365,8 @@ func (s *s3SyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 			if !includeS3Object(s.request, sourceID, object) {
 				continue
 			}
-			document, ok := s.connector.sourceDocument(sourceID, object)
+			semanticName := s3SemanticName(object.Key, s.connector.sourceID(""), s.basenameCount)
+			document, ok := s.connector.sourceDocument(sourceID, object, semanticName)
 			if ok {
 				documents = append(documents, document)
 			}
@@ -395,8 +442,8 @@ func (c *S3Connector) sourceID(key string) string {
 	return s3SourceID(s3Source, c.bucketName, key)
 }
 
-func (c *S3Connector) sourceDocument(sourceID string, object s3Object) (SourceDocument, bool) {
-	return newS3SourceDocument(sourceID, object, c.allowImages, map[string]any{
+func (c *S3Connector) sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool) {
+	return newS3SourceDocument(sourceID, object, semanticName, c.allowImages, map[string]any{
 		"url": s3ConsoleURL(c.region, c.bucketName, object.Key),
 	})
 }
@@ -550,16 +597,19 @@ func readS3Body(body io.Reader, key string, sizeThreshold int64) ([]byte, error)
 	return data, nil
 }
 
-func newS3SourceDocument(sourceID string, object s3Object, allowImages bool, metadata map[string]any) (SourceDocument, bool) {
+func newS3SourceDocument(sourceID string, object s3Object, semanticName string, allowImages bool, metadata map[string]any) (SourceDocument, bool) {
 	if object.Key == "" || strings.HasSuffix(object.Key, "/") || (!allowImages && object.isImage()) {
 		return SourceDocument{}, false
+	}
+	if semanticName == "" {
+		semanticName = path.Base(object.Key)
 	}
 	fileName := path.Base(object.Key)
 	fetch := s3FetchReference{Key: object.Key}
 	fetchKey := utility.MustJSON(fetch)
 	return SourceDocument{
 		SourceID:           sourceID,
-		SemanticIdentifier: fileName,
+		SemanticIdentifier: semanticName,
 		Extension:          strings.ToLower(filepath.Ext(fileName)),
 		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: object.Size},
 		UpdatedAt:          object.LastModified,

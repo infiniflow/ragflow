@@ -105,8 +105,10 @@ func TestS3ConnectorOpenSyncDefersListingUntilNextBatch(t *testing.T) {
 	if _, err := session.NextBatch(context.Background()); err != nil {
 		t.Fatalf("NextBatch: %v", err)
 	}
-	if listCalls != 1 {
-		t.Fatalf("NextBatch list calls = %d, want 1", listCalls)
+	// scanBasenames does one full listing pass before the first NextBatch
+	// processes objects, so the total is at least 2 (scan + batch fetch).
+	if listCalls < 2 {
+		t.Fatalf("NextBatch list calls = %d, want >= 2", listCalls)
 	}
 }
 
@@ -527,13 +529,40 @@ func TestS3SemanticIdentifierUsesBasename(t *testing.T) {
 	}
 	for _, tc := range cases {
 		obj := s3Object{Key: tc.key}
-		doc, ok := newS3SourceDocument("sid", obj, false, nil)
+		doc, ok := newS3SourceDocument("sid", obj, "", false, nil)
 		if !ok {
 			t.Errorf("key %q: newS3SourceDocument returned false", tc.key)
 			continue
 		}
 		if doc.SemanticIdentifier != tc.wantName {
 			t.Errorf("key %q: SemanticIdentifier = %q, want %q", tc.key, doc.SemanticIdentifier, tc.wantName)
+		}
+	}
+}
+
+// TestS3SemanticNameDisambiguatesCollisions verifies that two keys sharing the
+// same basename receive distinct names: basename for the unique one and a
+// " / "-separated relative path for collisions. This matches the Python v0.27.1
+// _get_semantic_id rule.
+func TestS3SemanticNameDisambiguatesCollisions(t *testing.T) {
+	basenameCount := map[string]int{
+		"test.txt": 2,
+		"only.txt": 1,
+	}
+	cases := []struct {
+		key      string
+		prefix   string
+		wantName string
+	}{
+		{"A/test.txt", "", "A / test.txt"},
+		{"B/test.txt", "", "B / test.txt"},
+		{"docs/only.txt", "", "only.txt"},
+		{"docs/sub/test.txt", "docs/", "sub / test.txt"},
+	}
+	for _, tc := range cases {
+		got := s3SemanticName(tc.key, tc.prefix, basenameCount)
+		if got != tc.wantName {
+			t.Errorf("key %q prefix %q: s3SemanticName = %q, want %q", tc.key, tc.prefix, got, tc.wantName)
 		}
 	}
 }

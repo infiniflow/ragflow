@@ -77,11 +77,18 @@ func (r *DocumentIDResolver) ListFingerprintsBySourceType(ctx context.Context, k
 
 // Resolve chooses the legacy ID when already present in the KB and returns
 // the stored state so callers can detect unchanged documents.
+//
+// Three ID schemes are checked, oldest first, to handle documents imported
+// by earlier Python releases:
+//   - Hash128(sourceID) — Python v0.25.1 and earlier stored raw hash128(external_id)
+//   - Hash128(connectorID+":"+sourceID) — Go and Python v0.27.1 legacy scheme
+//   - Hash128(kbID+":"+connectorID+":"+sourceID) — current scheme
 func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sourceType, sourceID string) (ResolvedDocumentID, error) {
+	oldestLegacyID := Hash128(sourceID)
 	legacyID := Hash128(connectorID + ":" + sourceID)
 	newID := Hash128(kbID + ":" + connectorID + ":" + sourceID)
 
-	states, err := r.store.GetSyncStatesByIDs(ctx, kbID, sourceType, []string{legacyID, newID})
+	states, err := r.store.GetSyncStatesByIDs(ctx, kbID, sourceType, []string{oldestLegacyID, legacyID, newID})
 	if err != nil {
 		return ResolvedDocumentID{}, err
 	}
@@ -89,6 +96,9 @@ func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sou
 	docID := newID
 	if _, ok := states[legacyID]; ok {
 		docID = legacyID
+	}
+	if _, ok := states[oldestLegacyID]; ok {
+		docID = oldestLegacyID
 	}
 	state := states[docID]
 	return ResolvedDocumentID{

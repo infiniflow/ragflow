@@ -35,6 +35,7 @@ func (s resolverFingerprintStore) GetSyncStatesByIDs(_ context.Context, _, _ str
 }
 
 func TestDocumentIDResolverUsesChosenDocumentsFingerprint(t *testing.T) {
+	oldestLegacyID := Hash128("source")
 	legacyID := Hash128("connector:source")
 	newID := Hash128("kb:connector:source")
 	for _, tc := range []struct {
@@ -47,6 +48,9 @@ func TestDocumentIDResolverUsesChosenDocumentsFingerprint(t *testing.T) {
 		{"completed legacy", map[string]string{legacyID: "legacy-hash", newID: "new-hash"}, legacyID, "legacy-hash"},
 		{"new document", map[string]string{newID: "new-hash"}, newID, "new-hash"},
 		{"missing document", map[string]string{}, newID, ""},
+		// Python v0.25.1 and earlier stored documents under Hash128(sourceID) only.
+		// The resolver must find that document and not create a duplicate.
+		{"oldest legacy (python v0.25.1)", map[string]string{oldestLegacyID: "old-hash"}, oldestLegacyID, "old-hash"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := NewDocumentIDResolver(resolverFingerprintStore{fingerprints: tc.fingerprints})
