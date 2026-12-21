@@ -18,6 +18,7 @@ package pdf
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"sync"
 
@@ -270,6 +271,9 @@ func reportPageInferenceFailure(ctx context.Context, msg string, page int, err e
 	if ctx.Err() != nil {
 		common.Debug(msg, zap.Int("page", page), zap.Error(err))
 		return
+	}
+	if issue, ok := ctx.Value(issueKey{}).(*pageIssue); ok {
+		issue.record(fmt.Errorf("%s: %w", msg, err))
 	}
 	common.Warn(msg, zap.Int("page", page), zap.Error(err))
 }

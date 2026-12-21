@@ -45,6 +45,7 @@ type PipelineMetrics struct {
 
 // ParseResult encapsulates all outputs from a single Parse() call.
 type ParseResult struct {
+	Warnings []string
 	Sections []Section
 	Tables   []TableItem
 	// PageHeight and PageWidth record the PDF-point dimensions of

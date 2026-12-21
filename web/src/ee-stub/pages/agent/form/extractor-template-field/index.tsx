@@ -21,11 +21,11 @@ import type { Control } from 'react-hook-form';
  * extra extraction mode registered here there is nothing to render and no
  * group is hidden.
  */
-export const ExtractorResumeField: (props: {
+export const ExtractorTemplateField: (props: {
   fixed?: boolean;
   enabled: boolean;
 }) => null = () => null;
 
-export const useExtractorResumeExclusive: (
+export const useExtractorTemplateExclusive: (
   control: Control<any>,
 ) => boolean = () => false;

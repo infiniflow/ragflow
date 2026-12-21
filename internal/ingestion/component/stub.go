@@ -36,7 +36,7 @@ import (
 
 // This build registers no extraction mode, so construction attaches nothing
 // and Invoke's extra phase stays inert.
-func attachResumeHook(*ExtractorComponent, map[string]any) {}
+func attachExtractorHook(*ExtractorComponent, map[string]any) error { return nil }
 
 func PrepareDocumentPreview(ctx context.Context, _ *gorm.DB, _ entity.Document) (context.Context, func(context.Context)) {
 	return ctx, nil

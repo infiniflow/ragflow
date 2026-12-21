@@ -457,15 +457,14 @@ func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) cont
 }
 
 func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
-	if pipelineOutput == nil {
-		s.purgeRunState(ctx)
-		return nil, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	chunks := indexdoc.NormalizeChunks(pipelineOutput)
+	if err := s.prepareRecordChunks(ctx, chunks); err != nil {
+		return nil, err
+	}
 	if len(chunks) == 0 {
 		s.purgeRunState(ctx)
 		return nil, nil
