@@ -117,23 +117,38 @@ func NewSitemapConnector(config map[string]any) (*SitemapConnector, error) {
 	return connector, nil
 }
 
-// Validate validates sitemap settings and checks that the sitemap lists at
-// least one URL accepted by the filter.
+// Validate validates sitemap settings and checks that the root sitemap can be
+// fetched and parsed. An empty listing is valid here: a site that has removed
+// its last page must still reach OpenPrune so the stale documents are deleted.
+// Whether the sitemap lists any matching URL is checked when settings are
+// saved, in ValidateConnectorSetting.
 func (c *SitemapConnector) Validate(ctx context.Context) error {
+	_, err := c.validate(ctx)
+	return err
+}
+
+func (c *SitemapConnector) validate(ctx context.Context) ([]sitemapEntry, error) {
 	if c == nil {
-		return fmt.Errorf("sitemap connector is nil")
+		return nil, fmt.Errorf("sitemap connector is nil")
 	}
 	if c.sitemapURL == "" {
-		return fmt.Errorf("sitemap URL is required")
+		return nil, fmt.Errorf("sitemap URL is required")
 	}
 	if err := validateSitemapURL(c.sitemapURL); err != nil {
-		return err
+		return nil, err
 	}
 	if c.batchSize <= 0 {
-		return fmt.Errorf("batch_size must be a positive integer")
+		return nil, fmt.Errorf("batch_size must be a positive integer")
 	}
+	return c.listEntries(ctx, false)
+}
 
-	entries, err := c.listEntries(ctx)
+// ValidateConnectorSetting validates sitemap settings from an unsaved config and
+// checks that the sitemap lists at least one URL accepted by the filter.
+func (c *SitemapConnector) ValidateConnectorSetting(ctx context.Context, request map[string]any) error {
+	ctx, cancel := context.WithTimeout(ctx, connectorSettingValidationTimeout)
+	defer cancel()
+	entries, err := c.validate(ctx)
 	if err != nil {
 		return err
 	}
@@ -145,13 +160,6 @@ func (c *SitemapConnector) Validate(ctx context.Context) error {
 	return fmt.Errorf("sitemap contains no URLs matching the filter")
 }
 
-// ValidateConnectorSetting validates sitemap settings from an unsaved config.
-func (c *SitemapConnector) ValidateConnectorSetting(ctx context.Context, request map[string]any) error {
-	ctx, cancel := context.WithTimeout(ctx, connectorSettingValidationTimeout)
-	defer cancel()
-	return c.Validate(ctx)
-}
-
 // OpenSync opens one sitemap sync session.
 //
 // Page bodies are fetched lazily, batch by batch, inside NextBatch so that a
@@ -159,7 +167,7 @@ func (c *SitemapConnector) ValidateConnectorSetting(ctx context.Context, request
 // content fingerprint, so unchanged pages are skipped by the runner before
 // being re-indexed even when the sitemap exposes no usable <lastmod>.
 func (c *SitemapConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	entries, err := c.listEntries(ctx)
+	entries, err := c.listEntries(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -196,11 +204,17 @@ func (c *SitemapConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 
 // OpenPrune opens one complete sitemap prune snapshot session.
 //
+// The retained set decides which indexed documents are deleted, so a listing
+// that may be missing pages is an error here instead of a best-effort result:
+// OpenPrune fails when a nested sitemap cannot be fetched or has an unusable
+// location, when the walk hits a limit before reaching every referenced
+// sitemap, or when a page needed for PDF discovery cannot be fetched.
+//
 // When PDF link discovery is enabled the HTML pages are fetched so that the
 // discovered PDFs are part of the retained set; otherwise they would be pruned
 // as stale right after being indexed.
 func (c *SitemapConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	entries, err := c.listEntries(ctx)
+	entries, err := c.listEntries(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -222,9 +236,7 @@ func (c *SitemapConnector) OpenPrune(ctx context.Context, request PruneRequest) 
 			}
 			body, contentType, err := c.fetch(ctx, entry.loc)
 			if err != nil {
-				common.Warn("sitemap prune: failed to fetch page for PDF discovery",
-					zap.String("url", entry.loc), zap.Error(err))
-				continue
+				return nil, fmt.Errorf("sitemap prune snapshot is incomplete: failed to fetch %s for PDF discovery: %w", entry.loc, err)
 			}
 			if isPDFResponse(contentType, body) {
 				continue
@@ -249,32 +261,48 @@ func (c *SitemapConnector) OpenPrune(ctx context.Context, request PruneRequest) 
 // itself or an ancestor is skipped) and the walk stops after maxSitemapFetches
 // sitemap documents, so one connector configuration cannot trigger unbounded
 // egress.
-func (c *SitemapConnector) listEntries(ctx context.Context) ([]sitemapEntry, error) {
+//
+// By default the listing is best effort: a nested sitemap that cannot be
+// fetched, or an entry without a location, is logged and skipped so that one
+// bad child does not stop a sync. With complete set, any of those conditions,
+// and any limit that leaves a referenced sitemap unvisited, is an error
+// instead, because a caller that treats the result as the full set of live
+// pages (prune) would otherwise delete the documents of the pages it missed.
+func (c *SitemapConnector) listEntries(ctx context.Context, complete bool) ([]sitemapEntry, error) {
 	var (
 		entries []sitemapEntry
 		seen    = make(map[string]struct{})
 		visited = make(map[string]struct{})
-		fetched int
+		// unreached holds nested sitemaps that a limit stopped the walk from
+		// fetching. One may still be reached through another reference, at a
+		// shallower depth, later in the walk; the rest are a gap in the listing.
+		unreached = make(map[string]struct{})
+		fetched   int
 	)
 	var walk func(sitemapURL string, depth int) error
 	walk = func(sitemapURL string, depth int) error {
 		if depth > maxSitemapDepth {
 			common.Warn("sitemap: max depth reached, stopping", zap.String("url", sitemapURL))
+			unreached[sitemapURL] = struct{}{}
 			return nil
 		}
 		if _, done := visited[sitemapURL]; done {
 			common.Warn("sitemap: nested sitemap already visited, skipping", zap.String("url", sitemapURL))
 			return nil
 		}
-		visited[sitemapURL] = struct{}{}
 		if fetched >= maxSitemapFetches {
 			common.Warn("sitemap: maximum number of sitemap fetches reached, stopping",
 				zap.String("url", sitemapURL), zap.Int("max", maxSitemapFetches))
+			unreached[sitemapURL] = struct{}{}
 			return nil
 		}
+		visited[sitemapURL] = struct{}{}
 		if err := validateSitemapURL(sitemapURL); err != nil {
 			if depth == 0 {
 				return err
+			}
+			if complete {
+				return fmt.Errorf("invalid nested sitemap URL %q: %w", sitemapURL, err)
 			}
 			common.Warn("sitemap: skipping invalid nested sitemap URL",
 				zap.String("url", sitemapURL), zap.Error(err))
@@ -282,7 +310,7 @@ func (c *SitemapConnector) listEntries(ctx context.Context) ([]sitemapEntry, err
 		}
 		body, _, err := c.fetch(ctx, sitemapURL)
 		if err != nil {
-			if depth == 0 {
+			if depth == 0 || complete {
 				return fmt.Errorf("failed to fetch sitemap %s: %w", sitemapURL, err)
 			}
 			common.Warn("sitemap: failed to fetch nested sitemap",
@@ -294,6 +322,9 @@ func (c *SitemapConnector) listEntries(ctx context.Context) ([]sitemapEntry, err
 		document, err := parseSitemapXML(body)
 		if err != nil {
 			return fmt.Errorf("failed to parse sitemap XML from %s: %w", sitemapURL, err)
+		}
+		if complete && document.blankLocs > 0 {
+			return fmt.Errorf("sitemap %s has %d entries without a <loc>", sitemapURL, document.blankLocs)
 		}
 		if document.isIndex {
 			for _, child := range document.sitemaps {
@@ -317,6 +348,13 @@ func (c *SitemapConnector) listEntries(ctx context.Context) ([]sitemapEntry, err
 	}
 	if fetched == 0 {
 		return nil, fmt.Errorf("failed to fetch sitemap %s", c.sitemapURL)
+	}
+	if complete {
+		for sitemapURL := range unreached {
+			if _, done := visited[sitemapURL]; !done {
+				return nil, fmt.Errorf("sitemap listing is incomplete: %s was not fetched because the depth or fetch limit was reached", sitemapURL)
+			}
+		}
 	}
 	return entries, nil
 }
@@ -640,6 +678,9 @@ type sitemapDocument struct {
 	isIndex  bool
 	sitemaps []string
 	entries  []sitemapEntry
+	// blankLocs counts <sitemap> or <url> elements dropped for a missing or
+	// blank <loc>. The page or child sitemap they stand for may still exist.
+	blankLocs int
 }
 
 type sitemapXMLRoot struct {
@@ -696,14 +737,18 @@ func parseSitemapXML(data []byte) (*sitemapDocument, error) {
 	case "sitemapindex":
 		document.isIndex = true
 		for _, item := range root.Sitemaps {
-			if loc := strings.TrimSpace(item.Loc); loc != "" {
-				document.sitemaps = append(document.sitemaps, loc)
+			loc := strings.TrimSpace(item.Loc)
+			if loc == "" {
+				document.blankLocs++
+				continue
 			}
+			document.sitemaps = append(document.sitemaps, loc)
 		}
 	case "urlset":
 		for _, item := range root.URLs {
 			loc := strings.TrimSpace(item.Loc)
 			if loc == "" {
+				document.blankLocs++
 				continue
 			}
 			lastmod, dateOnly := parseSitemapLastmod(item.Lastmod)
