@@ -319,7 +319,6 @@ const MessageItem = ({
               <KnowledgeLayerReceipt receipt={reference.ontology} />
             )}
 
-
             {isUser &&
               Array.isArray(uploadedFiles) &&
               uploadedFiles.length > 0 && (
