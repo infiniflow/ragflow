@@ -1079,11 +1079,8 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
 	}
-	// Seed built-in agent templates so the Go backend can serve the
-	// "create agent from template" catalogue without relying on Python-side
-	// initialization.
-	if err = SeedCanvasTemplates(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
+	if err = addColumnIfNotExists(ctx, db, "canvas_template", "parser_ids", "LONGTEXT NULL"); err != nil {
+		return fmt.Errorf("seed canvas templates: failed to ensure canvas_template.parser_ids column: %w", err)
 	}
 	return nil
 }

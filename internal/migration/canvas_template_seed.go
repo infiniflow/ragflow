@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package dao
+package migration
 
 import (
 	"bytes"
@@ -26,21 +26,17 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
-// SeedCanvasTemplates seeds workflow templates from internal/agent/templates/*.json.
+// seedCanvasTemplatesFromDisk loads the bundled workflow template catalogue.
 // Built-in ingestion pipelines are served by the embedded pipeline registry.
-func SeedCanvasTemplates(ctx context.Context, db *gorm.DB) error {
-	if err := addColumnIfNotExists(ctx, db, "canvas_template", "parser_ids", "LONGTEXT NULL"); err != nil {
-		return fmt.Errorf("failed to ensure canvas_template.parser_ids column: %w", err)
-	}
-
+func seedCanvasTemplatesFromDisk(ctx context.Context, db *gorm.DB) error {
 	dir := findAgentTemplatesDir()
 	if dir == "" {
 		common.Warn("No template directories found, skipping canvas template seeding")
@@ -83,18 +79,14 @@ func seedCanvasTemplates(ctx context.Context, db *gorm.DB, dir string, entries [
 	if len(templates) == 0 {
 		return 0, nil
 	}
+	templatesDAO := dao.NewCanvasTemplateDAO()
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, tmpl := range templates {
-			if err := tx.WithContext(ctx).Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "id"}},
-				DoUpdates: clause.AssignmentColumns([]string{
-					"avatar", "title", "description", "canvas_type", "canvas_types", "canvas_category", "dsl",
-				}),
-			}).Create(tmpl).Error; err != nil {
+			if err := templatesDAO.Upsert(ctx, tx, tmpl); err != nil {
 				return fmt.Errorf("failed to save agent template %s: %w", tmpl.ID, err)
 			}
 		}
-		if err := tx.Where("id NOT IN ?", ids).Delete(&entity.CanvasTemplate{}).Error; err != nil {
+		if err := templatesDAO.DeleteExcept(ctx, tx, ids); err != nil {
 			return fmt.Errorf("failed to remove stale agent templates: %w", err)
 		}
 		return nil

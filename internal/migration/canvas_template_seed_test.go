@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package dao
+package migration
 
 import (
 	"os"

@@ -21,6 +21,7 @@ import (
 	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // CanvasTemplateDAO data-access object for the canvas_template table.
@@ -40,4 +41,19 @@ func (dao *CanvasTemplateDAO) GetAll(ctx context.Context, db *gorm.DB) ([]*entit
 		return nil, err
 	}
 	return templates, nil
+}
+
+// Upsert writes a prepared template while preserving its creation metadata.
+func (dao *CanvasTemplateDAO) Upsert(ctx context.Context, db *gorm.DB, template *entity.CanvasTemplate) error {
+	return db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"avatar", "title", "description", "canvas_type", "canvas_types", "canvas_category", "dsl",
+		}),
+	}).Create(template).Error
+}
+
+// DeleteExcept removes templates outside the supplied catalogue IDs.
+func (dao *CanvasTemplateDAO) DeleteExcept(ctx context.Context, db *gorm.DB, ids []string) error {
+	return db.WithContext(ctx).Where("id NOT IN ?", ids).Delete(&entity.CanvasTemplate{}).Error
 }
