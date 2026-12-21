@@ -515,10 +515,17 @@ func hasIndependentRecord(tail []pdf.TSRCell, fragments [][]pdf.TSRCell, headers
 			}
 			if rest, marked := splitIncomingMarker(text); marked {
 				startsWithMarker = true
-				if idColumn && (recordIDForm(rest) != "" || prefixedRecordID.MatchString(rest)) {
+				if idColumn && rest != "" {
+					return true
+				}
+				if guardUnlabelledFirstField && !knownIDColumn && col <= firstField &&
+					(recordIDForm(rest) != "" || prefixedRecordID.MatchString(rest)) {
 					return true
 				}
 				continue
+			}
+			if idColumn {
+				return true
 			}
 			form := recordIDForm(text)
 			// Values and parenthesized subitems in later fields are not record IDs.
@@ -529,12 +536,12 @@ func hasIndependentRecord(tail []pdf.TSRCell, fragments [][]pdf.TSRCell, headers
 				return true
 			}
 			if startsWithMarker {
-				if (idColumn || firstField == col) && (form != "" || prefixedRecordID.MatchString(text)) {
+				if firstField == col && (form != "" || prefixedRecordID.MatchString(text)) {
 					return true
 				}
 				continue
 			}
-			if idColumn || (guardUnlabelledFirstField && !knownIDColumn && col <= firstField && !rowContinues.MatchString(previous)) {
+			if guardUnlabelledFirstField && !knownIDColumn && col <= firstField && !rowContinues.MatchString(previous) {
 				return true
 			}
 		}

@@ -565,6 +565,57 @@ func TestMergeTablesAcrossPagesProtectsIDJoinedWithMarker(t *testing.T) {
 	}
 }
 
+func TestMergeTablesAcrossPagesProtectsUnlabelledIDJoinedWithMarker(t *testing.T) {
+	first := []string{"A-12 (Continued on next page)", "Issue"}
+	band := [2]float64{10, 31}
+	for _, tc := range []struct {
+		body string
+		join bool
+	}{
+		{"A-13", false},
+		{"A-15", false},
+		{"10.", false},
+		{"Last part.", true},
+		{"10 items remain.", true},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			next := []string{"(Continued from previous page) " + tc.body, "More detail"}
+			want := [][]string{first, next}
+			if tc.join {
+				want = [][]string{{first[0] + " " + next[0], first[1] + " " + next[1]}}
+			}
+			checkContinuationRows(t, rowContinuationPage(0, 750, [][]string{first}, band),
+				rowContinuationPage(1, 70, [][]string{next}, band), want)
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesProtectsLabelledIDAfterMarker(t *testing.T) {
+	header := []string{"Record ID", "Notes"}
+	first := []string{"A-12 (Continued on next page)", "Issue"}
+	marker := []string{"(Continued from previous page)", ""}
+	for _, tc := range []struct {
+		name      string
+		fragments [][]string
+		join      bool
+	}{
+		{"same cell", [][]string{{marker[0] + " South wing", "Later row"}}, false},
+		{"same band", [][]string{marker, {"South wing", "Later row"}}, false},
+		{"marker only in ID", [][]string{marker, {"", "More detail"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left := rowContinuationPage(0, 750, [][]string{header, first}, [2]float64{10, 31}, [2]float64{32, 71})
+			right := rowContinuationPage(1, 70, append([][]string{header}, tc.fragments...), [2]float64{10, 31}, [2]float64{32, 71})
+			left.HeaderRows, right.HeaderRows = 1, 1
+			want := append([][]string{header, first}, tc.fragments...)
+			if tc.join {
+				want = [][]string{header, {first[0] + " " + marker[0], first[1] + " More detail"}}
+			}
+			checkContinuationRows(t, left, right, want)
+		})
+	}
+}
+
 func TestMergeTablesAcrossPagesKeepsAnUnnumberedRecordWithItsOwnHeading(t *testing.T) {
 	header := []string{"Department", "Response"}
 	first := []string{"North wing", "First. (Continued on next page)"}
