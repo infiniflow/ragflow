@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -28,7 +30,9 @@ import (
 	"gorm.io/gorm"
 
 	_ "ragflow/internal/agent/component" // registers the production factory
+	"ragflow/internal/agent/dsl"
 	agentruntime "ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -80,7 +84,17 @@ func beginCanvas() *entity.UserCanvas {
 // ---------- GetComponentInputForm ----------
 
 func TestGetComponentInputForm_HappyPath(t *testing.T) {
+	testGetBeginInputForm(t, beginCanvas())
+}
+
+func TestGetComponentInputForm_NormalizedDSL(t *testing.T) {
 	cv := beginCanvas()
+	cv.DSL = dsl.NormalizeForCanvas(cv.DSL)
+	testGetBeginInputForm(t, cv)
+}
+
+func testGetBeginInputForm(t *testing.T, cv *entity.UserCanvas) {
+	t.Helper()
 	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
 
 	c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
@@ -273,6 +287,54 @@ func TestDebugComponent_HappyPath_Begin(t *testing.T) {
 	}
 }
 
+func TestDebugComponent_FlatSavedParams(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		params   any
+		wantCode common.ErrorCode
+	}{
+		{name: "valid", params: map[string]any{"inputs": map[string]any{"query": map[string]any{"type": "string"}}}, wantCode: common.CodeSuccess},
+		{name: "omitted", wantCode: common.CodeSuccess},
+		{name: "malformed", params: "not an object", wantCode: common.CodeDataError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			component := map[string]any{"name": "Begin"}
+			if tc.params != nil {
+				component["params"] = tc.params
+			}
+			cv := &entity.UserCanvas{ID: "c1", DSL: map[string]any{
+				"components": map[string]any{"begin": component},
+			}}
+			h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+			c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", `{"params":{"query":{"value":"hello"}}}`)
+			c.Params = gin.Params{
+				{Key: "canvas_id", Value: "c1"},
+				{Key: "component_id", Value: "begin"},
+			}
+			h.DebugComponent(c)
+
+			var result struct {
+				Code    common.ErrorCode `json:"code"`
+				Message string           `json:"message"`
+				Data    map[string]any   `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if result.Code != tc.wantCode {
+				t.Fatalf("code = %d, want %d; body=%s", result.Code, tc.wantCode, w.Body.String())
+			}
+			if tc.wantCode == common.CodeSuccess {
+				if result.Data["query"] != "hello" {
+					t.Errorf("data.query = %v, want hello", result.Data["query"])
+				}
+			} else if result.Data != nil || !strings.Contains(result.Message, "params is not a dict") {
+				t.Errorf("want malformed DSL error and no debug data; body=%s", w.Body.String())
+			}
+		})
+	}
+}
+
 type sysEchoComponent struct{}
 
 func (s *sysEchoComponent) Invoke(ctx context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
@@ -339,6 +401,45 @@ func TestDebugComponent_SeedsSysInputsIntoCanvasState(t *testing.T) {
 	}
 	if env.Data["canvas_id"] != "c1" {
 		t.Errorf("data.canvas_id = %v, want loaded canvas c1", env.Data["canvas_id"])
+	}
+}
+
+type debugFlagComponent struct{}
+
+func (debugFlagComponent) Invoke(ctx context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
+	return map[string]any{"debug": agentruntime.IsComponentDebug(ctx)}, nil
+}
+
+// Components such as Octen read the submitted form values only in debug runs.
+func TestDebugComponent_MarksContextAsComponentDebug(t *testing.T) {
+	origFactory := agentruntime.DefaultFactory()
+	agentruntime.SetDefaultFactory(func(name string, _ map[string]any) (agentruntime.Component, error) {
+		if name != "Probe" {
+			return nil, errors.New("unexpected component name: " + name)
+		}
+		return debugFlagComponent{}, nil
+	})
+	t.Cleanup(func() { agentruntime.SetDefaultFactory(origFactory) })
+
+	cv := &entity.UserCanvas{
+		ID: "c1",
+		DSL: map[string]any{"components": map[string]any{
+			"probe": map[string]any{"obj": map[string]any{"component_name": "Probe", "params": map[string]any{}}},
+		}},
+	}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/probe/debug", `{"params":{}}`)
+	c.Params = gin.Params{{Key: "canvas_id", Value: "c1"}, {Key: "component_id", Value: "probe"}}
+	h.DebugComponent(c)
+
+	var env struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode: %v (body=%s)", err, w.Body.String())
+	}
+	if env.Data["debug"] != true {
+		t.Fatalf("data.debug = %v, want true; body=%s", env.Data["debug"], w.Body.String())
 	}
 }
 

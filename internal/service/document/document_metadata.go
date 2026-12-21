@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -918,38 +934,59 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 
 	// Apply metadata_condition filter.
 	if len(selector.MetadataCondition) > 0 {
-		flattedMeta, err := s.metadataSvc.GetFlattedMetaByKBs(ctx, []string{datasetID})
+		// ParseAndConvert parses incoming {name, comparison_operator, value}
+		// conditions, normalizes the operator, and preserves the (possibly
+		// non-string) value. NormalizeMetaConditions then enforces
+		// field-type/value-shape rules before MetaFilter runs. Both run before
+		// the metadata read so an invalid condition is answered without touching
+		// the store.
+		filterInput := common.ParseAndConvert(selector.MetadataCondition)
+		if filterInput == nil {
+			return nil, common.CodeDataError, fmt.Errorf("metadata_condition has no usable conditions")
+		}
+		fieldTypes, typeErr := s.metadataSvc.GetMetadataFieldTypeNames(ctx, []string{datasetID})
+		if typeErr != nil {
+			return nil, common.CodeServerError, fmt.Errorf("failed to load metadata field types: %w", typeErr)
+		}
+		normalized, normErr := common.NormalizeMetaConditions(filterInput.Conditions, fieldTypes)
+		if normErr != nil {
+			return nil, common.CodeDataError, fmt.Errorf("invalid metadata_condition: %w", normErr)
+		}
+		filterInput.Conditions = normalized
+
+		// Only `empty` / `not empty` consult the document universe (documents
+		// without a metadata row); the other operators are answered from the
+		// flattened metadata buckets, so the document-table read is skipped for
+		// them.
+		needUniverse := common.MetaConditionsNeedDocUniverse(normalized)
+		flattedMeta, universe, err := s.metadataSvc.GetFlattedMetaForFilter(ctx, []string{datasetID}, needUniverse)
 		if err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("failed to get flattened metadata: %w", err)
 		}
-
-		// ParseAndConvert mirrors Python convert_conditions: conditions arrive as
-		// {name, comparison_operator, value}, the operator is normalized, and the
-		// (possibly non-string) value is preserved. MetaFilter then matches against
-		// the common.MetaData returned by GetFlattedMetaByKBs.
-		filterInput := common.ParseAndConvert(selector.MetadataCondition)
+		filterInput.DocIDs = universe
 		filteredIDs := common.MetaFilter(flattedMeta, filterInput)
-
-		filteredSet := make(map[string]struct{}, len(filteredIDs))
-		for _, id := range filteredIDs {
-			filteredSet[id] = struct{}{}
-		}
-
-		if len(targetDocIDs) > 0 {
-			// Intersect with the document_ids restriction.
-			for id := range targetDocIDs {
-				if _, ok := filteredSet[id]; !ok {
-					delete(targetDocIDs, id)
-				}
+		if filteredIDs != nil {
+			filteredSet := make(map[string]struct{}, len(filteredIDs))
+			for _, id := range filteredIDs {
+				filteredSet[id] = struct{}{}
 			}
-		} else {
-			targetDocIDs = filteredSet
-		}
 
-		// Early-exit when conditions given but nothing matched.
-		rawConds, _ := selector.MetadataCondition["conditions"]
-		if rawConds != nil && len(targetDocIDs) == 0 {
-			return &BatchUpdateMetadatasResponse{Updated: 0, MatchedDocs: 0}, common.CodeSuccess, nil
+			if len(targetDocIDs) > 0 {
+				// Intersect with the document_ids restriction.
+				for id := range targetDocIDs {
+					if _, ok := filteredSet[id]; !ok {
+						delete(targetDocIDs, id)
+					}
+				}
+			} else {
+				targetDocIDs = filteredSet
+			}
+
+			// Early-exit when conditions given but nothing matched.
+			rawConds, _ := selector.MetadataCondition["conditions"]
+			if rawConds != nil && len(targetDocIDs) == 0 {
+				return &BatchUpdateMetadatasResponse{Updated: 0, MatchedDocs: 0}, common.CodeSuccess, nil
+			}
 		}
 	}
 
@@ -1039,8 +1076,9 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	for _, docID := range ids {
 		before := cloneDocumentMetadata(currentMetaByID[docID])
 		after := cloneDocumentMetadata(before)
-		// Python's batch_update_metadata semantics, applied per document: a plain
-		// merge-then-delete would lose the list handling.
+		// Apply batch metadata update and delete semantics per document so
+		// list-valued fields are handled properly rather than overwritten by a
+		// plain map merge-then-delete.
 		changed := applyDocumentMetadataUpdates(after, updates)
 		if applyDocumentMetadataDeletes(after, deletes) {
 			changed = true

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -470,6 +486,33 @@ SELECT * FROM t
 	// 2-space indent must survive verbatim.
 	if !strings.Contains(taText, "  WHERE a = 1") {
 		t.Errorf("<textarea> lost 2-space indent (folded?): %q", taText)
+	}
+}
+
+func TestHTMLParser_PreservesNestedPreBlock(t *testing.T) {
+	const code = "    step()\n  done()\n"
+	for _, tc := range []struct {
+		name, html string
+		want       []string
+	}{
+		{"wrapped code alone", "<div><pre><code>" + code + "</code></pre></div>", []string{code}},
+		{"between prose", "<article>Run <code>this</code>:<pre><code>" + code + "</code></pre>Next.</article>", []string{"Run this:", code, "Next."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := NewHTMLParser().ParseWithResult(t.Context(), "guide.html", []byte(tc.html))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			items := ItemsToMaps(result.JSON)
+			if len(items) != len(tc.want) {
+				t.Fatalf("got %v, want %d text items", items, len(tc.want))
+			}
+			for i, want := range tc.want {
+				if items[i]["text"] != want || (want == code && items[i]["layout"] != "code") {
+					t.Errorf("item %d = %#v, want %q", i, items[i], want)
+				}
+			}
+		})
 	}
 }
 

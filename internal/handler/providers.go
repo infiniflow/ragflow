@@ -59,7 +59,6 @@ type ProviderHandler struct {
 	userService          *service.UserService
 	modelProviderService *service.ModelProviderService
 	modelCallService     *service.ModelCallService
-	userTenantDAO        *dao.UserTenantDAO
 }
 
 // NewProviderHandler create provider handler
@@ -68,7 +67,6 @@ func NewProviderHandler(userService *service.UserService, modelProviderService *
 		userService:          userService,
 		modelProviderService: modelProviderService,
 		modelCallService:     modelCallService,
-		userTenantDAO:        dao.NewUserTenantDAO(),
 	}
 }
 
@@ -557,7 +555,6 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 
 	// If the request body only contains "instance_name", create a name-only
 	// instance without API key validation or model creation.
-	// Mirrors Python's provider_api.py:349 — set(data.keys()) == {"instance_name"}.
 	if apiKey == "" && req.BaseURL == "" && req.Region == "" && len(req.ModelInfo) == 0 {
 		code, err := h.modelProviderService.CreateNameOnlyProviderInstance(ctx, providerName, req.InstanceName)
 		if err != nil {

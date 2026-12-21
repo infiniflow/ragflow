@@ -21,11 +21,56 @@ export const enum CompilationTemplateKind {
   Tree = 'tree',
   Empty = 'empty',
   MindMap = 'mind_map',
-  SessionGraph = 'session_graph',
-  SessionEssence = 'session_essence',
+  MemoryFacts = 'memory_facts',
+  MemoryNotes = 'memory_notes',
 }
 
 export const enum CompilationTemplateScope {
   File = 'file',
   Dataset = 'dataset',
 }
+
+/**
+ * Kinds whose compilers feed a memory pipeline. A memory compiler compiles one
+ * conversation, which the memory task supplies as a single chunk, so there is
+ * no parser output to split and the rechunk option does not apply to them.
+ */
+export const MEMORY_COMPILER_KINDS: string[] = [
+  CompilationTemplateKind.MemoryNotes,
+  CompilationTemplateKind.MemoryFacts,
+];
+
+export function isMemoryCompilerKind(kind?: string): boolean {
+  return !!kind && MEMORY_COMPILER_KINDS.includes(kind);
+}
+
+export type BuiltinCompilerOption = {
+  id: string;
+  kind: string;
+  displayName: string;
+};
+
+/**
+ * Memory compilers shipped with the product, mirrored from
+ * internal/ingestion/knowledge_compile/templates/<id>.yaml (the id is the file
+ * stem). The palette endpoint returns the same list, but a failed or slow
+ * palette must not leave these compilers out of the selector — that is
+ * indistinguishable from "not implemented".
+ *
+ * Only the memory pipelines are listed: they are the ones a memory pipeline
+ * node selects directly. Every other compilation kind is an operator a template
+ * group is built from and is not a shipped compiler.
+ */
+export const BUILTIN_COMPILER_OPTIONS: BuiltinCompilerOption[] = [
+  {
+    id: 'memory_notes',
+    kind: 'memory_notes',
+    displayName: 'Memory Notes — How tasks are done',
+  },
+  {
+    id: 'memory_facts',
+    kind: 'memory_facts',
+    displayName:
+      'Memory Facts — What the world is like and what the agent went through',
+  },
+];

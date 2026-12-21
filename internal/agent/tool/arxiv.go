@@ -31,8 +31,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const arxivToolName = "arxiv_search"
@@ -52,7 +52,7 @@ var arxivDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;bas
 var arxivNewlinePattern = regexp.MustCompile(`\n+`)
 
 // arxivParams carries the query and ArXiv search settings. Info exposes only
-// query to match Python's tool meta; top_n and sort_by come from node params.
+// query to the LLM; top_n and sort_by come from node params.
 type arxivParams struct {
 	Query  string `json:"query" doc:"The search keywords to execute with arXiv. The keywords should be the most important words/terms(includes synonyms) from the original request." required:"true"`
 	TopN   int    `json:"top_n" schema:"-" component:"-"`
@@ -309,7 +309,7 @@ func buildArxivReferences(envelope map[string]any) ([]map[string]any, []map[stri
 			continue
 		}
 		content := arxivDataImagePattern.ReplaceAllString(arxivText(paper["summary"]), "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

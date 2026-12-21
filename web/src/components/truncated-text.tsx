@@ -26,12 +26,16 @@ export function TruncatedText({
   className,
   children,
   tooltip,
+  tooltipSide = 'top',
+  tooltipSideOffset,
   testId,
 }: {
   as?: ElementType;
   className?: string;
   children?: ReactNode;
   tooltip?: ReactNode;
+  tooltipSide?: 'top' | 'right' | 'bottom' | 'left';
+  tooltipSideOffset?: number;
   testId?: string;
 }) {
   const ref = useRef<HTMLElement>(null);
@@ -61,7 +65,9 @@ export function TruncatedText({
           {children}
         </Tag>
       </TooltipTrigger>
-      <TooltipContent>{tooltip}</TooltipContent>
+      <TooltipContent side={tooltipSide} sideOffset={tooltipSideOffset}>
+        {tooltip}
+      </TooltipContent>
     </Tooltip>
   );
 }

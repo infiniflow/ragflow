@@ -31,7 +31,7 @@ import (
 // exactly once and is skipped on later starts.
 const dslVersionTargetVersion = "v1.0.0-rc3.dev6"
 
-// migrateDSLVersionColumns adds the pipeline_version_id column to the tables that
+// MigrateDSLVersionColumns adds the pipeline_version_id column to the tables that
 // bind a dataset (knowledgebase) or document to a dataflow canvas version, and
 // ensures user_canvas_version.alias exists (design A2/F1). It is
 // idempotent: an already-present column is left untouched, and a concurrent add

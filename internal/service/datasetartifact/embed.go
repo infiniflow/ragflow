@@ -50,14 +50,15 @@ func wikiPageEmbedding(ctx context.Context, tenantID, datasetID, content string)
 	if text == "" {
 		return "", nil, nil
 	}
-	resolver := componentpkg.DefaultEmbedderResolver
-	if resolver == nil {
-		// No resolver wired in this assembly: pages are stored without vectors.
-		return "", nil, nil
-	}
-	embedder, embdID, err := resolver(ctx, tenantID, datasetID)
+	// The model is the dataset's - the one its embd_id names, chosen by whoever
+	// configured the dataset - and never a model of the caller's own. A caller who
+	// cannot use it is refused rather than embedded under someone else's
+	// configuration: the vector has to come from the model the row is indexed
+	// under. A restore copies its snapshot's vector and only reaches here when the
+	// snapshot carries none.
+	embedder, embdID, err := wikiPageEmbedder(ctx, tenantID, datasetID)
 	if err != nil {
-		return "", nil, fmt.Errorf("wiki page embedding: resolve model: %w", err)
+		return "", nil, err
 	}
 	if embedder == nil || strings.TrimSpace(embdID) == "" {
 		// The dataset has no embedding model: there is no vector to write and
@@ -76,4 +77,21 @@ func wikiPageEmbedding(ctx context.Context, tenantID, datasetID, content string)
 		return "", nil, fmt.Errorf("wiki page embedding: empty vector")
 	}
 	return common.VectorColumnName(len(vector)), vector, nil
+}
+
+// wikiPageEmbedder resolves the model the dataset is configured with, under the
+// caller's identity: the model factory answers a request whose user cannot reach
+// the provider with a refusal, and that refusal is what keeps a page from being
+// written under a model its chunks were not embedded with.
+func wikiPageEmbedder(ctx context.Context, tenantID, datasetID string) (componentpkg.Embedder, string, error) {
+	resolver := componentpkg.DefaultEmbedderResolver
+	if resolver == nil {
+		// No resolver wired in this assembly: pages are stored without vectors.
+		return nil, "", nil
+	}
+	embedder, embdID, err := resolver(ctx, tenantID, datasetID)
+	if err != nil {
+		return nil, "", fmt.Errorf("wiki page embedding: resolve model: %w", err)
+	}
+	return embedder, embdID, nil
 }

@@ -41,8 +41,6 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 
 	maxAttempts := 3
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		fmt.Printf("Please input your password: ")
-
 		password, err := ReadPassword()
 
 		if password == "" {
@@ -130,6 +128,12 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminPassword = &password
 	default:
 		return fmt.Errorf("invalid server type")
+	}
+	// The filesystem engine caches the account's root folder. A new login can be
+	// a different tenant on the same server, so start from a fresh engine instead
+	// of reusing the previous account's root.
+	if c.Config.CLIMode == APIMode {
+		c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 	}
 	return nil
 }
@@ -1016,13 +1020,13 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 			result.Data["model_model"] = c.CurrentModel.Model
 		}
 	case IngestorMode:
-		response, err := c.GetIngestorServerInfo(c.Config.IngestorClientConfig.CurrentIngestorServer)
+		response, err := c.GetIngestorClientInfo(c.Config.IngestorClientConfig.CurrentIngestorServer)
 		if err != nil {
 			return nil, err
 		}
 		result = response.(*CommonDataResponse)
 	case SyncerMode:
-		response, err := c.GetFileSyncerServerInfo(c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		response, err := c.GetSyncerClientInfo(c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
 		if err != nil {
 			return nil, err
 		}
@@ -1046,11 +1050,11 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 	return result, nil
 }
 
-func (c *CLI) CommonShowAdmin(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowAdminClient(commandCount int, cmd *Command) (ResponseIf, error) {
 	return c.GetAdminServerInfo()
 }
 
-func (c *CLI) CommonShowAPI(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowAPIClient(commandCount int, cmd *Command) (ResponseIf, error) {
 	apiServerName, ok := cmd.Params["api_client_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("api_client_name not provided")
@@ -1062,24 +1066,36 @@ func (c *CLI) CommonShowAPI(commandCount int, cmd *Command) (ResponseIf, error) 
 	return result, nil
 }
 
-func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["ingestor_client_name"].(string)
+func (c *CLI) CommonShowIngestorClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	clientName, ok := cmd.Params["ingestor_client_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("ingestor_client_name not provided")
 	}
-	result, err := c.GetIngestorServerInfo(apiServerName)
+	result, err := c.GetIngestorClientInfo(clientName)
 	if err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
-func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
+func (c *CLI) CommonShowSyncerClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	clientName, ok := cmd.Params["syncer_client_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("syncer_client_name not provided")
 	}
-	result, err := c.GetFileSyncerServerInfo(apiServerName)
+	result, err := c.GetSyncerClientInfo(clientName)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *CLI) CommonShowDeepDocClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["deepdoc_client_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("deepdoc_client_name not provided")
+	}
+	result, err := c.GetDeepDocServerInfo(apiServerName)
 	if err != nil {
 		return nil, err
 	}
@@ -1091,7 +1107,7 @@ func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) 
 	if !ok {
 		return nil, fmt.Errorf("syncer_client_name not provided")
 	}
-	result, err := c.GetFileSyncerServerInfo(apiServerName)
+	result, err := c.GetSyncerClientInfo(apiServerName)
 	if err != nil {
 		return nil, err
 	}
@@ -1268,6 +1284,41 @@ func (c *CLI) CommonListSyncerClients(commandCount int, cmd *Command) (ResponseI
 		if c.FileSyncerServerClientMap[serverName].LoginToken != nil {
 			element["auth"] = "login"
 		} else if c.FileSyncerServerClientMap[serverName].APIKey != nil {
+			element["auth"] = "api key"
+		} else {
+			element["auth"] = "no auth"
+		}
+		result.Data = append(result.Data, element)
+	}
+
+	return &result, nil
+}
+
+func (c *CLI) CommonListDeepDocClients(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	var result CommonResponse
+	result.Data = make([]map[string]interface{}, 0)
+	result.OutputFormat = OutputFormatTable
+
+	if c.Config.DeepDocClientConfig == nil {
+		return &result, nil
+	}
+
+	for serverName, deepDocServerConfig := range c.Config.DeepDocClientConfig.DeepDocServerMap {
+		element := map[string]interface{}{
+			"deepdoc_server": serverName,
+		}
+		element["deepdoc_server_host"] = deepDocServerConfig.DeepDocHost
+		element["deepdoc_server_port"] = deepDocServerConfig.DeepDocPort
+		if deepDocServerConfig.AdminName != nil {
+			element["admin_name"] = *deepDocServerConfig.AdminName
+		}
+		if deepDocServerConfig.AdminPassword != nil {
+			element["user_password"] = strings.Repeat("*", len(*deepDocServerConfig.AdminPassword))
+		}
+		if c.DeepDocServerClientMap[serverName].LoginToken != nil {
+			element["auth"] = "login"
+		} else if c.DeepDocServerClientMap[serverName].APIKey != nil {
 			element["auth"] = "api key"
 		} else {
 			element["auth"] = "no auth"
@@ -1519,7 +1570,7 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	return &result, nil
 }
 
-func (c *CLI) GetIngestorServerInfo(serverName string) (ResponseIf, error) {
+func (c *CLI) GetIngestorClientInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
@@ -1553,7 +1604,7 @@ func (c *CLI) GetIngestorServerInfo(serverName string) (ResponseIf, error) {
 	return &result, nil
 }
 
-func (c *CLI) GetFileSyncerServerInfo(serverName string) (ResponseIf, error) {
+func (c *CLI) GetSyncerClientInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
@@ -1578,6 +1629,40 @@ func (c *CLI) GetFileSyncerServerInfo(serverName string) (ResponseIf, error) {
 			if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken != nil {
 				result.Data["auth"] = "login"
 			} else if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].APIKey != nil {
+				result.Data["auth"] = "api key"
+			} else {
+				result.Data["auth"] = "no auth"
+			}
+		}
+	}
+	return &result, nil
+}
+
+func (c *CLI) GetDeepDocServerInfo(serverName string) (ResponseIf, error) {
+	var result CommonDataResponse
+	result.Data = make(map[string]interface{})
+
+	if c.Config.DeepDocClientConfig.DeepDocServerMap == nil || c.Config.DeepDocClientConfig.DeepDocServerMap[serverName] == nil {
+		result.Data["deepdoc_server"] = "N/A"
+	} else {
+		result.Data["deepdoc_server"] = serverName
+		deepdocServerConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[serverName]
+		result.Data["deepdoc_server_host"] = deepdocServerConfig.DeepDocHost
+		result.Data["deepdoc_server_port"] = deepdocServerConfig.DeepDocPort
+		if deepdocServerConfig.AdminName != nil {
+			result.Data["admin_name"] = *deepdocServerConfig.AdminName
+		}
+
+		if deepdocServerConfig.AdminPassword != nil {
+			result.Data["admin_password"] = strings.Repeat("*", len(*deepdocServerConfig.AdminPassword))
+		}
+
+		if c.Config.DeepDocClientConfig.CurrentDeepDocServer == "" {
+			result.Data["auth"] = "unknown"
+		} else {
+			if c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].LoginToken != nil {
+				result.Data["auth"] = "login"
+			} else if c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].APIKey != nil {
 				result.Data["auth"] = "api key"
 			} else {
 				result.Data["auth"] = "no auth"
@@ -1678,7 +1763,7 @@ func ReadPassword() (string, error) {
 		return ReadPasswordFallback()
 	}
 
-	fmt.Print("Password: ")
+	fmt.Print("Please input your password: ")
 	passwordBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Println()
 
@@ -1859,6 +1944,45 @@ func (c *CLI) CommonUseSyncerServerCommand(commandCount int, cmd *Command) (Resp
 	var result SimpleResponse
 	result.Code = 0
 	result.Message = fmt.Sprintf("switch to syncer server %s", serverName)
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonUseDeepDocServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	serverName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server_name not provided")
+	}
+
+	if c.Config.CLIMode == DeepDocMode {
+		if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == serverName {
+			return nil, fmt.Errorf("deepdoc server %s is already used", serverName)
+		}
+	}
+
+	var httpClient *HTTPClient
+	httpClient, ok = c.DeepDocServerClientMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("deepdoc server %s not found", serverName)
+	}
+	if httpClient == nil {
+		return nil, fmt.Errorf("syncer server %s is nil", serverName)
+	}
+	var deepDocServerConfig *DeepDocServerConfig
+	deepDocServerConfig, ok = c.Config.DeepDocClientConfig.DeepDocServerMap[serverName]
+	if !ok {
+		return nil, fmt.Errorf("deepdoc server %s not found in config", serverName)
+	}
+	if deepDocServerConfig == nil {
+		return nil, fmt.Errorf("deepdoc server %s is nil", serverName)
+	}
+
+	c.Config.DeepDocClientConfig.CurrentDeepDocServer = serverName
+	c.Config.CLIMode = DeepDocMode
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = fmt.Sprintf("switch to deepdoc server %s", serverName)
 	result.Duration = 0
 	return &result, nil
 }

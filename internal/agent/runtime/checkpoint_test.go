@@ -49,7 +49,12 @@ func TestUnmarshalCheckpointJSONTypedContainers(t *testing.T) {
 }
 
 func TestUnmarshalCheckpointJSONRejectsMalformedNumbersAndTrailingData(t *testing.T) {
-	for _, input := range []string{`{"value":1e999}`, `{"value":1} {"value":2}`, `{"value":1} garbage`} {
+	// 1e999 is a syntactically valid JSON number whose magnitude merely
+	// exceeds float64's range, so it is preserved (not rejected) — see
+	// TestUnmarshalCheckpointJSONKeepsOutOfRangeNumbers. What stays rejected
+	// here is what a JSON decoder refuses (trailing data) — the class of
+	// input that must never enter the canvas state.
+	for _, input := range []string{`{"value":1} {"value":2}`, `{"value":1} garbage`} {
 		t.Run(input, func(t *testing.T) {
 			var value map[string]any
 			if err := UnmarshalCheckpointJSON([]byte(input), &value); err == nil {
@@ -60,5 +65,41 @@ func TestUnmarshalCheckpointJSONRejectsMalformedNumbersAndTrailingData(t *testin
 	var value any
 	if err := UnmarshalCheckpointJSON([]byte("42 \n\t"), &value); err != nil || value != float64(42) {
 		t.Fatalf("whitespace: %v, %v", value, err)
+	}
+}
+
+// TestUnmarshalCheckpointJSONKeepsOutOfRangeNumbers pins the Iteration
+// resume path: a loop body that stores an out-of-range exponent
+// (`1e400`) must not abort the next snapshot→restore cycle, even when
+// the iteration never reads that field. The Parallel expansion clones
+// the whole parent state through CanvasState.UnmarshalJSON, so one
+// unvisited oversized literal used to fail the clone — and with it the
+// entire item — with "checkpoint: decode number ... value out of
+// range". A range complaint is not a syntax complaint: the digits are
+// a perfectly good JSON number, so the value keeps its json.Number
+// identity instead of degrading to float64 (+Inf would lie).
+func TestUnmarshalCheckpointJSONKeepsOutOfRangeNumbers(t *testing.T) {
+	for _, literal := range []string{"1e400", "1e999", "-1e400"} {
+		t.Run(literal, func(t *testing.T) {
+			var value map[string]any
+			if err := UnmarshalCheckpointJSON([]byte(`{"value":`+literal+`}`), &value); err != nil {
+				t.Fatalf("UnmarshalCheckpointJSON(1e400-class): %v", err)
+			}
+			number, ok := value["value"].(json.Number)
+			if !ok {
+				t.Fatalf("value = %#v (%T), want the preserved json.Number", value["value"], value["value"])
+			}
+			if number.String() != literal {
+				t.Fatalf("value = %s, want the exact digits %s", number, literal)
+			}
+		})
+	}
+	// A small exponent still degrades to float64 (ordinary dynamic number).
+	var small map[string]any
+	if err := UnmarshalCheckpointJSON([]byte(`{"value":1.5}`), &small); err != nil {
+		t.Fatal(err)
+	}
+	if small["value"] != float64(1.5) {
+		t.Fatalf("1.5 = %#v, want float64", small["value"])
 	}
 }

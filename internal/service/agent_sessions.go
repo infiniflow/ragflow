@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -21,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"ragflow/internal/utility"
 	"sort"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 		return nil, nil
 	}
 
-	// Try flexible ISO 8601 / RFC3339 parsing first (PR #16483).
+	// Try flexible ISO 8601 / RFC3339 parsing first.
 	if strings.Contains(value, "T") {
 		parsed, err := common.ParseISO8601(value)
 		if err != nil {
@@ -206,7 +207,7 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 		if id == nil || id == "" {
 			id = chunk["chunk_id"]
 		}
-		normalized := map[string]interface{}{
+		formatted := map[string]interface{}{
 			"id":            id,
 			"content":       firstNonNil(chunk["content_with_weight"], chunk["content"]),
 			"document_id":   firstNonNil(chunk["doc_id"], chunk["document_id"]),
@@ -216,9 +217,12 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 			"positions":     firstNonNil(chunk["positions"], chunk["position_int"]),
 		}
 		if chunkID := chunk["chunk_id"]; chunkID != nil {
-			normalized["chunk_id"] = chunkID
+			formatted["chunk_id"] = chunkID
 		}
-		result = append(result, normalized)
+		if refs := entity.DecodeChunkImageRefs(chunk); len(refs) > 0 {
+			formatted[entity.ChunkImageRefsKey] = refs
+		}
+		result = append(result, formatted)
 	}
 	return result
 }
@@ -588,7 +592,7 @@ func normalizeAgentTags(rawTags interface{}) (string, error) {
 	normalized := make([]string, 0, len(cleaned))
 	used := 0
 	for _, tag := range cleaned {
-		tag = utility.TruncateRunes(tag, agentTagMaxLen)
+		tag = common.TruncateRunes(tag, agentTagMaxLen)
 		key := strings.ToLower(tag)
 		if _, ok := seen[key]; ok {
 			continue

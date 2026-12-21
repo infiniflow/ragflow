@@ -73,9 +73,11 @@ const (
 	IngestorMode            CommandLineMode = "ingestor" // If we want to access ingestor
 	SyncerMode              CommandLineMode = "syncer"   // If we want to access syncer
 	ChatterMode             CommandLineMode = "chatter"  // If we want to access chatter
+	DeepDocMode             CommandLineMode = "deepdoc"  // If we want to access deepdoc
 	DefaultAPIServer                        = "default"
 	DefaultIngestorServer                   = "default"
 	DefaultFileSyncerServer                 = "default"
+	DefaultDeepDocServer                    = "default"
 )
 
 type CommandLineConfig struct {
@@ -84,6 +86,7 @@ type CommandLineConfig struct {
 	APIClientConfig        *APIModeConfig
 	IngestorClientConfig   *IngestorModeConfig
 	FileSyncerClientConfig *FileSyncerModeConfig
+	DeepDocClientConfig    *DeepDocModeConfig
 	ShowHelp               bool
 	Verbose                bool
 	Interactive            bool
@@ -128,6 +131,18 @@ type FileSyncerServerConfig struct {
 type FileSyncerModeConfig struct {
 	CurrentFileSyncerServer string
 	SyncerServerMap         map[string]*FileSyncerServerConfig
+}
+
+type DeepDocServerConfig struct {
+	DeepDocHost   string
+	DeepDocPort   int
+	AdminName     *string
+	AdminPassword *string
+}
+
+type DeepDocModeConfig struct {
+	CurrentDeepDocServer string
+	DeepDocServerMap     map[string]*DeepDocServerConfig
 }
 
 func (c *CommandLineConfig) Print() {
@@ -253,6 +268,10 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			commandLineConfig.OutputFormat = OutputFormatTable
 		case "--syncer":
 			commandLineConfig.CLIMode = SyncerMode
+			commandLineConfig.Interactive = true
+			commandLineConfig.OutputFormat = OutputFormatTable
+		case "--deepdoc":
+			commandLineConfig.CLIMode = DeepDocMode
 			commandLineConfig.Interactive = true
 			commandLineConfig.OutputFormat = OutputFormatTable
 		case "--help", "-help":
@@ -568,7 +587,66 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			CurrentFileSyncerServer: DefaultFileSyncerServer,
 			SyncerServerMap:         map[string]*FileSyncerServerConfig{DefaultFileSyncerServer: SyncerConfig},
 		}
+	case DeepDocMode:
+		DeepDocConfig := &DeepDocServerConfig{
+			DeepDocHost: "127.0.0.1",
+			DeepDocPort: 9384,
+		}
 
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+
+			// Handle known global flags regardless of position
+			switch arg {
+			case "-o", "--output":
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
+				continue
+			case "-t", "--token":
+				return nil, fmt.Errorf("token is invalid in ingestor mode")
+			case "-f", "--config":
+				return nil, fmt.Errorf("config is invalid in ingestor mode")
+			case "--admin", "--api", "--chatter":
+				return nil, fmt.Errorf("unexpected parameter: %s", arg)
+			}
+
+			switch arg {
+			case "-h", "--host":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					hostVal := args[i+1]
+					h, port, err := parseHostPort(hostVal)
+					if err != nil {
+						return nil, fmt.Errorf("invalid host format: %w", err)
+					}
+					DeepDocConfig.DeepDocHost = h
+					DeepDocConfig.DeepDocPort = port
+					i++
+				}
+			case "-u", "--user":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					DeepDocConfig.AdminName = &args[i+1]
+					i++
+				}
+			case "-p", "--password":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					DeepDocConfig.AdminPassword = &args[i+1]
+					i++
+				}
+			default:
+				// Non-flag argument (command)
+				if !strings.HasPrefix(arg, "-") {
+					commandArgs = append(commandArgs, arg)
+					foundCommand = true
+				}
+			}
+		}
+		commandLineConfig.DeepDocClientConfig = &DeepDocModeConfig{
+			CurrentDeepDocServer: DefaultDeepDocServer,
+			DeepDocServerMap:     map[string]*DeepDocServerConfig{DefaultDeepDocServer: DeepDocConfig},
+		}
 	default:
 		return nil, fmt.Errorf("invalid mode: %s", commandLineConfig.CLIMode)
 	}
@@ -670,6 +748,7 @@ type CLI struct {
 	APIServerClientMap        map[string]*HTTPClient
 	IngestorServerClientMap   map[string]*HTTPClient
 	FileSyncerServerClientMap map[string]*HTTPClient
+	DeepDocServerClientMap    map[string]*HTTPClient
 	AdminServerClient         *HTTPClient
 	PasswordPrompt            PasswordPromptFunc // Function for password input
 	ContextEngine             *filesystem.Engine // Context Engine for virtual filesystem
@@ -737,6 +816,23 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		// Auto-login if user and password are provided (from config file)
 		if fileSyncerServerConfig.AdminName != nil && fileSyncerServerConfig.AdminPassword != nil {
 			if err := cli.LoginUserInteractive(*fileSyncerServerConfig.AdminName, *fileSyncerServerConfig.AdminPassword); err != nil {
+				line.Close()
+				return nil, fmt.Errorf("auto-login failed: %w", err)
+			}
+		}
+
+	case DeepDocMode:
+		deepDocServerConfig := commandLineConfig.DeepDocClientConfig.DeepDocServerMap[commandLineConfig.DeepDocClientConfig.CurrentDeepDocServer]
+		httpClient := NewHTTPClient()
+		httpClient.Host = deepDocServerConfig.DeepDocHost
+		httpClient.Port = deepDocServerConfig.DeepDocPort
+
+		cli.DeepDocServerClientMap = map[string]*HTTPClient{
+			cli.Config.DeepDocClientConfig.CurrentDeepDocServer: httpClient,
+		}
+		// Auto-login if user and password are provided (from config file)
+		if deepDocServerConfig.AdminName != nil && deepDocServerConfig.AdminPassword != nil {
+			if err := cli.LoginUserInteractive(*deepDocServerConfig.AdminName, *deepDocServerConfig.AdminPassword); err != nil {
 				line.Close()
 				return nil, fmt.Errorf("auto-login failed: %w", err)
 			}
@@ -831,8 +927,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -863,8 +957,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -894,8 +986,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -925,8 +1015,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -940,6 +1028,36 @@ func (c *CLI) Run() error {
 				fileSyncerConfig.AdminPassword = &password
 
 				if err = c.VerifyAuth(*fileSyncerConfig.AdminName, *fileSyncerConfig.AdminPassword); err != nil {
+					if attempt < maxAttempts {
+						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+						continue
+					}
+					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+				}
+
+				break
+			}
+		}
+
+	case DeepDocMode:
+		deepDocConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		if deepDocConfig.AdminName != nil && deepDocConfig.AdminPassword == nil {
+			// provider username but no password or api token
+			maxAttempts := 3
+			for attempt := 1; attempt <= maxAttempts; attempt++ {
+				password, err := ReadPassword()
+
+				if password == "" {
+					if attempt < maxAttempts {
+						fmt.Println("Password cannot be empty, please try again")
+						continue
+					}
+					return errors.New("no password provided after 3 attempts")
+				}
+
+				deepDocConfig.AdminPassword = &password
+
+				if err = c.VerifyAuth(*deepDocConfig.AdminName, *deepDocConfig.AdminPassword); err != nil {
 					if attempt < maxAttempts {
 						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
 						continue
@@ -1151,6 +1269,7 @@ For more information, see documentation.
 
 func (c *CLI) printHelp() {
 	fmt.Print(helpText)
+	fmt.Print(eeUserHelp())
 }
 
 // Cleanup performs cleanup before exit
@@ -1260,7 +1379,6 @@ Datasets syntax (full filter set):
     similarity_threshold    <float>   Minimum similarity score (0.0-1.0)
     vector_similarity_weight <float>  Weight given to vector vs text score
     keyword                 true|false  Enable keyword extraction via LLM
-    use_kg                  true|false  Enable knowledge-graph augmentation
     rerank_id               'id'      Rerank model to apply
     search_id               'id'      Apply a saved search configuration
     metadata_condition      '<json>'  Metadata filter (must be valid JSON)

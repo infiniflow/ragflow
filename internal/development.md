@@ -88,7 +88,7 @@ uv run tools/scripts/download_dev_deps.py   # local-dev one-stop: native .a + cl
 
 Install `uv` before running the downloaders; it installs each script's declared Python dependencies.
 
-On Linux and macOS, `build.sh` installs the pinned `infinity-dev` release when needed for any Go build or test. It uses a DEB or RPM where the matching extractor is available on Linux, and a tarball on macOS or as a fallback. The static libraries, headers, and dictionaries are cached under `~/ragflow-native-libs/infinity-embedded/<tag>/<os>-<arch>/usr`. The server and desktop link the Rust analyzer from this package, and Desktop also links its embedded engine. Set `RAGFLOW_INFINITY_VERSION` to use another release. `RAGFLOW_INFINITY_EMBEDDED_LIB` and `RAGFLOW_INFINITY_DIR` override the Desktop engine. Windows uses the MinGW tokenizer DLL, which the build prepares automatically.
+On supported Linux and macOS targets, `download_dev_deps.py` installs the pinned `infinity-dev` release and `build.sh` reuses it for Go builds and tests. The build downloads it on demand if the cache is missing. The downloader uses a DEB or RPM where the matching extractor is available on Linux, and a tarball on macOS or as a fallback. The static libraries, headers, and dictionaries are cached under `~/ragflow-native-libs/infinity-embedded/<tag>/<os>-<arch>/usr`. The server and desktop link the Rust analyzer from this package, and Desktop also links its embedded engine. Set `RAGFLOW_INFINITY_VERSION` to use another release. `RAGFLOW_INFINITY_EMBEDDED_LIB` and `RAGFLOW_INFINITY_DIR` override the Desktop engine. Windows uses the MinGW tokenizer DLL, which the build prepares automatically.
 
 The packages support Linux ARM64, Linux x86-64-v3, and Apple Silicon. Linux amd64 binaries require x86-64-v3, including AVX2 and FMA3. The Go runtime checks the CPU at startup. Intel macOS is unsupported by the published packages.
 
@@ -969,8 +969,6 @@ RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH vector_similarity_we
 
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH keyword true;
 
-RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH use_kg true;
-
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH rerank_id 'BAAI/bge-reranker-v2-m3@CI@SILICONFLOW';
 
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH search_id 'abc123';
@@ -983,7 +981,7 @@ RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH meta_data_filter '{"
 
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH meta_data_filter '{"method":"manual","conditions":[{"key":"author","op":"eq","value":"Luo"}]}';
 
-RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5 use_kg true;
+RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5;
 ```
 
 - Search datasets using filesystem-style search syntax:
@@ -1000,8 +998,8 @@ RAGFlow(api/default)> search "AI" datasets 'test1' 'test2'    # search in datase
 > [!Note]
 >  - `search` is the simple filesystem search command and only accepts `query [path] [-n number]`.
 >  - `RETRIEVE` / `SEARCH ... ON DATASETS ...` is the SQL-like search command and supports full `WITH` option expansion.
->  - `WITH` options include: `top_k`, `page_size`, `page`, `similarity_threshold`, `vector_similarity_weight`, `keyword`, `use_kg`, `rerank_id`, `search_id`, `cross_languages`, `doc_ids`, and `meta_data_filter`.
+>  - `WITH` options include: `top_k`, `page_size`, `page`, `similarity_threshold`, `vector_similarity_weight`, `keyword`, `rerank_id`, `search_id`, `cross_languages`, `doc_ids`, and `meta_data_filter`.
   - Example with multiple options:
 ```
-RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5 use_kg true;
+RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5;
 ```

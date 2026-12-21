@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -9,11 +25,10 @@ import (
 	"sort"
 )
 
-// ── Post-TSR layout annotation (Python: pdf_parser.py gather/layouts_cleanup) ──
+// ── Post-TSR layout annotation ──
 
 // SortYFirstly sorts cells by top, with fuzzy threshold: if two cells are
 // within threshold Y pixels, sort by X instead (same-row ordering).
-// Python: Recognizer.sort_Y_firstly(arr, threshold)
 func SortYFirstly(cells []pdf.TSRCell, threshold float64) {
 	sort.Slice(cells, func(i, j int) bool {
 		diff := cells[i].Y0 - cells[j].Y0
@@ -36,13 +51,12 @@ func SortXFirstly(cells []pdf.TSRCell, threshold float64) {
 }
 
 // layoutCleanup removes duplicate/overlapping cells of the same type.
-// Python: Recognizer.layouts_cleanup(boxes, layouts, far=2, thr=0.7)
 //
 // For each cell, checks the next `far` cells; if they overlap significantly
 // AND have the same label type, the one with lower score is removed when both
-// carry a detection score (recognizer.py:141, the primary branch — TSR always
-// emits scores), otherwise the one with less box-overlap area is removed
-// (the area branch, which sums overlap against `boxes`).
+// carry a detection score (the primary branch — TSR always emits scores),
+// otherwise the one with less box-overlap area is removed (the area branch,
+// which sums overlap against `boxes`).
 func layoutCleanup(cells []pdf.TSRCell, boxes []pdf.TextBox, far int, thr float64) []pdf.TSRCell {
 	// cells are assumed pre-sorted (caller sorts before passing)
 	out := make([]pdf.TSRCell, len(cells))
@@ -67,8 +81,8 @@ func layoutCleanup(cells []pdf.TSRCell, boxes []pdf.TextBox, far int, thr float6
 			continue
 		}
 
-		// Python: when both carry a detection score, keep the higher score
-		// (score tie keeps cells[i], matching `else: layouts.pop(i)`).
+		// When both carry a detection score, keep the higher score
+		// (score tie keeps the later cell out[j] by dropping out[i]).
 		if out[i].Score > 0 && out[j].Score > 0 {
 			if out[i].Score > out[j].Score {
 				out = append(out[:j], out[j+1:]...)
@@ -102,8 +116,8 @@ func notOverlapped(a, b pdf.TSRCell) bool {
 	return a.X1 < b.X0 || a.X0 > b.X1 || a.Y1 < b.Y0 || a.Y0 > b.Y1
 }
 
-// isHeaderLabel reports whether a TSR cell label denotes a header region,
-// matching Python's gather(r".*header$") in t_recognizer.py.
+// isHeaderLabel reports whether a TSR cell label denotes a header region
+// (case-insensitively ends with "header").
 func isHeaderLabel(label string) bool {
 	return strings.HasSuffix(strings.ToLower(label), "header")
 }
@@ -114,11 +128,10 @@ func tsrBoxOverlap(b pdf.TextBox, c pdf.TSRCell) bool {
 }
 
 // findOverlappedWithThreshold returns the index of the cell with the best
-// bidirectional overlap >= thr, or -1 if none.
-// Python: Recognizer.find_overlapped_with_threshold(box, boxes, thr=0.3)
+// overlap >= thr, or -1 if none.
 // The gate is the BOX ratio only (fraction of the box covered by the cell),
-// and scoring is the (boxRatio, cellRatio) tuple lexicographically — Python
-// picks the candidate with the largest boxRatio, tie-broken by cellRatio.
+// and scoring is the (boxRatio, cellRatio) tuple lexicographically: pick the
+// candidate with the largest boxRatio, tie-broken by cellRatio.
 func findOverlappedWithThreshold(box pdf.TextBox, cells []pdf.TSRCell, thr float64) int {
 	boxArea := util.Area(&box)
 	if boxArea <= 0 {
@@ -137,7 +150,7 @@ func findOverlappedWithThreshold(box pdf.TextBox, cells []pdf.TSRCell, thr float
 		}
 		boxRatio := ol / boxArea
 		cellRatio := ol / cellArea
-		// Python: if (ov, _ov) < (best, best2): continue
+		// Skip candidates strictly worse on (boxRatio, cellRatio).
 		if boxRatio < bestOv || (boxRatio == bestOv && cellRatio < bestOv2) {
 			continue
 		}
@@ -149,15 +162,14 @@ func findOverlappedWithThreshold(box pdf.TextBox, cells []pdf.TSRCell, thr float
 // findHorizontallyTightestFit returns the index of the column with the
 // minimal horizontal edge distance to the box, restricted to columns that
 // share vertical extent with it.
-// Python: Recognizer.find_horizontally_tightest_fit(b, clmns). The distance is
-// min(|x0-cx0|, |x1-cx1|, |(x0+x1)-(cx0+cx1)|/2), and a column whose Y range
-// does not overlap the box's Y range is rejected (page-cumulative Y, so this
-// also keeps a same-table column from another page out).
+// The distance is min(|x0-cx0|, |x1-cx1|, |(x0+x1)-(cx0+cx1)|/2), and a
+// column whose Y range does not overlap the box's Y range is rejected (which
+// also keeps a same-table column from another page out in cumulative Y space).
 func findHorizontallyTightestFit(box pdf.TextBox, clmns []pdf.TSRCell) int {
 	best := -1
 	bestDist := float64(1<<63 - 1)
 	for i, c := range clmns {
-		// Python: min(box.bottom, c.bottom) <= max(box.top, c.top) → skip
+		// Skip columns with no vertical overlap against the box.
 		if math.Min(box.Bottom, c.Y1) <= math.Max(box.Top, c.Y0) {
 			continue
 		}
@@ -175,10 +187,10 @@ func findHorizontallyTightestFit(box pdf.TextBox, clmns []pdf.TSRCell) int {
 }
 
 // spanTopRowIndex returns the first physical table row whose centre lies
-// inside the span's Y range — the top row of the merged rectangle (Python
-// __cal_spans minR). Header components are skipped: they are not rows, and
-// using their index would put the span in a different R space from the row
-// cells. Returns -1 when no table row centre falls inside the span.
+// inside the span's Y range — the top row of the merged rectangle. Header
+// components are skipped: they are not rows, and using their index would put
+// the span in a different R space from the row cells. Returns -1 when no table
+// row centre falls inside the span.
 func spanTopRowIndex(rows []pdf.TSRCell, sp pdf.TSRCell) int {
 	for i, r := range rows {
 		if isHeaderLabel(r.Label) {
@@ -250,10 +262,9 @@ func annotateTableBoxes(boxes []pdf.TextBox, grid [][]pdf.TSRCell, rows []pdf.TS
 			continue
 		}
 		boxes[i].HasTableAnnotations = true
-		// R: Python find_overlapped_with_threshold(box, rows, 0.3). Python
-		// leaves R unset when no row line matches; using Go's zero value would
-		// silently put that box in row 0, so start from -1 and only write a
-		// row when the match succeeds.
+		// R: match against rows with overlap threshold 0.3. Start from -1 rather
+		// than Go's zero value so an unmatched box is never silently placed in
+		// row 0; only write R when a row matches.
 		boxes[i].R = -1
 		boxes[i].RTop = 0
 		boxes[i].RBott = 0
@@ -288,7 +299,7 @@ func annotateTableBoxes(boxes []pdf.TextBox, grid [][]pdf.TSRCell, rows []pdf.TS
 			// distinguishable from "no header".
 			boxes[i].H = idx + 1
 		}
-		// C: Python find_horizontally_tightest_fit(box, clmns).
+		// C: pick the horizontally tightest column overlapping vertically.
 		if len(clmns) > 1 {
 			if idx := findHorizontallyTightestFit(boxes[i], clmns); idx >= 0 {
 				boxes[i].C = idx
@@ -306,8 +317,8 @@ func annotateTableBoxes(boxes []pdf.TextBox, grid [][]pdf.TSRCell, rows []pdf.TS
 			boxes[i].HLeft = spans[idx].X0
 			boxes[i].HRight = spans[idx].X1
 			// A rowspan cell's text is vertically centred and may sit in the
-			// lower row; move R to the span's top row (Python __cal_spans
-			// places the merged cell at tbl[minR][minC]).
+			// lower row; move R to the span's top row so the merged cell is
+			// anchored at the top-left origin [minR][minC].
 			if len(rows) > 0 {
 				if sr := spanTopRowIndex(rows, spans[idx]); sr >= 0 {
 					boxes[i].R = sr

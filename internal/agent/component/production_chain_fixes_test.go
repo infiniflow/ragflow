@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 type codeExecSandboxRecorder struct {
@@ -220,7 +221,7 @@ func TestRetrieval_NodeQueryResolvedFromCanvasState(t *testing.T) {
 }
 
 func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -289,7 +290,7 @@ func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
 }
 
 func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -360,7 +361,7 @@ func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
 }
 
 func TestRetrieval_ResolveDatasetIDByTenantName(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -411,7 +412,7 @@ func TestRetrieval_ResolveDatasetIDByUserPermission(t *testing.T) {
 		{name: "private-denied", visibility: string(entity.TenantPermissionMe)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+			db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 			if err != nil {
 				t.Fatalf("failed to open sqlite: %v", err)
 			}

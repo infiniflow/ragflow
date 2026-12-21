@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -5,7 +21,10 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +87,132 @@ func TestRSSConnectorOpenSyncFullAndIncremental(t *testing.T) {
 	if doc.Fingerprint == "" {
 		t.Fatalf("fingerprint is empty")
 	}
+}
+
+func TestRSSConnectorFingerprintTracksMetadata(t *testing.T) {
+	read := func(t *testing.T, fields string) SourceDocument {
+		t.Helper()
+		c, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.fetchFeed = func(context.Context, string) ([]byte, error) {
+			return []byte(`<rss version="2.0"><channel><item>
+<guid isPermaLink="false">release</guid><title>Release</title><description>Notes</description>` +
+				fields + `</item></channel></rss>`), nil
+		}
+		start := mustTime(t, "2026-01-02T00:00:00Z")
+		session, err := c.OpenSync(t.Context(), SyncRequest{WindowStart: &start})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		batch, err := session.NextBatch(t.Context())
+		if err != nil || len(batch.Documents) != 1 {
+			t.Fatalf("batch = %+v, err = %v", batch, err)
+		}
+		return batch.Documents[0]
+	}
+
+	const fields = `<category>beta</category><link>https://example.com/v1</link><author>Lee</author>`
+	base := read(t, fields)
+	if base.Fingerprint == "" || read(t, fields).Fingerprint != base.Fingerprint {
+		t.Fatal("an unchanged entry must have a stable, nonempty fingerprint")
+	}
+	for _, tc := range []struct{ key, old, new string }{
+		{"categories", "beta", "stable"},
+		{"link", "/v1", "/v2"},
+		{"author", "Lee", "Chen"},
+		{"categories", "<category>beta</category>", ""},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			next := read(t, strings.Replace(fields, tc.old, tc.new, 1))
+			if next.SourceID != base.SourceID || string(next.Blob) != string(base.Blob) {
+				t.Fatalf("metadata edit changed identity or body: %+v", next)
+			}
+			if reflect.DeepEqual(next.Metadata[tc.key], base.Metadata[tc.key]) {
+				t.Fatalf("expected %s to change", tc.key)
+			}
+			if next.Fingerprint == base.Fingerprint {
+				t.Fatalf("%s changed from %v to %v but fingerprint stayed %s", tc.key, base.Metadata[tc.key], next.Metadata[tc.key], next.Fingerprint)
+			}
+		})
+	}
+}
+
+func TestRSSConnectorIncrementalSyncIncludesUndatedItems(t *testing.T) {
+	c, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml", "batch_size": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.fetchFeed = func(context.Context, string) ([]byte, error) {
+		return []byte(`<rss version="2.0"><channel>
+<title>Release notes</title><link>https://example.com</link><description>Product release notes</description>
+<item><guid isPermaLink="false">undated</guid><title>Undated</title><description>New content</description></item>
+<item><guid isPermaLink="false">at-start</guid><title>Already synced</title><pubDate>Fri, 02 Jan 2026 00:00:00 +0000</pubDate></item>
+<item><guid isPermaLink="false">at-end</guid><title>Current window</title><pubDate>Sun, 04 Jan 2026 00:00:00 +0000</pubDate></item>
+<item><guid isPermaLink="false">future</guid><title>Future</title><pubDate>Mon, 05 Jan 2026 00:00:00 +0000</pubDate></item>
+</channel></rss>`), nil
+	}
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	request := SyncRequest{WindowStart: &start, WindowEnd: mustTime(t, "2026-01-04T00:00:00Z")}
+	open := func(t *testing.T, req SyncRequest) SyncSession {
+		t.Helper()
+		session, err := c.OpenSync(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+
+	t.Run("undated_item_and_resume", func(t *testing.T) {
+		session := open(t, request)
+		batch, err := session.NextBatch(t.Context())
+		wantID := expectedRSSSourceID("undated")
+		if err != nil || len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantID {
+			t.Fatalf("first batch = %+v, err = %v, want %s", batch, err, wantID)
+		}
+		doc := batch.Documents[0]
+		if !doc.UpdatedAt.IsZero() || doc.Fingerprint == "" || string(doc.Blob) != "Undated\n\nNew content" {
+			t.Fatalf("unexpected undated document: %+v", doc)
+		}
+		if batch.Checkpoint == nil || batch.Checkpoint.SourceID != wantID {
+			t.Fatalf("checkpoint = %+v, want %s", batch.Checkpoint, wantID)
+		}
+		resume := request
+		resume.Resume = batch.Checkpoint
+		resumed := open(t, resume)
+		batch, err = resumed.NextBatch(t.Context())
+		if wantID := expectedRSSSourceID("at-end"); err != nil || len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantID {
+			t.Fatalf("after resume = %+v, err = %v, want %s", batch, err, wantID)
+		}
+		if _, err := resumed.NextBatch(t.Context()); !errors.Is(err, io.EOF) {
+			t.Fatalf("resumed session end = %v, want EOF", err)
+		}
+	})
+
+	t.Run("dated_items_keep_original_window", func(t *testing.T) {
+		session := open(t, request)
+		var dated []string
+		for {
+			batch, err := session.NextBatch(t.Context())
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, doc := range batch.Documents {
+				if !doc.UpdatedAt.IsZero() {
+					dated = append(dated, doc.SourceID)
+				}
+			}
+		}
+		if wantID := expectedRSSSourceID("at-end"); len(dated) != 1 || dated[0] != wantID {
+			t.Fatalf("dated documents = %v, want only %s", dated, wantID)
+		}
+	})
 }
 
 // TestRSSConnectorOpenPrune verifies complete slim snapshot generation.
@@ -134,6 +279,48 @@ func TestRSSConnectorOpenSyncResumesAfterCheckpoint(t *testing.T) {
 	}
 	if _, err = resumed.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("resume EOF = %v", err)
+	}
+}
+
+func TestRSSConnectorReadsDeclaredXMLEncoding(t *testing.T) {
+	const rss = `<rss version="2.0"><channel><item><guid>entry</guid><title>%s</title><description>%s</description></item></channel></rss>`
+	const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>entry</id><title>%s</title><content>%s</content></entry></feed>`
+	tests := []struct {
+		name, declaration, feed, title, body, want, wantError string
+	}{
+		{"ISO-8859-1 RSS", `<?xml version="1.0" encoding="ISO-8859-1"?>`, rss, "Caf\xe9", "Lettre d'\xe9t\xe9", "Café\n\nLettre d'été", ""},
+		{"windows-1252 Atom", `<?xml version="1.0" encoding="windows-1252"?>`, atom, "It\x92s news", "Price: \x80", "It’s news\n\nPrice: €", ""},
+		{"default UTF-8", "", rss, "中文", "Café", "中文\n\nCafé", ""},
+		{"unknown charset", `<?xml version="1.0" encoding="x-no-such-charset"?>`, rss, "News", "Body", "", "x-no-such-charset"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			feed := []byte(tc.declaration + fmt.Sprintf(tc.feed, tc.title, tc.body))
+			connector.fetchFeed = func(context.Context, string) ([]byte, error) {
+				return feed, nil
+			}
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("OpenSync error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			batch, err := session.NextBatch(t.Context())
+			if err != nil || len(batch.Documents) != 1 {
+				t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
+			}
+			if doc := batch.Documents[0]; doc.SourceID != expectedRSSSourceID("entry") || string(doc.Blob) != tc.want {
+				t.Fatalf("document ID or text incorrect: %q, %q; want %q, %q", doc.SourceID, doc.Blob, expectedRSSSourceID("entry"), tc.want)
+			}
+		})
 	}
 }
 
