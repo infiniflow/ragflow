@@ -18,12 +18,19 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
 
@@ -74,6 +81,74 @@ func TestAnswerMemoryReportsAMissingChatModel(t *testing.T) {
 		_, _, err := svc.answerWithChatModel(context.Background(), memory, "", "question?", "", "[1] row")
 		if !errors.Is(err, errModelConfigUnavailable) {
 			t.Fatalf("memory %s: err = %v, want errModelConfigUnavailable", memory.ID, err)
+		}
+	}
+}
+
+func TestAnswerMemoryUsesTheSameTemporalDateAsFactRecall(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	seedMemoryMessages(t)
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Fixture answer"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(provider.Close)
+	extra, err := json.Marshal(map[string]string{"base_url": provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []interface{}{
+		&entity.TenantModelProvider{ID: "answer-provider", UserID: "user-1", TenantID: "user-1", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "answer-instance", ProviderID: "answer-provider", InstanceName: "answer-fixture", APIKey: "fixture-key", Status: "active", Extra: string(extra)},
+		&entity.TenantModel{ID: "answer-model", ModelName: "answer-model", ProviderID: "answer-provider", InstanceID: "answer-instance", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
+	} {
+		if err := dao.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	backend := &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+		if types, _ := req.Filter["message_type"].([]string); slices.Contains(types, memoryTopicsMessageType) {
+			return nil, nil
+		}
+		return []map[string]interface{}{
+			memoryTestRow("2", "Newer March evidence", "2026-03-01 00:00:00", nil, nil),
+			memoryTestRow("1", "February evidence", "2026-02-01 00:00:00", nil, nil),
+		}, nil
+	}}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: backend}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	for _, tc := range []struct {
+		date string
+		want []string
+	}{
+		{date: "2026-03-15", want: []string{"1"}},
+		{date: "", want: []string{"2", "1"}},
+		{date: "invalid", want: []string{"2", "1"}},
+	} {
+		const question = "What happened last month?"
+		rows, code, err := svc.SearchFacts(ctx, "mem-owned", nil, map[string]interface{}{
+			"query": question, "arms": "temporal", "query_date": tc.date,
+		})
+		if err != nil || code != 0 {
+			t.Fatalf("SearchFacts (%q) returned code %v, error %v", tc.date, code, err)
+		}
+		answer, err := svc.AnswerMemory(ctx, "mem-owned", &AnswerMemoryRequest{
+			Question: question, Arms: "temporal", QueryDate: tc.date, LLMID: "answer-model",
+		})
+		if err != nil {
+			t.Fatalf("AnswerMemory (%q): %v", tc.date, err)
+		}
+		var recallIDs, answerIDs []string
+		for _, row := range rows {
+			recallIDs = append(recallIDs, memoryStringParam(row["message_id"]))
+		}
+		for _, ref := range answer.BasedOn {
+			answerIDs = append(answerIDs, ref.MessageID)
+		}
+		if !slices.Equal(recallIDs, tc.want) || !slices.Equal(answerIDs, tc.want) {
+			t.Fatalf("query_date %q: fact IDs %v, answer IDs %v, want %v", tc.date, recallIDs, answerIDs, tc.want)
 		}
 	}
 }

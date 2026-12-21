@@ -6767,11 +6767,13 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 - `as_of` / `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
 
-  Temporal filters over the fact's `valid_at`/`invalid_at` window; same semantics as [Search Message](#search-message).
+  Temporal filters with the same semantics as [Search Message](#search-message). They apply to the stored rows returned on the page, including supplemental passages and the source rows used in topic outlines. Filters can reduce the number of rows returned.
 
 - `query_date`: `string`, *Optional*
 
-  Reserved on this public endpoint. The internal retrieve endpoint uses this field when the recency boost is enabled.
+  An explicit question date for Temporal recall. Accepts a date (`YYYY-MM-DD`), server-local timestamp (`YYYY-MM-DD HH:MM:SS`), or RFC 3339 timestamp. RFC 3339 uses the supplied offset to set calendar boundaries.
+
+  A question with a single supported relative period (“today”, “yesterday”, “this month”, “last month”, “今天”, “昨天”, “本月”, or “上个月”) restricts the Temporal arm to rows whose `valid_at` falls within that period, including its start and excluding its end. Other recall arms use their existing conditions. Explicit `valid_at_from` or `valid_at_to` takes precedence. `as_of` can apply together with the inferred period. An omitted or unparseable date leaves retrieval unchanged.
 
 - `similarity_threshold`, `keywords_similarity_weight`: *Optional*
 
@@ -6907,7 +6909,7 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 - `types`: `list[string]`, *Optional*. Row types for the main recall query, with the same behavior as `message_type` in [List Memory Facts](#list-memory-facts).
 - `agent_id`, `session_id`, `user_id`: `string`, *Optional*. Narrow the recall the same way the query parameters on [List Memory Facts](#list-memory-facts) do.
 - `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*. Temporal filters with the same semantics as [List Memory Facts](#list-memory-facts). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time.
-- `query_date`: `string`, *Optional*. Reserved on the public endpoint. With the internal recency boost enabled, `YYYY-MM-DD HH:MM:SS` in the server's local time supplies the reference date.
+- `query_date`: `string`, *Optional*. Anchors relative dates in Temporal recall, as described in [List Memory Facts](#list-memory-facts). With the internal recency boost enabled, `YYYY-MM-DD HH:MM:SS` in the server's local time also supplies the boost reference date.
 - `profile`: `string`, *Optional*. Omit it or use `default` for the default retrieval behavior. Other non-empty names are rejected with code `101`.
 - `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. The public endpoint uses the same defaults, range, and fusion weights as [List Memory Facts](#list-memory-facts).
 - `overrides`: `object`, *Optional*. The public endpoint rejects a non-empty `overrides` object with code `101`.
@@ -6967,7 +6969,7 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `query_date`: `string`, *Optional*
 
-  Date supplied to the answer model as the question date, for interpreting phrases such as "last March". Defaults to the server's current date. The temporal recall arm follows the retriever's time-window rules.
+  Date supplied to the answer model as the question date. The prompt defaults to the server's current date. An explicitly supplied `query_date` also anchors Temporal recall as described in [List Memory Facts](#list-memory-facts).
 
 - `llm_id`: `string`, *Optional*
 

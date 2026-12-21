@@ -29,12 +29,13 @@ package service
 
 import (
 	"context"
-	"ragflow/internal/engine"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
@@ -213,6 +214,35 @@ func memoryValidityPushdownSupported(docEngine engine.DocEngine) bool {
 	}
 }
 
+// memoryScopeWithRelativeWindow adds a Temporal-only prefilter without
+// changing the shared scope or its explicit validity clauses.
+func memoryScopeWithRelativeWindow(scope map[string]interface{}, window memoryRelativeWindow) map[string]interface{} {
+	keepStartSentinel := memoryLocalSentinelDiffers() && window.contains(map[string]interface{}{"valid_at": memoryOpenEndText})
+	arms := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{
+		"gte": float64(window.Start.Unix()),
+		"lt":  float64(window.End.Unix()),
+	}, true, "valid_at", keepStartSentinel)
+	out := maps.Clone(scope)
+	clauses := append([]map[string]any(nil), enginetypes.FilterClauses(scope["and"])...)
+	out["and"] = append(clauses, map[string]interface{}{"or": arms})
+	return out
+}
+
+// filterMemoryRowsByValidity applies the caller's explicit validity predicate to
+// rows returned by a supplemental channel before quota allocation and assembly.
+func filterMemoryRowsByValidity(rows []map[string]interface{}, validity memoryValidityFilter) []map[string]interface{} {
+	if !validity.active() {
+		return rows
+	}
+	kept := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		if validity.matches(row) {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
 // memoryFetchLimitForValidity bounds the pre-filter over-fetch: the engine is
 // asked for enough rows to cover the page after the Go post-filter drops rows,
 // without the fixed 100-row ceiling that made any page past 100 unreachable.
@@ -249,6 +279,10 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	threshold := memoryFloatParam(params["similarity_threshold"], 0.2)
 	limit := memoryArmCandidateCap
 	enabled := memoryArmSelection(params)
+	var relativeWindow memoryRelativeWindow
+	if enabled[memoryArmTemporal] {
+		relativeWindow = memoryQuestionRelativeWindow(question, memoryStringParam(params["query_date"]), validity)
+	}
 	// The temporal arm is not a relevance arm: it returns the newest rows in the
 	// window without reading the question, so on a static "what is the value of
 	// X" question it votes for whichever session happened last. Measured on
@@ -257,7 +291,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// caller's filter actually names a time window; an explicit `arms=...` still
 	// wins, which is what the ablation runs and the integration tests rely on.
 	if enabled[memoryArmTemporal] && !memoryArmExplicitlyRequested(params, memoryArmTemporal) {
-		if _, hasWindow := memoryQuestionWindow(question, validity); !hasWindow {
+		if _, hasWindow := memoryQuestionWindow(question, validity); !hasWindow && !relativeWindow.active() {
 			delete(enabled, memoryArmTemporal)
 		}
 	}
@@ -323,9 +357,22 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		// valid_at made every arm return "the newest rows that matched", which
 		// the fusion then read as the ranking (see searchMemoryArm).
 		orderBy := (&enginetypes.OrderByExpr{}).Desc("valid_at")
-		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, nil, limit, orderBy); err != nil {
+		temporalScope := conditionDict
+		if relativeWindow.active() && memoryValidityPushdownSupported(s.docEngine) {
+			temporalScope = memoryScopeWithRelativeWindow(conditionDict, relativeWindow)
+		}
+		if rows, err := s.searchMemoryArm(ctx, memories, temporalScope, nil, limit, orderBy); err != nil {
 			noteArmError(err)
 		} else {
+			if relativeWindow.active() {
+				windowRows := rows[:0]
+				for _, row := range rows {
+					if relativeWindow.contains(row) && (!validity.active() || validity.matches(row)) {
+						windowRows = append(windowRows, row)
+					}
+				}
+				rows = windowRows
+			}
 			succeeded++
 			arms = append(arms, memoryArmResult{Name: memoryArmTemporal.String(), Weight: memoryTemporalArmWeight, Rows: rows})
 		}
@@ -546,7 +593,8 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 	if rawQuota > 0 && offset == 0 {
 		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
-		} else if len(raw) > 0 {
+		} else {
+			raw = filterMemoryRowsByValidity(raw, validity)
 			if len(raw) > rawQuota {
 				raw = interleaveRowsBySession(raw, rawQuota)
 			}
@@ -562,7 +610,7 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 			if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
 				common.Warn("memory: entity channel unavailable: " + err.Error())
 			} else {
-				prefix.entities = wrapMemoryChannelRows(entities)
+				prefix.entities = wrapMemoryChannelRows(filterMemoryRowsByValidity(entities, validity))
 			}
 		}
 	}
@@ -579,7 +627,7 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 				if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, memorySessionTopicMaxRows*scanSessions); err != nil {
 					common.Warn("memory: ordered topics unavailable: " + err.Error())
 				} else {
-					prefix.sequence = memoryTopicPage(topics, quota)
+					prefix.sequence = memoryTopicPage(filterMemoryRowsByValidity(topics, validity), quota)
 				}
 			}
 		} else {
@@ -587,9 +635,10 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 			if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, (memorySessionTopicMaxRows+1)*scanSessions); err != nil {
 				common.Warn("memory: ordered topics unavailable: " + err.Error())
 			} else {
+				topics = filterMemoryRowsByValidity(topics, validity)
 				prefix.sequence = memoryTopicOutlines(topics, memoryTopicPageSessions)
 				if len(prefix.sequence) > 0 {
-					leads := s.searchMemorySessionLeads(ctx, memories, conditionDict, prefix.sequence)
+					leads := filterMemoryRowsByValidity(s.searchMemorySessionLeads(ctx, memories, conditionDict, prefix.sequence), validity)
 					if len(leads) > 0 {
 						attachSessionLeadExcerpts(prefix.sequence, leads, memorySessionLeadExcerptChars)
 					}

@@ -59,7 +59,7 @@ type AnswerMemoryRequest struct {
 	MaxTokens     int  `json:"max_tokens"`
 	RawAgentChars *int `json:"raw_agent_chars,omitempty"`
 	// QueryDate anchors relative times ("last March") to a date instead of today.
-	// It is also what the temporal arm and the validity filter read.
+	// The Temporal arm uses an explicit date to resolve supported relative periods.
 	QueryDate string `json:"query_date"`
 	// LLMID overrides the memory's own chat model for this answer. Extraction and
 	// answering are deliberately separable: a memory may be extracted by one model

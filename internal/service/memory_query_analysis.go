@@ -42,6 +42,32 @@ type memoryTimeWindow struct {
 
 func (w memoryTimeWindow) active() bool { return w.HasFrom || w.HasTo }
 
+// memoryRelativeWindow is the half-open [Start, End) calendar period a relative
+// question expression resolves to against an explicit query_date. Unlike the
+// question's absolute window it is an eligibility range for the temporal arm:
+// rows outside it are dropped before fusion, and a row without a stored
+// valid_at cannot match.
+type memoryRelativeWindow struct {
+	Start time.Time
+	End   time.Time
+}
+
+func (w memoryRelativeWindow) active() bool {
+	return !w.Start.IsZero() && w.End.After(w.Start)
+}
+
+// contains reports whether the row's own valid_at falls inside the window.
+func (w memoryRelativeWindow) contains(row map[string]interface{}) bool {
+	if !w.active() {
+		return false
+	}
+	validAt, ok := memoryParseStoredTime(row["valid_at"])
+	if !ok {
+		return false
+	}
+	return !validAt.Before(w.Start) && validAt.Before(w.End)
+}
+
 // tightness scores how well a row's validity window fits the question's window:
 // a row inside the period is favoured, a row outside it is mildly penalised. The
 // penalty is never zero, because the question's window may be inferred and a
@@ -103,6 +129,11 @@ func memoryRowEnd(row map[string]interface{}) (time.Time, bool) {
 	return parsed, true
 }
 
+const (
+	memoryEnglishShortMonthNames = `jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec`
+	memoryEnglishMonthNames      = `january|february|march|april|may|june|july|august|september|october|november|december|` + memoryEnglishShortMonthNames
+)
+
 var (
 	// memoryISODate matches a full or partial ISO date: 2026-03, 2026-03-14.
 	memoryISODate = regexp.MustCompile(`\b((?:19|20)\d{2})-(\d{1,2})(?:-(\d{1,2}))?\b`)
@@ -115,7 +146,7 @@ var (
 	// names an entity the capitalisation heuristic would miss.
 	memoryQuotedName = regexp.MustCompile(`["“']([^"”']{2,60})["”']`)
 	// memoryMonthYear matches "March 2026" / "Mar 2026".
-	memoryMonthYear = regexp.MustCompile(`(?i)\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+((?:19|20)\d{2})\b`)
+	memoryMonthYear = regexp.MustCompile(`(?i)\b(` + memoryEnglishMonthNames + `)\s+((?:19|20)\d{2})\b`)
 	// memoryBareYear matches a year that a time preposition introduces. A year
 	// standing on its own is too often a title or an ordinal ("the 2019 report",
 	// "Apollo 11"), so the preposition is what makes it a period.
@@ -228,6 +259,121 @@ func memoryQuestionWindow(question string, validity memoryValidityFilter) (memor
 		return memoryTimeWindow{}, false
 	}
 	return memoryTimeWindow{From: from, HasFrom: hasFrom, To: to, HasTo: hasTo}, true
+}
+
+// memoryRelativeExpressionKind names the single relative calendar expression a
+// question may carry. Only unambiguous, whole-period expressions are listed;
+// mixed ranges or user-defined spans stay with the existing absolute parsing.
+type memoryRelativeExpressionKind string
+
+const (
+	memoryRelativeToday     memoryRelativeExpressionKind = "today"
+	memoryRelativeYesterday memoryRelativeExpressionKind = "yesterday"
+	memoryRelativeThisMonth memoryRelativeExpressionKind = "this_month"
+	memoryRelativeLastMonth memoryRelativeExpressionKind = "last_month"
+)
+
+const (
+	memoryEnglishRelativePeriod = `(?:today|yesterday|this\s+month|last\s+month)`
+	memoryChineseRelativePeriod = `(?:今天|昨天|本月|上个月)`
+)
+
+var (
+	memoryRelativePeriod           = regexp.MustCompile(`(?i)\b` + memoryEnglishRelativePeriod + `\b|` + memoryChineseRelativePeriod)
+	memoryEnglishMonthAbbreviation = regexp.MustCompile(`(?i)\b(` + memoryEnglishShortMonthNames + `)\.(\s+|\d|$)`)
+	// A supported period must be an endpoint of a span, not merely present
+	// in a question that also mentions a route, comparison, or ordinary list.
+	memoryRelativeSpan = regexp.MustCompile(`(?i)\b(?:before|after|since|until|through|as\s+of|up\s+to)\s+` + memoryEnglishRelativePeriod + `\b|\b` +
+		memoryEnglishRelativePeriod + `\s+(?:until|through|onwards?)\b|\bfrom\s+` + memoryEnglishRelativePeriod + `\b[^.?!;\r\n]*\b(?:to|until|through)\s+(?:noon|midnight|` + memoryEnglishMonthNames + `)\b|\bfrom\b[^.?!;\r\n]*\b(?:to|until|through)\s+` + memoryEnglishRelativePeriod + `\b|\bbetween\s+` +
+		memoryEnglishRelativePeriod + `\b[^.?!;\r\n]*\band\b|\bbetween\b[^.?!;\r\n]*\band\s+` + memoryEnglishRelativePeriod + `\b|` +
+		`(?:截至|直到|自从)` + memoryChineseRelativePeriod + `|` + memoryChineseRelativePeriod + `(?:之前|之后|以前|以后|以来|为止)|(?:从|自)` + memoryChineseRelativePeriod + `[^。！？；\r\n]*(?:到|至)(?:凌晨|中午|下午|傍晚|午夜)|(?:从|自)[^。！？；\r\n]*(?:到|至)` + memoryChineseRelativePeriod)
+	// A conjunction matters only if the question contains a second time
+	// reference. Recognize common date forms without resolving their dates.
+	memoryOtherTimeReference = regexp.MustCompile(`(?i)\b(?:now|tomorrow|tonight|(?:next|previous)\s+month|(?:this|next|last|previous)\s+(?:week|weekend|year)|(?:days?|weeks?|months?|years?)\s+ago|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\b(?:` +
+		memoryEnglishMonthNames + `)\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:` + memoryEnglishMonthNames + `)\b|` +
+		`前天|明天|后天|现在|下个月|上周|本周|下周|去年|今年|明年|(?:周|星期|礼拜)[一二三四五六七日天1-7]|[0-9一二两三四五六七八九十]+(?:天|周|个月|年)前|(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*月`)
+)
+
+// memoryQuestionRelativeKind recognizes one supported whole period. Absolute
+// dates, multiple mentions and common compound spans use the existing recall.
+func memoryQuestionRelativeKind(question string) memoryRelativeExpressionKind {
+	matches := memoryRelativePeriod.FindAllString(question, 2)
+	if len(matches) != 1 {
+		return ""
+	}
+	// The dot in an abbreviated month is part of the date, not a separator
+	// between the endpoints of a span.
+	question = memoryEnglishMonthAbbreviation.ReplaceAllString(question, "${1} ${2}")
+	if memoryISODate.MatchString(question) || memoryMonthYear.MatchString(question) ||
+		memoryBareYear.MatchString(question) || memoryRelativeSpan.MatchString(question) ||
+		memoryOtherTimeReference.MatchString(question) {
+		return ""
+	}
+	switch strings.Join(strings.Fields(strings.ToLower(matches[0])), " ") {
+	case "今天", "today":
+		return memoryRelativeToday
+	case "昨天", "yesterday":
+		return memoryRelativeYesterday
+	case "本月", "this month":
+		return memoryRelativeThisMonth
+	case "上个月", "last month":
+		return memoryRelativeLastMonth
+	}
+	return ""
+}
+
+// parseMemoryQueryDate reads the date reference carried by query_date. A value
+// with an explicit offset keeps that offset's calendar; a zone-less value uses
+// the server's local timezone, matching how stored timestamps are read.
+func parseMemoryQueryDate(value string) (time.Time, bool) {
+	value = strings.TrimSpace(value)
+	// ParseInLocation with UTC keeps explicit offsets independent of the
+	// server's daylight-saving changes.
+	if parsed, err := time.ParseInLocation(time.RFC3339, value, time.UTC); err == nil {
+		return parsed, true
+	}
+	for _, layout := range []string{memoryTimeLayout, "2006-01-02"} {
+		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// memoryQuestionRelativeWindow resolves the question's single relative
+// expression against query_date into a half-open calendar window [Start, End).
+// Explicit valid_at_from/to always win and keep their original bounds; an
+// explicit as_of is a separate hard condition that still applies alongside the
+// relative window.
+func memoryQuestionRelativeWindow(question, queryDate string, validity memoryValidityFilter) memoryRelativeWindow {
+	if validity.hasFrom || validity.hasTo {
+		return memoryRelativeWindow{}
+	}
+	anchor, ok := parseMemoryQueryDate(queryDate)
+	if !ok {
+		return memoryRelativeWindow{}
+	}
+	kind := memoryQuestionRelativeKind(question)
+	if kind == "" {
+		return memoryRelativeWindow{}
+	}
+	location := anchor.Location()
+	year, month, day := anchor.Date()
+	dayStart := time.Date(year, month, day, 0, 0, 0, 0, location)
+	monthStart := time.Date(year, month, 1, 0, 0, 0, 0, location)
+	switch kind {
+	case memoryRelativeToday:
+		return memoryRelativeWindow{Start: dayStart, End: dayStart.AddDate(0, 0, 1)}
+	case memoryRelativeYesterday:
+		return memoryRelativeWindow{Start: dayStart.AddDate(0, 0, -1), End: dayStart}
+	case memoryRelativeThisMonth:
+		return memoryRelativeWindow{Start: monthStart, End: monthStart.AddDate(0, 1, 0)}
+	case memoryRelativeLastMonth:
+		previousMonth := monthStart.AddDate(0, -1, 0)
+		return memoryRelativeWindow{Start: previousMonth, End: monthStart}
+	default:
+		return memoryRelativeWindow{}
+	}
 }
 
 // memoryPeriodEnd is the last instant of the period a parsed value names: a year

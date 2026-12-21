@@ -1599,17 +1599,8 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	// name a message type therefore excludes them instead of listing them.
 	conditionDict["must_not"] = memoryMessageExclusions(len(messageTypes) == 0)
 
-	// Native time index: the validity window becomes a range on the numeric
-	// companions, which every engine now filters before ranking. The Go
-	// post-filter below stays the authority — rows written before the
-	// companions existed carry no bound there, and the pushdown keeps them
-	// through the absent-column arms — so a page is still correct, only cheaper.
-	// Only the document stores declare and write the numeric companions
-	// (valid_at_flt / invalid_at_flt) this pushdown ranges over. A column-backed
-	// table without the column (openGauss, Vastbase, OceanBase family) turns an
-	// unknown key into "matches no row" (1=0), and Infinity's existing tables
-	// gain only the occurred_* companions — so those engines keep the Go
-	// post-filter above, which is the authority for every engine anyway.
+	// Document stores can prune with numeric companions before ranking. All
+	// engines use the Go predicate on the stored times for the final check.
 	if memoryValidityPushdownSupported(s.docEngine) {
 		// The document stores leave an unwritten numeric field absent instead of
 		// storing a default of 0, so the "no companion" arm needs an existence
@@ -1770,55 +1761,68 @@ type memoryValidityFilter struct {
 
 func (f memoryValidityFilter) active() bool { return f.hasAsOf || f.hasFrom || f.hasTo }
 
-// numericConditions renders the same predicate as matches() on the numeric
-// timestamp companions, so the engine can filter before ranking. Each clause
-// keeps rows that carry no companion, which is what matches() does for an
-// unparseable bound; a row with a companion is filtered exactly as matches()
-// would filter it.
-//
-// absentColumn selects how "no companion" is spelled. A column-backed table
-// stores its declared default (0) in an unwritten numeric column, so the "<= 0"
-// arm is the whole story there and an existence test is not even expressible.
-// A document store keeps the field absent instead, where a range matches
-// nothing and only an existence check sees the row.
+// memoryNumericTimeArms keeps rows with older or non-positive companions for
+// the Go check. If a usable text bound is required, keep only fallback rows
+// that carry the corresponding timestamp field.
+func memoryNumericTimeArms(field string, bounds map[string]interface{}, absentColumn bool, requiredText string, keepSentinel bool) []interface{} {
+	fallback := func(clause map[string]interface{}) map[string]interface{} {
+		if requiredText == "" {
+			return clause
+		}
+		return map[string]interface{}{"and": []interface{}{
+			map[string]interface{}{"exists": requiredText}, clause,
+		}}
+	}
+	arms := []interface{}{
+		map[string]interface{}{field: bounds},
+		fallback(map[string]interface{}{field: map[string]interface{}{"lte": 0}}),
+	}
+	if absentColumn {
+		arms = append(arms, fallback(map[string]interface{}{
+			"must_not": map[string]interface{}{"exists": field},
+		}))
+	}
+	if keepSentinel {
+		arms = append(arms, fallback(map[string]interface{}{
+			field: map[string]interface{}{
+				"gte": float64(memoryOpenEndEpochSeconds), "lte": float64(memoryOpenEndEpochSeconds),
+			},
+		}))
+	}
+	return arms
+}
+
+// memoryLocalSentinelDiffers reports when a real stored timestamp with the
+// sentinel's spelling denotes a different instant from its numeric companion.
+func memoryLocalSentinelDiffers() bool {
+	local, ok := memoryParseStoredTime(memoryOpenEndText)
+	return ok && local.Unix() != memoryOpenEndEpochSeconds
+}
+
+// numericConditions prefilters on numeric companions while keeping rows the
+// Go predicate might accept. Only document stores need an absent-field arm.
 func (f memoryValidityFilter) numericConditions(absentColumn bool) map[string]interface{} {
 	if !f.active() {
 		return nil
 	}
-	clauses := make([]interface{}, 0, 5)
-	possiblyMissing := func(field string, condition map[string]interface{}) map[string]interface{} {
-		arms := []interface{}{
-			map[string]interface{}{field: condition},
-			map[string]interface{}{field: map[string]interface{}{"lte": 0}},
-		}
-		if absentColumn {
-			arms = append(arms, map[string]interface{}{
-				"must_not": map[string]interface{}{"exists": field},
-			})
-		}
-		return map[string]interface{}{"or": arms}
-	}
+	clauses := make([]interface{}, 0, 4)
+	keepStartSentinel := memoryLocalSentinelDiffers() && f.matches(map[string]interface{}{"valid_at": memoryOpenEndText})
 	if f.hasAsOf {
 		bound := float64(f.asOf.Unix())
-		clauses = append(clauses,
-			possiblyMissing("valid_at_flt", map[string]interface{}{"lte": bound, "gt": 0}),
-			possiblyMissing("invalid_at_flt", map[string]interface{}{"gt": bound}),
-		)
+		start := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{"lte": bound, "gt": 0}, absentColumn, "", keepStartSentinel)
+		// The sentinel also represents an open end after the year 2100.
+		end := memoryNumericTimeArms("invalid_at_flt", map[string]interface{}{"gt": bound}, absentColumn, "", bound >= memoryOpenEndEpochSeconds)
+		clauses = append(clauses, map[string]interface{}{"or": start}, map[string]interface{}{"or": end})
 	}
 	if f.hasFrom {
 		bound := float64(f.from.Unix())
-		clauses = append(clauses, possiblyMissing("valid_at_flt", map[string]interface{}{"gte": bound, "gt": 0}))
+		start := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{"gte": bound, "gt": 0}, absentColumn, "", keepStartSentinel)
+		clauses = append(clauses, map[string]interface{}{"or": start})
 	}
 	if f.hasTo {
 		bound := float64(f.to.Unix())
-		// matches() drops rows without a usable valid_at for an upper bound, so
-		// this clause intentionally keeps no companion arm.
-		clauses = append(clauses, map[string]interface{}{
-			"valid_at_flt": map[string]interface{}{"lte": bound, "gt": 0},
-		})
-	}
-	if len(clauses) == 0 {
-		return nil
+		start := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{"lte": bound, "gt": 0}, absentColumn, "valid_at", keepStartSentinel)
+		clauses = append(clauses, map[string]interface{}{"or": start})
 	}
 	return map[string]interface{}{"and": clauses}
 }

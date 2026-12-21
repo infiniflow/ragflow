@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -437,6 +438,122 @@ func TestMemoryFourArmRecallAgainstRealES(t *testing.T) {
 	if !strings.Contains(arms, "temporal") {
 		t.Fatalf("fact 3 was not reached through the temporal arm: %v", arms)
 	}
+}
+
+func TestMemoryTimeFiltersAgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	hosts, username, password := os.Getenv("ES_HOST"), os.Getenv("ES_USERNAME"), os.Getenv("ES_PASSWORD")
+	if hosts == "" {
+		hosts = "http://localhost:1200"
+	}
+	if username == "" {
+		username = "elastic"
+	}
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	backend, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: hosts, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := &entity.Memory{ID: "mem-1", TenantID: fmt.Sprintf("memorytime%d", time.Now().UnixNano())}
+	index := MemoryIndexName(mem.TenantID)
+	if err := backend.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if err := backend.DropChunkStore(cleanupCtx, index, mem.ID); err != nil {
+			t.Errorf("drop temporary index: %v", err)
+		}
+	})
+
+	row := func(id int64, start, end string) map[string]interface{} {
+		document := buildExtractedMessage(0, mem.ID, MemoryMessage{SessionID: "time-test"}, extractedMemory{
+			MessageID: id, MessageType: "memory_facts", Content: fmt.Sprintf("memory evidence %d", id),
+			ValidAt: start, InvalidAt: end,
+		})
+		document["doc_id"] = mem.ID
+		return document
+	}
+	legacy := row(4, "2026-02-01 00:00:01", "")
+	delete(legacy, "valid_at_flt")
+	documents := []map[string]interface{}{
+		row(1, "2026-02-01 00:00:00", ""),
+		row(2, "2026-02-28 23:59:59", ""),
+		row(3, "2026-02-02 00:00:00", "2026-02-15 00:00:00"),
+		legacy,
+		row(5, "1969-12-30 00:00:00", ""),
+		row(6, memoryOpenEndText, ""),
+	}
+	for i := range memoryArmCandidateCap + 5 {
+		documents = append(documents, row(int64(10+i), "2026-03-01 00:00:00", ""))
+	}
+	if _, err := backend.InsertChunks(ctx, documents, index, mem.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &MemoryService{docEngine: backend}
+	recall := func(t *testing.T, params map[string]interface{}, want ...string) {
+		t.Helper()
+		rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			"message_type": []string{"memory_facts"},
+		}, params)
+		if err != nil || code != 0 {
+			t.Fatalf("recall returned code %v, error %v", code, err)
+		}
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, memoryStringParam(row["message_id"]))
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, want) {
+			t.Fatalf("returned IDs %v, want %v", ids, want)
+		}
+	}
+
+	t.Run("relative window is applied before the cap", func(t *testing.T) {
+		recall(t, map[string]interface{}{
+			"query": "上个月修了什么？", "query_date": "2026-03-15", "fusion": "rrf", "arms": "temporal", "top_n": 10,
+		}, "1", "2", "3", "4")
+	})
+	t.Run("relative window composes with explicit as-of", func(t *testing.T) {
+		recall(t, map[string]interface{}{
+			"query": "上个月修了什么？", "query_date": "2026-03-15", "fusion": "rrf", "arms": "temporal",
+			"as_of": "2026-02-15 00:00:00", "top_n": 10,
+		}, "1", "4")
+	})
+	t.Run("upper bound keeps old and pre-epoch rows", func(t *testing.T) {
+		recall(t, map[string]interface{}{"valid_at_to": "2026-02-01 00:00:01", "top_n": 10}, "1", "4", "5")
+	})
+	t.Run("late as-of keeps open ends", func(t *testing.T) {
+		recall(t, map[string]interface{}{
+			"as_of": "2101-01-01T00:00:00Z", "valid_at_to": "2026-02-28 23:59:59", "top_n": 10,
+		}, "1", "2", "4", "5")
+	})
+	t.Run("a real local start can have the sentinel spelling", func(t *testing.T) {
+		recall(t, map[string]interface{}{
+			"valid_at_from": memoryOpenEndText, "valid_at_to": memoryOpenEndText, "top_n": 10,
+		}, "6")
+	})
+	t.Run("relative cutoff keeps a real start encoded as sentinel", func(t *testing.T) {
+		localStart, err := time.ParseInLocation(memoryTimeLayout, memoryOpenEndText, time.Local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recall(t, map[string]interface{}{
+			"query": "What happened today?", "query_date": localStart.UTC().Format(time.RFC3339),
+			"fusion": "rrf", "arms": "temporal", "top_n": 10,
+		}, "6")
+	})
 }
 
 // TestMemoryArmAblationAgainstRealES measures what each recall arm contributes.

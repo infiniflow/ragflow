@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,74 @@ func TestQuestionWindowReadsExplicitDates(t *testing.T) {
 		}
 	}
 	_ = reference
+}
+
+func TestQuestionRelativeWindow(t *testing.T) {
+	for _, tc := range []struct {
+		question, date, start, end string
+	}{
+		{"上个月修了什么？", "2026-03-15", "2026-02-01", "2026-03-01"},
+		{"What happened LAST month?", "2024-03-01 12:00:00", "2024-02-01", "2024-03-01"},
+		{"本月修了什么？", "2026-12-30", "2026-12-01", "2027-01-01"},
+		{"What happened yesterday?", "2026-03-01", "2026-02-28", "2026-03-01"},
+		{"今天修了什么？", "2026-03-01", "2026-03-01", "2026-03-02"},
+		{"昨天和客户谈了什么？", "2026-03-15", "2026-03-14", "2026-03-15"},
+		{"What happened last month and why?", "2026-03-15", "2026-02-01", "2026-03-01"},
+		{"Who did we speak to yesterday?", "2026-03-15", "2026-03-14", "2026-03-15"},
+		{"What did we move from staging to production yesterday?", "2026-03-15", "2026-03-14", "2026-03-15"},
+		{"Which messages from yesterday did we forward to Alice?", "2026-03-15", "2026-03-14", "2026-03-15"},
+		{"What happened from yesterday to noon?", "2026-03-15", "", ""},
+		{"昨天从公司到家路上遇到了谁？", "2026-03-15", "2026-03-14", "2026-03-15"},
+		{"Compare the two designs we discussed yesterday", "2026-03-15", "2026-03-14", "2026-03-15"},
+		{"今天修了什么？", "", "", ""},
+		{"今天修了什么？", "invalid", "", ""},
+		{"Compare yesterday with today", "2026-03-01", "", ""},
+		{"What happened the day before yesterday?", "2026-03-01", "", ""},
+		{"What changed from yesterday to now?", "2026-03-01", "", ""},
+		{"What happened from March 1 to today?", "2026-03-15", "", ""},
+		{"What happened from Mar. 1 to today?", "2026-03-15", "", ""},
+		{"What happened from Mar.1 to today?", "2026-03-15", "", ""},
+		{"What happened yesterday and Feb. 2?", "2026-03-15", "", ""},
+		{"What happened between Jan. and today?", "2026-03-15", "", ""},
+		{"What happened between March 1 and today?", "2026-03-15", "", ""},
+		{"What did we fix on March 1 and today?", "2026-03-15", "", ""},
+		{"从三月一日到今天发生了什么？", "2026-03-15", "", ""},
+		{"截至今天，发布后发生了什么？", "2026-03-15", "", ""},
+		{"今天与三月一日修了什么？", "2026-03-15", "", ""},
+		{"What was scheduled yesterday through next Tuesday?", "2026-03-01", "", ""},
+		{"Compare today with two days ago", "2026-03-01", "", ""},
+		{"What happened on Monday versus today?", "2026-03-01", "", ""},
+		{"What happened on Monday and today?", "2026-03-01", "", ""},
+		{"Compare what we fixed today with what we fixed on 1 February", "2026-03-01", "", ""},
+		{"今天和周一分别修了什么？", "2026-03-01", "", ""},
+		{"昨天和星期三修了什么？", "2026-03-01", "", ""},
+		{"前天和今天分别修了什么？", "2026-03-01", "", ""},
+		{"上个月和 1 月相比有什么变化？", "2026-03-01", "", ""},
+		{"昨天之前修了什么？", "2026-03-01", "", ""},
+		{"Today or in March 2025?", "2026-03-01", "", ""},
+		{"What happened?", "2026-03-01", "", ""},
+	} {
+		window := memoryQuestionRelativeWindow(tc.question, tc.date, memoryValidityFilter{})
+		if tc.start == "" {
+			if window.active() {
+				t.Errorf("%q (%s): unexpected window %+v", tc.question, tc.date, window)
+			}
+			continue
+		}
+		if !window.active() || window.Start.Format("2006-01-02") != tc.start || window.End.Format("2006-01-02") != tc.end {
+			t.Errorf("%q (%s): got %+v, want [%s,%s)", tc.question, tc.date, window, tc.start, tc.end)
+		}
+	}
+	window := memoryQuestionRelativeWindow("last month", "2026-04-01T00:15:00-04:00", memoryValidityFilter{})
+	if window.Start.UTC().Format(time.RFC3339) != "2026-03-01T04:00:00Z" ||
+		window.End.UTC().Format(time.RFC3339) != "2026-04-01T04:00:00Z" {
+		t.Fatalf("RFC3339 offset did not define the calendar: %+v", window)
+	}
+	for _, validity := range []memoryValidityFilter{{hasFrom: true}, {hasTo: true}} {
+		if window := memoryQuestionRelativeWindow("last month", "2026-03-15", validity); window.active() {
+			t.Fatalf("explicit filter %+v did not take precedence: %+v", validity, window)
+		}
+	}
 }
 
 // TestArmSelectionSupportsAblation pins the `arms` knob: no value runs every arm,
@@ -400,6 +469,156 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 			stage.Facts[0].MessageID != "11" || stage.Facts[0].Rank != 2 ||
 			stage.Facts[1].MessageID != "12" || stage.Facts[1].Rank != 3 {
 			t.Fatalf("stage %s = %+v, want raw passage ahead of both retained Facts", name, stage)
+		}
+	}
+}
+
+func TestMemoryTemporalRelativeWindowChangesOnlyTemporalCandidates(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	row := func(id, stamp, until string) map[string]interface{} {
+		return memoryTestRow(id, "evidence "+id, stamp, nil, map[string]interface{}{"invalid_at": until})
+	}
+	newer := row("newer", "2026-03-01 00:00:00", "")
+	end := row("end", "2026-02-28 23:59:59", "")
+	start := row("start", "2026-02-01 00:00:00", "")
+	before := row("before", "2026-01-31 23:59:59", "")
+	closed := row("closed", "2026-02-01 00:00:00", "2026-02-15 00:00:00")
+	timeless := row("timeless", "", "")
+
+	for _, tc := range []struct {
+		name, question, date, arms, asOf, from string
+		wantTemporal, wantBM25                 []string
+	}{
+		{name: "relative boundaries", question: "上个月修了什么？", date: "2026-03-15", arms: "bm25,temporal", wantTemporal: []string{"end", "start", "closed"}, wantBM25: []string{"newer"}},
+		{name: "relative and explicit as-of", question: "What did we fix last month?", date: "2026-03-15", arms: "bm25,temporal", asOf: "2026-02-15 00:00:00", wantTemporal: []string{"start"}},
+		{name: "as-of leaves Temporal empty", question: "What did we fix last month?", date: "2026-03-15", arms: "bm25,temporal", asOf: "2026-01-31 23:59:59", wantBM25: []string{"before"}},
+		{name: "explicit from wins", question: "What did we fix last month?", date: "2026-03-15", arms: "temporal", from: "2026-03-01 00:00:00", wantTemporal: []string{"newer", "timeless"}},
+		{name: "invalid date keeps explicit arm", question: "What did we fix last month?", date: "invalid", arms: "temporal", wantTemporal: []string{"newer", "end", "start", "before", "closed", "timeless"}},
+		{name: "unspecified arm is gated by meaningful periods only", question: "What did we fix?", date: "2026-03-15", wantBM25: []string{"newer", "before"}},
+		{name: "relative period enables Temporal by default", question: "上个月修了什么？", date: "2026-03-15", wantTemporal: []string{"end", "start", "closed"}, wantBM25: []string{"newer", "before"}},
+		{name: "ordinary conjunction preserves Temporal", question: "What happened last month and why?", date: "2026-03-15", wantTemporal: []string{"end", "start", "closed"}, wantBM25: []string{"newer", "before"}},
+		{name: "conjoined dates retain original recall", question: "What happened last month and on March 1?", date: "2026-03-15", wantBM25: []string{"newer", "before"}},
+		{name: "Chinese ordinary conjunction preserves Temporal", question: "昨天和客户谈了什么？", date: "2026-03-02", wantTemporal: []string{"newer"}, wantBM25: []string{"newer", "before"}},
+		{name: "Chinese conjoined dates retain original recall", question: "今天和周一分别修了什么？", date: "2026-03-01", wantBM25: []string{"newer", "before"}},
+		{name: "English range with an abbreviated month retains original recall", question: "What happened from Feb. 1 to today?", date: "2026-03-01", wantBM25: []string{"newer", "before"}},
+		{name: "Chinese range retains original recall", question: "从二月一日到今天发生了什么？", date: "2026-03-01", wantBM25: []string{"newer", "before"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			validity, err := parseMemoryValidityFilter(map[string]interface{}{"as_of": tc.asOf, "valid_at_from": tc.from})
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend := &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+				if types, _ := req.Filter["message_type"].([]string); slices.Contains(types, memoryEntityMessageType) {
+					return nil, nil
+				}
+				if req.OrderBy != nil {
+					return []map[string]interface{}{newer, end, start, before, closed, timeless}, nil
+				}
+				if tc.asOf == "2026-01-31 23:59:59" || tc.arms == "" {
+					return []map[string]interface{}{newer, before}, nil
+				}
+				return []map[string]interface{}{newer}, nil
+			}}
+			svc := memoryFactsTestService(backend)
+			params := map[string]interface{}{"query_date": tc.date, "arms": tc.arms, "raw_quota": 0, "topic_quota": 0}
+			rows, code, err := svc.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
+				map[string]interface{}{"message_type": []string{"memory_facts"}}, validity, tc.question, 10, 0, params)
+			if err != nil || code != 0 {
+				t.Fatalf("recall returned code %v, error %v", code, err)
+			}
+			var temporal, bm25 []string
+			for _, row := range rows {
+				arms := strings.Split(memoryStringParam(row["retrieval"]), ",")
+				id := memoryStringParam(row["message_id"])
+				if slices.Contains(arms, "temporal") {
+					temporal = append(temporal, id)
+				}
+				if slices.Contains(arms, "bm25") {
+					bm25 = append(bm25, id)
+				}
+			}
+			slices.Sort(temporal)
+			slices.Sort(bm25)
+			slices.Sort(tc.wantTemporal)
+			slices.Sort(tc.wantBM25)
+			if !slices.Equal(temporal, tc.wantTemporal) || !slices.Equal(bm25, tc.wantBM25) {
+				t.Fatalf("Temporal IDs %v, BM25 IDs %v, want %v and %v", temporal, bm25, tc.wantTemporal, tc.wantBM25)
+			}
+		})
+	}
+}
+
+func TestMemoryExplicitValidityFiltersSupplementalEvidence(t *testing.T) {
+	const old, eligible, newDate = "2026-01-01 00:00:00", "2026-02-01 00:00:00", "2026-03-01 00:00:00"
+	row := func(id, date, kind, session string) map[string]interface{} {
+		return memoryTestRow(id, id+" body", date, nil, map[string]interface{}{"message_type": kind, "session_id": session})
+	}
+	topics := []map[string]interface{}{
+		row("topic-outside", old, memoryTopicsMessageType, "old"),
+		row("mixed-outline-outside", old, memoryTopicsMessageType, "mixed"),
+		row("mixed-outline-inside", eligible, memoryTopicsMessageType, "mixed"),
+		row("outline-inside", eligible, memoryTopicsMessageType, "valid"),
+	}
+	service := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			types, _ := req.Filter["message_type"].([]string)
+			switch types[0] {
+			case memoryTopicsMessageType:
+				return topics, nil
+			case memoryTranscriptMessageType:
+				session := req.Filter["session_id"].(string)
+				return []map[string]interface{}{
+					row("transcript-outside-"+session, old, memoryTranscriptMessageType, session),
+					row("transcript-inside-"+session, eligible, memoryTranscriptMessageType, session),
+				}, nil
+			case memoryEntityMessageType:
+				return []map[string]interface{}{
+					row("entity-outside", newDate, memoryEntityMessageType, "valid"),
+					row("entity-inside", eligible, memoryEntityMessageType, "valid"),
+				}, nil
+			case "raw":
+				session := req.Filter["session_id"].(string)
+				if session == "mixed" {
+					return []map[string]interface{}{row("lead-outside", old, "raw", session)}, nil
+				}
+				return []map[string]interface{}{row("lead-inside", eligible, "raw", session)}, nil
+			default:
+				return []map[string]interface{}{row("fact-inside", eligible, "memory_facts", "valid"),
+					row("fact-outside", newDate, "memory_facts", "valid")}, nil
+			}
+		},
+	})
+	validity, err := parseMemoryValidityFilter(map[string]interface{}{"valid_at_from": eligible, "valid_at_to": eligible})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, explicitTopicQuota := range []bool{false, true} {
+		params := map[string]interface{}{"arms": "bm25", "raw_quota": 6, "entity_quota": 2}
+		if explicitTopicQuota {
+			params["topic_quota"] = 2
+		}
+		rows, code, err := service.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
+			map[string]interface{}{"message_type": []string{"memory_facts"}}, validity, "Tell me what happened", 12, 0, params)
+		if err != nil || code != 0 {
+			t.Fatalf("recall returned code %v, error %v", code, err)
+		}
+		var contents strings.Builder
+		for _, row := range rows {
+			contents.WriteString(memoryStringParam(row["content"]))
+			contents.WriteByte('\n')
+		}
+		body := contents.String()
+		if strings.Contains(body, "outside") {
+			t.Fatalf("ineligible evidence leaked onto the page: %s", body)
+		}
+		for _, want := range []string{"fact-inside", "transcript-inside", "entity-inside", "mixed-outline-inside", "outline-inside"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("eligible %s missing (explicit topic quota %v): %s", want, explicitTopicQuota, body)
+			}
+		}
+		if got := strings.Contains(body, "lead-inside"); got == explicitTopicQuota {
+			t.Errorf("raw lead attached = %v with explicit topic quota %v: %s", got, explicitTopicQuota, body)
 		}
 	}
 }

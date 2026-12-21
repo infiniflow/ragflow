@@ -232,14 +232,27 @@ func TestMemoryExperimentKnobsMatchOverrides(t *testing.T) {
 // accepted, and profile was accepted without selecting anything.
 func TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile(t *testing.T) {
 	context, _ := retrieveContext(t)
-	request := &memoryRetrieveRequest{Query: "q", Limit: 5, AgentID: "agent-1", SessionID: "sess-1", UserID: "user-1"}
-	filterDict, _, ok := memoryRetrieveParams(context, request, false)
+	request := &memoryRetrieveRequest{
+		Query: "q", Limit: 5, AgentID: "agent-1", SessionID: "sess-1", UserID: "user-1",
+		QueryDate: "2026-03-15", AsOf: "2026-02-15T00:00:00Z",
+		ValidAtFrom: "2026-02-01T00:00:00Z", ValidAtTo: "2026-02-28T23:59:59Z",
+	}
+	filterDict, params, ok := memoryRetrieveParams(context, request, false)
 	if !ok {
 		t.Fatalf("filters rejected: %s", context.Errors.String())
 	}
 	for key, want := range map[string]string{"agent_id": "agent-1", "session_id": "sess-1", "user_id": "user-1"} {
 		if got := filterDict[key]; got != want {
 			t.Fatalf("filterDict[%s] = %v, want %s", key, got, want)
+		}
+	}
+
+	for key, want := range map[string]string{
+		"query_date": request.QueryDate, "as_of": request.AsOf,
+		"valid_at_from": request.ValidAtFrom, "valid_at_to": request.ValidAtTo,
+	} {
+		if got := params[key]; got != want {
+			t.Errorf("params[%s] = %v, want %s", key, got, want)
 		}
 	}
 

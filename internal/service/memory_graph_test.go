@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -156,12 +157,30 @@ func TestMemoryValidityFilterRendersNumericRanges(t *testing.T) {
 	if len(upperClauses) != 1 {
 		t.Fatalf("valid_at_to clauses = %#v", upper)
 	}
-	bound, _ := upperClauses[0].(map[string]interface{})["valid_at_flt"].(map[string]interface{})
-	if bound["lte"] == nil || bound["lte"] != float64(asOf.Unix()) {
-		t.Fatalf("upper bound = %#v", bound)
+	upperArms, _ := upperClauses[0].(map[string]interface{})["or"].([]interface{})
+	if len(upperArms) != 3 {
+		t.Fatalf("upper-bound arms = %#v", upperArms)
 	}
-	if _, missingArm := upperClauses[0].(map[string]interface{})["or"]; missingArm {
-		t.Fatal("an upper bound must not keep rows without a valid_at")
+	wantUpper := map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": float64(asOf.Unix()), "gt": 0}}
+	if !reflect.DeepEqual(upperArms[0], wantUpper) {
+		t.Fatalf("upper bound = %#v, want %#v", upperArms[0], wantUpper)
+	}
+	for _, arm := range upperArms[1:] {
+		guards := enginetypes.FilterClauses(arm.(map[string]interface{})["and"])
+		if len(guards) != 2 || guards[0]["exists"] != "valid_at" {
+			t.Fatalf("fallback must require a text timestamp: %#v", arm)
+		}
+	}
+
+	late := time.Date(2101, 1, 1, 0, 0, 0, 0, time.UTC)
+	openConditions := memoryValidityFilter{asOf: late, hasAsOf: true}.numericConditions(true)
+	openClauses := enginetypes.FilterClauses(openConditions["and"])
+	endArms := enginetypes.FilterClauses(openClauses[1]["or"])
+	wantSentinel := map[string]interface{}{"invalid_at_flt": map[string]interface{}{
+		"gte": float64(memoryOpenEndEpochSeconds), "lte": float64(memoryOpenEndEpochSeconds),
+	}}
+	if len(endArms) != 4 || !reflect.DeepEqual(endArms[3], wantSentinel) {
+		t.Fatalf("open end must pass the prefilter beyond the sentinel: %#v", endArms)
 	}
 
 	// A column-backed engine stores the declared default in an unwritten column,
