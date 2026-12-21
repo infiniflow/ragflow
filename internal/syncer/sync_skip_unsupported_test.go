@@ -65,11 +65,21 @@ func TestUnchangedDocumentWithUserRenamedNameIsSkipped(t *testing.T) {
 		NewConnectorLock())
 	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
 
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != dao.SyncStatusDone {
+		t.Fatalf("task status = %s (%s), want done", task.Status, task.ErrorMsg)
+	}
+	if task.NewDocsIndexed != 0 {
+		t.Fatalf("new_docs_indexed = %d, want 0 — unchanged document must be skipped, not upserted", task.NewDocsIndexed)
+	}
 	sink.mu.Lock()
 	calls := len(sink.calls)
 	sink.mu.Unlock()
 	if calls != 0 {
-		t.Fatalf("sink was called %d time(s); want 0 — unchanged document with user-renamed name must be skipped", calls)
+		t.Fatalf("sink was called %d time(s); want 0 — unchanged document must be skipped", calls)
 	}
 }
 
