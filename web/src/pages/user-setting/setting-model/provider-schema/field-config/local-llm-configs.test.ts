@@ -53,6 +53,24 @@ describe('FunASR local provider configuration', () => {
   });
 });
 
+describe('Ki-OCR local provider configuration', () => {
+  it('uses the model picker and requires an endpoint with an optional key', () => {
+    expect(LIST_MODEL_PROVIDERS.has(LLMFactory.KiOCR)).toBe(true);
+    const config = LocalLlmConfigs[LLMFactory.KiOCR];
+
+    expect(config).toMatchObject({
+      llmFactory: LLMFactory.KiOCR,
+      title: 'Ki-OCR',
+    });
+    expect(
+      config.fields.find((field) => field.name === 'base_url'),
+    ).toMatchObject({ required: true });
+    expect(
+      config.fields.find((field) => field.name === 'api_key'),
+    ).toMatchObject({ required: false });
+  });
+});
+
 describe('MWS provider configuration', () => {
   it('uses dynamic model discovery', () => {
     expect(LIST_MODEL_PROVIDERS.has(LLMFactory.MWS)).toBe(true);
