@@ -16,6 +16,10 @@
 
 // Package storage abstracts object storage behind the Storage interface.
 //
+// The package also resolves document blobs (blobs.go): a document addresses its
+// bytes either as an object-storage key or as a locator on a source connector
+// that reads the file in place.
+//
 // Layout: s3base.go holds the shared implementation for aws-sdk-go-v2
 // backends (s3.go = AWS S3, oss.go = Aliyun OSS); storage_common.go holds
 // the backend-agnostic retry/move helpers used by every backend including

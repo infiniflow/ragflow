@@ -22,7 +22,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/storage"
@@ -37,7 +36,7 @@ import (
 // SourceType/Locator (bytes stay at a zero-copy source).
 type DocumentStorageRef struct {
 	Name string
-	Kind blobs.Kind
+	Kind storage.Kind
 
 	Bucket string
 	Path   string
@@ -72,7 +71,7 @@ func FetchBinary(ctx context.Context, bucket, path string) ([]byte, error) {
 
 // IsLocator reports whether the document is read in place at its source.
 func (r *DocumentStorageRef) IsLocator() bool {
-	return r != nil && r.Kind == blobs.KindLocator
+	return r != nil && r.Kind == storage.KindLocator
 }
 
 // FetchRef reads the bytes a resolved document points at. Zero-copy documents
@@ -81,12 +80,12 @@ func FetchRef(ctx context.Context, ref *DocumentStorageRef) ([]byte, error) {
 	if ref == nil {
 		return nil, fmt.Errorf("document storage reference is nil")
 	}
-	if ref.Kind == blobs.KindLocator {
-		return blobs.FetchLimited(ctx, blobs.Ref{
-			Kind:       blobs.KindLocator,
+	if ref.Kind == storage.KindLocator {
+		return storage.FetchLimited(ctx, storage.Ref{
+			Kind:       storage.KindLocator,
 			SourceType: ref.SourceType,
 			Locator:    ref.Locator,
-		}, blobs.MaxFetchBytes)
+		}, storage.MaxFetchBytes)
 	}
 	return FetchBinary(ctx, ref.Bucket, ref.Path)
 }
@@ -119,7 +118,7 @@ func ResolveDocumentStorage(ctx context.Context, db *gorm.DB, docID string) (*Do
 	// an object copy, so the file-manager branch below would only find a row
 	// with an empty location.
 	if doc.SourceLocator != nil && *doc.SourceLocator != "" {
-		ref.Kind = blobs.KindLocator
+		ref.Kind = storage.KindLocator
 		ref.SourceType = doc.SourceType
 		ref.Locator = *doc.SourceLocator
 		return ref, nil
