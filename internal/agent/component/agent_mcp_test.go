@@ -274,9 +274,15 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	}
 	pushComponentDB(t, db)
 	addAgentMCPPermissionFixtures(t, db)
+	// The saved-retrieval path sends its model request to the loopback server
+	// this test starts, and the strict transport now dials exactly the address
+	// validation approved. Name that loopback address in the stub and let the
+	// guard accept a private host, as TestAgentMCPModelDispatch does, so the
+	// request reaches the server the test started.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup, pinned := common.LookupHost, utility.PinnedHTTPClient
 	t.Cleanup(func() { common.LookupHost, utility.PinnedHTTPClient = lookup, pinned })
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 
 	calls := make(chan mcp.RetrievalRequest, 3)
 	var deny atomic.Bool
