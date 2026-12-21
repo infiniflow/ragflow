@@ -65,12 +65,12 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 		if err := tx.Create(conv).Error; err != nil {
 			return err
 		}
-		return createHistory(ctx, tx, apiConversationMessageTable, conv.ID, conv.Message)
+		return nil
 	})
 }
 
-// UpdateHistory locks the parent before writing only the addressed child rows.
-func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
+// UpdateBySessionID locks and updates one agent session inside the caller transaction.
+func (dao *API4ConversationDAO) UpdateBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}) error {
 	if updates == nil {
 		updates = make(map[string]interface{})
 	}
@@ -82,17 +82,17 @@ func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, 
 	}
 	now := time.Now().Local()
 	updates["update_time"], updates["update_date"] = now.UnixMilli(), now.Truncate(time.Second)
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
-		var parent entity.API4Conversation
-		if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
-			return err
-		}
-		if err := query.Updates(updates).Error; err != nil {
-			return err
-		}
-		return updateConversationHistory(ctx, tx, apiConversationMessageTable, sessionID, history)
-	})
+	tx := db.WithContext(ctx)
+
+	query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
+	var parent entity.API4Conversation
+	if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
+		return err
+	}
+	if err := query.Updates(updates).Error; err != nil {
+		return err
+	}
+	return nil
 }
 
 // Stats returns daily conversation aggregates for a tenant.
@@ -133,21 +133,6 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	return rows, err
 }
 
-func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
-	result, err := dao.GetMetadataBySessionID(ctx, db, sessionID, agentID)
-	if err != nil || result == nil {
-		return result, err
-	}
-	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{result}, historyOptions); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
 // GetMetadataBySessionID loads session metadata without the runtime state or transcript.
 func (dao *API4ConversationDAO) GetMetadataBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
 	return dao.getSession(ctx, db.Omit("runtime_state"), sessionID, agentID)
@@ -172,11 +157,7 @@ func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, ses
 
 // GetByID returns a conversation without requiring the caller to know its
 // agent. It is used when the session itself is the authorization resource.
-func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
+func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.API4Conversation, error) {
 	var result entity.API4Conversation
 	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Take(&result, "id = ?", id)
 	if tx.Error != nil {
@@ -184,9 +165,6 @@ func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id str
 			return nil, nil
 		}
 		return nil, tx.Error
-	}
-	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{&result}, historyOptions); err != nil {
-		return nil, err
 	}
 	return &result, nil
 }

@@ -523,7 +523,7 @@ func (w *completionWriter) event(frame turnFrame) {
 }
 
 func (s *ChatSessionService) saveTurn(ctx context.Context, turn *entity.ChatTurn, message map[string]any, view *turnView) error {
-	update := dao.ConversationHistoryUpdate{Turn: turn, QuestionID: turn.MessageID, Message: message}
+	update := ConversationHistoryUpdate{Turn: turn, QuestionID: turn.MessageID, Message: message}
 	if view != nil && len(view.Blocks) > 0 {
 		raw, err := json.Marshal(view)
 		if err != nil {

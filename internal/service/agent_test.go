@@ -979,7 +979,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 func createAgentSessionTestConversation(t *testing.T, id, agentID, userID string, updateTime int64) {
 	t.Helper()
 	updateDate := time.UnixMilli(updateTime)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), dao.DB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), dao.DB, &entity.API4Conversation{
 		ID:       id,
 		DialogID: agentID,
 		UserID:   userID,
@@ -1103,7 +1103,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	createAgentSessionTestConversation(t, "session-1", "canvas-1", "user-1", 1000)
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, dao.ConversationHistoryUpdate{
+	if err := NewAPIConversationHistoryStore().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, ConversationHistoryUpdate{
 		Message: map[string]interface{}{"role": "assistant", "content": "answer", "reference": map[string]interface{}{
 			"chunks":   []interface{}{map[string]interface{}{"chunk_id": "chunk", "doc_id": "document", "content_with_weight": "evidence"}},
 			"doc_aggs": []interface{}{},
@@ -1111,7 +1111,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, dao.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}
@@ -1200,7 +1200,7 @@ func TestCreateAgentSessionLeavesVersionTitleNilWithVersions(t *testing.T) {
 		t.Fatalf("expected nil version_title for draft session, got %q", *session.VersionTitle)
 	}
 
-	stored, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(ctx, dao.DB, session.ID, "canvas-1")
+	stored, err := NewAPIConversationHistoryStore().GetMetadataBySessionID(ctx, dao.DB, session.ID, "canvas-1")
 	if err != nil {
 		t.Fatalf("failed to reload session: %v", err)
 	}

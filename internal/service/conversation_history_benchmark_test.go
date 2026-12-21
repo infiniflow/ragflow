@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package dao
+package service
 
 import (
 	"context"
@@ -27,6 +27,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
@@ -104,7 +105,7 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 						}
 					}
 				}
-				store := NewAPI4ConversationDAO()
+				store := NewAPIConversationHistoryStore()
 				update := ConversationHistoryUpdate{Message: map[string]interface{}{"role": "user", "id": "new-question", "content": content, "created_at": 1.0}}
 				if answer {
 					update = ConversationHistoryUpdate{Message: map[string]interface{}{"role": "assistant", "id": pendingID, "content": content, "created_at": 2.0, "reference": map[string]interface{}{"chunks": []interface{}{}}}, QuestionID: pendingID}
@@ -121,7 +122,7 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 					}
 					stats.enabled = true
 					if operation == "search_miss" {
-						total, sessions, err := NewChatSessionDAO().ListAgentSessions(b.Context(), db, ListAgentSessionsParams{AgentID: conversation.DialogID, Keywords: "absent-keyword", NoHistory: true})
+						total, sessions, err := NewChatSessionHistoryStore().ListAgentSessions(b.Context(), db, dao.ListAgentSessionsParams{AgentID: conversation.DialogID, Keywords: "absent-keyword", NoHistory: true})
 						if err != nil || total != 0 || len(sessions) != 0 {
 							b.Fatalf("search miss: total=%d, sessions=%d, err=%v", total, len(sessions), err)
 						}

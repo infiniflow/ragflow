@@ -284,7 +284,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		}
 	}
 
-	sessionDAO := dao.NewChatSessionDAO()
+	sessionDAO := NewChatSessionHistoryStore()
 
 	if req.ExpUserID != "" {
 		total, rows, err := sessionDAO.ListAgentSessionNames(ctx, dao.DB, agentID, req.ExpUserID, req.Page, req.PageSize)
@@ -312,7 +312,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		SessionID:      req.SessionID,
 		UserID:         req.UserID,
 		NoHistory:      req.NoHistory,
-		HistoryOptions: sessionHistoryOptions(dao.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
+		HistoryOptions: sessionHistoryOptions(entity.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
 		Keywords:       req.Keywords,
 		FromDate:       fromDate,
 		ToDate:         toDate,
@@ -336,7 +336,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 }
 
 // GetAgentSession fetches a single conversation belonging to agentID.
-func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...dao.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
+func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
 	if sessionID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("session_id is required")
 	}

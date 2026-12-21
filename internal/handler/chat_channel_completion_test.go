@@ -247,7 +247,7 @@ func TestChatChannelCompletionRESTChatMemberKey(t *testing.T) {
 	if err != nil || answer != "hello back" {
 		t.Fatalf("historical chat answer=%q err=%v", answer, err)
 	}
-	loaded, err := dao.NewChatSessionDAO().GetByID(t.Context(), dao.DB, session.ID)
+	loaded, err := service.NewChatSessionHistoryStore().GetByID(t.Context(), dao.DB, session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
