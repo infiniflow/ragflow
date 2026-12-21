@@ -81,7 +81,6 @@ type retrievalParams struct {
 	EmptyResponse            string
 	CrossLanguages           []string
 	Highlight                bool
-	UseKG                    bool
 	MetaDataFilter           map[string]any
 	RetrievalFrom            string
 }
@@ -140,9 +139,6 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 	if v, ok := params["highlight"].(bool); ok {
 		out.Highlight = v
 	}
-	if v, ok := params["use_kg"].(bool); ok {
-		out.UseKG = v
-	}
 	if v, ok := params["meta_data_filter"].(map[string]any); ok {
 		out.MetaDataFilter = maps.Clone(v)
 	}
@@ -179,7 +175,6 @@ func (c *retrievalComponent) Inputs() map[string]string {
 		"query":       "Natural-language search query.",
 		"dataset_ids": "Optional list of dataset IDs to restrict the search to (overrides node-level kb_ids).",
 		"top_n":       "Maximum chunks to return (default 8, overrides node-level top_n).",
-		"use_kg":      "GraphRAG toggle (returns ErrKGRetrievalServiceMissing until a kg adapter is registered).",
 	}
 }
 
@@ -368,9 +363,6 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 	}
 	if _, ok := out["highlight"]; !ok && c.params.Highlight {
 		out["highlight"] = true
-	}
-	if _, ok := out["use_kg"]; !ok && c.params.UseKG {
-		out["use_kg"] = true
 	}
 	if _, ok := out["meta_data_filter"]; !ok && c.params.MetaDataFilter != nil {
 		out["meta_data_filter"] = maps.Clone(c.params.MetaDataFilter)

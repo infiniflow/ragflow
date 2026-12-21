@@ -1,5 +1,3 @@
-//go:build cgo
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -14,6 +12,9 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
+
+//go:build cgo
 
 package chunker
 
@@ -135,8 +136,29 @@ func TestPDFPreviewUsesMergedChunks(t *testing.T) {
 				}
 				return
 			}
-			if img, _ := chunks[0]["image"].(string); img == "" || reads != 1 {
+			img, _ := chunks[0]["image"].(string)
+			if img == "" || reads != 1 {
 				t.Fatalf("expected a new preview from one PDF read, got %d reads, image length %d", reads, len(img))
+			}
+			// The second source rectangle contains only the red fixture marker.
+			preview, ok := decodeMarkdownImage(img)
+			if !ok {
+				t.Fatal("undecodable PDF preview")
+			}
+			red := false
+			for y := 0; y < preview.Bounds().Dy(); y++ {
+				for x := 0; x < preview.Bounds().Dx(); x++ {
+					r, g, b, _ := preview.At(x, y).RGBA()
+					if r == 65535 && g == 0 && b == 0 {
+						red = true
+					}
+					if r == 0 && (g == 65535 || b == 65535) {
+						t.Fatal("preview includes an unrelated region")
+					}
+				}
+			}
+			if !red {
+				t.Fatal("missing second source region in preview")
 			}
 		})
 	}

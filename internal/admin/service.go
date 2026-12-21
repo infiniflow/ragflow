@@ -41,6 +41,7 @@ import (
 	"ragflow/internal/server"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
+	"ragflow/internal/transaction"
 	"strings"
 	"time"
 
@@ -191,29 +192,8 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 		IsSuperuser:     &isSuperuser,
 	}
 
-	// Start transaction for creating user and related data
-	tx := dao.DB.Begin()
-	if tx.Error != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", tx.Error)
-	}
-
-	// Rollback helper function
-	rollbackTx := func() {
-		if rbErr := tx.Rollback(); rbErr.Error != nil {
-			common.Error("failed to rollback transaction", rbErr.Error)
-		}
-	}
-
-	// 1. Create user
-	if err = tx.Create(user).Error; err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create user: %w", err)
-	}
-
-	// 2. Create tenant (tenant_id = user_id)
+	// Tenant (tenant_id = user_id). Get default model IDs from config.
 	tenantName := user.Nickname
-
-	// Get default model IDs from config
 	cfg := server.GetConfig()
 	chatModel := ""
 	embeddingModel := ""
@@ -223,7 +203,6 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 	var ttsModel *string = nil
 	var ocrModel *string = nil
 	parserIDs := "naive:General,qa:Q&A,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email"
-
 	if cfg != nil {
 		chatModel = cfg.GetDefaultChatModel().Name
 		embeddingModel = cfg.GetDefaultEmbeddingModel().Name
@@ -244,12 +223,8 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 		Credit:    512,
 		Status:    &tenantStatus,
 	}
-	if err = dao.NewTenantDAO().Create(ctx, tx, tenant); err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create tenant: %w", err)
-	}
 
-	// 3. Create user-tenant relation
+	// User-tenant relation.
 	userTenantStatus := "1"
 	userTenant := &entity.UserTenant{
 		ID:        common.GenerateToken(),
@@ -266,12 +241,8 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 		TTSID:     ttsModel,
 		OCRID:     ocrModel,
 	}
-	if err = tx.Create(userTenant).Error; err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create user-tenant relation: %w", err)
-	}
 
-	// 4. Create root file folder
+	// Root file folder.
 	fileID := common.GenerateToken()
 	fileLocation := ""
 	file := &entity.File{
@@ -285,14 +256,9 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 		Size:      0,
 		Location:  &fileLocation,
 	}
-	if err = tx.Create(file).Error; err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create root file folder: %w", err)
-	}
 
-	// Commit transaction
-	if err = tx.Commit().Error; err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	if _, err = transaction.CreateUser(ctx, dao.DB, user, tenant, userTenant, file, s.tenantDAO); err != nil {
+		return nil, err
 	}
 
 	common.Info("Create user success with tenant and related data", zap.String("username", username))

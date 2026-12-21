@@ -15,7 +15,7 @@ function displayFormat(id: number, language: string) {
     return dateFormat;
   }
   if (lang === 'ko') {
-    return [28, 29, 51, 53, 54, 58].includes(id) ? 'mm-dd' : dateFormat;
+    return [28, 29, 51, 54, 58].includes(id) ? 'mm-dd' : dateFormat;
   }
   if (lang === 'zh') {
     if ([34, 35, 55, 56].includes(id)) return timeFormat;
@@ -41,10 +41,10 @@ export async function getLocalizedDateFormatter(zip: JSZip) {
   const doc = parser.parseFromString(styles, 'application/xml');
   const overrides = new Set(
     Array.from(doc.querySelectorAll('numFmts > numFmt'), (el) =>
-      el.getAttribute('numFmtId'),
+      Number(el.getAttribute('numFmtId')),
     ),
   );
-  const localized = new Map<string, string | null>();
+  const localized = new Map<number, string | null>();
   const core = await zip.file('docProps/core.xml')?.async('string');
   const language = core
     ? (parser
@@ -58,11 +58,10 @@ export async function getLocalizedDateFormatter(zip: JSZip) {
         .replaceAll('_', '-') ?? '')
     : '';
   doc.querySelectorAll('cellXfs > xf').forEach((xf, index) => {
-    const id = xf.getAttribute('numFmtId');
-    if (!id || overrides.has(id)) return;
-    const format = Number(id);
+    const format = Number(xf.getAttribute('numFmtId'));
+    if (!Number.isInteger(format) || overrides.has(format)) return;
     if ((format >= 27 && format <= 36) || (format >= 50 && format <= 58)) {
-      localized.set(String(index), displayFormat(format, language));
+      localized.set(index, displayFormat(format, language));
     }
   });
   if (!localized.size) return;
@@ -78,7 +77,7 @@ export async function getLocalizedDateFormatter(zip: JSZip) {
     const sheet = parser.parseFromString(xml, 'application/xml');
     let changed = false;
     sheet.querySelectorAll('sheetData > row > c').forEach((cell) => {
-      const format = localized.get(cell.getAttribute('s') ?? '0');
+      const format = localized.get(Number(cell.getAttribute('s') ?? '0'));
       const type = cell.getAttribute('t');
       if (format === undefined || (type && type !== 'n')) return;
       const value = cell.querySelector('v');

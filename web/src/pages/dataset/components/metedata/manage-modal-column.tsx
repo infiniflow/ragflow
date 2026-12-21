@@ -1,5 +1,24 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import {
+  SelectAllCheckbox,
+  SelectRowCheckbox,
+} from '@/components/ui/selection-checkbox';
 import { DatePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
 import message from '@/components/ui/message';
@@ -140,25 +159,43 @@ export const useMetadataColumns = ({
         ? [
             {
               id: 'select',
-              header: ({ table }: { table: Table<IMetaDataTableData> }) => (
-                <Checkbox
-                  checked={
-                    table.getIsAllPageRowsSelected() ||
-                    (table.getIsSomePageRowsSelected() && 'indeterminate')
-                  }
-                  onCheckedChange={(value) =>
-                    table.toggleAllPageRowsSelected(!!value)
-                  }
-                  aria-label="Select all"
-                />
-              ),
-              cell: ({ row }: { row: Row<IMetaDataTableData> }) => (
-                <Checkbox
-                  checked={row.getIsSelected()}
-                  onCheckedChange={(value) => row.toggleSelected(!!value)}
-                  aria-label="Select row"
-                />
-              ),
+              header: ({ table }: { table: Table<IMetaDataTableData> }) => {
+                const isAllSelected = table.getIsAllPageRowsSelected();
+                const isSomeSelected = table.getIsSomePageRowsSelected();
+                return (
+                  <SelectAllCheckbox
+                    visible={isAllSelected || isSomeSelected}
+                    checked={
+                      isAllSelected || (isSomeSelected && 'indeterminate')
+                    }
+                    onCheckedChange={() =>
+                      table.toggleAllPageRowsSelected(
+                        !isAllSelected && !isSomeSelected,
+                      )
+                    }
+                    aria-label="Select all"
+                  />
+                );
+              },
+              cell: ({
+                row,
+                table,
+              }: {
+                row: Row<IMetaDataTableData>;
+                table: Table<IMetaDataTableData>;
+              }) => {
+                const isSelectionActive =
+                  table.getIsAllPageRowsSelected() ||
+                  table.getIsSomePageRowsSelected();
+                return (
+                  <SelectRowCheckbox
+                    selectionActive={isSelectionActive}
+                    checked={row.getIsSelected()}
+                    onCheckedChange={(value) => row.toggleSelected(!!value)}
+                    aria-label="Select row"
+                  />
+                );
+              },
               enableSorting: false,
               enableHiding: false,
             },

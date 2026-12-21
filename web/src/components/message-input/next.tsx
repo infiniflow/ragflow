@@ -513,10 +513,10 @@ export function NextMessageInput({
       >
         <div className="flex flex-col items-center gap-1 text-center">
           <div className="flex items-center justify-center rounded-full border p-2.5">
-            <Upload className="size-6 text-muted-foreground" />
+            <Upload className="size-6 text-text-secondary" />
           </div>
           <p className="font-medium text-sm">Drag & drop files here</p>
-          <p className="text-muted-foreground text-xs">
+          <p className="text-text-secondary text-xs">
             Upload max 5 files each up to 5MB
           </p>
         </div>
