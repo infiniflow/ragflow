@@ -16,9 +16,9 @@
 
 package doctype
 
-// DefaultDLALabels returns the 10-class DLA taxonomy matching Python's
-// deepdoc/vision/dla_cli.py:10-21. Duplicates at indices 4, 7, 9 are
-// kept verbatim for backward compatibility with existing inference servers.
+// DefaultDLALabels returns the 10-class DLA taxonomy. Duplicates at indices
+// 4, 7, and 9 are kept verbatim for backward compatibility with existing
+// inference servers.
 //
 // This list is the wire contract: the in-process detector (native)
 // serialises its DLA output through these same indices, and its internal
@@ -34,8 +34,7 @@ func DefaultDLALabels() []string {
 	}
 }
 
-// DefaultTSRLabels returns the 6-class TSR taxonomy matching Python's
-// deepdoc/server/adapters/tsr_adapter.py:21-26.
+// DefaultTSRLabels returns the 6-class TSR taxonomy.
 func DefaultTSRLabels() []string {
 	return []string{
 		"table", "table column", "table row",

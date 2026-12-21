@@ -305,17 +305,14 @@ func markdownNew() *mdparser.Parser {
 	// child; a real-world document that uses `$` as a currency symbol (a
 	// billing report, a price list) therefore had every span between two
 	// `$` silently deleted from the parsed text - with two far-apart `$`
-	// the whole middle of the document disappears. Python's markdown
-	// library has no math extension, so masking it also keeps the Go and
-	// Python parsers in parity. walkLeaf still handles ast.Math /
-	// ast.MathBlock defensively so that turning the extension back on
-	// cannot lose text again.
+	// the whole middle of the document disappears. walkLeaf still handles
+	// ast.Math / ast.MathBlock defensively so that turning the extension
+	// back on cannot lose text again.
 	// OrderedListStart is not part of CommonExtensions, and without it the parser leaves
 	// ast.List.Start at zero for every ordered list: markdownListMarker then falls back to 1 and
 	// renumbers the entries 1..N, so a list that the source spells "996. graphql: ..." is
 	// indexed as "1. graphql: ...". The numbers are then gone from the index (a query for
-	// "996" cannot match anything, and the gap counts against coverage), while Python's
-	// _extract_list_block keeps the raw lines - markers included - verbatim. Enabling it
+	// "996" cannot match anything, and the gap counts against coverage). Enabling it
 	// makes Start carry the number the source wrote (gomarkdown normalises a literal 1 to 0,
 	// which markdownListMarker turns back into 1).
 	extensions := mdparser.CommonExtensions&^mdparser.MathJax | mdparser.AutoHeadingIDs | mdparser.NoEmptyLineBeforeBlock | mdparser.OrderedListStart
@@ -1093,9 +1090,8 @@ func walkLeaf(n ast.Node, buf *bytes.Buffer) {
 		// items glued the last word of one item to the first word of the next
 		// ("ChinaChina", "HathiTrustThe"). That is not a cosmetic difference: it
 		// destroys the word boundaries the tokenizer and the retrieval index rely
-		// on, so a query for "China" can no longer match the merged token. Python's
-		// _markdown keeps the source lines, so a newline between items restores
-		// parity and keeps the words separate.
+		// on, so a query for "China" can no longer match the merged token. Putting
+		// a newline between items keeps the words separate.
 		writeListItems(t, buf)
 	case *ast.ListItem:
 		for i, c := range t.GetChildren() {

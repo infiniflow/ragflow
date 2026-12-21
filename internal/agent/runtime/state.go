@@ -46,7 +46,7 @@ import (
 // CanvasState is the per-run shared state bag that all components read/write
 // through eino's StatePreHandler / StatePostHandler (compose/state.go).
 //
-// Fields mirror Python agent/canvas.py:43-95 with these mappings:
+// Field semantics:
 //   - Outputs     : cpn_id -> param_name -> resolved value (variable source)
 //   - Sys         : sys.* namespace (query, user_id, conversation_turns, files)
 //   - Env         : env.* namespace (deployment-time constants)
@@ -96,8 +96,7 @@ func NewCanvasState(runID, sessionID string) *CanvasState {
 }
 
 // EnsureSysDate fills sys.date with the current local timestamp when it
-// is missing or blank. Python canvas initializes the same variable with
-// "%Y-%m-%d %H:%M:%S"; keep that wire format for DSL compatibility.
+// is missing or blank, using the "YYYY-MM-DD HH:MM:SS" DSL wire format.
 func (s *CanvasState) EnsureSysDate() {
 	if s == nil {
 		return
@@ -208,8 +207,7 @@ func (s *CanvasState) MarshalJSON() ([]byte, error) {
 		SessionID:          s.SessionID,
 	}
 	// Use SafeJSONMarshal to handle non-serializable values (funcs,
-	// channels) that may have leaked into state maps. Mirrors the
-	// Python PR #14210 _serialize_default fallback in Graph.__str__.
+	// channels) that may have leaked into state maps.
 	return SafeJSONMarshal(snap)
 }
 
@@ -255,8 +253,8 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 //	"item"                — iteration alias (nil if unset)
 //	"index"               — iteration alias (nil if unset)
 //
-// An unknown cpn_id returns (nil, nil) — mirrors Python's "treat as literal"
-// fallback (canvas.py:494-495).
+// An unknown cpn_id returns (nil, nil) so callers can treat it as a literal
+// fallback when appropriate.
 func (s *CanvasState) GetVar(ref string) (any, error) {
 	if ref == "" {
 		return nil, fmt.Errorf("canvas: empty variable reference")
@@ -267,8 +265,7 @@ func (s *CanvasState) GetVar(ref string) (any, error) {
 }
 
 // SetVar writes Outputs[cpnID][param] = v. Nested keys separated by "." are
-// auto-created (mirrors Python's set_variable_param_value at
-// canvas.py:261-271). The lock is held for the entire walk to keep
+// auto-created. The lock is held for the entire walk to keep
 // "walk + assign" atomic under concurrent writers.
 func (s *CanvasState) SetVar(cpnID, param string, v any) {
 	s.mu.Lock()
@@ -812,8 +809,8 @@ func (s *CanvasState) GetRetrievalChunks() []map[string]any {
 }
 
 // GetRetrievalReference returns the run-level reference payload consumed by
-// the agent chat stream. It mirrors Python canvas.py's message_end.reference
-// shape while keeping doc_aggs as a list for the current Go frontend path.
+// the agent chat stream (message_end.reference shape, with doc_aggs as a
+// list for the frontend).
 func (s *CanvasState) GetRetrievalReference() map[string]any {
 	if s == nil {
 		return nil
@@ -1092,8 +1089,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 }
 
 // dotTraverse walks a dot-path inside a generic Go value. The path is split
-// on "." and dispatched by intermediate type, mirroring Python's
-// get_variable_param_value precedence (canvas.py:212-239):
+// on "." and dispatched by intermediate type in order:
 //
 //  1. nil  → return nil
 //  2. string → try json.Unmarshal, then continue on the parsed value
