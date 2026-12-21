@@ -3,6 +3,9 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 //  Unless required by applicable law or agreed to in writing, software
 //  distributed under the License is distributed on an "AS IS" BASIS,
@@ -249,8 +252,7 @@ func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Python's list_wiki_pages returns {total, items}; align the Go port so the
-	// shared frontend (which reads data.items) stays compatible.
+	// Return {total, items} so the frontend (which reads data.items) receives the expected envelope.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -375,8 +377,7 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 		return
 	}
 	total := int64(len(items))
-	// Python's list_wiki_topics returns {total, items}; align the Go port so the
-	// shared frontend (which reads data.items) stays compatible.
+	// Return {total, items} so the frontend (which reads data.items) receives the expected envelope.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -512,9 +513,8 @@ func (h *DatasetArtifactHandler) GetArtifactGraph(c *gin.Context) {
 }
 
 // ListStructures handles GET /artifacts/structure?kind=<kind>&keywords=<query> —
-// the dataset-scope structure graph for a resolved kind (mirrors Python
-// get_dataset_structure). A non-empty keywords value returns the matching
-// entity subgraph.
+// the dataset-scope structure graph for a resolved kind. A non-empty keywords
+// value returns the matching entity subgraph.
 // kind is REQUIRED: missing or invalid → 400 ARGUMENT_ERROR.
 func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
@@ -590,8 +590,7 @@ func (h *DatasetArtifactHandler) ListNavigation(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Response key is "items" (not "nav") — the frontend DatasetNavList reads
-	// data.items and Python list_nav_clusters/_nav_search return {"total","items"}.
+	// Response key is "items" (not "nav") — the frontend DatasetNavList reads data.items.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -608,8 +607,8 @@ func (h *DatasetArtifactHandler) ListNavigationChildren(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Same contract as the top-level nav list: Python list_nav_children returns
-	// {"total","items"} and the frontend reads data.items for child expansion.
+	// Same contract as the top-level nav list: return {"total", "items"} since
+	// the frontend reads data.items for child expansion.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -767,8 +766,7 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 // GetDocumentClaims handles GET /documents/<document_id>/structure/claims —
 // page one document's claim/evidence rows (entity_type_kwd="claim"). The tree
 // UI fetches them per leaf cluster on demand: chunk_ids carries the cluster's
-// members, template_id scopes the compilation template, limit is capped at 100
-// (mirrors Python chunk_api.get_document_structure_claims).
+// members, template_id scopes the compilation template, and limit is capped at 100.
 func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {

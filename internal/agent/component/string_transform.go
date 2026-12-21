@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — StringTransform (T3, plan §2.11.3 row 18).
+// Package component — StringTransform.
 //
 // StringTransform has two modes:
 //
@@ -22,9 +22,8 @@
 //	merge — substitute {{name}} placeholders in a script with values
 //	        pulled from the inputs map or the canvas state
 //
-// Mirrors agent/component/string_transform.py. The P1 port supports the
-// common {{name}} placeholder shape only; the full Jinja2 surface
-// (`{% if %}`, `{% for %}`) is deferred to a later phase per the plan.
+// Merge supports {{name}} placeholders only; full Jinja2 control flow
+// (`{% if %}`, `{% for %}`) is not implemented here.
 package component
 
 import (

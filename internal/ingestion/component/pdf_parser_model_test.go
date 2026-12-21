@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -31,6 +33,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
@@ -100,6 +103,9 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: provider, UserID: "tenant-1", TenantID: "tenant-1"}).Error; err != nil {
 		t.Fatal(err)

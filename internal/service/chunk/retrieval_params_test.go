@@ -46,7 +46,7 @@ func TestRetrievalTestResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	}
 	valid := string(entity.StatusValid)
 	app := &entity.Search{ID: "app", TenantID: "team", CreatedBy: "member", Status: &valid,
-		SearchConfig: entity.JSONMap{"tenant_rerank_id": " team-model "}}
+		SearchConfig: entity.JSONMap{"rerank_id": " team-model "}}
 	for _, row := range []any{
 		app,
 		&entity.TenantModelProvider{ID: "team-provider", UserID: "team", TenantID: "team", ProviderName: "Xinference"},
@@ -76,13 +76,13 @@ func TestRetrievalTestResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	}
 
 	opts := service.BuildAskStreamOptions(app.ID, app.SearchConfig)
-	req.TenantRerankID = opts.TenantRerankID
+	req.RerankID = opts.RerankID
 	if _, err := svc.RetrievalTest(ctx, req); err == nil || !strings.Contains(err.Error(), "Pagination is not supported when rerank_mdl is specified") {
 		t.Errorf("saved reranker forwarded by Ask returned %v, want rerank pagination error", err)
 	}
 
 	otherModel := "other-team-model"
-	req.TenantRerankID = &otherModel
+	req.RerankID = &otherModel
 	if _, err := svc.RetrievalTest(ctx, req); err == nil || !strings.Contains(err.Error(), "can use only its owner's model configuration") {
 		t.Errorf("explicit model override returned %v, want active tenant ownership error", err)
 	}

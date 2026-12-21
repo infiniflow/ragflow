@@ -142,6 +142,8 @@ func TestIsComponentName(t *testing.T) {
 		ComponentNameTableChunker,
 		ComponentNameGroupTitleChunker,
 		ComponentNameHierarchyTitleChunker,
+		ComponentNameMemoryMessage,
+		ComponentNameBegin,
 	}
 	for _, name := range names {
 		if !IsComponentName(name) {

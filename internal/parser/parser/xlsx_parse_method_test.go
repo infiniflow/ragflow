@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -107,7 +123,8 @@ func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 		{"Chinese clock", "zh-CN", 34, 45658.5, false, "12:00:00"},
 		{"Taiwan clock", "zh-Hant-TW", 52, 45658.5, false, "12:00:00"},
 		{"mainland date", "zh-Hans", 52, 45658.5, false, "2025年1月"},
-		{"Korean month day", "KO_kr", 53, 45660, false, "01-03"},
+		{"Korean full date", "KO_kr", 53, 45660, false, "2025-01-03"},
+		{"Korean month day", "ko-KR", 54, 45660, false, "01-03"},
 		{"unknown date", "", 34, 45658, false, "2025-01-01"},
 		{"unknown clock", "", 55, 0.5, false, "12:00:00"},
 		{"unknown date and time", "en-GB", 56, 45658.5, false, "2025-01-01 12:00:00"},

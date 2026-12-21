@@ -70,6 +70,8 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "KeenableSearch", wantToolName: "keenable_search"},
 		{name: "OctenSearch", wantToolName: "octen_search"},
 		{name: "octen_search", wantToolName: "octen_search"},
+		{name: "OneCLIRequest", wantToolName: "onecli_request"},
+		{name: "onecli_request", wantToolName: "onecli_request"},
 		{name: "PerplexitySearch", wantToolName: "perplexity_search"},
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},
@@ -373,7 +375,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	names := []string{
 		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 		"duckduckgo", "email", "exesql", "execute_sql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "perplexity", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
 		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
@@ -466,7 +468,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	names := []string{
 		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 		"duckduckgo", "email", "execute_sql", "exesql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "perplexity", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
 		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",

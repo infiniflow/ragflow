@@ -61,6 +61,35 @@ func insertTenantModelMergeRow(t *testing.T, db *gorm.DB, id, model, provider, i
 	}
 }
 
+func TestTenantModelLookupRequiresUniqueInstance(t *testing.T) {
+	db := setupTenantModelMergeDB(t, "INTEGER")
+	for _, statement := range []string{
+		"CREATE TABLE tenant_model_provider (id TEXT, tenant_id TEXT, provider_name TEXT)",
+		"CREATE TABLE tenant_model_instance (id TEXT, provider_id TEXT, instance_name TEXT, status TEXT)",
+		"INSERT INTO tenant_model_provider VALUES ('p','tenant','Provider')",
+		"INSERT INTO tenant_model_instance VALUES ('a','p','default','active'),('b','p','other','active'),('c','p','retired','inactive')",
+		"INSERT INTO tenant_model (id,model_name,provider_id,instance_id,model_type) VALUES " +
+			"('first','name','p','a',2),('second','name','p','b',2),('disabled','name','p','c',2)," +
+			"('one','dup','p','a',2),('two','dup','p','a',2)",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup, err := buildTenantModelLookup(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]string{
+		"name@PROVIDER": "first", "name@other@Provider": "second",
+		"name@retired@Provider": "", "name@missing@Provider": "", "name@Elsewhere": "", "dup@Provider": "",
+	} {
+		if got := resolveTenantModelID(lookup, "tenant", ref, "embedding"); got != want {
+			t.Errorf("resolve %q = %q, want %q", ref, got, want)
+		}
+	}
+}
+
 func TestMergeTenantModelTypes(t *testing.T) {
 	db := setupTenantModelMergeDB(t, "VARCHAR(32)")
 	ctx := t.Context()

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -24,10 +40,9 @@ import (
 )
 
 // resolvePipelineVersionID determines which canvas version to bind for a
-// dataset/document in Pipeline mode (design section 5 sticky snapshot). When a
-// specific version is requested it must belong to the bound pipeline (ownership
-// check, design T13); otherwise the latest version of the bound canvas is used.
-// BuiltIn mode (no pipelineID) yields nil.
+// dataset/document in Pipeline mode. When a specific version is requested it
+// must belong to the bound pipeline; otherwise the latest version of the bound
+// canvas is used. BuiltIn mode (no pipelineID) yields nil.
 func resolvePipelineVersionID(ctx context.Context, db *gorm.DB, pipelineID *string, requestedVersionID *string) (*string, error) {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
 		return nil, nil
@@ -239,12 +254,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	modelCtx := permission.WithTenantID(ctx, tenantID)
 	embdID, tenantEmbdID := "", ""
 	if embeddingModel == "" {
-		embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
-		if embeddingErr == nil {
-			embdID = service.ModelReference(embeddingInfo)
-			tenantEmbdID = embeddingInfo.ID
-		} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
-			return nil, common.CodeServerError, embeddingErr
+		// A gp- default must round-trip unchanged into both columns. Resolving
+		// it here would pin the dataset to whichever member the picker chose and
+		// strip the group's failover provenance.
+		if defaultRef, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeEmbedding); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(defaultRef); isGroup {
+				embdID = defaultRef
+				tenantEmbdID = defaultRef
+			}
+		}
+		if tenantEmbdID == "" {
+			embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
+			if embeddingErr == nil {
+				embdID = service.ModelReference(embeddingInfo)
+				tenantEmbdID = embeddingInfo.ID
+			} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
+				return nil, common.CodeServerError, embeddingErr
+			}
 		}
 	}
 	if embeddingModel != "" {
@@ -254,6 +280,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 		embdID = embeddingModel
 		tenantEmbdID = ""
+		if _, isGroup := common.ParseGroupModelRef(embeddingModel); isGroup {
+			tenantEmbdID = embeddingModel
+		}
 	}
 	if embdID != "" && tenantEmbdID == "" {
 		target, err := modelFactory.ResolveInfo(modelCtx, entity.ModelTypeEmbedding, embdID)
@@ -263,6 +292,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 			return nil, common.CodeDataError, err
 		}
 	}
+	// embd_id is authoritative: persist the resolved row id / gp- reference
+	// there too, keeping tenant_embd_id in sync for the dual-write window.
+	embdID = service.ModelWriteRef(embdID, tenantEmbdID)
 
 	kbID := common.GenerateToken()
 	status := string(entity.StatusValid)
@@ -358,8 +390,8 @@ func (d *DatasetService) GetDataset(ctx context.Context, datasetID string) (map[
 		return nil, common.CodeDataError, errors.New("lack of \"Dataset ID\"")
 	}
 
-	// Mirror Python's get_dataset: no UUID validation up front — any unknown
-	// or malformed id simply fails the permission check.
+	// No UUID validation up front: any unknown or malformed id fails the
+	// lookup/permission check with the normalized hidden error.
 	normalizedID, err := normalizeDatasetID(datasetID)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
@@ -968,11 +1000,9 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		item["operator_permission"] = operatorPermissions[kb.ID]
 		// Mirror the memory list: surface the concrete model display name
 		// (modelName@instance@provider) instead of a raw tenant_model ID.
-		tenantEmbdID := ptrStringValue(kb.TenantEmbdID)
-		if tenantEmbdID == "" && isHexID(kb.EmbdID) {
-			tenantEmbdID = kb.EmbdID
-		}
-		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, tenantEmbdID, kb.EmbdID, modelNameCache)
+		// embd_id is authoritative (backfilled to a tenant_model UUID or gp-
+		// reference); the legacy tenant_embd_id column is no longer read.
+		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, kb.EmbdID, kb.EmbdID, modelNameCache)
 		data = append(data, item)
 	}
 	return data, total, common.CodeSuccess, nil

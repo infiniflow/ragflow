@@ -338,3 +338,5 @@ desktop/src-tauri/.resource-stamp
 # desktop/build.sh regenerates the whole declared set whenever one of its files
 # is missing or older than the source image, so only the source is tracked.
 desktop/src-tauri/icons/
+
+web/dist-desktop/

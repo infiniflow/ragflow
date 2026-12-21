@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -52,10 +68,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	rerankCandidatesCount := 64
 	if req.RerankCandidatesCount != nil {
 		rerankCandidatesCount = *req.RerankCandidatesCount
-	}
-	useKG := false
-	if req.UseKG != nil {
-		useKG = *req.UseKG
 	}
 	similarityThreshold := 0.2
 	if req.SimilarityThreshold != nil {
@@ -189,9 +201,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 			if scRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
 				rerankCandidatesCount = scRerankCandidatesCount
-			}
-			if scUseKG, ok := searchConfig["use_kg"].(bool); ok {
-				useKG = scUseKG
 			}
 			if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
 				crossLanguages = make([]string, len(scLangs))
@@ -369,6 +378,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		retrievalReq := &nlp.RetrievalRequest{
 			TenantIDs:                  tenantIDs,
 			Question:                   modifiedQuestion,
+			DiversifyDatasets:          req.DiversifyDatasets,
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,
@@ -385,6 +395,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Highlight:                  req.Highlight,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
+		if req.BoostEvidence {
+			retrievalReq.EvidenceQuery = question
+		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
 		if elideDocScope {
 			retrievalReq.DocIDs = nil
@@ -400,11 +413,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 
 		filteredChunks := retrievalResult.Chunks
 
-		if useKG {
-			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
+		if req.BoostEvidence || req.DiversifyDatasets {
+			// Evidence or diversification ordered this page; parent expansion
+			// must keep that order instead of re-sorting by children's average
+			// similarity.
+			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
+		} else {
+			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
 		}
-
-		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))

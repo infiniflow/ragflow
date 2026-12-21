@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"go.uber.org/zap"
@@ -27,6 +28,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 )
 
 type agenticDraft struct {
@@ -221,7 +223,7 @@ func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[strin
 		IndexNames:   agentic_rag.IndexNamesFor(ctx, datasetIDs),
 		KbIDs:        datasetIDs,
 		Filter:       map[string]interface{}{"id": ids},
-		SelectFields: []string{"content_with_weight", "docnm_kwd", "doc_id", "kb_id", "img_id", "position_int"},
+		SelectFields: []string{"id", "mom_id", "content_with_weight", "docnm_kwd", "doc_id", "kb_id", "img_id", "extra", "position_int"},
 		Limit:        len(ids),
 	}
 	if docIDs != nil {
@@ -231,6 +233,53 @@ func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[strin
 	if err != nil {
 		common.WarnCtx(ctx, "agentic citation chunk fetch failed", zap.Error(err))
 		return nil
+	}
+
+	if res == nil {
+		return nil
+	}
+	// Resolve hidden image owners in one scoped read. Keep the cited child ID
+	// for marker lookup and expose the parent ID with its full display text.
+	children := make(map[string][]int)
+	for i, row := range res.Chunks {
+		if id := common.FirstEngineString(row["mom_id"]); id != "" {
+			children[id] = append(children[id], i)
+		}
+	}
+	if len(children) == 0 {
+		return res.Chunks
+	}
+	parents := make([]string, 0, len(children))
+	for id := range children {
+		parents = append(parents, id)
+	}
+	parentReq := *req
+	parentReq.IncludeUnavailable = true
+	parentReq.Filter = map[string]any{"id": parents}
+	if docIDs != nil {
+		parentReq.Filter["doc_id"] = docIDs
+	}
+	parentReq.Limit = len(parents)
+	found, err := de.Search(ctx, &parentReq)
+	if err != nil || found == nil {
+		return res.Chunks
+	}
+	for _, parent := range found.Chunks {
+		id := common.FirstEngineString(parent["id"])
+		if len(entity.StoredChunkImageRefs(parent)) == 0 {
+			continue
+		}
+		for _, i := range children[id] {
+			child := res.Chunks[i]
+			doc := common.FirstEngineString(child["doc_id"])
+			kb := common.FirstEngineString(child["kb_id"])
+			if doc == "" || kb == "" || common.FirstEngineString(parent["doc_id"]) != doc || common.FirstEngineString(parent["kb_id"]) != kb {
+				continue
+			}
+			row := maps.Clone(parent)
+			row["id"], row["chunk_id"] = child["id"], id
+			res.Chunks[i] = row
+		}
 	}
 	return res.Chunks
 }
