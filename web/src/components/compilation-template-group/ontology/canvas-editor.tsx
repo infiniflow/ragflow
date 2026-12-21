@@ -1102,7 +1102,7 @@ export function OntologyCanvasEditor({
                 {
                   key: 'rules',
                   label: t('knowledgeCompilation.ontologyRailRules', {
-                    defaultValue: 'Rules',
+                    defaultValue: 'Issues',
                   }),
                 },
               ] as const

@@ -541,7 +541,9 @@ export default function CompilationTemplateInstancesPage() {
             disabled={!datasetId}
             onClick={() => setDriftOpen((open) => !open)}
           >
-            {t('knowledgeCompilation.ontologyDrift', { defaultValue: 'Drift' })}
+            {t('knowledgeCompilation.ontologyDrift', {
+              defaultValue: 'Schema drift',
+            })}
           </Button>
           {/* Judging a row and browsing rows are the same session's two halves,
               so the queue opens from here rather than from a separate page. */}

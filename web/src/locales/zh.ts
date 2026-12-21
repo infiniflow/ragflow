@@ -2640,7 +2640,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         actionBindingToolHint: '列表来自上面的地址，工具必须在那个服务上存在。',
         actionModelEndpoints: 'MCP 地址（每行一个，第一条为默认）',
         actionModelEndpointsHint:
-          '每条绑定选其中一个地址（也可以自己填）；留默认就是跟随第一行。',
+          'MCP 是外部工具服务（Model Context Protocol）的地址：动作通过它调用外部工具执行。每条绑定选其中一个地址（也可以自己填）；留默认就是跟随第一行。',
         actionModelEndpointSaved: '地址已保存。',
         actionModelEndpointRequired:
           '请先在上方填写模型的 MCP 地址（至少一条）。',
@@ -2903,7 +2903,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '元素由问题文本识别为 {{grammar}}。前缀 ? 表示可选，不计入覆盖度。',
       // 漂移：语料与声明的两个方向。只有"声明为类"能在这里一键解决，其余
       // 都是建模决定，留在画布里。
-      ontologyDrift: '漂移',
+      ontologyDrift: '结构漂移',
       ontologyChangeUnpublished: '未发布',
       ontologyChangeCount: '草稿里有 {{count}} 项变更',
       ontologyChangeView: '查看变更',
@@ -3044,7 +3044,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyAddRelation: '+ 关系',
       ontologyRailEntities: '实体',
       ontologyRailRelations: '关系',
-      ontologyRailRules: '规则',
+      ontologyRailRules: '问题',
       ontologyNoRelations: '暂无关系。',
       ontologyNoRules: '未发现问题。',
       ontologyPolymorphicHidden:

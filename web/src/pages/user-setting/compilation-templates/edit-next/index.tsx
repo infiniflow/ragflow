@@ -138,7 +138,7 @@ export default function EditNextCompilationTemplate() {
                 onClick={() => navigate(`${basePath}/${id}/questions`)}
               >
                 {t('knowledgeCompilation.ontologyOpenQuestions', {
-                  defaultValue: 'Questions',
+                  defaultValue: 'Competency questions',
                 })}
               </Button>
               <Button

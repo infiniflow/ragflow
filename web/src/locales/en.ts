@@ -3090,7 +3090,7 @@ Example: Virtual Hosted Style`,
         actionModelEndpoints:
           'MCP addresses (one per line, the first is the default)',
         actionModelEndpointsHint:
-          'Each binding picks one of these addresses (or enters its own); leaving it on the default means "follow the first line".',
+          'MCP is an external tool server (Model Context Protocol) an action can call to execute. Each binding picks one of these addresses (or enters its own); leaving it on the default means "follow the first line".',
         actionModelEndpointSaved: 'Addresses saved.',
         actionModelEndpointRequired:
           'Set at least one model MCP address above the action list first.',
@@ -3300,7 +3300,7 @@ Example: Virtual Hosted Style`,
       // binding shows up as a per-action state instead.
       ontologyOpenActions: 'Actions',
       ontologyOpenAudit: 'Audit',
-      ontologyOpenQuestions: 'Questions',
+      ontologyOpenQuestions: 'Competency questions',
       ontologyActionsPage: 'Actions — {{name}}',
       // The two numbers are kept apart on purpose: a score does not tell an
       // author whether to widen the declaration or compile more documents.
@@ -3364,7 +3364,7 @@ Example: Virtual Hosted Style`,
       ontologyCqSnapshot: 'v{{version}} · {{asOf}}',
       ontologyCqGrammarHint:
         'Elements are derived from the question text as {{grammar}}. A leading ? marks an optional element and does not lower coverage.',
-      ontologyDrift: 'Drift',
+      ontologyDrift: 'Schema drift',
       ontologyChangeUnpublished: 'unpublished',
       ontologyChangeCount: '{{count}} change(s) in the draft',
       ontologyChangeView: 'View changes',
@@ -3511,7 +3511,7 @@ Example: Virtual Hosted Style`,
       ontologyAddRelation: '+ Relation',
       ontologyRailEntities: 'Entities',
       ontologyRailRelations: 'Relations',
-      ontologyRailRules: 'Rules',
+      ontologyRailRules: 'Issues',
       ontologyNoRelations: 'No relations yet.',
       ontologyNoRules: 'No problems found.',
       ontologyPolymorphicHidden:

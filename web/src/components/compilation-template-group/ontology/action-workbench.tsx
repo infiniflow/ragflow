@@ -553,7 +553,7 @@ function ModelEndpointBar({ templateId }: { templateId: string }) {
       <span className="text-xs text-text-disabled">
         {t('knowledgeCompilation.ontologyInspect.actionModelEndpointsHint', {
           defaultValue:
-            'Each binding picks one of these addresses (or enters its own); leaving it on the default means "follow the first line".',
+            'MCP is an external tool server (Model Context Protocol) an action can call to execute. Each binding picks one of these addresses (or enters its own); leaving it on the default means "follow the first line".',
         })}
       </span>
     </div>
