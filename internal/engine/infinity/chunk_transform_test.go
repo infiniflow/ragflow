@@ -1245,3 +1245,15 @@ func TestDecodeVarcharJSONFieldsKeepsTheLegacyObjectForm(t *testing.T) {
 		t.Errorf("legacy tag_feas = %#v, want %#v", row["tag_feas"], want)
 	}
 }
+
+// TestBuildChunkTableNameDoesNotAppendTheMemoryIDTwice pins the fix for a silent
+// no-op: memory rows pass memory_<tenant>_<memory_id> as baseName together with
+// the memory id, and appending the id again targeted memory_<tenant>_<id>_<id>.
+func TestBuildChunkTableNameDoesNotAppendTheMemoryIDTwice(t *testing.T) {
+	if got := buildChunkTableName("memory_tenant_mem1", "mem1"); got != "memory_tenant_mem1" {
+		t.Fatalf("memory table = %q, want memory_tenant_mem1", got)
+	}
+	if got := buildChunkTableName("ragflow", "kb1"); got != "ragflow_kb1" {
+		t.Fatalf("chunk table = %q, want ragflow_kb1", got)
+	}
+}

@@ -53,11 +53,10 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// minGroupTokens mirrors MIN_GROUP_TOKENS in group_chunker.py: a chunk smaller
-// than this is allowed to absorb the next record even across a section change.
-// The merge ceiling is NOT a constant here: group_chunker.build_chunks uses
-// `cap = self.param.chunk_token_cap or 0`, so the configured chunk_token_cap is
-// the ceiling and a non-positive value means no ceiling.
+// minGroupTokens is the minimum chunk size below which a chunk may absorb the
+// next record even across a section change. The merge ceiling is not a constant
+// here: the configured chunk_token_cap sets the ceiling, and a non-positive
+// value means no ceiling.
 const minGroupTokens = 32
 
 // manualMergeCeiling is the grouping ceiling ManualChunker keeps: the value the

@@ -27,8 +27,7 @@ import "strings"
 // The split is right-anchored: the provider is the last segment, the instance
 // (dropped here) the second-to-last, and everything further left is the model
 // name — which may itself contain '@' (e.g. LM Studio quant-suffixed ids such
-// as "text-embedding-nomic-embed-text-v1.5@q8_0"). Mirrors Python's
-// split_model_name (rsplit("@", 2)) and parseModelName in
+// as "text-embedding-nomic-embed-text-v1.5@q8_0"). Matches parseModelName in
 // internal/service/model_service.go.
 func splitCompositeLLMID(s string) (modelName, driver string, hasDriver bool) {
 	parts := strings.Split(strings.TrimSpace(s), "@")

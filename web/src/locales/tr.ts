@@ -358,6 +358,12 @@ export default {
         'Konuşma içeriğini analiz eder, temel bilgileri çıkarır ve yapılandırılmış bellek özetleri oluşturur.',
       embeddingModelTooltip:
         'Metni anlam benzerliği araması ve bellek alımı için sayısal vektörlere dönüştürür.',
+      decisionModel: 'Karar modeli',
+      decisionModelTooltip:
+        'İsteğe bağlı. Sohbet modeli değil, bir karar modelidir: etiket olasılıklarıyla yanıt verir, bu yüzden satırları birleştirmeden önce eler ve getirme sonuçlarını yeniden sıralar. Boş bırakılırsa eleme yapılmaz ve birleştirilmiş getirme sırası korunur.',
+      rerankModel: 'Yeniden sıralama modeli',
+      rerankModelTooltip:
+        'İsteğe bağlı yedek. Yalnızca karar modeli yapılandırılmadığında getirme sonuçlarını sıralamak için kullanılır; ikisi de ayarlanırsa daha keskin olan karar modeli kazanır.',
       embeddingModelError: 'Bellek türü zorunludur ve "ham" silinemez.',
       memoryTypeTooltip: `Ham: Kullanıcı ile ajan arasındaki ham diyalog içeriği (Varsayılan olarak zorunlu).
 Anlamsal Bellek: Kullanıcı ve dünya hakkında genel bilgi ve gerçekler.
@@ -1326,9 +1332,6 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       howUseId: 'Sohbet kimliği nasıl kullanılır?',
       description: 'Asistan açıklaması',
       descriptionPlaceholder: 'Ben bir sohbet asistanıyım.',
-      useKnowledgeGraph: 'Bilgi grafiği kullan',
-      useKnowledgeGraphTip:
-        'Çok adımlı soru-cevap için alım sırasında belirtilen dataset(lerdeki) bilgi grafikleri kullanılsın mı. Etkinleştirildiğinde varlık, ilişki ve topluluk raporu parçaları üzerinde yinelemeli aramalar içererek alım süresini önemli ölçüde artırır.',
       keyword: 'Anahtar kelime analizi',
       keywordTip: `Kullanıcının sorularını analiz etmek, alaka düzeyi hesaplaması sırasında vurgulanacak anahtar kelimeleri çıkarmak için LLM kullanın. Uzun sorgularda iyi çalışır ancak yanıt süresini artırır.`,
       languageTip:
