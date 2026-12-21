@@ -73,7 +73,7 @@ func migrateDatasetModelRefs(ctx context.Context, db *gorm.DB) error {
 	common.Info("Running dataset model reference migration",
 		zap.String("current_version", currentVersion),
 		zap.String("target_version", datasetModelRefTargetVersion))
-	indexed, err := backfillDatasetModelRefs(ctx, db)
+	indexed, err := BackfillDatasetModelRefs(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -120,30 +120,55 @@ type datasetModelRefRow struct {
 	ParserConfig *string `gorm:"column:parser_config"`
 }
 
-// backfillDatasetModelRefs derives and stores the references of every stored
+// BackfillDatasetModelRefs derives and stores the references of every stored
 // dataset, returning how many were indexed.
-func backfillDatasetModelRefs(ctx context.Context, db *gorm.DB) (int, error) {
+//
+// It is idempotent: each dataset's rows are rewritten from its stored
+// parser_config, so retrying a partially applied upgrade converges to the same
+// index. Versioned migrations call it after creating dataset_model_ref.
+func BackfillDatasetModelRefs(ctx context.Context, db *gorm.DB) (int, error) {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable("knowledgebase") ||
+		!migrator.HasColumn("knowledgebase", "tenant_id") ||
+		!migrator.HasColumn("knowledgebase", "parser_config") {
+		// A database that predates these columns has no parser_config to index;
+		// the later schema migrations create them on the next upgrade.
+		return 0, nil
+	}
 	indexed := 0
-	var rows []datasetModelRefRow
-	result := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
-		Select("id", "tenant_id", "parser_config").Order("id").
-		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
-			return batchDB.Transaction(func(tx *gorm.DB) error {
-				for _, row := range rows {
-					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
-					if !ok {
-						continue
-					}
-					if err := ReplaceDatasetModelRefs(ctx, tx, row.ID, row.TenantID, config); err != nil {
-						return fmt.Errorf("index model references of dataset %q: %w", row.ID, err)
-					}
-					indexed++
+	lastID := ""
+	for {
+		var rows []datasetModelRefRow
+		query := db.WithContext(ctx).Table("knowledgebase").
+			Select("id", "tenant_id", "parser_config").Order("id").Limit(parserConfigMigrationBatchSize)
+		if lastID != "" {
+			query = query.Where("id > ?", lastID)
+		}
+		if err := query.Find(&rows).Error; err != nil {
+			return indexed, fmt.Errorf("read dataset parser configs: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, row := range rows {
+				config, ok := DecodeMigrationParserConfig(row.ParserConfig)
+				if !ok {
+					continue
 				}
-				return nil
-			})
-		})
-	if result.Error != nil {
-		return indexed, fmt.Errorf("read dataset parser configs: %w", result.Error)
+				if err := ReplaceDatasetModelRefs(ctx, tx, row.ID, row.TenantID, config); err != nil {
+					return fmt.Errorf("index model references of dataset %q: %w", row.ID, err)
+				}
+				indexed++
+			}
+			return nil
+		}); err != nil {
+			return indexed, err
+		}
+		lastID = rows[len(rows)-1].ID
+		if len(rows) < parserConfigMigrationBatchSize {
+			break
+		}
 	}
 	return indexed, nil
 }
