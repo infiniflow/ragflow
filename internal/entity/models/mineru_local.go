@@ -107,10 +107,16 @@ func (m *MinerULocalModel) ListModels(ctx context.Context, apiConfig *APIConfig)
 	if err := m.CheckConnection(ctx, apiConfig); err != nil {
 		return nil, err
 	}
-	return []ListModelResponse{{
-		Name:       "MinerU-model",
-		ModelTypes: []string{"ocr"},
-	}}, nil
+	return []ListModelResponse{
+		{
+			Name:       "MinerU-model",
+			ModelTypes: []string{"ocr"},
+		},
+		{
+			Name:       "MinerU2.5-Pro",
+			ModelTypes: []string{"ocr"},
+		},
+	}, nil
 }
 
 func (m *MinerULocalModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
@@ -260,9 +266,13 @@ func (m *MinerULocalModel) ParseFile(ctx context.Context, modelName *string, con
 		apiKeyRaw = *apiConfig.ApiKey
 	}
 	setupBackend := ""
-	if modelName != nil && strings.TrimSpace(*modelName) != "" {
-		setupBackend = strings.TrimSpace(*modelName)
-	} else if parseFileConfig != nil {
+	if modelName != nil {
+		candidate := strings.TrimSpace(*modelName)
+		if _, ok := ValidMinerUBackends[candidate]; ok {
+			setupBackend = candidate
+		}
+	}
+	if setupBackend == "" && parseFileConfig != nil {
 		setupBackend = strings.TrimSpace(parseFileConfig.Backend)
 	}
 	setupServerURL := ""
