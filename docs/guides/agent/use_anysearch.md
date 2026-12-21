@@ -40,13 +40,13 @@ The following JSON examples are model tool arguments, not text to paste into the
 
 1. Call `anysearch_discover` with `{}` to list current domain IDs.
 2. Call it again with one to five IDs from that response. For example, use `{"domains":["code"]}` only if `code` appears in the returned list.
-3. Read the returned tags and parameter requirements. Call `anysearch_search` with `query`, the exact `tag`, and a `params` object containing the required parameters. Include a required parameter with an empty string when it does not apply.
+3. Read the returned tags and parameter requirements. Call `anysearch_search` with `query`, the exact `tag`, and a `params` object containing the required parameters. Omit unspecified optional fields and send an empty string only where the field description requires it.
 
 Omit `tag` and `params` for a general web search. Catalog entries can change; use discovery rather than assuming a tag is available. If discovery reports that its output is too large, request fewer domains.
 
 ### Select a source and supply conditional parameters
 
-Use the selected tag's current parameter descriptions to distinguish source selection from a search keyword or filter. Put a documented source selector in `params`; mentioning a platform in `query` does not select that platform. Fields with similar names can have different scopes. For example, `academic.paper.source` is a Europe PMC parameter, while `data_source` is scoped to academic-service. They are not interchangeable routing controls.
+Use the selected tag's current parameter descriptions to distinguish source selection from a search keyword or filter. For example, choose `social_media.social_media` and set `params.type` to a platform operation that discovery lists. The search terms belong in `query` or the documented `params.keyword`.
 
 For financial news, inspect the declared `type` before setting `news_src`; a source option for one operation need not apply to another. For esports, player, match and leaderboard operations have different required identifiers. Keep required-but-unused empty strings only where the operation's description calls for them; omitting a key, sending `null` and sending `""` are different requests.
 
