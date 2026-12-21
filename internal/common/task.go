@@ -66,9 +66,8 @@ const (
 	MaxManualPullMessages = 100
 	// TaskMaxDeliver is how many times the broker delivers a task message
 	// before it stops. It is the limit the durable task consumers are
-	// configured with; a message handle reports the limit of the consumer
-	// that actually delivered it, which can differ when the broker refuses
-	// an update.
+	// configured with; a consumer the broker refuses to update keeps the
+	// limit it was created with, and the lane logs that it did.
 	TaskMaxDeliver = 16
 	// TaskAckWait is how long the broker waits for a worker's acknowledgement,
 	// or for the heartbeat that renews it, before it treats the delivery as

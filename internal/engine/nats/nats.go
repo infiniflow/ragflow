@@ -442,9 +442,8 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 			return nil, fmt.Errorf("failed to create consumer %s: %w", spec.consumerName, err)
 		}
 		// The consumer stands as it is, with whatever MaxDeliver it was
-		// created with. A message handle reports that consumer's own limit
-		// rather than the one asked for here, so the two cannot drift apart
-		// unnoticed.
+		// created with. This warning is the only record that the lane is not
+		// running on the limit asked for here.
 		common.Warn(fmt.Sprintf("NATS consumer %s kept as it is: %v", spec.consumerName, err))
 		consumer, err = stream.Consumer(ctx, spec.consumerName)
 		if err != nil {
