@@ -113,9 +113,7 @@ describe('cross-language Portuguese support', () => {
     render(<Harness />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'English' }));
     for (const name of ['Slovak', 'Czech', 'Portuguese']) {
-      expect(
-        screen.getByRole('option', { name, exact: true }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole('option', { name })).toBeInTheDocument();
     }
   });
 
