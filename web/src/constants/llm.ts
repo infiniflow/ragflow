@@ -88,6 +88,7 @@ export enum LLMFactory {
   PaddleOCRLocal = 'PaddleOCR.local',
   DeepDoc = 'DeepDoc',
   MiniCPMOCR = 'MiniCPM-OCR',
+  SangforOCR = 'Sangfor-OCR',
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
   SoMark = 'SoMark',

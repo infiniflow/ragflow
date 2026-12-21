@@ -1,0 +1,17 @@
+{
+  "name": "Sangfor-OCR",
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "url_hint": "http://host.docker.internal:8000/v1",
+  "class": "local",
+  "models": [
+    {
+      "name": "Sangfor-OCR",
+      "model_types": [
+        "ocr"
+      ]
+    }
+  ]
+}

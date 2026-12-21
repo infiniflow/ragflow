@@ -30,6 +30,10 @@ var xiaomiInlineMath = regexp.MustCompile(`(?s)\\\((.*?)\\\)`)
 // Convert the model's OTSL blocks before RAGFlow's Markdown parser reads them.
 // Keep fenced code verbatim, including literal OTSL examples.
 func xiaomiOCRMarkdown(text string) string {
+	return ocrMarkdown(text)
+}
+
+func ocrMarkdown(text string) string {
 	lines := strings.Split(text, "\n")
 	var out []string
 	var fence string
