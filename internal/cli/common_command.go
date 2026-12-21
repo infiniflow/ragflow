@@ -41,8 +41,6 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 
 	maxAttempts := 3
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		fmt.Printf("Please input your password: ")
-
 		password, err := ReadPassword()
 
 		if password == "" {
@@ -1759,7 +1757,7 @@ func ReadPassword() (string, error) {
 		return ReadPasswordFallback()
 	}
 
-	fmt.Print("Password: ")
+	fmt.Print("Please input your password: ")
 	passwordBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Println()
 
