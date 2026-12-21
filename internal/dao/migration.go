@@ -79,6 +79,13 @@ func migrateMemoryDecisionColumns(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+// MigrateMemoryDecisionColumns renames the legacy memory decision model columns
+// in place. It is exported for the versioned migration that upgrades databases
+// initialized before the columns were renamed.
+func MigrateMemoryDecisionColumns(ctx context.Context, db *gorm.DB) error {
+	return migrateMemoryDecisionColumns(ctx, db)
+}
+
 // RunMigrations runs all manual database migrations
 // These are migrations that cannot be handled by AutoMigrate alone
 func RunMigrations(ctx context.Context, db *gorm.DB) error {
