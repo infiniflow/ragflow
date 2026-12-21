@@ -337,9 +337,15 @@ func closeLuxorSession(ctx context.Context, sess *luxorsdk.Session) {
 	_ = sess.Close(cleanupCtx)
 }
 
+type luxorArtifactReader interface {
+	ReadFileStream(context.Context, string, ...luxorsdk.FileOption) (io.ReadCloser, error)
+}
+
 // readLuxorArtifact reads at most maxBytes+1 bytes so the caller can reject an artifact that grew after listing.
-func readLuxorArtifact(ctx context.Context, sess *luxorsdk.Session, remotePath string, maxBytes int) ([]byte, error) {
-	r, err := sess.ReadFileStream(ctx, remotePath)
+func readLuxorArtifact(ctx context.Context, sess luxorArtifactReader, remotePath string, maxBytes int) ([]byte, error) {
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r, err := sess.ReadFileStream(readCtx, remotePath)
 	if err != nil {
 		return nil, err
 	}

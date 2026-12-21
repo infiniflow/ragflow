@@ -19,6 +19,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"reflect"
@@ -319,6 +320,27 @@ func TestLuxorProvider_BuildLuxorExecutionResult_Status(t *testing.T) {
 	}
 }
 
+type luxorTestArtifactReader struct {
+	ctx context.Context
+}
+
+func (s *luxorTestArtifactReader) ReadFileStream(ctx context.Context, _ string, _ ...luxorsdk.FileOption) (io.ReadCloser, error) {
+	s.ctx = ctx
+	return io.NopCloser(strings.NewReader("abcdef")), nil
+}
+
+func TestLuxorProvider_BoundedReadCancelsStream(t *testing.T) {
+	t.Parallel()
+	session := &luxorTestArtifactReader{}
+	data, err := readLuxorArtifact(t.Context(), session, "output.txt", 3)
+	if err != nil || string(data) != "abcd" {
+		t.Fatalf("bounded read = %q, %v, want limit plus one byte", data, err)
+	}
+	if session.ctx.Err() != context.Canceled || t.Context().Err() != nil {
+		t.Fatalf("stream error = %v, parent error = %v", session.ctx.Err(), t.Context().Err())
+	}
+}
+
 func TestLuxorProvider_AttachLuxorArtifacts(t *testing.T) {
 	t.Parallel()
 	collectErr := errors.New("unsupported artifact type: run.bin")
@@ -464,6 +486,19 @@ func TestLuxorProvider_InitializeUsesEffectiveEndpoint(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLuxorProvider_EnvironmentProviderType(t *testing.T) {
+	for _, value := range []string{"luxor", "tenki"} {
+		t.Setenv("SANDBOX_PROVIDER_TYPE", value)
+		provider, err := buildProvider(resolveProviderType())
+		if err != nil {
+			t.Fatalf("SANDBOX_PROVIDER_TYPE=%s: %v", value, err)
+		}
+		if _, ok := provider.(*LuxorProvider); !ok {
+			t.Fatalf("SANDBOX_PROVIDER_TYPE=%s selected %T", value, provider)
+		}
 	}
 }
 

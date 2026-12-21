@@ -230,7 +230,9 @@ Create a workspace API key in the [Luxor console](https://luxor.ai). For provide
 
 The Go provider uses `go.luxor.ai/sandbox v1.12.3`. Each execution runs in a fresh microVM with Python 3 and Node.js and terminates it afterward. Timed-out commands return exit code `124` with partial output preserved.
 
-For environment-based setup, set `SANDBOX_PROVIDER_TYPE=tenki` and `LUXOR_API_KEY`. Optional settings are `LUXOR_API_URL`, `LUXOR_IMAGE`, `LUXOR_TIMEOUT`, and `LUXOR_ALLOW_OUTBOUND`. The stored provider ID remains `tenki`; existing `TENKI_*` settings are read when their corresponding `LUXOR_*` variable is absent. An empty `LUXOR_API_URL` selects the hosted service.
+For environment-based setup, set `SANDBOX_PROVIDER_TYPE=luxor` and `LUXOR_API_KEY`. Optional settings are `LUXOR_API_URL`, `LUXOR_IMAGE`, `LUXOR_TIMEOUT`, and `LUXOR_ALLOW_OUTBOUND`. An empty `LUXOR_API_URL` selects the hosted service.
+
+Existing deployments can keep `SANDBOX_PROVIDER_TYPE=tenki` and their saved Admin settings. RAGFlow reads each `TENKI_*` setting when the corresponding `LUXOR_*` variable is absent.
 
 Keep outbound networking disabled unless executed code requires it.
 
