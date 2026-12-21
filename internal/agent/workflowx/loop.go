@@ -35,15 +35,13 @@
 //  3. translate the DSL's loop_termination_condition list into a
 //     LoopCondition[map[string]any] closure that reads the same state
 //     slots via state.GetVar on every iteration; and
-//  4. call AddLoopNode here to install a single eino node in place
-//     of what would otherwise be a Python-era Loop + LoopItem pair.
+//  4. call AddLoopNode here to install a single eino node representing
+//     the loop body and termination condition.
 //
-// The condition operators (string / bool / number / dict / list / nil)
-// and the AND/OR combiner implemented by translateLoopCondition are
-// the same set that agent/component/loopitem.py:48-122 expresses in
-// Python. The DSL's `loop_variables` initial value semantics
-// (constant / variable / zero-init-by-type) match
-// agent/component/loop.py:60-77.
+// translateLoopCondition implements the full condition operator set
+// (string / bool / number / dict / list / nil) with AND/OR combination,
+// and `loop_variables` supports constant, variable, and zero-init-by-type
+// initial values.
 package workflowx
 
 import (

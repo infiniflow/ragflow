@@ -83,8 +83,7 @@ if __name__ == "__main__":
 //     marker, and printed to stdout.
 //
 // JavaScript lacks a "module" boundary in `node -e`, so we look for
-// `main` in (a) the global scope and (b) `module.exports.main`,
-// matching the Python wrapper.
+// `main` in (a) the global scope and (b) `module.exports.main`.
 //
 // argsJSON is embedded as a base64 literal (alphabet contains no JS
 // syntax-significant characters) and decoded at runtime via
@@ -122,20 +121,15 @@ const __ragflowArgs = JSON.parse(Buffer.from(__ragflowArgsB64, 'base64').toStrin
 
 // ExtractStructuredResult scans stdout for the marker line, decodes
 // the JSON payload after it, and returns the user-visible stdout
-// (with the marker line removed) plus the parsed structured result.
+// (with the marker line removed) plus the parsed structured result map.
 //
-// The Python side returns `(cleaned_stdout, structured_result_dict)`.
-// On Go the dict is `map[string]any`.
-//
-// Edge cases (matching the Python implementation):
+// Edge cases:
 //   - empty stdout → ("", empty map).
 //   - multiple marker lines → only the LAST one wins (later result
-//     overrides earlier). The Python implementation does the same
-//     because the loop overwrites `structured_result`.
+//     overrides earlier).
 //   - undecodable payload → the marker line is kept in the cleaned
 //     stdout (the user gets to see the raw base64) and the map stays
-//     empty. Python's `except Exception: cleaned_lines.append(line)`
-//     does the same.
+//     empty.
 //   - the trailing newline is preserved if the input had one.
 func ExtractStructuredResult(stdout string) (string, map[string]any) {
 	if stdout == "" {
