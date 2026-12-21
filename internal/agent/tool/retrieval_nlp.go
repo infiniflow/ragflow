@@ -37,8 +37,6 @@
 //                                       as 1-keyword weight
 //   resolved knowledge-base model    → nlp.RetrievalRequest.EmbeddingModel
 //   tool.RetrievalRequest.RerankID   → nlp.RetrievalRequest.RerankModel
-//   tool.RetrievalRequest.UseKG      → ErrGraphRAGNotSupported (out of
-//                                       scope for the Go Agent tool)
 //
 // Chunk shape translation: nlp's Chunks are []map[string]any with
 // keys chunk_id, doc_id, docnm_kwd, content_with_weight,
@@ -178,10 +176,6 @@ func NewNLPRetrievalAdapterFromDeps(
 func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
 	if a == nil || a.svc == nil {
 		return nil, ErrRetrievalServiceMissing
-	}
-	if req.UseKG {
-		// Keep direct adapter callers consistent with RetrievalTool.
-		return nil, ErrGraphRAGNotSupported
 	}
 	if req.Query == "" {
 		return nil, nil

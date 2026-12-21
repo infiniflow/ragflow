@@ -41,6 +41,10 @@ type CompileConfig struct {
 	// compile kind don't collide on identical payloads (mirrors
 	// row_seed_extras in _struct_to_doc_storage_doc).
 	TemplateID string
+	// ChunksPerBatch caps how many chunks one extraction batch carries. 0 keeps
+	// the window-packed default; 1 gives every chunk its own call, which is how
+	// hindsight extracts a 3000-character chunk at a time.
+	ChunksPerBatch int
 }
 
 // extractionTemperature mirrors gen_conf for structure extraction
@@ -70,6 +74,9 @@ func chatRequest(llmID, systemPrompt, userPrompt string) common.ChatRequest {
 // one batch are strictly sequential; batches parallelise at the caller.
 func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig, nodePrompt, edgePromptTmpl, packedText string) (nodes, edges []map[string]any, err error) {
 	user := UserPrompt(packedText)
+	if extra := MemoryUserInstruction(cfg.ParserConfig); extra != "" {
+		user += "\n\n## Additional Instructions:\n" + extra
+	}
 	nodeRaw, err := common.GenJSONOrArray(ctx, deps.Chat, chatRequest(cfg.LLMID, nodePrompt, user))
 	if err != nil {
 		return nil, nil, err

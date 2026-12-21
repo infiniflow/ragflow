@@ -19,7 +19,6 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"ragflow/internal/dao"
@@ -33,21 +32,13 @@ import (
 	"ragflow/internal/common"
 )
 
-// ErrGraphRAGNotSupported is returned by the Retrieval tool when
-// callers pass use_kg=true. GraphRAG support is a future
-// enhancement; users must either disable use_kg or fall back to
-// the Python Canvas.
-var ErrGraphRAGNotSupported = errors.New("GraphRAG 检索暂不支持，请使用 Python Canvas 或关闭 use_kg")
-
 // retrievalToolName preserves the Python typo ("dateset") for backward
 // compatibility with existing Canvas DSLs that reference the tool by name.
 const retrievalToolName = "search_my_dateset"
 
 const retrievalToolDescription = "This tool can be utilized for relevant content searching in the datasets."
 
-// retrievalArgs is the JSON schema the model sends into InvokableRun. We
-// accept both `query` (canonical) and `dataset_ids` / `use_kg` etc. to
-// match the Python ToolMeta field set.
+// retrievalArgs holds the query and the retrieval options supplied by Canvas.
 type retrievalArgs struct {
 	Query                    string         `json:"query" doc:"The keywords to search the dataset. The keywords should be the most important words/terms (including synonyms) from the original request." required:"true"`
 	DatasetIDs               []string       `json:"dataset_ids,omitempty" schema:"-"`
@@ -58,7 +49,6 @@ type retrievalArgs struct {
 	RerankCandidatesCount    int            `json:"rerank_candidates_count,omitempty" schema:"-"`
 	TopK                     int            `json:"top_k,omitempty" schema:"-"`
 	KeywordsSimilarityWeight *float64       `json:"keywords_similarity_weight,omitempty" schema:"-"`
-	UseKG                    bool           `json:"use_kg,omitempty" schema:"-"`
 	SimilarityThreshold      *float64       `json:"similarity_threshold,omitempty" schema:"-"`
 	RerankID                 string         `json:"rerank_id,omitempty" schema:"-"`
 	CrossLanguages           []string       `json:"cross_languages,omitempty" schema:"-"`
@@ -95,11 +85,7 @@ type chunkPayload struct {
 	Highlight  string  `json:"highlight,omitempty"`
 }
 
-// RetrievalTool is the Retrieval tool. It validates the input
-// (rejecting use_kg=true with ErrGraphRAGNotSupported) and
-// dispatches to the registered RetrievalService via
-// SetRetrievalService. When no service is registered, the call
-// surfaces ErrRetrievalServiceMissing.
+// RetrievalTool validates requests and dispatches them to the registered RetrievalService.
 type RetrievalTool struct {
 	defaults retrievalArgs
 	name     string
@@ -163,16 +149,9 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		zap.Int("top_n", args.TopN),
 		zap.Int("top_k", args.TopK),
 		zap.Float64p("keywords_similarity_weight", args.KeywordsSimilarityWeight),
-		zap.Bool("use_kg", args.UseKG),
 	)
 	if args.Query == "" {
 		return stubJSONWithErr(retrievalResult{FormalizedContent: args.EmptyResponse})
-	}
-	if args.UseKG {
-		return stubJSON(retrievalResult{
-			Stub:  true,
-			Error: ErrGraphRAGNotSupported.Error(),
-		}), ErrGraphRAGNotSupported
 	}
 	if args.RetrievalFrom == "" {
 		return stubJSONWithErr(retrievalResult{FormalizedContent: args.EmptyResponse})
@@ -213,7 +192,6 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		RerankCandidatesCount:    args.RerankCandidatesCount,
 		TopK:                     args.TopK,
 		KeywordsSimilarityWeight: args.KeywordsSimilarityWeight,
-		UseKG:                    args.UseKG,
 		SimilarityThreshold:      args.SimilarityThreshold,
 		AllowDenseFallback:       new(false),
 		RerankID:                 args.RerankID,
@@ -327,7 +305,6 @@ func (r *RetrievalTool) mergeDefaults(args retrievalArgs) retrievalArgs {
 	if args.Highlight == nil {
 		args.Highlight = r.defaults.Highlight
 	}
-	args.UseKG = args.UseKG || r.defaults.UseKG
 	return args
 }
 
