@@ -48,11 +48,9 @@ var registeredModelDir string
 
 // NativeAnalyzer runs DeepDoc vision inference in-process. It satisfies
 // doctype.DocAnalyzer, so the PDF parser consumes it through the exact same
-// interface as the HTTP-backed Client.
-// DefaultDropScore mirrors deepdoc/vision/ocr.py's Recognizer.drop_score
-// (0.5). OCRRecognize blanks text whose score is below this threshold while
-// preserving the real score, so the in-process backend honours the exact same
-// text-blanking contract as the Python inference service.
+// interface as other DocAnalyzer backends.
+// DefaultDropScore (0.5) is the confidence threshold below which OCRRecognize
+// blanks recognized text while preserving the real score.
 const DefaultDropScore = 0.5
 
 type NativeAnalyzer struct {
@@ -67,8 +65,7 @@ var _ deepdoctype.DocAnalyzer = (*NativeAnalyzer)(nil)
 // the in-process backend cannot serve, letting the caller (the registration
 // factory) fall back to the empty analyzer instead of panicking on an
 // uninitialized ONNX environment. dropScore is the confidence threshold below
-// which recognized text is blanked (see DefaultDropScore and the Python
-// service contract).
+// which recognized text is blanked (see DefaultDropScore).
 func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 	if !native.Initialized() {
 		return nil, fmt.Errorf("deepdoc native: onnxruntime not initialized")
@@ -86,9 +83,9 @@ func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 // the running binary itself via dlopen(NULL) — no external libonnxruntime.so
 // is required. InitORT is a sync.Once, so re-entry (e.g. tests calling it
 // directly) is a no-op. dropScore is the confidence threshold used by
-// OCRRecognize to blank low-confidence text, mirroring the Python service's
-// Recognizer.drop_score. The factory returns false when the backend cannot
-// serve, so the parser degrades to the empty analyzer rather than crashing.
+// OCRRecognize to blank low-confidence text (see DefaultDropScore). The
+// factory returns false when the backend cannot serve, so the parser degrades
+// to the empty analyzer rather than crashing.
 func Register(modelDir string, dropScore float64) error {
 	registeredModelDir = modelDir
 	if err := native.InitORT(); err != nil {
@@ -172,9 +169,8 @@ func (a *NativeAnalyzer) DLA(ctx context.Context, img image.Image) ([]deepdoctyp
 	}
 	labels := deepdoctype.DefaultDLALabels()
 	out := make([]deepdoctype.DLARegion, 0, len(res.Boxes))
-	// Clamp into the source image bounds (mirrors dla_adapter.py): this
-	// backend replaced the HTTP service whose adapter clamped every
-	// coordinate, and its consumers never see the raw postprocess values.
+	// Clamp coordinates into the source image bounds [0, W] x [0, H] so
+	// downstream consumers never see out-of-bounds postprocess values.
 	for _, b := range res.ClampBoxes() {
 		label := ""
 		if b.Class >= 0 && int(b.Class) < len(labels) {
@@ -196,9 +192,8 @@ func (a *NativeAnalyzer) DLA(ctx context.Context, img image.Image) ([]deepdoctyp
 // mutated during serving.
 var tsrCellsFn = func(res native.TSRResult) []deepdoctype.TSRCell {
 	out := make([]deepdoctype.TSRCell, 0, len(res.Boxes))
-	// Clamp into the source image bounds (mirrors tsr_adapter.py): this
-	// backend replaced the HTTP service whose adapter clamped every
-	// coordinate, and its consumers never see the raw postprocess values.
+	// Clamp coordinates into the source image bounds [0, W] x [0, H] so
+	// downstream consumers never see out-of-bounds postprocess values.
 	for _, b := range res.ClampBoxes() {
 		out = append(out, deepdoctype.TSRCell{
 			X0: float64(b.X0), Y0: float64(b.Top),

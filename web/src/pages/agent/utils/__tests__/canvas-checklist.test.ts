@@ -543,6 +543,61 @@ describe('collectCanvasIssues: missing required fields', () => {
     );
   });
 
+  describe('Invoke URL', () => {
+    const invokeNode = (url: unknown) =>
+      makeNode('Invoke:i1', 'Invoke', { url });
+
+    it('flags an Invoke node without a URL', () => {
+      for (const url of [undefined, '', '   ']) {
+        const issues = collect({ nodes: [invokeNode(url)] });
+
+        expect(issues).toContainEqual(
+          expect.objectContaining({
+            nodeId: 'Invoke:i1',
+            type: CanvasIssueType.MissingRequired,
+            messageKey: 'flow.invokeUrlMissing',
+            blocksRun: true,
+          }),
+        );
+      }
+    });
+
+    it('flags an Invoke node whose URL is not an http(s) URL', () => {
+      for (const url of [
+        'api.example.com/posts',
+        'ftp://example.com/posts',
+        '/api/posts',
+        'https://api.example.com/{user id}/posts',
+        'https://api.example.com/{user_id',
+      ]) {
+        const issues = collect({ nodes: [invokeNode(url)] });
+
+        expect(issues).toContainEqual(
+          expect.objectContaining({
+            nodeId: 'Invoke:i1',
+            messageKey: 'flow.invokeUrlInvalid',
+            blocksRun: true,
+          }),
+        );
+      }
+    });
+
+    it('accepts http(s) URLs and URLs with variable placeholders', () => {
+      for (const url of [
+        ' https://api.example.com/posts ',
+        'https://api.example.com/{user_id}/posts',
+        'http://{host}/api',
+        '{begin@url}',
+      ]) {
+        const issues = collect({ nodes: [invokeNode(url)] });
+
+        expect(
+          issues.some((x) => x.messageKey.startsWith('flow.invokeUrl')),
+        ).toBe(false);
+      }
+    });
+  });
+
   it('flags a Retrieval node without dataset or memory binding', () => {
     const datasetIssues = collect({
       nodes: [
@@ -889,6 +944,9 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SofyaSearch', 'SofyaSearch:s1'],
     ['Search1APISearch', 'Search1API:s2'],
     ['SearchApiSearch', 'SearchApiSearch:s5'],
+    ['ExaSearch', 'ExaSearch:e1'],
+    [' exa ', 'ExaSearch:e2'],
+    ['exa_search', 'ExaSearch:e3'],
     ['TinyFishSearch', 'TinyFishSearch:s7'],
     ['OctenSearch', 'OctenSearch:s6'],
     [' octen ', 'OctenSearch:s7'],
@@ -920,6 +978,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['TinyFishSearch'],
     ['Search1APISearch'],
     ['SearchApiSearch'],
+    ['ExaSearch'],
     ['OctenSearch'],
     ['SpecStreamSearch'],
     ['SpecStreamExtract'],
@@ -1048,6 +1107,98 @@ describe('collectCanvasIssues: required tool API key', () => {
 
     expect(issues.some((x) => x.messageKey === 'flow.apiKeyMissing')).toBe(
       false,
+    );
+  });
+
+  it.each([['ExaSearch'], ['exa'], ['exasearch'], [' exa_search ']])(
+    'flags an agent-embedded %s tool without an API key on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-exa',
+            name: 'Exa',
+            params: { api_key: ' ', top_n: 10 },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-exa',
+          nodeName: 'Agent:a1 / Exa',
+          operatorLabel: componentName,
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it.each([
+    {
+      component_name: 'CustomSearch',
+      function_name: 'exa',
+      params: {},
+      missing: true,
+    },
+    {
+      component_name: 'CustomSearch',
+      params: { function_name: 'exa_search' },
+      missing: true,
+    },
+    {
+      component_name: 'Retrieval',
+      function_name: 'exa',
+      params: {},
+      missing: false,
+    },
+    {
+      component_name: 'Agent',
+      function_name: 'exa',
+      params: {},
+      missing: false,
+    },
+  ])(
+    'checks the resolved Exa tool for $component_name with $params',
+    ({ missing, ...tool }) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [tool],
+      });
+      const issues = collect({ nodes: [agent], edges: [] });
+      expect(
+        issues.some((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+      ).toBe(missing);
+    },
+  );
+
+  it('blocks a run when an Exa domain list has a blank row', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('ExaSearch:e9', 'ExaSearch', {
+          api_key: 'secret',
+          include_domains: ['ragflow.io', '  '],
+          exclude_domains: [],
+        }),
+      ],
+    });
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        nodeId: 'ExaSearch:e9',
+        type: CanvasIssueType.MissingRequired,
+        messageKey: 'flow.nodeFormInvalid',
+        blocksRun: true,
+      }),
     );
   });
 

@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"ragflow/internal/utility"
 	"sort"
 	"strings"
 	"time"
@@ -94,7 +93,7 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 		return nil, nil
 	}
 
-	// Try flexible ISO 8601 / RFC3339 parsing first (PR #16483).
+	// Try flexible ISO 8601 / RFC3339 parsing first.
 	if strings.Contains(value, "T") {
 		parsed, err := common.ParseISO8601(value)
 		if err != nil {
@@ -586,7 +585,7 @@ func normalizeAgentTags(rawTags interface{}) (string, error) {
 	normalized := make([]string, 0, len(cleaned))
 	used := 0
 	for _, tag := range cleaned {
-		tag = utility.TruncateRunes(tag, agentTagMaxLen)
+		tag = common.TruncateRunes(tag, agentTagMaxLen)
 		key := strings.ToLower(tag)
 		if _, ok := seen[key]; ok {
 			continue

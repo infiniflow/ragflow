@@ -83,9 +83,9 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		return
 	}
 
-	// Hard cap the body before any parsing (security review H3).
-	// Without MaxBytesReader, a 1 GB request body is fully drained
-	// into memory by ParseMultipartForm before any size check fires.
+	// Hard cap the body before any parsing. Without MaxBytesReader, a
+	// 1 GB request body is fully drained into memory by
+	// ParseMultipartForm before any size check fires.
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadMaxBytes)
 	if cl := c.Request.ContentLength; cl > uploadMaxBytes {
 		common.RespondError(c, common.CodeArgumentError, "request body too large.")

@@ -26,8 +26,6 @@ import (
 // CharWidth returns the average character width: (x1 - x0) / len(text).
 // Returns 0 if text is empty.
 //
-// Python: pdf_parser.py:107 __char_width()
-//
 // Example:
 //
 //	c := pdf.TextChar{X0: 50, X1: 58, Text: "A"}
@@ -41,8 +39,6 @@ func CharWidth(c pdf.TextChar) float64 {
 
 // CharHeight returns the character height in PDF points.
 //
-// Python: pdf_parser.py:110 __height()
-//
 // Example:
 //
 //	c := pdf.TextChar{Top: 200, Bottom: 212}
@@ -53,8 +49,6 @@ func CharHeight(c pdf.TextChar) float64 {
 
 // XDis computes the minimum horizontal distance between two characters.
 // Used to determine if they belong to the same text line.
-//
-// Python: pdf_parser.py:113 _x_dis()
 //
 // Example:
 //
@@ -70,8 +64,6 @@ func XDis(a, b pdf.TextChar) float64 {
 
 // YDis computes the vertical distance between two characters' centerlines.
 // Positive means b is below a.
-//
-// Python: pdf_parser.py:116 _y_dis()
 //
 // Example:
 //
@@ -135,8 +127,6 @@ func OverlapRatioMax(a, b pdf.Rectangular) float64 {
 
 // OverlapX returns the horizontal (X-axis only) overlap ratio between two rectangles.
 // Ratio = overlap_width / max(1, min(width(a), width(b))).
-//
-// Python: pdf_parser.py:964-965 overlap calculation in _naive_vertical_merge
 func OverlapX(a, b pdf.Rectangular) float64 {
 	ax0, _, ax1, _ := a.Bounds()
 	bx0, _, bx1, _ := b.Bounds()
@@ -147,9 +137,9 @@ func OverlapX(a, b pdf.Rectangular) float64 {
 	return overlap / minWidth
 }
 
-// MedianCharHeight computes the median character height for a page,
-// matching Python's np.median(char height) in __images__ (pdf_parser.py:1552).
-// Used as a reference unit for vertical spacing decisions.
+// MedianCharHeight computes the median character height for a page (falling
+// back to 10 if empty). Used as a reference unit for vertical spacing
+// decisions.
 func MedianCharHeight(chars []pdf.TextChar) float64 {
 	heights := make([]float64, len(chars))
 	for i, c := range chars {
@@ -158,8 +148,8 @@ func MedianCharHeight(chars []pdf.TextChar) float64 {
 	return medianFloat64(heights, 10)
 }
 
-// MedianCharWidth computes the median character width for a page,
-// matching Python's np.median(char width) in __images__ (pdf_parser.py:1553).
+// MedianCharWidth computes the median character width for a page (falling back
+// to 5 if empty).
 func MedianCharWidth(chars []pdf.TextChar) float64 {
 	widths := make([]float64, len(chars))
 	for i, c := range chars {
@@ -170,9 +160,6 @@ func MedianCharWidth(chars []pdf.TextChar) float64 {
 
 // MedianHeight computes the median height of a set of text boxes.
 // Falls back to 10 if list is empty.
-//
-// Python: np.median([b["bottom"]-b["top"] for b in bxs]) or 10
-// in _naive_vertical_merge:941
 func MedianHeight(boxes []pdf.TextBox) float64 {
 	heights := make([]float64, len(boxes))
 	for i, b := range boxes {

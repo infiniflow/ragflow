@@ -423,7 +423,7 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		content, _ := ch["content_with_weight"].(string)
 
 		records = append(records, difyRecord{
-			Content:  content,
+			Content:  content + nlp.ImageEvidence(ch),
 			Score:    score,
 			Title:    title,
 			Metadata: meta,

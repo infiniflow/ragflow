@@ -16,14 +16,8 @@
 
 // TextParser parses plain text and source code files.
 //
-// The python rag/flow/parser/parser.py:_code path (L1066) routes
-// .txt / .py / .js / .java / .c / .cpp / .h / .php / .go / .ts / .sh
-// / .cs / .kt / .sql files through deepdoc.parser.TxtParser. The Go
-// side needs a parser for these families so `text&code` resolves to a
-// real ParseResultProducer.
-//
-// TextParser decodes and normalizes text&code input, then emits one parser
-// unit. Chunk boundaries belong to GeneralChunker, not to this parser.
+// It decodes and normalizes the input, then emits one parser unit.
+// Chunk boundaries belong to GeneralChunker, not to this parser.
 
 package parser
 

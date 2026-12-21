@@ -129,7 +129,7 @@ func (h *BotHandler) AgentbotInputs(c *gin.Context) {
 // including node_* telemetry used by the "Thinking" log panel).
 //
 // The server write deadline is cleared before the first frame so an agent run
-// longer than http.Server.WriteTimeout is not cut off mid-stream (issue #21649).
+// longer than http.Server.WriteTimeout is not cut off mid-stream.
 func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	markPublicExecution(c)
 	common.StartOperationLog(c, "request_agentbot_completion")
@@ -196,7 +196,7 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 //
 // Like AgentbotCompletion it clears the server write deadline first: the
 // http.Server.WriteTimeout covers the whole response, so a slow answer would be
-// truncated without it (issue #21649).
+// truncated without it.
 func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 	markPublicExecution(c)
 	common.StartOperationLog(c, "request_chatbot_completion")

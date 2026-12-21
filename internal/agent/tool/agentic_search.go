@@ -29,12 +29,10 @@ import (
 	"ragflow/internal/dao"
 )
 
-// Agentic search tool names mirror Python rag/advanced_rag/harness/tools/search.py.
+// Agentic search retrieval tool names.
 //
-// Only the three retrieval modes are canvas tools. The harness' other names
-// (web_search, structured_query) have no canvas counterpart and are therefore
-// deliberately absent: Python's canvas reaches the web through its provider
-// tools (tavily / duckduckgo / …) and registers neither name in agent/tools/.
+// Only the three retrieval modes are canvas tools; web search is handled
+// through dedicated provider tools (tavily / duckduckgo / …).
 const (
 	toolHybridSearch = "hybrid_search"
 	toolVectorSearch = "vector_search"
@@ -130,7 +128,7 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 		return "", fmt.Errorf("%s: retrieval: %w", a.mode, err)
 	}
 
-	// Keyword narrowing (mirrors Python _narrow_by_keywords).
+	// Narrow chunks to keyword-bearing sentences.
 	if args.Keywords != "" {
 		chunks = narrowByKeywords(chunks, args.Keywords)
 	}
@@ -138,8 +136,7 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 }
 
 // narrowByKeywords narrows each chunk to keyword-bearing sentences (+/-1
-// neighbour) and drops keyword-less chunks. A simplified port of Python's
-// _narrow_by_keywords.
+// neighbour) and drops keyword-less chunks.
 func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk {
 	kwds := splitKeywords(keywords)
 	if len(kwds) == 0 {
@@ -148,7 +145,7 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk
 	seen := map[string]struct{}{}
 	out := make([]RetrievalChunk, 0, len(chunks))
 	for _, c := range chunks {
-		nc, ok := narrowContent(c.Content, kwds)
+		nc, ok := narrowContent(c.Content+c.ImageEvidence, kwds)
 		if !ok {
 			continue
 		}
@@ -158,13 +155,14 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk
 		}
 		seen[hash] = struct{}{}
 		c.Content = nc
+		c.ImageEvidence = ""
 		out = append(out, c)
 	}
 	return out
 }
 
 // splitKeywords normalizes a keyword string into a list of terms. When fewer
-// than 3 comma terms exist, falls back to space-split bigrams (mirrors Python).
+// than 3 comma terms exist, it falls back to space-split bigrams.
 func splitKeywords(keywords string) []string {
 	if strings.TrimSpace(keywords) == "" {
 		return nil
@@ -195,9 +193,9 @@ func splitKeywords(keywords string) []string {
 
 var sentEnd = regexp.MustCompile(`[。！？；!?;]+|\.`)
 
-// splitSentences splits text into sentences, keeping each terminator attached
-// like Python _split_plain. A period next to a digit is not a terminator
-// ("3.14" / "v1.2"); RE2 has no lookaround, so that guard is applied here.
+// splitSentences splits text into sentences, keeping each terminator attached.
+// A period next to a digit is not a terminator ("3.14" / "v1.2"); RE2 has no
+// lookaround, so that guard is applied here.
 func splitSentences(content string) []string {
 	var sents []string
 	start := 0
@@ -260,11 +258,9 @@ func narrowContent(content string, kwds []string) (string, bool) {
 	return "..." + highlightKeywords(b.String(), kwds) + "...", true
 }
 
-// highlightKeywords stars keyword occurrences, mirroring Python
-// _highlight_keywords' `*term*` marker (text_processing.py:412) — NOT an XML
-// tag: search.py narrows through the same helper, so a starred span is what the
-// Python canvas hands the model. (The <em> tags elsewhere in this port are the
-// engine's highlight markup: rag/utils/*_conn.py, akshare.go.)
+// highlightKeywords wraps keyword occurrences in `*term*` markers — NOT an
+// XML tag, distinguishing narrowed snippets from the search engine's `<em>`
+// highlight markup.
 func highlightKeywords(text string, kwds []string) string {
 	if len(kwds) == 0 {
 		return text
@@ -316,7 +312,7 @@ func marshalSearchResult(chunks []RetrievalChunk) string {
 	out := make([]outChunk, 0, len(chunks))
 	for _, c := range chunks {
 		out = append(out, outChunk{
-			ID: c.ID, Content: c.Content, DocumentID: c.DocumentID,
+			ID: c.ID, Content: c.Content + c.ImageEvidence, DocumentID: c.DocumentID,
 			DocName: c.DocumentName, Score: c.Score,
 		})
 	}

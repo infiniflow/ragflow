@@ -15,19 +15,18 @@ implementation is `internal/migration/runner.go`.
 | `000001`–`000015` | Existing numbered metadata migrations | Explicit migration runner |
 | `000016` | Normalize legacy model configuration IDs | Explicit migration runner |
 | `000017`–`000019` | Upstream model repair, membership index and memory fact backfill | Explicit migration runner |
-| `000020` | Create enterprise bot execution access settings | Explicit migration runner; community no-op |
+| `000020` | Upstream memory pipeline schema | Explicit migration runner |
+| `000024` | Create enterprise bot execution access settings | Explicit migration runner; community no-op |
 | `000021` | Dataset availability (separate feature) | Not registered by this bot-only build |
 | `000022` | Dataset recipient expiry (separate feature) | Not registered by this bot-only build |
 | `000023` | Dataset folder identity (separate feature) | Not registered by this bot-only build |
 
-Versions 21–23 belong to the separate dataset feature; this bot-only build
-registers migration 20, not 21–23. The branches can merge in either order, but
-successor deployments must retain all previously applied migrations. A database
-already at 23 requires a cumulative build supporting at least 23; a bot-only
-binary ending at 20 is rejected before missing steps are applied.
-`--not-check-database` bypasses startup validation only and does not apply
-migrations. Keep the newer-database guard rather than deploying a lower-version
-artifact over a newer database.
+Versions 21–23 belong to the separate dataset feature; bot settings use24.
+Upstream owns20 for the memory schema. This build does not register dataset
+steps21–23. Successor deployments must retain all previously applied migrations;
+use a cumulative build when combining features. The newer-database guard still
+rejects artifacts whose maximum version is below the database maximum.
+`--not-check-database` bypasses startup validation only, not schema migration.
 
 Migration 16 converts exact legacy composite model references to existing model
 IDs when matching is unambiguous. Unmatched/malformed values remain unchanged.
@@ -42,7 +41,7 @@ nested folders. Shared roots remain available; ambiguous historical synthetic
 folders stay hidden with data preserved. Independent library originals retain
 their existing access contract.
 
-Migration 20 creates `bot_execution_access` in Enterprise. Missing rows preserve
+Migration 24 creates `bot_execution_access` in Enterprise. Missing rows preserve
 existing execution eligibility for live saved bots. Turning off access for
 others permits only private effective-owner execution; it does not revoke keys,
 grants, versions, configuration or history. Ordinary authorization remains
