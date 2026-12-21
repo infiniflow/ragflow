@@ -17,9 +17,11 @@
 package common
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -101,5 +103,32 @@ func TestSSRFClientKeepsMultiAddressDialing(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
+	}
+}
+
+// The standard dialer walks the addresses a name resolves to. localhost
+// resolves to ::1 first here while the listener is IPv4 only, so reaching it
+// means the dialer moved on from the first address; the hook is the production
+// one, wrapped only to record what it was asked about.
+func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
+
+	var attempted []string
+	dialer := &net.Dialer{Control: func(network, address string, raw syscall.RawConn) error {
+		attempted = append(attempted, address)
+		return ssrfDialControl(network, address, raw)
+	}}
+	conn, err := dialer.Dial("tcp", "localhost:"+port)
+	if err != nil {
+		t.Fatalf("dial localhost:%s: %v (attempted %v)", port, err, attempted)
+	}
+	conn.Close()
+	if len(attempted) < 2 {
+		t.Fatalf("attempted %v, want the dialer to try more than one address before connecting", attempted)
 	}
 }
