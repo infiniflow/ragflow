@@ -14,11 +14,13 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // e2e integration tests for service.RunAgent covering the full
 // production chain.
 //
 // These tests pin the production chain end-to-end: loadCanvasForUser
-// → versionDAO.GetLatest → decodeCanvasFromDSL → canvas.Compile →
+// → draft DSL resolution → decodeCanvasFromDSL → canvas.Compile →
 // cc.Workflow.Invoke → orchestrator answer extraction. They also
 // cover the boot-wiring surface (Kvrocks-backed CheckPointStore +
 // RunTracker) and the failure paths (compile error, invoke
@@ -61,21 +63,25 @@ import (
 )
 
 // makeCanvasWithDSL inserts a canvas + tenant + user + a published
-// version whose DSL is the supplied map. The returned version id is
-// what RunAgent consumes when the caller does not pass an explicit
-// version (it falls through to GetLatest).
+// version, with the supplied DSL on both the canvas row (the editable
+// draft) and the version row. RunAgent without an explicit version id
+// executes the draft, so the canvas-row DSL is what these tests run.
 func makeCanvasWithDSL(t *testing.T, canvasID, userID, tenantID, versionID string, dsl map[string]any) {
 	t.Helper()
-	dao.DB.Create(&entity.User{ID: userID, Nickname: "owner", Email: userID + "@test.com"})
-	dao.DB.Create(&entity.Tenant{ID: tenantID, Name: sptr(tenantID)})
-	dao.DB.Create(&entity.UserTenant{ID: tenantID + "-" + userID, UserID: userID, TenantID: tenantID, Role: "owner", Status: sptr("1")})
+	dao.DB.Where("id = ?", userID).FirstOrCreate(&entity.User{ID: userID, Nickname: "owner", Email: userID + "@test.com"})
+	dao.DB.Where("id = ?", tenantID).FirstOrCreate(&entity.Tenant{ID: tenantID, Name: sptr(tenantID)})
+	dao.DB.Where("user_id = ? AND tenant_id = ?", userID, tenantID).FirstOrCreate(&entity.UserTenant{
+		ID: tenantID + "-" + userID, UserID: userID, TenantID: tenantID, Role: "owner", Status: sptr("1"),
+	})
 	dao.DB.Create(&entity.UserCanvas{
 		ID:             canvasID,
 		UserID:         userID,
+		TenantID:       sptr(tenantID),
 		Title:          sptr("Phase 4.4 V2 canvas"),
 		Permission:     "me",
 		CanvasType:     sptr("agent"),
 		CanvasCategory: "agent_canvas",
+		DSL:            entity.JSONMap(dsl),
 	})
 	dao.DB.Create(&entity.UserCanvasVersion{
 		ID:           versionID,
@@ -202,11 +208,10 @@ func TestRunAgent_RealCanvas_BeginMessage(t *testing.T) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-hello"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-hello"),
 		"canvas-hello",
 		"session-hello",
-		"", // latest version
+		"", // draft DSL
 		"world", nil)
 	if err != nil {
 		t.Fatalf("RunAgent: %v", err)
@@ -283,11 +288,10 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 	}
 	makeCanvasWithDSL(t, "canvas-history", "user-1", "tenant-1", "v-history", dsl)
 	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
-		ID:        "session-history",
-		DialogID:  "canvas-history",
-		UserID:    "user-1",
-		Message:   json.RawMessage(`[]`),
-		Reference: json.RawMessage(`[]`),
+		ID:       "session-history",
+		DialogID: "canvas-history",
+		UserID:   "user-1",
+		Message:  json.RawMessage(`[]`),
 	}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -295,7 +299,7 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 	svc := NewAgentService()
 	run := func(input string) canvas.MessageEvent {
 		t.Helper()
-		events, err := svc.RunAgent(t.Context(), "user-1", "canvas-history", "session-history", "", input, nil)
+		events, err := svc.RunAgent(serviceTestContext(t, "user-1", "tenant-1"), "canvas-history", "session-history", "", input, nil)
 		if err != nil {
 			t.Fatalf("RunAgent(%q): %v", input, err)
 		}
@@ -314,8 +318,8 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 		t.Fatalf("first content = %q, want JSON-rendered sys.history", first.Content)
 	}
 	afterFirst := getAPIConversationForTest(t, testDB, "session-history")
-	if components, ok := afterFirst.DSL["components"].(map[string]any); !ok || len(components) != 3 {
-		t.Fatalf("persisted DSL lost runtime components: %#v", afterFirst.DSL)
+	if afterFirst.RuntimeState["checkpoint_workflow_id"] != nil {
+		t.Fatalf("completed turn kept a checkpoint workflow reference: %#v", afterFirst.RuntimeState)
 	}
 	second := run("again")
 	var secondHistory []string
@@ -335,11 +339,11 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 	}
 
 	session := getAPIConversationForTest(t, testDB, "session-history")
-	history, ok := session.DSL["history"].([]any)
+	history, ok := session.RuntimeState["history"].([]any)
 	if !ok || len(history) != 4 {
-		t.Fatalf("persisted history = %#v, want four user/assistant entries", session.DSL["history"])
+		t.Fatalf("persisted history = %#v, want four user/assistant entries", session.RuntimeState["history"])
 	}
-	globals, _ := session.DSL["globals"].(map[string]any)
+	globals, _ := session.RuntimeState["globals"].(map[string]any)
 	sysHistory, ok := globals["sys.history"].([]any)
 	if !ok || len(sysHistory) != 4 {
 		t.Fatalf("persisted sys.history = %#v, want four rendered entries", globals["sys.history"])
@@ -391,7 +395,7 @@ func TestRunAgent_NewSessionPersistsHistoryForNextTurn(t *testing.T) {
 	makeCanvasWithDSL(t, "canvas-new-session", "user-1", "tenant-1", "v-new-session", dsl)
 
 	svc := NewAgentService()
-	events, err := svc.RunAgent(t.Context(), "user-1", "canvas-new-session", "", "", "1", nil)
+	events, err := svc.RunAgent(serviceTestContext(t, "user-1", "tenant-1"), "canvas-new-session", "", "", "1", nil)
 	if err != nil {
 		t.Fatalf("first RunAgent: %v", err)
 	}
@@ -411,18 +415,18 @@ func TestRunAgent_NewSessionPersistsHistoryForNextTurn(t *testing.T) {
 	if session.ID == "" {
 		t.Fatal("persisted session has an empty ID")
 	}
-	if history, ok := session.DSL["history"].([]any); !ok || len(history) != 2 {
-		t.Fatalf("new session inherited replica history: %#v", session.DSL["history"])
+	if history, ok := session.RuntimeState["history"].([]any); !ok || len(history) != 2 {
+		t.Fatalf("new session inherited replica history: %#v", session.RuntimeState["history"])
 	}
-	if path, ok := session.DSL["path"].([]any); !ok || len(path) != 0 {
-		t.Fatalf("new session inherited replica path: %#v", session.DSL["path"])
+	if _, ok := session.RuntimeState["path"]; ok {
+		t.Fatalf("new session inherited replica path: %#v", session.RuntimeState["path"])
 	}
-	globals, _ := session.DSL["globals"].(map[string]any)
+	globals, _ := session.RuntimeState["globals"].(map[string]any)
 	if globals["env.topic"] != "preserved" {
 		t.Fatalf("new session lost reusable env state: %#v", globals["env.topic"])
 	}
 
-	events, err = svc.RunAgent(t.Context(), "user-1", "canvas-new-session", session.ID, "", "1", nil)
+	events, err = svc.RunAgent(serviceTestContext(t, "user-1", "tenant-1"), "canvas-new-session", session.ID, "", "1", nil)
 	if err != nil {
 		t.Fatalf("second RunAgent: %v", err)
 	}
@@ -468,19 +472,16 @@ func TestRunAgent_RejectsSessionOwnedByAnotherUser(t *testing.T) {
 	makeCanvasWithDSL(t, "canvas-session-owner", "user-1", "tenant-1", "v-session-owner", dsl)
 	foreignMessage := json.RawMessage(`[{"role":"assistant","content":"foreign"}]`)
 	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
-		ID:        "session-foreign",
-		DialogID:  "canvas-session-owner",
-		UserID:    "user-2",
-		Message:   foreignMessage,
-		Reference: json.RawMessage(`[]`),
-		DSL:       entity.JSONMap(dsl),
+		ID:       "session-foreign",
+		DialogID: "canvas-session-owner",
+		UserID:   "user-2",
+		Message:  foreignMessage,
 	}); err != nil {
 		t.Fatalf("create foreign session: %v", err)
 	}
 
 	events, err := NewAgentService().RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-session-owner",
 		"session-foreign",
 		"",
@@ -545,20 +546,21 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 					"component_name": "Begin",
 					"params":         map[string]any{},
 				},
-				"downstream": []any{"message_0"},
+				"downstream": []any{"user_fill_up_0"},
 			},
 			"message_0": map[string]any{
 				"obj": map[string]any{
 					"component_name": "Message",
 					"params":         map[string]any{"text": "got: {{user_fill_up_0@user_input}}"},
 				},
-				"upstream": []any{"begin_0", "user_fill_up_0"},
+				"upstream": []any{"user_fill_up_0"},
 			},
 			"user_fill_up_0": map[string]any{
 				"obj": map[string]any{
 					"component_name": "UserFillUp",
 					"params":         map[string]any{"enable_tips": true},
 				},
+				"upstream":   []any{"begin_0"},
 				"downstream": []any{"message_0"},
 			},
 		},
@@ -566,12 +568,11 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 	}
 	makeCanvasWithDSL(t, "canvas-fillup", "user-1", "tenant-1", "v-fillup", dsl)
 	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
-		ID:        "session-fillup",
-		DialogID:  "canvas-fillup",
-		UserID:    "user-1",
-		Message:   json.RawMessage(`[]`),
-		Reference: json.RawMessage(`[]`),
-		DSL:       entity.JSONMap(dsl),
+		ID:             "session-fillup",
+		DialogID:       "canvas-fillup",
+		UserID:         "user-1",
+		AgentVersionID: new("v-fillup"),
+		Message:        json.RawMessage(`[]`),
 	}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -602,8 +603,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 
 	// Run 1: should emit a waiting_for_user event.
 	events1, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-fillup",
 		"session-fillup",
 		"",
@@ -622,9 +622,13 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 		t.Error("run 1: waiting_for_user event has empty cpn_id")
 	}
 	interrupted := getAPIConversationForTest(t, testDB, "session-fillup")
-	interruptedHistory, _ := interrupted.DSL["history"].([]any)
+	interruptedHistory, _ := interrupted.RuntimeState["history"].([]any)
 	if len(interruptedHistory) != 1 {
-		t.Fatalf("run 1: persisted history = %#v, want only the user turn", interrupted.DSL["history"])
+		t.Fatalf("run 1: persisted history = %#v, want only the user turn", interrupted.RuntimeState["history"])
+	}
+	if err := testDB.Model(&entity.UserCanvas{}).Where("id = ?", "canvas-fillup").
+		Update("dsl", entity.JSONMap(channelMessageDSL("edited draft"))).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// Run 2: with the checkpoint store wired, eino loads the
@@ -636,8 +640,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 	// — the actual cause was the test running without the
 	// production environment's checkpoint store.
 	events2, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-fillup",
 		"session-fillup", // SAME sessionID as run 1
 		"",
@@ -662,9 +665,9 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 		t.Errorf("run 2: Content = %q, want substring %q", messages2[0].Content, "got: my follow-up")
 	}
 	completed := getAPIConversationForTest(t, testDB, "session-fillup")
-	completedHistory, _ := completed.DSL["history"].([]any)
+	completedHistory, _ := completed.RuntimeState["history"].([]any)
 	if len(completedHistory) != 3 {
-		t.Fatalf("run 2: persisted history = %#v, want two user turns and one assistant turn", completed.DSL["history"])
+		t.Fatalf("run 2: persisted history = %#v, want two user turns and one assistant turn", completed.RuntimeState["history"])
 	}
 }
 
@@ -703,19 +706,16 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 	}
 	makeCanvasWithDSL(t, "canvas-partial", "user-1", "tenant-1", "v-partial", dsl)
 	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
-		ID:        "session-partial",
-		DialogID:  "canvas-partial",
-		UserID:    "user-1",
-		Message:   json.RawMessage(`[]`),
-		Reference: json.RawMessage(`[]`),
-		DSL:       entity.JSONMap(dsl),
+		ID:       "session-partial",
+		DialogID: "canvas-partial",
+		UserID:   "user-1",
+		Message:  json.RawMessage(`[]`),
 	}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 
 	events, err := NewAgentService().RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-partial",
 		"session-partial",
 		"",
@@ -734,9 +734,9 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 	}
 
 	session := getAPIConversationForTest(t, testDB, "session-partial")
-	history, ok := session.DSL["history"].([]any)
+	history, ok := session.RuntimeState["history"].([]any)
 	if !ok || len(history) != 2 {
-		t.Fatalf("persisted history = %#v, want user and partial assistant", session.DSL["history"])
+		t.Fatalf("persisted history = %#v, want user and partial assistant", session.RuntimeState["history"])
 	}
 	assistant, ok := history[1].([]any)
 	if !ok || len(assistant) != 2 || assistant[0] != "assistant" {
@@ -779,6 +779,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 					"component_name": "UserFillUp",
 					"params":         map[string]any{"enable_tips": true},
 				},
+				"upstream":   []any{"begin_0"},
 				"downstream": []any{"message_0"},
 			},
 			"message_0": map[string]any{
@@ -786,7 +787,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 					"component_name": "Message",
 					"params":         map[string]any{"text": "got: {{user_fill_up_0@user_input}}"},
 				},
-				"upstream": []any{"begin_0", "user_fill_up_0"},
+				"upstream": []any{"user_fill_up_0"},
 			},
 		},
 		"path": []any{"begin_0", "user_fill_up_0", "message_0"},
@@ -800,8 +801,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 
 	events1, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-fillup-events"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-fillup-events"),
 		"canvas-fillup-events",
 		"session-fillup-events",
 		"",
@@ -823,8 +823,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 	}
 
 	events2, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-fillup-events",
 		"session-fillup-events",
 		"",
@@ -941,8 +940,7 @@ func TestRunAgent_RealCanvas_GroupedParallelOuterFollower(t *testing.T) {
 
 	svc := NewAgentService()
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-parallel"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-parallel"),
 		"canvas-parallel",
 		"session-parallel",
 		"",
@@ -1018,8 +1016,7 @@ func TestRunAgent_AllFixture_LoopInterruptResume(t *testing.T) {
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 
 	events1, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-all-loop"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-all-loop"),
 		"canvas-all",
 		"session-all-loop",
 		"",
@@ -1058,8 +1055,7 @@ func TestRunAgent_AllFixture_LoopInterruptResume(t *testing.T) {
 	}
 
 	events2, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-all",
 		"session-all-loop",
 		"",
@@ -1085,7 +1081,7 @@ func TestRunAgent_AllFixture_LoopInterruptResume(t *testing.T) {
 	}
 
 	events3, err := svc.RunAgent(
-		t.Context(), "user-1", "canvas-all", "session-all-loop", "", "1", nil,
+		serviceTestContext(t, "user-1", "tenant-1"), "canvas-all", "session-all-loop", "", "1", nil,
 	)
 	if err != nil {
 		t.Fatalf("RunAgent run 3: %v", err)
@@ -1140,13 +1136,12 @@ func TestRunAgent_AllFixture_LoopInterruptResume_MultiTurn(t *testing.T) {
 	var allMessages []canvas.MessageEvent
 
 	for i, input := range inputs {
-		runCtx := t.Context()
+		runCtx := serviceTestContext(t, "user-1", "tenant-1")
 		if i == 0 {
 			runCtx = WithAgentSessionID(runCtx, sessionID)
 		}
 		events, err := svc.RunAgent(
 			runCtx,
-			"user-1",
 			"canvas-all-multi",
 			sessionID,
 			"",
@@ -1238,8 +1233,7 @@ func TestRunAgent_AllFixture_IterationFormatsItems(t *testing.T) {
 	sessionID := "session-all-iteration"
 
 	events1, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), sessionID),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), sessionID),
 		"canvas-all-iteration",
 		sessionID,
 		"",
@@ -1267,8 +1261,7 @@ func TestRunAgent_AllFixture_IterationFormatsItems(t *testing.T) {
 	}
 
 	events2, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-all-iteration",
 		sessionID,
 		"",
@@ -1294,7 +1287,7 @@ func TestRunAgent_AllFixture_IterationFormatsItems(t *testing.T) {
 	}
 
 	events3, err := svc.RunAgent(
-		t.Context(), "user-1", "canvas-all-iteration", sessionID, "", "a,b,c,d,e", nil,
+		serviceTestContext(t, "user-1", "tenant-1"), "canvas-all-iteration", sessionID, "", "a,b,c,d,e", nil,
 	)
 	if err != nil {
 		t.Fatalf("RunAgent run 3: %v", err)
@@ -1348,8 +1341,7 @@ func TestRunAgent_AllFixture_VarAssigner(t *testing.T) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-all-var-assigner"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-all-var-assigner"),
 		"canvas-all-var-assigner",
 		"session-all-var-assigner",
 		"",
@@ -1371,8 +1363,7 @@ func TestRunAgent_AllFixture_VarAssigner(t *testing.T) {
 		t.Fatalf("expected no message before menu resume, got %d", len(messages))
 	}
 	events, err = svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-all-var-assigner",
 		"session-all-var-assigner",
 		"",
@@ -1432,8 +1423,7 @@ func TestRunAgent_AllFixture_DataOps(t *testing.T) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-all-data-ops"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-all-data-ops"),
 		"canvas-all-data-ops",
 		"session-all-data-ops",
 		"",
@@ -1455,8 +1445,7 @@ func TestRunAgent_AllFixture_DataOps(t *testing.T) {
 		t.Fatalf("expected no message before menu resume, got %d", len(messages))
 	}
 	events, err = svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-all-data-ops",
 		"session-all-data-ops",
 		"",
@@ -1534,8 +1523,7 @@ func TestRunAgent_RealCanvas_CompileFails(t *testing.T) {
 
 	svc := NewAgentService()
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-bogus"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-bogus"),
 		"canvas-bogus",
 		"session-bogus",
 		"",
@@ -1576,7 +1564,7 @@ func TestRunAgent_ExeSQLConfigErrorIsUserFacing(t *testing.T) {
 	}}
 	makeCanvasWithDSL(t, "canvas-exesql-config", "user-1", "tenant-1", "v-exesql-config", dsl)
 
-	events, err := NewAgentService().RunAgent(WithAgentSessionID(t.Context(), "session-exesql-config"), "user-1", "canvas-exesql-config", "session-exesql-config", "", "hello", nil)
+	events, err := NewAgentService().RunAgent(WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-exesql-config"), "canvas-exesql-config", "session-exesql-config", "", "hello", nil)
 	if err != nil {
 		t.Fatalf("RunAgent returned sync error: %v", err)
 	}
@@ -1638,8 +1626,7 @@ func TestRunAgent_AllFixture_CategorizeResume(t *testing.T) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 	events1, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-all-categorize"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-all-categorize"),
 		"canvas-all-categorize",
 		"session-all-categorize",
 		"",
@@ -1666,8 +1653,7 @@ func TestRunAgent_AllFixture_CategorizeResume(t *testing.T) {
 	}
 
 	events2, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-all-categorize",
 		"session-all-categorize",
 		"",
@@ -1700,8 +1686,7 @@ func TestRunAgent_AllFixture_CategorizeResume(t *testing.T) {
 	}
 
 	events3, err := svc.RunAgent(
-		t.Context(),
-		"user-1",
+		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-all-categorize",
 		"session-all-categorize",
 		"",
@@ -1796,8 +1781,7 @@ func TestRunAgent_RealCanvas_InvokeFails(t *testing.T) {
 
 	svc := NewAgentService()
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-invoke-fail"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-invoke-fail"),
 		"canvas-invoke-fail",
 		"session-invoke-fail",
 		"",
@@ -1903,11 +1887,10 @@ func TestRunAgent_RunTracker_AttachCheckpoint_CallSequence(t *testing.T) {
 
 	svc := NewAgentServiceWithOptions(cp, canvas.CanvasStateSerializer{}, tracker)
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), "session-cp"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-cp"),
 		"canvas-cp",
 		"session-cp",
-		"", // latest version
+		"", // draft DSL
 		"world", nil)
 	if err != nil {
 		t.Fatalf("RunAgent: %v", err)
@@ -1972,7 +1955,6 @@ func TestRunAgent_RunTracker_AttachCheckpoint_CallSequence(t *testing.T) {
 // TestRunAgent_FilesPopulateIteration verifies the full upload object ->
 // sys.files -> Parallel/Iteration item path.
 func TestRunAgent_FilesPopulateIteration(t *testing.T) {
-	ctx := t.Context()
 	testDB := setupServiceTestDB(t)
 	if err := testDB.AutoMigrate(
 		&entity.UserCanvas{},
@@ -1989,6 +1971,7 @@ func TestRunAgent_FilesPopulateIteration(t *testing.T) {
 	orig := dao.DB
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = orig })
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
 
 	canvasID := "canvas-files-e2e"
 	sessionID := "session-files-e2e"
@@ -2079,7 +2062,6 @@ func TestRunAgent_FilesPopulateIteration(t *testing.T) {
 	svc := NewAgentService()
 	events, err := svc.RunAgent(
 		WithAgentSessionID(ctx, sessionID),
-		"user-1",
 		canvasID,
 		sessionID,
 		"",
@@ -2145,8 +2127,7 @@ func TestRunAgent_MissingUploadEmitsError(t *testing.T) {
 	makeCanvasWithDSL(t, "canvas-missing-upload", "user-1", "tenant-1", "v-missing-upload", dsl)
 
 	events, err := NewAgentService().RunAgent(
-		WithAgentSessionID(t.Context(), "session-missing-upload"),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-missing-upload"),
 		"canvas-missing-upload",
 		"session-missing-upload",
 		"",
@@ -2223,8 +2204,7 @@ func TestRunAgent_NoFilesRunsNormally(t *testing.T) {
 
 	svc := NewAgentService()
 	events, err := svc.RunAgent(
-		WithAgentSessionID(t.Context(), sessionID),
-		"user-1",
+		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), sessionID),
 		canvasID,
 		sessionID,
 		"",

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package storage
 
 import (
@@ -36,9 +52,29 @@ func newCopySourceTestStorage(backend, endpoint, bucket, prefix string) copySour
 		options.RetryMaxAttempts = 1
 	})
 	if backend == "oss" {
-		return &OSSStorage{client: client, bucket: bucket, prefixPath: prefix}
+		o := &OSSStorage{client: client}
+		o.s3Base = s3Base{
+			client:     func() *s3.Client { return o.client },
+			bucket:     bucket,
+			prefixPath: prefix,
+			typeName:   "oss",
+			resolve:    o.resolveBucketAndPath,
+			makeBucket: o.createBucket,
+			reconnect:  func(context.Context) {},
+		}
+		return o
 	}
-	return &S3Storage{client: client, bucket: bucket, prefixPath: prefix}
+	s := &S3Storage{client: client}
+	s.s3Base = s3Base{
+		client:     func() *s3.Client { return s.client },
+		bucket:     bucket,
+		prefixPath: prefix,
+		typeName:   "s3",
+		resolve:    s.resolveBucketAndPath,
+		makeBucket: s.createBucket,
+		reconnect:  func(context.Context) {},
+	}
+	return s
 }
 
 func TestStorageCopyEncodesSource(t *testing.T) {

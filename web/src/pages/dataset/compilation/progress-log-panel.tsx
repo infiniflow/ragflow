@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Logs } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -46,10 +62,20 @@ export function ProgressLogPanel({
             <span
               className={cn(
                 'size-2 shrink-0 rounded-full',
-                entry.isError ? 'bg-state-error' : 'bg-state-success',
+                entry.isError
+                  ? 'bg-state-error'
+                  : entry.isWarning
+                    ? 'bg-state-warning'
+                    : 'bg-state-success',
               )}
             />
-            <span className="break-all text-sm text-text-primary">
+            <span
+              className={cn('break-all text-sm', {
+                'text-state-error': entry.isError,
+                'text-state-warning': entry.isWarning && !entry.isError,
+                'text-text-primary': !entry.isError && !entry.isWarning,
+              })}
+            >
               {entry.text}
             </span>
           </div>

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -35,7 +51,6 @@ func TestXLSXParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 	}
 	p.ConfigureFromSetup(map[string]any{
 		"parse_method":                 "TCADP parser",
-		"output_format":                "json",
 		"chunk_rows":                   50,
 		"tcadp_apiserver":              server.URL,
 		"tcadp_api_key":                "tcadp-secret",
@@ -74,7 +89,6 @@ func TestXLSParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 	}
 	p.ConfigureFromSetup(map[string]any{
 		"parse_method":    "TCADP parser",
-		"output_format":   "json",
 		"tcadp_apiserver": server.URL,
 		"tcadp_api_key":   "tcadp-secret",
 	})
@@ -107,7 +121,6 @@ func TestCSVParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 	p := NewCSVParser()
 	p.ConfigureFromSetup(map[string]any{
 		"parse_method":    "TCADP parser",
-		"output_format":   "json",
 		"tcadp_apiserver": server.URL,
 		"tcadp_api_key":   "tcadp-secret",
 	})
@@ -120,7 +133,7 @@ func TestCSVParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 	}
 }
 
-func TestXLSXParser_ParseWithResult_TCADPMarkdownIntegration(t *testing.T) {
+func TestXLSXParser_ParseWithResult_TCADPIntegration(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
 	zipPayload := tcadpZipFixture(t)
@@ -143,15 +156,14 @@ func TestXLSXParser_ParseWithResult_TCADPMarkdownIntegration(t *testing.T) {
 	}
 	p.ConfigureFromSetup(map[string]any{
 		"parse_method":    "TCADP parser",
-		"output_format":   "markdown",
 		"tcadp_apiserver": server.URL,
 	})
 	res := p.ParseWithResult(ctx, "sample.xlsx", []byte("mock xlsx content"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
-	if res.Markdown == "" {
-		t.Fatal("Markdown is empty; want rendered content")
+	if len(res.JSON) == 0 {
+		t.Fatal("JSON is empty; want rendered content")
 	}
 }
 
@@ -222,13 +234,13 @@ func TestCSVParser_ParseWithResult_DefaultCSVBehavior(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
-	if got, want := res.OutputFormat, "json"; got != want {
-		t.Fatalf("OutputFormat = %q, want %q", got, want)
+	if got, want := res.Produced(), true; got != want {
+		t.Fatalf("produced = %t, want %t", got, want)
 	}
 	if len(res.JSON) != 1 {
 		t.Fatalf("JSON items = %d, want one HTML table item", len(res.JSON))
 	}
-	if res.JSON[0]["ck_type"] != "table" {
+	if res.JSON[0].ToMap()["doc_type_kwd"] != "table" {
 		t.Fatalf("JSON item = %#v; want a table item", res.JSON[0])
 	}
 }
@@ -240,7 +252,6 @@ func TestXLSXParser_ConfigureFromSetup_TCADP(t *testing.T) {
 	}
 	p.ConfigureFromSetup(map[string]any{
 		"parse_method":                 "TCADP parser",
-		"output_format":                "json",
 		"chunk_rows":                   50,
 		"tcadp_apiserver":              "https://tcadp.example.com",
 		"tcadp_api_key":                "secret",
@@ -249,9 +260,6 @@ func TestXLSXParser_ConfigureFromSetup_TCADP(t *testing.T) {
 	})
 	if got, want := p.ParseMethod, "TCADP parser"; got != want {
 		t.Fatalf("ParseMethod = %q, want %q", got, want)
-	}
-	if got, want := p.OutputFormat, "json"; got != want {
-		t.Fatalf("OutputFormat = %q, want %q", got, want)
 	}
 	if got, want := p.TCADPAPIServer, "https://tcadp.example.com"; got != want {
 		t.Fatalf("TCADPAPIServer = %q, want %q", got, want)

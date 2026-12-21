@@ -5,6 +5,7 @@ if ! command -v protoc &> /dev/null; then
     echo "Please install protoc first:"
     echo "  - macOS: brew install protobuf"
     echo "  - Ubuntu: apt install protobuf-compiler"
+    echo "  - openSUSE: zypper install protobuf-devel"
     echo "  - Download: https://github.com/protocolbuffers/protobuf/releases"
     exit 1
 fi

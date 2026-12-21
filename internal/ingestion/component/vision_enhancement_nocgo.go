@@ -1,5 +1,3 @@
-//go:build !cgo
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !cgo
 
 package component
 
@@ -33,6 +33,10 @@ type visionPDFCropperNoop struct{}
 
 func newVisionImageCropper(_ context.Context, _ *gorm.DB, _ map[string]any) (visionImageCropper, error) {
 	return visionPDFCropperNoop{}, nil
+}
+
+func (visionPDFCropperNoop) Prepare(ctx context.Context, _ map[string]any) error {
+	return ctx.Err()
 }
 
 func (visionPDFCropperNoop) Crop(_ context.Context, item map[string]any) (*visionImage, error) {

@@ -1,6 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { CompilationTemplateKind as PrivateCompilationTemplateKind } from '@/ee/constants/compilation';
 import { CompilationTemplateKind } from '@/constants/compilation';
 
-export type StructureTemplateKind = CompilationTemplateKind | 'raptor';
+export type StructureTemplateKind =
+  | CompilationTemplateKind
+  | (typeof PrivateCompilationTemplateKind)[keyof typeof PrivateCompilationTemplateKind]
+  | 'raptor';
 
 export interface IStructureGraphEntity {
   id?: string;
@@ -15,6 +35,13 @@ export interface IStructureGraphEntity {
   claim_count?: number;
   /** page_index fact/conclusion only: gate-verified verbatim quotes. */
   evidence?: IClaimEvidence[];
+  /**
+   * Set by the structure graph's keyword mode on the entities the keywords
+   * actually matched. The response also carries the neighbours/ancestors that
+   * make the subgraph readable, and only this flag separates a hit from that
+   * context.
+   */
+  matched?: boolean;
 }
 
 export interface IClaimEvidence {

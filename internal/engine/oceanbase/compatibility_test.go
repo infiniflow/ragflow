@@ -37,7 +37,7 @@ func TestLegacyChunkEncodingContract(t *testing.T) {
 		"q_3_vec":       []float64{0.1, 0.2, 0.3},
 		"custom_field":  "preserved",
 	}
-	got, err := normalizeChunk(document)
+	got, err := normalizeChunk(document, fullChunkSchema())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestLegacyMemoryAliasesAndVectorEncoding(t *testing.T) {
 	decoded := decodeLogicalRow(map[string]interface{}{
 		"message_type_kwd": "raw", "status_int": int64(0), "content_ltks": "hello",
 		"q_2_vec": "[0.25,0.5]",
-	}, "memory")
+	}, "memory", nil)
 	if decoded["message_type"] != "raw" || decoded["status"] != false || !reflect.DeepEqual(decoded["content_embed"], []interface{}{0.25, 0.5}) {
 		t.Fatalf("memory read aliases changed: %#v", decoded)
 	}
@@ -87,7 +87,7 @@ func TestSkillRowsKeepStringStatusAndSkillRowID(t *testing.T) {
 	decoded := decodeLogicalRow(map[string]interface{}{
 		"skill_id": "skill-1",
 		"status":   "draft",
-	}, "skill")
+	}, "skill", nil)
 	if decoded["status"] != "draft" {
 		t.Fatalf("skill status = %#v, want draft", decoded["status"])
 	}
@@ -266,4 +266,32 @@ func readRepoFile(t *testing.T, parts ...string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(content)
+}
+
+// TestNormalizeMemoryKeepsConsolidationColumns pins the schema parity fix on
+// the OceanBase family: the same fields Vastbase/openGauss dropped were dropped
+// here too because the column set predated consolidation and occurrence windows.
+func TestNormalizeMemoryKeepsConsolidationColumns(t *testing.T) {
+	got, err := normalizeMemory(map[string]interface{}{
+		"id": "memory-1_1", "message_id": "1", "memory_id": "memory-1",
+		"message_type": "memory_facts", "status": true, "content": "x",
+		"fact_type": "world", "meta": `{"context":"p"}`, "mentioned_at": "2024-05-01 00:00:00",
+		"occurred_start": "2024-05-01 00:00:00", "occurred_end": "2024-05-01 00:00:00",
+		"occurred_start_flt": float64(1714521600), "occurred_end_flt": float64(1714521600),
+		"valid_at_flt": float64(1714521600), "invalid_at_flt": float64(4102444800),
+		"consolidated_at": "2024-06-01 00:00:00", "consolidation_failed_at": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["fact_type_kwd"] != "world" {
+		t.Fatalf("fact_type = %#v, want mapped to fact_type_kwd", got["fact_type_kwd"])
+	}
+	for _, key := range []string{"meta", "mentioned_at", "occurred_start", "occurred_end",
+		"occurred_start_flt", "occurred_end_flt", "valid_at_flt", "invalid_at_flt",
+		"consolidated_at", "consolidation_failed_at"} {
+		if _, present := got[key]; !present {
+			t.Fatalf("normalizeMemory dropped %q: %#v", key, got)
+		}
+	}
 }

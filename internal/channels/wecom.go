@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -47,16 +49,28 @@ const (
 	weComWSHandshakeTimeout = 10 * time.Second
 	weComSubscribeTimeout   = 10 * time.Second
 	weComWSWriteTimeout     = 10 * time.Second
-	weComReconnectDelay     = 3 * time.Second
 	weComHeartbeatInterval  = 25 * time.Second
 	weComTokenSafetyMargin  = 60 * time.Second
+	weComStreamTick         = 100 * time.Millisecond
+	weComStreamStep         = 5
 )
 
 var (
 	errWeComAuthentication = errors.New("WeCom websocket authentication failed")
 	errWeComDisconnected   = errors.New("WeCom websocket disconnected by server event")
-	weComRequestSequence   atomic.Uint64
+	// errWeComNothingStreamed reports that no text was available for a stream reply, so the
+	// caller still has to deliver the answer.
+	errWeComNothingStreamed = errors.New("wecom: no streamed text to display")
+	weComRequestSequence    atomic.Uint64
 )
+
+type retryableWeComSendError struct {
+	err error
+}
+
+func (e *retryableWeComSendError) Error() string   { return e.err.Error() }
+func (e *retryableWeComSendError) Unwrap() error   { return e.err }
+func (e *retryableWeComSendError) Retryable() bool { return true }
 
 type wecomAccount struct {
 	AccountID      string
@@ -71,6 +85,7 @@ type wecomAccount struct {
 	WebhookPort    int
 	APIBaseURL     string
 	WSURL          string
+	Stream         bool
 }
 
 type wecomChannel struct {
@@ -89,6 +104,9 @@ type wecomChannel struct {
 	tokenMu     sync.Mutex
 	accessToken string
 	tokenExpiry time.Time
+
+	retryAttempts int
+	admission     func(context.Context) (context.Context, func(), error)
 }
 
 type wecomAPIResponse struct {
@@ -126,7 +144,7 @@ func newWeComChannel(account wecomAccount) (*wecomChannel, error) {
 
 	channel := &wecomChannel{
 		account: account,
-		client:  &http.Client{Timeout: weComHTTPTimeout},
+		client:  newSafeChannelHTTPClient(weComHTTPTimeout, channelURLPolicy{exactHosts: []string{"qyapi.weixin.qq.com"}}),
 	}
 	if account.ConnectionType == "webhook" {
 		crypto, err := newWeComCrypto(account.Token, account.AESKey, account.CorpID)
@@ -145,8 +163,8 @@ func newWeComChannelFromConfig(accountID string, cfg map[string]any) (*wecomChan
 		connectionType = "webhook"
 	}
 	if connectionType != "websocket" {
-		// Python treats every non-websocket value as webhook. Keep the same
-		// effective runtime path while still applying webhook validation.
+		// Treat every non-websocket value as webhook while still applying
+		// webhook validation.
 		connectionType = "webhook"
 	}
 
@@ -154,9 +172,9 @@ func newWeComChannelFromConfig(accountID string, cfg map[string]any) (*wecomChan
 		AccountID:      accountID,
 		ConnectionType: connectionType,
 		Secret:         firstString(cfg, "secret"),
-		WebhookHost:    firstString(cfg, "webhook_host"),
 		APIBaseURL:     firstString(cfg, "api_base_url"),
 		WSURL:          firstString(cfg, "ws_url"),
+		Stream:         cfg["stream"] == true,
 	}
 	if account.Secret == "" {
 		return nil, fmt.Errorf("wecom account %q missing required field: secret", accountID)
@@ -189,29 +207,36 @@ func newWeComChannelFromConfig(accountID string, cfg map[string]any) (*wecomChan
 	if len(account.AESKey) != 43 {
 		return nil, fmt.Errorf("wecom account %q aes_key (EncodingAESKey) must be 43 characters, got %d", accountID, len(account.AESKey))
 	}
+	if rawHost, ok := cfg["webhook_host"]; ok {
+		host, ok := rawHost.(string)
+		if !ok {
+			return nil, fmt.Errorf("wecom account %q webhook_host must be %q", accountID, defaultWeComWebhookHost)
+		}
+		host = strings.TrimSpace(host)
+		if host != "" && host != defaultWeComWebhookHost {
+			return nil, fmt.Errorf("wecom account %q webhook_host must use the shared address %q", accountID, defaultWeComWebhookHost)
+		}
+	}
 
 	agentID, err := parseWeComInt(cfg["agent_id"], "agent_id")
 	if err != nil {
 		return nil, fmt.Errorf("wecom account %q %w", accountID, err)
 	}
 	account.AgentID = agentID
-	var configuredWebhookPort *int
 	if raw, ok := cfg["webhook_port"]; ok {
 		port, err := parseWeComInt(raw, "webhook_port")
 		if err != nil {
 			return nil, fmt.Errorf("wecom account %q %w", accountID, err)
 		}
+		if port <= 0 || port > 65535 {
+			return nil, fmt.Errorf("wecom account %q webhook_port must be between 1 and 65535", accountID)
+		}
+		if port != defaultWeComWebhookPort {
+			return nil, fmt.Errorf("wecom account %q webhook_port must use the shared port %d", accountID, defaultWeComWebhookPort)
+		}
 		account.WebhookPort = int(port)
-		configuredWebhookPort = &account.WebhookPort
 	}
-	channel, err := newWeComChannel(account)
-	if err != nil {
-		return nil, err
-	}
-	if configuredWebhookPort != nil {
-		channel.account.WebhookPort = *configuredWebhookPort
-	}
-	return channel, nil
+	return newWeComChannel(account)
 }
 
 // ChannelID returns the platform identifier used by the chat-channel runtime.
@@ -317,18 +342,26 @@ func (c *wecomChannel) Stop(ctx context.Context) error {
 // Send sends an application message or a WebSocket bot message.
 func (c *wecomChannel) Send(ctx context.Context, msg core.OutgoingMessage) error {
 	if c.account.ConnectionType == "websocket" {
-		if err := c.sendWebSocketMessage(msg); err != nil {
-			common.Error("wecom: websocket send failed", err, zap.String("account_id", c.account.AccountID))
-		}
+		return c.sendWebSocketMessage(msg)
+	}
+	err := c.sendApplicationMessage(ctx, msg)
+	if err == nil {
 		return nil
 	}
-	if err := c.sendApplicationMessage(ctx, msg); err != nil {
-		common.Error("wecom: application send failed", redactURLError(err), zap.String("account_id", c.account.AccountID))
+	// Rebuilding a *url.Error to remove credentials also drops the
+	// pre-dispatch retry marker used by the callback handler.
+	retryable := isRetryableChannelMessageError(err)
+	err = redactURLError(err)
+	if retryable && !isRetryableChannelMessageError(err) {
+		return &retryableWeComSendError{err: err}
 	}
-	return nil
+	return err
 }
 
 func (c *wecomChannel) runWebSocket(ctx context.Context) {
+	c.mu.Lock()
+	c.retryAttempts = 0
+	c.mu.Unlock()
 	for ctx.Err() == nil {
 		err := c.runWebSocketOnce(ctx)
 		if ctx.Err() != nil {
@@ -341,16 +374,20 @@ func (c *wecomChannel) runWebSocket(ctx context.Context) {
 		if err != nil {
 			common.Error("wecom: websocket loop error", err, zap.String("account_id", c.account.AccountID))
 		}
-		if !waitForWeComRetry(ctx) {
+		c.mu.Lock()
+		c.retryAttempts++
+		delay := channelRetryDelay(c.retryAttempts)
+		c.mu.Unlock()
+		if !waitForContext(ctx, delay) {
 			return
 		}
 	}
 }
 
 func (c *wecomChannel) runWebSocketOnce(ctx context.Context) error {
-	dialer := *websocket.DefaultDialer
-	dialer.HandshakeTimeout = weComWSHandshakeTimeout
-	conn, _, err := dialer.DialContext(ctx, c.account.WSURL, nil)
+	conn, _, err := dialSafeChannelWebSocket(ctx, c.account.WSURL, nil, weComWSHandshakeTimeout, channelURLPolicy{
+		exactHosts: []string{"openws.work.weixin.qq.com"},
+	})
 	if err != nil {
 		return err
 	}
@@ -380,6 +417,9 @@ func (c *wecomChannel) runWebSocketOnce(ctx context.Context) error {
 	if err := c.subscribeWebSocket(conn); err != nil {
 		return err
 	}
+	c.mu.Lock()
+	c.retryAttempts = 0
+	c.mu.Unlock()
 	heartbeatDone := make(chan struct{})
 	defer close(heartbeatDone)
 	go c.runWebSocketHeartbeat(ctx, conn, heartbeatDone)
@@ -504,7 +544,108 @@ func (c *wecomChannel) handleWebSocketMessage(ctx context.Context, raw map[strin
 		chatType = "group"
 	}
 	text := weComRawStringValue(weComMapValue(body["text"])["content"])
-	c.handleTextMessage(ctx, chatID, senderID, messageID, text, chatType, raw)
+	if err := c.handleTextMessage(ctx, chatID, senderID, messageID, text, chatType, raw); err != nil {
+		common.Error("wecom: websocket message handler error", err, zap.String("account_id", c.account.AccountID))
+	}
+}
+
+// StreamEnabled reports whether this account asked for streaming replies. Streaming needs
+// the smart-bot long connection, which only the WebSocket mode speaks.
+func (c *wecomChannel) StreamEnabled() bool {
+	return c.account.Stream && c.account.ConnectionType == "websocket"
+}
+
+// SendStream replies with a WeCom stream message: the first push creates it, later pushes
+// refresh it under the same stream id, and finish=true ends it. An error means no text
+// reached the user, so the caller still sends the complete answer through Send.
+func (c *wecomChannel) SendStream(ctx context.Context, msg core.OutgoingMessage, text <-chan string) error {
+	if strings.TrimSpace(msg.ChatID) == "" {
+		return errors.New("chat_id is required")
+	}
+	if strings.TrimSpace(msg.ReplyToMessageID) == "" {
+		return errors.New("WeCom stream reply requires the callback request id")
+	}
+
+	var first string
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case value, open := <-text:
+		if !open || strings.TrimSpace(value) == "" {
+			return errWeComNothingStreamed
+		}
+		first = value
+	}
+
+	streamID := "STREAM_" + common.GenerateToken()
+	push := func(value string, finish bool) error {
+		c.mu.Lock()
+		conn := c.ws
+		c.mu.Unlock()
+		if conn == nil {
+			return errors.New("WeCom websocket is not connected")
+		}
+		return c.writeWebSocketJSON(conn, map[string]any{
+			"cmd":     "aibot_respond_msg",
+			"headers": map[string]any{"req_id": msg.ReplyToMessageID},
+			"body": map[string]any{
+				"msgtype": "stream",
+				"stream": map[string]any{
+					"id":      streamID,
+					"finish":  finish,
+					"content": value,
+				},
+			},
+		})
+	}
+
+	latest, sent := first, ""
+	// finishStream closes the stream message best-effort. Without finish=true WeCom keeps
+	// rendering the message as in progress until the ten minute window ends, so every exit
+	// after the first push tries once, whatever the reason.
+	finishStream := func() {
+		if sent == "" {
+			return
+		}
+		if err := push(sent, true); err != nil {
+			common.Error("wecom: stream finish failed", err, zap.String("account_id", c.account.AccountID))
+		}
+	}
+
+	ticker := time.NewTicker(weComStreamTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			finishStream()
+			return ctx.Err()
+		case value, open := <-text:
+			if !open {
+				// A closed channel returns immediately forever, so stop selecting on it and
+				// let the ticker drain what is still unsent.
+				text = nil
+				continue
+			}
+			latest = value
+		case <-ticker.C:
+			if sent != latest {
+				next := nextStreamText(sent, latest, weComStreamStep)
+				if err := push(next, false); err != nil {
+					finishStream()
+					return err
+				}
+				sent = next
+				continue
+			}
+			if text == nil {
+				err := push(sent, true)
+				if err != nil {
+					finishStream()
+				}
+				return err
+			}
+		}
+	}
 }
 
 func (c *wecomChannel) sendWebSocketMessage(msg core.OutgoingMessage) error {
@@ -545,7 +686,7 @@ func (c *wecomChannel) sendApplicationMessage(ctx context.Context, msg core.Outg
 	}
 	accessToken, err := c.getAccessToken(ctx)
 	if err != nil {
-		return err
+		return &retryableWeComSendError{err: err}
 	}
 	endpoint, err := url.Parse(c.account.APIBaseURL + "/message/send")
 	if err != nil {
@@ -568,10 +709,27 @@ func (c *wecomChannel) sendApplicationMessage(ctx context.Context, msg core.Outg
 	if response.ErrCode != 0 {
 		if response.ErrCode == 40014 || response.ErrCode == 42001 {
 			c.clearAccessToken()
+			return &retryableWeComSendError{err: fmt.Errorf("WeCom message/send failed: errcode=%d errmsg=%s", response.ErrCode, response.ErrMsg)}
 		}
 		return fmt.Errorf("WeCom message/send failed: errcode=%d errmsg=%s", response.ErrCode, response.ErrMsg)
 	}
 	return nil
+}
+
+func (c *wecomChannel) setMessageAdmission(admit func(context.Context) (context.Context, func(), error)) {
+	c.mu.Lock()
+	c.admission = admit
+	c.mu.Unlock()
+}
+
+func (c *wecomChannel) admitMessage(ctx context.Context) (context.Context, func(), error) {
+	c.mu.Lock()
+	admit := c.admission
+	c.mu.Unlock()
+	if admit == nil {
+		return ctx, func() {}, nil
+	}
+	return admit(ctx)
 }
 
 func (c *wecomChannel) getAccessToken(ctx context.Context) (string, error) {
@@ -646,31 +804,18 @@ func (c *wecomChannel) requestJSON(ctx context.Context, method, endpoint string,
 	return nil
 }
 
-// redactURLError strips the query string from transport errors. WeCom carries
-// the access token / corp secret in the request URL query, and *url.Error keeps
-// the full URL in its message, so raw errors must not reach the log sinks.
-func redactURLError(err error) error {
-	var urlErr *url.Error
-	if !errors.As(err, &urlErr) {
-		return err
-	}
-	parsed, parseErr := url.Parse(urlErr.URL)
-	if parseErr != nil {
-		return urlErr
-	}
-	parsed.RawQuery = ""
-	return &url.Error{Op: urlErr.Op, URL: parsed.String(), Err: urlErr.Err}
-}
-
-func (c *wecomChannel) handleTextMessage(ctx context.Context, chatID, senderID, messageID, text, chatType string, raw map[string]any) {
+// handleTextMessage dispatches one inbound text message. The returned error is
+// the bridge failure, i.e. no reply was produced; callers use it to decide
+// whether a retried callback may safely run the message again.
+func (c *wecomChannel) handleTextMessage(ctx context.Context, chatID, senderID, messageID, text, chatType string, raw map[string]any) error {
 	if strings.TrimSpace(text) == "" {
-		return
+		return nil
 	}
 	c.mu.Lock()
 	handler := c.handler
 	c.mu.Unlock()
 	if handler == nil {
-		return
+		return nil
 	}
 	if err := handler(ctx, core.IncomingMessage{
 		Channel:   c.ChannelID(),
@@ -683,7 +828,9 @@ func (c *wecomChannel) handleTextMessage(ctx context.Context, chatID, senderID, 
 		Raw:       raw,
 	}); err != nil {
 		common.Error("wecom: message handler error", err, zap.String("account_id", c.account.AccountID))
+		return err
 	}
+	return nil
 }
 
 func parseWeComInt(value any, field string) (int64, error) {
@@ -726,8 +873,8 @@ func weComStringValue(value any) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
-// weComRawStringValue mirrors Python's str(value or "") conversion for
-// message fields without changing user-visible whitespace.
+// weComRawStringValue converts a message field to a string, returning "" for
+// nil without changing user-visible whitespace.
 func weComRawStringValue(value any) string {
 	if value == nil {
 		return ""
@@ -757,15 +904,4 @@ func weComIntValue(value any) int {
 
 func newWeComRequestID() string {
 	return fmt.Sprintf("req-%d-%d", time.Now().UnixNano(), weComRequestSequence.Add(1))
-}
-
-func waitForWeComRetry(ctx context.Context) bool {
-	timer := time.NewTimer(weComReconnectDelay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }

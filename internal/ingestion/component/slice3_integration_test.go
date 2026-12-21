@@ -1,6 +1,3 @@
-//go:build integration
-// +build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -17,11 +14,15 @@
 //  limitations under the License.
 //
 
+//go:build integration
+// +build integration
+
 // Slice 3 integration tests (require tokenizer pool).
 package component
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"testing"
 )
 
@@ -44,7 +45,7 @@ func TestTokenizer_DropsContentWithWeightOnlyChunks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Tokenizer.Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Fatalf("content_with_weight-only chunks must be dropped, got %d chunk(s)", len(chunks))
 	}
@@ -70,7 +71,7 @@ func TestTokenizer_DoesNotChangeChunkText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Tokenizer.Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("no chunks emitted")
 	}

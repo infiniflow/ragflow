@@ -14,30 +14,24 @@
  *  limitations under the License.
  */
 
+import { PageFrame } from '@/components/page-frame';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  useFetchUserInfo,
-  useListTenantUser,
-} from '@/hooks/use-user-setting-request';
 import { useTranslation } from 'react-i18next';
 
 import Spotlight from '@/components/spotlight';
 import { SearchInput } from '@/components/ui/input';
 import { UserPlus } from 'lucide-react';
 import { useState } from 'react';
-import { ProfileSettingWrapperCard } from '../components/user-setting-header';
 import AddingUserModal from './add-user-modal';
 import { useAddUser } from './hooks';
 import TenantTable from './tenant-table';
 import UserTable from './user-table';
 
 const UserSettingTeam = () => {
-  const { data: userInfo } = useFetchUserInfo();
   const { t } = useTranslation();
   const [searchTerm, setSearchTerm] = useState('');
   const [searchUser, setSearchUser] = useState('');
-  useListTenantUser();
   const {
     addingTenantModalVisible,
     hideAddingTenantModal,
@@ -46,27 +40,14 @@ const UserSettingTeam = () => {
   } = useAddUser();
 
   return (
-    // <div className="w-full flex flex-col gap-4 relative">
-    //   <Spotlight />
-    //   <UserSettingHeader
-    //     name={userInfo?.nickname + ' ' + t('setting.workspace')}
-    //   />
-    <ProfileSettingWrapperCard
-      header={
-        <header>
-          <h2 className="text-2xl font-medium text-text-primary">
-            {userInfo?.nickname + ' ' + t('setting.workspace')}
-          </h2>
-        </header>
-      }
-    >
+    <PageFrame className="relative">
       <Spotlight />
 
       <div className="h-full overflow-x-hidden overflow-y-auto">
         <Card className="bg-transparent border-none">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4">
             {/* <User className="mr-2 h-5 w-5 text-[#1677ff]" /> */}
-            <CardTitle className="text-base">
+            <CardTitle className="text-2xl">
               {t('setting.teamMembers')}
             </CardTitle>
 
@@ -92,7 +73,7 @@ const UserSettingTeam = () => {
         <Card className="bg-transparent border-none mt-8">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4">
             {/* <Users className="mr-2 h-5 w-5 text-[#1677ff]" /> */}
-            <CardTitle className="text-base w-fit">
+            <CardTitle className="text-2xl w-fit">
               {t('setting.joinedTeams')}
             </CardTitle>
             <SearchInput
@@ -115,7 +96,7 @@ const UserSettingTeam = () => {
           onOk={handleAddUserOk}
         ></AddingUserModal>
       )}
-    </ProfileSettingWrapperCard>
+    </PageFrame>
   );
 };
 

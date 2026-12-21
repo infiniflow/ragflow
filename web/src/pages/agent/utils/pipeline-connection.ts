@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Operator } from '@/constants/agent';
 import { ChunkerOperators, SingleOperators } from '../constant/pipeline';
 
@@ -15,58 +31,54 @@ export function isSingleInstanceOperator(operator: Operator): boolean {
 }
 
 export interface PipelineNextOperators {
-  // Operators offered in the flat top-level list (Parser, Tokenizer,
-  // Extractor, Compiler), minus the single-instance ones already on canvas.
+  // Allowed next operators, minus operators already on canvas.
   operators: Operator[];
-  // The chunker variants, offered only while the single chunker slot is free.
-  chunkerOperators: Operator[];
-  showChunker: boolean;
 }
 
+const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
+  // Two families share one canvas: a document pipeline starts at a stored
+  // document (File), a memory pipeline starts at Begin, whose input is the
+  // conversation of the memory task rather than a node upstream of it.
+  [Operator.Begin]: [Operator.MemoryMessage],
+  [Operator.File]: [Operator.Parser],
+  [Operator.MemoryMessage]: [Operator.Compiler],
+  [Operator.Parser]: ChunkerOperators,
+  [Operator.TokenChunker]: [
+    Operator.Extractor,
+    Operator.Compiler,
+    Operator.Tokenizer,
+  ],
+  [Operator.TitleChunker]: [
+    Operator.Extractor,
+    Operator.Compiler,
+    Operator.Tokenizer,
+  ],
+  [Operator.Extractor]: [Operator.Compiler, Operator.Tokenizer],
+  [Operator.Compiler]: [Operator.Tokenizer],
+};
+
 /**
- * Build the "next step" operator menu for a pipeline source node. Mirrors the
- * topology rules from `isValidPipelineConnection`: a Parser offers only the
- * chunker group, and Extractor/Compiler/chunker sources never offer the
- * chunker group. Single-instance operators are filtered out through
- * `hasOperator`. Pure function so both the menu component and the
- * connection-drag gate can reuse it.
+ * Build the "next step" operator menu from the pipeline's component order.
+ * Single-instance operators already on the canvas are filtered out.
  */
 export function buildPipelineNextOperators(
   source: Operator | undefined,
   hasOperator: (operator: Operator) => boolean,
 ): PipelineNextOperators {
-  const operators: Operator[] = [];
-
-  // Pipelines require a Parser to feed a chunker, so from a Parser node the
-  // menu offers only the chunker group.
-  if (source !== Operator.Parser) {
-    [Operator.Parser, Operator.Tokenizer, Operator.Compiler].forEach(
-      (operator) => {
-        if (!hasOperator(operator)) {
-          operators.push(operator);
-        }
-      },
-    );
-    operators.push(Operator.Extractor);
-  }
-
-  // The chunker group occupies a single slot: any chunker already on the
-  // canvas (Title or Token) hides the whole group, keeping the two variants
-  // mutually exclusive.
+  // An empty canvas offers both entry points: a document pipeline starts at a
+  // stored document (File), a memory pipeline at Begin.
+  const allowedOperators = source
+    ? (pipelineNextOperators[source] ?? [])
+    : [Operator.File, Operator.Begin];
   const chunkerSlotTaken = ChunkerOperators.some(hasOperator);
-  const chunkerOperators = chunkerSlotTaken ? [] : ChunkerOperators;
-
-  // Pipelines forbid chunker -> chunker, mirroring the rule that
-  // Extractor/Compiler never offer the chunker group.
-  const sourceExcluded =
-    source === Operator.Extractor ||
-    source === Operator.Compiler ||
-    (!!source && isChunkerOperator(source));
+  const operators = allowedOperators.filter(
+    (operator) =>
+      !hasOperator(operator) &&
+      !(isChunkerOperator(operator) && chunkerSlotTaken),
+  );
 
   return {
     operators,
-    chunkerOperators,
-    showChunker: !sourceExcluded && chunkerOperators.length > 0,
   };
 }
 
@@ -79,25 +91,15 @@ export function hasPipelineNextOperators(
   source: Operator | undefined,
   hasOperator: (operator: Operator) => boolean,
 ): boolean {
-  const { operators, chunkerOperators, showChunker } =
-    buildPipelineNextOperators(source, hasOperator);
-  return operators.length > 0 || (showChunker && chunkerOperators.length > 0);
+  return buildPipelineNextOperators(source, hasOperator).operators.length > 0;
 }
 
 /**
- * Pipeline topology rules, enforced when a connection is created:
- * a Parser may only feed a chunker, and a chunker may not feed another
- * chunker. All other source/target pairs are unrestricted.
+ * Pipeline topology rules, enforced when a connection is created.
  */
 export function isValidPipelineConnection(
   source: Operator,
   target: Operator,
 ): boolean {
-  if (source === Operator.Parser) {
-    return isChunkerOperator(target);
-  }
-  if (isChunkerOperator(source)) {
-    return !isChunkerOperator(target);
-  }
-  return true;
+  return (pipelineNextOperators[source] ?? []).includes(target);
 }

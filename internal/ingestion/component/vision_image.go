@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package component
@@ -21,6 +21,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	_ "image/gif"
+	_ "image/jpeg"
 	"image/png"
 	"io"
 	"strings"
@@ -28,17 +30,14 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
-	_ "image/gif"
-	_ "image/jpeg"
 
+	"ragflow/internal/parser/media"
 	parserlib "ragflow/internal/parser/parser"
 )
 
-const (
-	maxVisionImageBytes  = parserlib.MaxImagePayloadBytes
-	maxVisionImagePixels = parserlib.MaxImagePixels
-	maxVisionImageEdge   = parserlib.MaxImageEdge
-	maxVLMEncodedBytes   = (maxVisionImageBytes+2)/3*4 + 256
+var (
+	maxVisionImageBytes = media.ImageMaxBytes()
+	maxVLMEncodedBytes  = (maxVisionImageBytes+2)/3*4 + 256
 )
 
 func materializeInlineVisionImage(raw string) (*visionImage, error) {
@@ -92,12 +91,15 @@ func inspectVisionImagePayload(payload string) (string, error) {
 	}
 	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
 		decoder := base64.NewDecoder(encoding, &visionPayloadReader{source: payload})
-		config, format, err := image.DecodeConfig(io.LimitReader(decoder, maxVisionImageBytes+1))
+		config, format, err := image.DecodeConfig(io.LimitReader(decoder, int64(maxVisionImageBytes)+1))
 		if err != nil {
 			continue
 		}
-		if config.Width <= 0 || config.Height <= 0 || config.Width > maxVisionImageEdge || config.Height > maxVisionImageEdge || int64(config.Width)*int64(config.Height) > maxVisionImagePixels {
-			return "", fmt.Errorf("vision image: image dimensions %dx%d exceed limits", config.Width, config.Height)
+		if config.Width <= 0 || config.Height <= 0 {
+			return "", fmt.Errorf("vision image: image has invalid dimensions %dx%d", config.Width, config.Height)
+		}
+		if err := parserlib.CheckImageRasterLimit(config.Width, config.Height); err != nil {
+			return "", fmt.Errorf("vision image: %w", err)
 		}
 		return format, nil
 	}
@@ -119,7 +121,7 @@ func decodeVisionPayload(raw string) ([]byte, error) {
 	}
 	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
 		decoder := base64.NewDecoder(encoding, &visionPayloadReader{source: encoded})
-		data, err := io.ReadAll(io.LimitReader(decoder, maxVisionImageBytes+1))
+		data, err := io.ReadAll(io.LimitReader(decoder, int64(maxVisionImageBytes)+1))
 		if err != nil {
 			continue
 		}
@@ -165,7 +167,11 @@ func imageWithinVisionLimits(img image.Image) bool {
 	}
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
-	return width > 0 && height > 0 && width <= maxVisionImageEdge && height <= maxVisionImageEdge && int64(width)*int64(height) <= maxVisionImagePixels
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	// Edge is unbounded (mirrors ); only the opt-in raster-byte ceiling applies
+	return parserlib.CheckImageRasterLimit(width, height) == nil
 }
 
 func imageMIMEForFormat(format string) string {

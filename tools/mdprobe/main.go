@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Command mdprobe runs the ingest Markdown parser over a corpus file and reports, item by item,
 // what the parser produced - the fastest way to tell a parser-side loss from a downstream one.
 //
@@ -40,18 +56,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// The pipeline's setups for the markdown family: output_format=json.
-	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
+	// The pipeline's setups for the markdown family carry no output key:
+	// the parser emits JSON unconditionally.
+	p.ConfigureFromSetup(map[string]any{})
 	res := p.ParseWithResult(context.Background(), filepath.Base(path), data)
 
-	fmt.Printf("file=%s bytes=%d output_format=%s items=%d\n", filepath.Base(path), len(data), res.OutputFormat, len(res.JSON))
+	fmt.Printf("file=%s bytes=%d produced=%t items=%d\n", filepath.Base(path), len(data), res.Produced(), len(res.JSON))
 	var total int
 	for i, item := range res.JSON {
-		text, _ := item["text"].(string)
+		m := item.ToMap()
+		text, _ := m["text"].(string)
 		total += len(text)
-		ck := fmt.Sprint(item["ck_type"])
-		docType := fmt.Sprint(item["doc_type_kwd"])
-		fmt.Printf("  [%3d] %-7s %-6s %6d chars  %q\n", i, ck, docType, len(text), truncate(text, 90))
+		layout := fmt.Sprint(m["layout"])
+		docType := fmt.Sprint(m["doc_type_kwd"])
+		fmt.Printf("  [%3d] %-7s %-6s %6d chars  %q\n", i, layout, docType, len(text), truncate(text, 90))
 	}
 	fmt.Printf("parser emitted %d chars total (file %d)\n", total, len(data))
 
@@ -59,7 +77,7 @@ func main() {
 		lower := strings.ToLower(needle)
 		found := -1
 		for i, item := range res.JSON {
-			if text, _ := item["text"].(string); strings.Contains(strings.ToLower(text), lower) {
+			if text, _ := item.ToMap()["text"].(string); strings.Contains(strings.ToLower(text), lower) {
 				found = i
 				break
 			}

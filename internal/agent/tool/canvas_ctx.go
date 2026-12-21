@@ -18,22 +18,72 @@ package tool
 
 import (
 	"context"
+	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/permission"
+
+	"gorm.io/gorm"
 )
 
-// canvasTenantID derives the tenant id from canvas state, falling back to
-// user_id. Shared by agentic search and dataset-navigation tools.
-func canvasTenantID(ctx context.Context) string {
+// CheckCanvasDependencies verifies that the canvas caller and canvas owner can
+// both use every configured resource. Calls outside a canvas have no entry
+// dependency and are left to their normal resource checks.
+func CheckCanvasDependencies(ctx context.Context, db *gorm.DB, kind permission.ResourceKind, ids []string) error {
 	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil || state == nil {
-		return ""
+		return nil
 	}
-	if tenantID, _ := state.Sys["tenant_id"].(string); tenantID != "" {
-		return tenantID
+	canvasID, _ := state.GetSysString("canvas_id")
+	userID, _ := state.GetSysString("user_id")
+	canvasID = strings.TrimSpace(canvasID)
+	userID = strings.TrimSpace(userID)
+	if canvasID == "" {
+		return nil
 	}
-	userID, _ := state.Sys["user_id"].(string)
-	return userID
+	if userID == "" {
+		return permission.ErrUnauthenticated
+	}
+	tenantID := canvasTenantID(ctx)
+	contextUserID := permission.UserIDFromContext(ctx)
+	contextTenantID := permission.TenantIDFromContext(ctx)
+	if contextUserID != "" && contextUserID != userID {
+		return permission.ErrIdentityMismatch
+	}
+	if contextTenantID != "" && tenantID != "" && contextTenantID != tenantID {
+		return permission.ErrIdentityMismatch
+	}
+	if contextUserID == "" || contextTenantID == "" {
+		ctx = permission.WithIdentity(ctx, userID, tenantID)
+	}
+
+	checker := permission.NewDatabaseChecker(db)
+	entry := permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}
+	seen := make(map[string]struct{}, len(ids))
+	dependencies := make([]permission.ResourceRef, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		dependencies = append(dependencies, permission.ResourceRef{Kind: kind, ID: id})
+	}
+	return checker.CheckDependencies(ctx, entry, dependencies, permission.OperationRun, permission.OperationUse)
+}
+
+// canvasTenantID prefers the canvas tenant and falls back to the tenant in the
+// permission context.
+func canvasTenantID(ctx context.Context) string {
+	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
+		if tenantID, _ := state.GetSysString("tenant_id"); tenantID != "" {
+			return tenantID
+		}
+	}
+	return permission.TenantIDFromContext(ctx)
 }
 
 // canvasDatasetIDs returns the explicit dataset ids (all of them, preserving
@@ -52,7 +102,7 @@ func canvasDatasetIDs(ctx context.Context, explicit []string) []string {
 	if err != nil || state == nil {
 		return nil
 	}
-	if id, _ := state.Sys["dataset_id"].(string); id != "" {
+	if id, _ := state.GetSysString("dataset_id"); id != "" {
 		return []string{id}
 	}
 	return nil

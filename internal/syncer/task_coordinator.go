@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package syncer
@@ -69,18 +69,27 @@ func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskC
 	defer cancel()
 	ctx = runCtx
 
+	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "Opening source connection")
 	connector, err := c.registry.Open(ctx, taskContext)
 	if err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "[ERROR] Could not open source connection")
 		return TaskOutcome{}, err
 	}
 	if err = connector.Validate(ctx); err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "[ERROR] Source connection validation failed")
+		return TaskOutcome{}, err
+	}
+	ctx, err = prepareSyncIdentity(ctx, taskContext, connector)
+	if err != nil {
 		return TaskOutcome{}, err
 	}
 
+	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "Source connection validated")
 	switch taskContext.Task.TaskType {
 	case dao.TaskTypeSync:
 		queue, err := c.executor.RegisterTask(ctx, taskContext.Task.ID)
 		if err != nil {
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not initialize batch executor")
 			return TaskOutcome{}, err
 		}
 		defer queue.Close()

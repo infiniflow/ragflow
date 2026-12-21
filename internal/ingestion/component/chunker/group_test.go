@@ -65,14 +65,25 @@ func TestGroupTitleChunker_NewRejectsHierarchyWithoutHierarchyParam(t *testing.T
 	}
 }
 
+// decodedRecords decodes a raw chunker payload the way every component does
+// (decodeChunkerFromUpstream) and extracts the line records from the result.
+func decodedRecords(t *testing.T, payload map[string]any) []lineRecord {
+	t.Helper()
+	upstream, err := decodeChunkerFromUpstream(payload)
+	if err != nil {
+		t.Fatalf("decodeChunkerFromUpstream: %v", err)
+	}
+	return extractLineRecords(upstream)
+}
+
 // TestExtractLineRecords_MarkdownKey verifies extractLineRecords reads
 // the "markdown" payload key. Before this fix extractLineRecords only
-// looked at "text"/"content" and silently returned nil for parser
+// looked at "text" and silently returned nil for parser
 // output that carried output_format="markdown".
 func TestExtractLineRecords_MarkdownKey(t *testing.T) {
-	records := extractLineRecords(map[string]any{
-		"output_format": "markdown",
-		"markdown":      "line1\nline2\nline3",
+	records := decodedRecords(t, map[string]any{
+		"name": "t.md",
+		"json": []map[string]any{{"text": "line1\nline2\nline3", "doc_type_kwd": "text"}},
 	})
 	if len(records) != 3 {
 		t.Fatalf("got %d records, want 3", len(records))
@@ -84,12 +95,27 @@ func TestExtractLineRecords_MarkdownKey(t *testing.T) {
 	}
 }
 
+// TestExtractLineRecords_DeclaredFormatBeatsStrayEmptyText pins the
+// output_format-driven payload selection (python parity): a declared
+// "markdown" payload is read even when a stray empty "text" key is present,
+// so an empty alias key cannot silently swallow the whole document.
+func TestExtractLineRecords_DeclaredFormatBeatsStrayEmptyText(t *testing.T) {
+	records := decodedRecords(t, map[string]any{
+		"name": "t.md",
+		"json": []map[string]any{{"text": "line1\nline2", "doc_type_kwd": "text"}},
+		"text": "",
+	})
+	if len(records) != 2 {
+		t.Fatalf("got %d records, want 2 from the declared markdown payload", len(records))
+	}
+}
+
 // TestExtractLineRecords_HTMLKey verifies extractLineRecords reads the
 // "html" payload key, same safety-net rationale as TestMarkdownKey.
 func TestExtractLineRecords_HTMLKey(t *testing.T) {
-	records := extractLineRecords(map[string]any{
-		"output_format": "html",
-		"html":          "<p>first</p>\n<p>second</p>",
+	records := decodedRecords(t, map[string]any{
+		"name": "t.html",
+		"json": []map[string]any{{"text": "<p>first</p>\n<p>second</p>", "doc_type_kwd": "text"}},
 	})
 	if len(records) != 2 {
 		t.Fatalf("got %d records, want 2", len(records))
@@ -99,8 +125,9 @@ func TestExtractLineRecords_HTMLKey(t *testing.T) {
 // TestExtractLineRecords_TextKeyStillWorks ensures the existing "text"
 // key path is not broken by the addition of "markdown"/"html".
 func TestExtractLineRecords_TextKeyStillWorks(t *testing.T) {
-	records := extractLineRecords(map[string]any{
-		"text": "hello\nworld",
+	records := decodedRecords(t, map[string]any{
+		"name": "t.txt",
+		"json": []map[string]any{{"text": "hello\nworld", "doc_type_kwd": "text"}},
 	})
 	if len(records) != 2 {
 		t.Fatalf("got %d records, want 2", len(records))
@@ -113,7 +140,7 @@ func TestExtractLineRecords_ParserStructuredTextSplitsLines(t *testing.T) {
 		t.Fatalf("TextParser.ParseWithResult: %v", parsed.Err)
 	}
 
-	records := extractLineRecords(map[string]any{
+	records := decodedRecords(t, map[string]any{
 		"name":          "notes.txt",
 		"output_format": "json",
 		"json":          parsed.JSON,
@@ -161,7 +188,7 @@ func TestTitleFamilyChunkersRecognizeHeadingsAfterFirstParserLine(t *testing.T) 
 			if err != nil {
 				t.Fatalf("Invoke: %v", err)
 			}
-			chunks, _ := out["chunks"].([]map[string]any)
+			chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 			if len(chunks) != 2 {
 				t.Fatalf("got %d chunks, want one per heading section", len(chunks))
 			}
@@ -183,10 +210,7 @@ func TestGroupTitleChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Errorf("chunks = %d, want 0", len(chunks))
 	}
@@ -205,12 +229,12 @@ func TestGroupTitleChunker_Headings_ASCII(t *testing.T) {
 	input := "# Heading One\nBody line under H1.\nAnother body line.\n# Heading Two\nBody under second H1."
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": input,
+		"json": []map[string]any{{"text": input, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -228,12 +252,12 @@ func TestGroupTitleChunker_RootChunkAsHeading_StillSingleGroup(t *testing.T) {
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": "Body without any heading here.\nMore body.",
+		"json": []map[string]any{{"text": "Body without any heading here.\nMore body.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -255,6 +279,42 @@ func TestResolveGroupTargetLevel_UsesMostLevelDirectly(t *testing.T) {
 	pSet := &titleChunkerParam{TitleChunkerParam: schema.TitleChunkerParam{Method: "group", Hierarchy: &h}}
 	if got := resolveGroupTargetLevel(levels, pSet, 2); got != 3 {
 		t.Errorf("hierarchy=2: got %d, want 3 (resolve_target_level)", got)
+	}
+}
+
+// TestGroupChunker_MergeCeilingFollowsChunkTokenCap pins that the group merge
+// ceiling is the configured chunk_token_cap, as in Python's
+// group_chunker.build_chunks (`cap = self.param.chunk_token_cap or 0`). The Go
+// port merged against a hard-coded 1024 instead, so a cap above that split the
+// section earlier than configured, and a cap below it merged records past the
+// configured ceiling and let the post-build cap re-split them at token
+// boundaries instead of at record boundaries.
+func TestGroupChunker_MergeCeilingFollowsChunkTokenCap(t *testing.T) {
+	line := strings.TrimSpace(strings.Repeat("lorem ipsum dolor sit amet ", 120)) // ~600 tokens
+	mk := func(cap int) []map[string]any {
+		c, err := NewGroupTitleChunker(map[string]any{
+			"levels":          [][]string{{`^# `}},
+			"chunk_token_cap": cap,
+		})
+		if err != nil {
+			t.Fatalf("NewGroupTitleChunker(cap=%d): %v", cap, err)
+		}
+		text := "# Section A\n" + line + "\n" + line + "\n" + line
+		out, err := c.Invoke(t.Context(), nil, map[string]any{
+			"name": "doc.md",
+			"json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
+		})
+		if err != nil {
+			t.Fatalf("Invoke(cap=%d): %v", cap, err)
+		}
+		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		return chunks
+	}
+
+	// ~1800 tokens in one section: under a 2048 ceiling the whole section is one
+	// chunk; the hard-coded 1024 ceiling produced two.
+	if got := len(mk(2048)); got != 1 {
+		t.Errorf("chunk_token_cap=2048: got %d chunks, want 1", got)
 	}
 }
 
@@ -281,7 +341,7 @@ func TestGroupChunker_StructuredMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	found := false
 	for _, ck := range chunks {
 		if dt, _ := ck["doc_type_kwd"].(string); dt == "image" {
@@ -322,7 +382,7 @@ func TestGroupChunker_MergesPDFPositionsAndRemovesTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("no chunks emitted")
 	}
@@ -337,7 +397,7 @@ func TestGroupChunker_MergesPDFPositionsAndRemovesTags(t *testing.T) {
 			t.Errorf("parser position tags leaked into chunk text: %q", text)
 		}
 		// (b) positions must be merged across both records.
-		pos, ok := ck["positions"].([][]float64)
+		pos, ok := ck["positions"].([][]any)
 		if !ok {
 			t.Fatalf("positions missing or wrong type %T on merged group chunk", ck["positions"])
 		}
@@ -361,7 +421,7 @@ func TestGroupTitleChunker_InvokeDeterministic(t *testing.T) {
 	}
 	inputs := map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a1\nbody a2\n# B\nbody b1\nbody b2",
+		"json": []map[string]any{{"text": "# A\nbody a1\nbody a2\n# B\nbody b1\nbody b2", "doc_type_kwd": "text"}},
 	}
 	var firstLen int
 	var firstTexts []string
@@ -370,7 +430,7 @@ func TestGroupTitleChunker_InvokeDeterministic(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Invoke run %d: %v", run, err)
 		}
-		chunks, _ := out["chunks"].([]map[string]any)
+		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 		texts := make([]string, len(chunks))
 		for i, ck := range chunks {
 			texts[i], _ = ck["text"].(string)

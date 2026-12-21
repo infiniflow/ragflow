@@ -1,23 +1,114 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 )
+
+// documentPipelineVersionOutdated reports whether a document pinned pipeline
+// version is still the latest of its canvas. Informational only; a non-latest
+// version remains usable. Returns false with no pinned pipeline.
+func documentPipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
+	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
+		return false
+	}
+	latest, err := dao.NewUserCanvasVersionDAO().GetLatest(ctx, dao.DB, strings.TrimSpace(*pipelineID))
+	if err != nil || latest == nil {
+		return false
+	}
+	return latest.ID != *versionID
+}
+
+// documentPipelineVersionOutdatedBatch is the list-endpoint variant of
+// documentPipelineVersionOutdated: it resolves the latest version id from a
+// precomputed {canvasID: latestVersionID} map (one query for the whole page)
+// instead of a GetLatest per row. A canvas absent from the map (no versions)
+// is treated as not-outdated.
+func documentPipelineVersionOutdatedBatch(latestByCanvas map[string]string, pipelineID, versionID *string) bool {
+	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
+		return false
+	}
+	latestID, ok := latestByCanvas[strings.TrimSpace(*pipelineID)]
+	if !ok {
+		return false
+	}
+	return latestID != *versionID
+}
+
+// documentPipelineVersionOutdatedWith picks the batch resolver when a precomputed
+// map is supplied (list endpoints) and falls back to the per-document GetLatest
+// otherwise (single-document responses).
+func documentPipelineVersionOutdatedWith(ctx context.Context, latestByCanvas map[string]string, pipelineID, versionID *string) bool {
+	if latestByCanvas != nil {
+		return documentPipelineVersionOutdatedBatch(latestByCanvas, pipelineID, versionID)
+	}
+	return documentPipelineVersionOutdated(ctx, pipelineID, versionID)
+}
+
+// latestVersionIDsByCanvasDocs resolves the latest version id per canvas for the
+// given documents in one query, so a document list page computes every row's
+// outdated flag without an N+1 of GetLatest calls. Returns nil when no document
+// pins a pipeline (or on error), letting callers fall back to per-document
+// resolution.
+func latestVersionIDsByCanvasDocs(ctx context.Context, docs []*entity.Document) map[string]string {
+	ids := make([]string, 0, len(docs))
+	seen := make(map[string]struct{}, len(docs))
+	for _, doc := range docs {
+		if doc == nil || doc.PipelineID == nil {
+			continue
+		}
+		id := strings.TrimSpace(*doc.PipelineID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	m, err := dao.NewUserCanvasVersionDAO().LatestIDsByCanvasIDs(ctx, dao.DB, ids)
+	if err != nil {
+		return nil
+	}
+	return m
+}
 
 // escapeSQLLikePattern escapes the SQL LIKE wildcards ('%', '_') and
 // the escape character itself ('!') so a literal user-supplied
 // filename can be safely interpolated into a `LIKE ? ESCAPE '!'`
 // pattern. Without this, "%.png" would match any string ending in
 // ".png" and "_" would match a single character — bypassing the
-// filename-specific authorization check. PR review round 5, Major #8.
+// filename-specific authorization check.
 func escapeSQLLikePattern(s string) string {
 	r := strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`)
 	return r.Replace(s)
@@ -51,6 +142,7 @@ func (s *DocumentService) ListDocuments(ctx context.Context, page, pageSize int)
 		latestEventsByDocument = make(map[string]*service.IngestionEventItem)
 	}
 
+	latestVersionByCanvas := latestVersionIDsByCanvasDocs(ctx, documents)
 	responses := make([]*DocumentResponse, len(documents))
 	for i, doc := range documents {
 		var task *entity.IngestionTask
@@ -59,13 +151,13 @@ func (s *DocumentService) ListDocuments(ctx context.Context, page, pageSize int)
 			task = taskMap[doc.ID]
 			latestEvent = latestEventsByDocument[doc.ID]
 		}
-		responses[i] = s.toResponseWithTask(doc, task, latestEvent)
+		responses[i] = s.toResponseWithTask(ctx, doc, task, latestEvent, latestVersionByCanvas)
 	}
 
 	return responses, total, nil
 }
 
-func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, docIDs []string) (map[string]string, error) {
+func (s *DocumentService) GetThumbnails(ctx context.Context, docIDs []string) (map[string]string, error) {
 	if len(docIDs) == 0 {
 		return map[string]string{}, nil
 	}
@@ -77,7 +169,7 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, docI
 
 	result := make(map[string]string, len(documents))
 	for _, document := range documents {
-		if document == nil || !s.kbDAO.Accessible(ctx, dao.DB, document.KbID, userID) {
+		if document == nil || service.CheckDocumentAccess(ctx, document.ID, document.KbID, permission.OperationRead) != nil {
 			continue
 		}
 
@@ -94,6 +186,51 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, docI
 	}
 
 	return result, nil
+}
+
+// SourceDirectory is one navigable folder inside a zero-copy source.
+type SourceDirectory struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Total int64  `json:"total"`
+}
+
+// ListSourceDirectories returns the folders directly under parentPath, with the
+// number of documents in each subtree, so the dataset page can browse the source
+// structure the same way the file page does.
+func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]SourceDirectory, error) {
+	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID)
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.Trim(strings.TrimSpace(parentPath), "/")
+	folders := make([]SourceDirectory, 0, 8)
+	index := map[string]int{}
+	for _, row := range counts {
+		rest := row.Dir
+		if prefix != "" {
+			if !strings.HasPrefix(row.Dir, prefix+"/") {
+				continue
+			}
+			rest = strings.TrimPrefix(row.Dir, prefix+"/")
+		}
+		name, _, _ := strings.Cut(rest, "/")
+		if name == "" {
+			continue
+		}
+		folderPath := name
+		if prefix != "" {
+			folderPath = prefix + "/" + name
+		}
+		if position, ok := index[folderPath]; ok {
+			folders[position].Total += row.Total
+			continue
+		}
+		index[folderPath] = len(folders)
+		folders = append(folders, SourceDirectory{Name: name, Path: folderPath, Total: row.Total})
+	}
+	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
+	return folders, nil
 }
 
 // ListDocumentsByDatasetID list documents by knowledge base ID
@@ -117,7 +254,6 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 	if err != nil {
 		return nil, 0, err
 	}
-
 	responses := make([]*entity.DocumentListItem, len(documents))
 	for i, doc := range documents {
 		responses[i] = doc
@@ -212,6 +348,7 @@ func (s *DocumentService) GetDocumentsByAuthorID(ctx context.Context, authorID, 
 		latestEventsByDocument = make(map[string]*service.IngestionEventItem)
 	}
 
+	latestVersionByCanvas := latestVersionIDsByCanvasDocs(ctx, documents)
 	responses := make([]*DocumentResponse, len(documents))
 	for i, doc := range documents {
 		var task *entity.IngestionTask
@@ -220,7 +357,7 @@ func (s *DocumentService) GetDocumentsByAuthorID(ctx context.Context, authorID, 
 			task = taskMap[doc.ID]
 			latestEvent = latestEventsByDocument[doc.ID]
 		}
-		responses[i] = s.toResponseWithTask(doc, task, latestEvent)
+		responses[i] = s.toResponseWithTask(ctx, doc, task, latestEvent, latestVersionByCanvas)
 	}
 
 	return responses, total, nil
@@ -229,7 +366,7 @@ func (s *DocumentService) GetDocumentsByAuthorID(ctx context.Context, authorID, 
 // toResponse convert model.Document to DocumentResponse
 func (s *DocumentService) toResponse(ctx context.Context, doc *entity.Document) (*DocumentResponse, error) {
 	if s.ingestionTaskDAO == nil || doc == nil || doc.ID == "" {
-		return s.toResponseWithTask(doc, nil, nil), nil
+		return s.toResponseWithTask(ctx, doc, nil, nil, nil), nil
 	}
 	task, err := s.ingestionTaskDAO.GetByDocumentID(ctx, dao.DB, doc.ID)
 	if err != nil {
@@ -240,7 +377,7 @@ func (s *DocumentService) toResponse(ctx context.Context, doc *entity.Document) 
 		common.Warn(fmt.Sprintf("get latest ingestion event for document %s: %v", doc.ID, err))
 		latestEventsByDocument = make(map[string]*service.IngestionEventItem)
 	}
-	return s.toResponseWithTask(doc, task, latestEventsByDocument[doc.ID]), nil
+	return s.toResponseWithTask(ctx, doc, task, latestEventsByDocument[doc.ID], nil), nil
 }
 
 func (s *DocumentService) latestIngestionEventsByDocument(ctx context.Context, tasksByDocument map[string]*entity.IngestionTask) (map[string]*service.IngestionEventItem, error) {
@@ -294,7 +431,7 @@ func (s *DocumentService) LatestIngestionEventsByPipelineLogIDs(ctx context.Cont
 	return items, nil
 }
 
-func (s *DocumentService) toResponseWithTask(doc *entity.Document, task *entity.IngestionTask, latestEvent *service.IngestionEventItem) *DocumentResponse {
+func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Document, task *entity.IngestionTask, latestEvent *service.IngestionEventItem, latestByCanvas map[string]string) *DocumentResponse {
 	if doc == nil {
 		return nil
 	}
@@ -319,32 +456,45 @@ func (s *DocumentService) toResponseWithTask(doc *entity.Document, task *entity.
 		}
 		updatedAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
 	}
-	ingestionStatus := "UNSTART"
+	taskStatus := ""
 	if task != nil && task.Status != "" {
-		ingestionStatus = task.Status
+		taskStatus = task.Status
 	}
+	// Only the empty-parse marker distinguishes an empty parse from no parse.
+	if doc.RestoredVersion != nil && doc.ChunkNum == 0 {
+		if known, err := chunkversion.HasEmptyParseMarker(ctx, dao.DB, doc.ID); err == nil && known {
+			doc.RestoredFromParse = true
+		}
+	}
+	ingestionStatus := doc.IngestionStatusWith(taskStatus)
 	return &DocumentResponse{
-		ID:                   doc.ID,
-		Name:                 doc.Name,
-		KbID:                 doc.KbID,
-		ParserID:             doc.ParserID,
-		PipelineID:           doc.PipelineID,
-		Type:                 doc.Type,
-		SourceType:           doc.SourceType,
-		CreatedBy:            doc.CreatedBy,
-		Location:             doc.Location,
-		Size:                 doc.Size,
-		TokenNum:             doc.TokenNum,
-		ChunkNum:             doc.ChunkNum,
-		Progress:             doc.Progress,
-		ProgressMsg:          doc.ProgressMsg,
-		LatestIngestionEvent: latestEvent,
-		ProcessBeginAt:       doc.ProcessBeginAt,
-		ProcessDuration:      doc.ProcessDuration,
-		Suffix:               doc.Suffix,
-		IngestionStatus:      ingestionStatus,
-		Status:               doc.Status,
-		CreatedAt:            createdAt,
-		UpdatedAt:            updatedAt,
+		ID:                doc.ID,
+		Name:              doc.Name,
+		KbID:              doc.KbID,
+		ParserID:          doc.ParserID,
+		PipelineID:        doc.PipelineID,
+		PipelineVersionID: doc.PipelineVersionID,
+		// True when the pinned version is no longer the latest of its canvas.
+		// Informational only; never blocks parse.
+		PipelineVersionOutdated: documentPipelineVersionOutdatedWith(ctx, latestByCanvas, doc.PipelineID, doc.PipelineVersionID),
+		Type:                    doc.Type,
+		SourceType:              doc.SourceType,
+		CreatedBy:               doc.CreatedBy,
+		Location:                doc.Location,
+		SourceLocator:           doc.SourceLocator,
+		Size:                    doc.Size,
+		TokenNum:                doc.TokenNum,
+		ChunkNum:                doc.ChunkNum,
+		Progress:                doc.Progress,
+		ProgressMsg:             doc.ProgressMsg,
+		LatestIngestionEvent:    latestEvent,
+		ProcessBeginAt:          doc.ProcessBeginAt,
+		ProcessDuration:         doc.ProcessDuration,
+		Suffix:                  doc.Suffix,
+		RestoredVersion:         doc.RestoredVersion,
+		IngestionStatus:         ingestionStatus,
+		Status:                  doc.Status,
+		CreatedAt:               createdAt,
+		UpdatedAt:               updatedAt,
 	}
 }

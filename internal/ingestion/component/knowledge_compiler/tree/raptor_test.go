@@ -1,9 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tree
 
 import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/tokenizer"
@@ -108,7 +125,7 @@ func TestSummarizeTextsFailsAfterMaxRetries(t *testing.T) {
 	f := &fakeChat{responses: []*common.ChatResponse{
 		{Content: "**ERROR** 1"}, {Content: "**ERROR** 2"}, {Content: "**ERROR** 3"},
 	}}
-	if _, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 512); err == nil {
+	if _, err := summarizeTexts(common.WithRetryDelay(context.Background(), time.Millisecond), depsWithChat(f), "llm", "sys", "user", 512); err == nil {
 		t.Fatal("expected error after exhausting retries")
 	}
 	if f.calls != raptorMaxRetries {
@@ -167,7 +184,7 @@ func TestBuildTreeNoPanicWhenAllSummariesFail(t *testing.T) {
 		{Text: "beta", Vector: []float32{0, 1, 0, 0}},
 	}
 	var products []common.Product
-	if err := buildTree(context.Background(), deps, "llm", "t", "d", chunks, 4, "", common.Param{}, &products, nil); err != nil {
+	if err := buildTree(common.WithRetryDelay(context.Background(), time.Millisecond), deps, "llm", "t", "d", chunks, 4, "", common.Param{}, &products, nil); err != nil {
 		t.Fatalf("buildTree returned unexpected error: %v", err)
 	}
 	if len(products) != 0 {

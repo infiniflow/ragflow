@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { parseWikiLinkHref } from './wiki-link-util';
 
 describe('parseWikiLinkHref', () => {
@@ -21,6 +37,17 @@ describe('parseWikiLinkHref', () => {
     ['/artifact/dataset/entity/person/张角', 'entity', 'person/张角'],
     ['topic/智能体', 'topic', '智能体'],
     ['/entity/location/长社', 'entity', 'location/长社'],
+    [
+      // Lexical prepends https:// to scheme-less hrefs when rendering DOM.
+      'https://artifact/dataset/entity/person/张角',
+      'entity',
+      'person/张角',
+    ],
+    [
+      'http://artifact/fb9bfae2a00b43e59ecaea5e86d90c91/entity/org/荣国府',
+      'entity',
+      'org/荣国府',
+    ],
   ])('preserves internal link %s', (href, pageType, slug) => {
     expect(parseWikiLinkHref(href)).toEqual({ pageType, slug });
   });

@@ -14,22 +14,18 @@
 //  limitations under the License.
 //
 
-// TextParser (port-rag-flow-pipeline-to-go.md Phase 2.5 Slice 1).
+// TextParser parses plain text and source code files.
 //
-// The python rag/flow/parser/parser.py:_code path (L1066) routes
-// .txt / .py / .js / .java / .c / .cpp / .h / .php / .go / .ts / .sh
-// / .cs / .kt / .sql files through deepdoc.parser.TxtParser. The Go
-// side needs a parser for these families so `text&code` resolves to a
-// real ParseResultProducer.
-//
-// TextParser decodes and normalizes text&code input, then emits one parser
-// unit. Chunk boundaries belong to GeneralChunker, not to this parser.
+// It decodes and normalizes the input, then emits one parser unit.
+// Chunk boundaries belong to GeneralChunker, not to this parser.
 
 package parser
 
 import (
 	"context"
 	"strings"
+
+	"ragflow/internal/parser/charset"
 )
 
 // TextParser is the text&code family parser. It implements the
@@ -45,15 +41,14 @@ func NewTextParser() *TextParser {
 // output format is "json" to mirror the parser component boundary. No fixed
 // delimiter or token budget is applied here.
 func (p *TextParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	decoded, encName := DecodeToUTF8(data, "text/plain")
+	decoded, encName := charset.DecodeToUTF8(data, "text/plain")
 	return ParseResult{
-		OutputFormat: "json",
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
 		},
-		JSON: []map[string]any{NewTextJSONItem(normalizeTextNewlines(string(decoded)))},
+		JSON: []DocItem{NewTextJSONItem(normalizeTextNewlines(string(decoded)))},
 	}
 }
 

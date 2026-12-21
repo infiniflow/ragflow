@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MemoriesFormField } from '@/components/memories-form-field';
 import { BlockButton, Button } from '@/components/ui/button';
 import {
@@ -18,7 +34,6 @@ import { useFieldArray, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import { ExportFileType } from '../../constant';
-import { useOwnerTenantId } from '../../context';
 import { INextOperatorForm } from '../../interface';
 import { FormWrapper } from '../components/form-wrapper';
 import { PromptEditor } from '../components/prompt-editor';
@@ -29,7 +44,6 @@ import { useWatchFormChange } from './use-watch-change';
 
 function MessageForm({ node }: INextOperatorForm) {
   const { t } = useTranslation();
-  const ownerTenantId = useOwnerTenantId();
 
   const values = useValues(node);
 
@@ -165,10 +179,7 @@ function MessageForm({ node }: INextOperatorForm) {
             </FormItem>
           </>
         )}
-        <MemoriesFormField
-          label={t('flow.saveToMemory')}
-          ownerTenantId={ownerTenantId}
-        ></MemoriesFormField>
+        <MemoriesFormField label={t('flow.saveToMemory')} />
         <UserIdFormField></UserIdFormField>
       </FormWrapper>
     </Form>

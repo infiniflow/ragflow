@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -12,15 +28,12 @@ import (
 	"ragflow/internal/utility"
 )
 
-// CIDPattern matches pdfminer's CID placeholder like "(cid:123)".
-//
-// Python: pdf_parser.py:198 _CID_PATTERN
+// CIDPattern matches the CID placeholder format "(cid:123)" produced by
+// PDF text extraction.
 var CIDPattern = regexp.MustCompile(`\(cid\s*:\s*\d+\s*\)`)
 
 // subsetFontPattern matches PDF subset font prefixes like "ABCDEF+".
 // PDF subset fonts use a 2-6 uppercase alphanumeric tag followed by '+'.
-//
-// Python: pdf_parser.py:261 _has_subset_font_prefix()
 var subsetFontPattern = regexp.MustCompile(`^[A-Z0-9]{2,6}\+`)
 
 // HasSubsetFontPrefix checks if a font name has a PDF subset prefix.
@@ -30,8 +43,6 @@ var subsetFontPattern = regexp.MustCompile(`^[A-Z0-9]{2,6}\+`)
 //	HasSubsetFontPrefix("DY1+ZLQDm1-1") → true
 //	HasSubsetFontPrefix("SimSun")        → false
 //	HasSubsetFontPrefix("")              → false
-//
-// Python: pdf_parser.py:253 _has_subset_font_prefix()
 func HasSubsetFontPrefix(fontname string) bool {
 	if fontname == "" {
 		return false
@@ -47,8 +58,6 @@ func HasSubsetFontPrefix(fontname string) bool {
 //   - Control characters (except tab, newline, carriage return)
 //   - C1 control range U+0080-U+009F
 //   - Unicode categories "Cn" (unassigned) or "Cs" (surrogate)
-//
-// Python: pdf_parser.py:201 _is_garbled_char()
 //
 // Example:
 //
@@ -96,8 +105,6 @@ func IsGarbledChar(ch string) bool {
 // IsGarbledText checks if a text string contains too many garbled characters.
 // Also detects CID placeholder patterns like "(cid:123)".
 //
-// Python: pdf_parser.py:229 _is_garbled_text()
-//
 // Example:
 //
 //	IsGarbledText("正常文本", 0.5)     → false
@@ -136,8 +143,6 @@ func IsGarbledText(text string, threshold float64) bool {
 // Detection: if ≥30% of characters come from subset fonts AND
 // <5% are CJK/Hangul/Kana AND >40% are ASCII punctuation/symbols,
 // the page is likely garbled.
-//
-// Python: pdf_parser.py:264 _is_garbled_by_font_encoding()
 //
 // Example:
 //

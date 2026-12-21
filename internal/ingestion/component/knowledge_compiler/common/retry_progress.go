@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
@@ -23,18 +39,22 @@ func (r *RetryFailureReporter) FailureMessage(attempt, total int, delay time.Dur
 	if r == nil {
 		return "", false
 	}
+	level := "[WARN]"
+	if final {
+		level = "[ERROR]"
+	}
 	compact := CompactError(err)
 	if compact != r.lastError {
 		r.lastError = compact
 		r.failures = 1
-		return formatRetryFailure(attempt, total, delay, compact), true
+		return fmt.Sprintf("%s LLM call failed (attempt %d/%d): %s%s", level, attempt, total, compact, retryDelaySuffix(delay)), true
 	}
 	r.failures++
 	if final {
-		return fmt.Sprintf("[ERROR] LLM call failed after %d attempts (%d repeated failures): %s", attempt, r.failures-1, compact), true
+		return fmt.Sprintf("%s LLM call failed after %d attempts (%d repeated failures): %s", level, attempt, r.failures-1, compact), true
 	}
 	if r.failures > 1 && (r.failures-1)%retryFailureReportEvery == 0 {
-		return fmt.Sprintf("[ERROR] LLM call failed: %d repeated failures (latest attempt %d/%d): %s%s", r.failures-1, attempt, total, compact, retryDelaySuffix(delay)), true
+		return fmt.Sprintf("%s LLM call failed: %d repeated failures (latest attempt %d/%d): %s%s", level, r.failures-1, attempt, total, compact, retryDelaySuffix(delay)), true
 	}
 	return "", false
 }
@@ -49,10 +69,6 @@ func (r *RetryFailureReporter) RecoveryMessage(attempt int) (string, bool) {
 	r.lastError = ""
 	r.failures = 0
 	return message, true
-}
-
-func formatRetryFailure(attempt, total int, delay time.Duration, compact string) string {
-	return fmt.Sprintf("[ERROR] LLM call failed (attempt %d/%d): %s%s", attempt, total, compact, retryDelaySuffix(delay))
 }
 
 func retryDelaySuffix(delay time.Duration) string {

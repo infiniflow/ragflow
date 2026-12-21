@@ -1,24 +1,28 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"ragflow/internal/engine/types"
+	"ragflow/internal/tokenizer"
 )
 
 func TestNewQueryBuilder(t *testing.T) {
@@ -28,8 +32,8 @@ func TestNewQueryBuilder(t *testing.T) {
 	}
 	// Check default fields
 	expectedFields := []string{
-		"title_tks^10",
-		"title_sm_tks^5",
+		"title_tks^2",
+		"title_sm_tks^2",
 		"important_kwd^30",
 		"important_tks^20",
 		"question_tks^20",
@@ -97,6 +101,10 @@ func TestQueryBuilder_SubSpecialChar(t *testing.T) {
 		{"Tilde", "~tilde", `\~tilde`},
 		{"Caret", "^caret", `\^caret`},
 		{"Multiple", `:{}/[]-*"()|+~^`, `\:\{\}\/\[\]\-\*\"\(\)\|\+\~\^`},
+		{"Single quote removed", "it's", "its"},
+		{"Question mark", "a?b", `a\?b`},
+		{"Trim surrounding spaces", " x ", "x"},
+		{"Quote stripped then trimmed", " ' x ' ", "x"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -290,7 +298,7 @@ func TestQueryBuilder_Question(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			expr, keywords := qb.Question(tt.txt, tt.tbl, tt.minMatch)
+			expr, keywords := qb.Question(tt.txt, tt.tbl, tt.minMatch, "")
 			if tt.expectNil && expr != nil {
 				t.Errorf("Question(%q) expected nil expr, got %v", tt.txt, expr)
 			}
@@ -304,6 +312,40 @@ func TestQueryBuilder_Question(t *testing.T) {
 				t.Errorf("Question(%q) keywords check failed, got %v", tt.txt, keywords)
 			}
 		})
+	}
+}
+
+func TestQueryBuilder_QuestionHyphenatedKeywordKeepsPhrase(t *testing.T) {
+	qb := NewQueryBuilder()
+
+	expr, _ := qb.Question("PPR-9087", "test", 0.5, "")
+	if expr == nil {
+		t.Fatal("Question returned nil expression for a hyphenated keyword")
+	}
+
+	const phrase = `"ppr-9087"^5.0`
+	if !strings.Contains(expr.MatchingText, phrase) {
+		t.Fatalf("hyphenated query %q does not preserve the complete phrase: %q", phrase, expr.MatchingText)
+	}
+	if !strings.HasPrefix(expr.MatchingText, phrase+" ") {
+		t.Fatalf("complete hyphenated phrase should be evaluated before split terms: %q", expr.MatchingText)
+	}
+
+	plainExpr, _ := qb.Question("PPR 9087", "test", 0.5, "")
+	if plainExpr == nil {
+		t.Fatal("Question returned nil expression for a plain keyword query")
+	}
+	if strings.Contains(plainExpr.MatchingText, phrase) {
+		t.Fatalf("plain keyword query unexpectedly contains a hyphenated phrase: %q", plainExpr.MatchingText)
+	}
+}
+
+func TestQueryBuilder_AddHyphenatedPhrasesCapsInput(t *testing.T) {
+	qb := NewQueryBuilder()
+	query := qb.addHyphenatedPhrases("base", strings.Repeat("id-1 ", 257))
+
+	if got := strings.Count(query, `"id-1"^5.0`); got != 256 {
+		t.Fatalf("hyphenated phrase count = %d, want 256", got)
 	}
 }
 
@@ -377,8 +419,8 @@ func TestQueryBuilder_Paragraph(t *testing.T) {
 			}
 			// Check default fields
 			defaultFields := []string{
-				"title_tks^10",
-				"title_sm_tks^5",
+				"title_tks^2",
+				"title_sm_tks^2",
 				"important_kwd^30",
 				"important_tks^20",
 				"question_tks^20",
@@ -441,5 +483,97 @@ func TestQueryBuilder_SetQueryFields(t *testing.T) {
 	expr := qb.Paragraph("", []string{"test"}, 0)
 	if !reflect.DeepEqual(expr.Fields, newFields) {
 		t.Errorf("Paragraph fields not updated after SetQueryFields, got %v, want %v", expr.Fields, newFields)
+	}
+}
+
+// TestQueryBuilder_Question_SynonymSingleQuote ensures English synonyms are
+// cleaned of single quotes before being embedded in the full-text query.
+// WordNet returns e.g. "cat-o'-nine-tails" for "cat", and a raw single quote
+// breaks the Infinity query parser (see #13823).
+//
+// The Infinity engine's Tokenize returns the input unchanged, so quote
+// stripping is done by cleanSynonym, not by the analyzer. Set the engine
+// explicitly so the test does not pass via cleanSynonym's error fallback
+// when the tokenizer pool is uninitialized.
+func TestQueryBuilder_Question_SynonymSingleQuote(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	defer tokenizer.SetEngineType("")
+	tok, err := tokenizer.Tokenize("cat-o'-nine-tails")
+	if err != nil {
+		t.Fatalf("Tokenize: %v", err)
+	}
+	if tok != "cat-o'-nine-tails" {
+		t.Fatalf("infinity Tokenize = %q, want input unchanged", tok)
+	}
+
+	qb := NewQueryBuilder()
+	qb.synonym.dictionary = map[string][]string{
+		"cat": {"cat-o'-nine-tails", "'"},
+	}
+	expr, keywords := qb.Question("black cat sleeping near warm fire", "test", 0.3, "")
+	if expr == nil {
+		t.Fatal("Question returned nil expr")
+	}
+	if strings.Contains(expr.MatchingText, "'") {
+		t.Errorf("MatchingText contains single quote: %q", expr.MatchingText)
+	}
+	if strings.Contains(expr.MatchingText, `""`) {
+		t.Errorf("MatchingText contains empty synonym phrase: %q", expr.MatchingText)
+	}
+	if !strings.Contains(expr.MatchingText, `"cat-o-nine-tails"`) {
+		t.Errorf("MatchingText missing cleaned synonym: %q", expr.MatchingText)
+	}
+	if strings.Contains(expr.MatchingText, `\`) {
+		t.Errorf("MatchingText escaped a synonym character: %q", expr.MatchingText)
+	}
+	for _, kw := range keywords {
+		if strings.Contains(kw, "'") || strings.TrimSpace(kw) == "" {
+			t.Errorf("keyword not cleaned: %q (all: %q)", kw, keywords)
+		}
+	}
+}
+
+// TestQueryBuilder_Question_SynonymQuestionMark checks a synonym that contains
+// "?" once the Infinity tokenizer is initialized. SetEngineType("infinity")
+// makes Tokenize return the input unchanged, so "?" is preserved (the C++
+// analyzer, used only when the engine is not "infinity", rewrites "what?cat"
+// to "what cat"). Python's English branch does not escape "?", and neither
+// does this path.
+func TestQueryBuilder_Question_SynonymQuestionMark(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	defer tokenizer.SetEngineType("")
+	tok, err := tokenizer.Tokenize("what?cat")
+	if err != nil {
+		t.Fatalf("Tokenize: %v", err)
+	}
+	if tok != "what?cat" {
+		t.Fatalf("infinity Tokenize = %q, want input unchanged", tok)
+	}
+
+	qb := NewQueryBuilder()
+	qb.synonym.dictionary = map[string][]string{
+		"cat": {"what?cat"},
+	}
+	expr, keywords := qb.Question("black cat sleeping near warm fire", "test", 0.3, "")
+	if expr == nil {
+		t.Fatal("Question returned nil expr")
+	}
+	if !strings.Contains(expr.MatchingText, `"what?cat"`) {
+		t.Errorf("MatchingText missing unescaped synonym: %q", expr.MatchingText)
+	}
+	if strings.Contains(expr.MatchingText, `\`) {
+		t.Errorf("MatchingText should not escape ?: %q", expr.MatchingText)
+	}
+	found := false
+	for _, kw := range keywords {
+		if strings.Contains(kw, `\`) {
+			t.Errorf("keyword should not be escaped: %q", kw)
+		}
+		if kw == "what?cat" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("keywords missing cleaned synonym %q: %q", "what?cat", keywords)
 	}
 }

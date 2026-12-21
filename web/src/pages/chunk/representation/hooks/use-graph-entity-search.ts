@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { type SelectWithSearchFlagOptionType } from '@/components/originui/select-with-search';
 import {
   findEntityDisplayNameByKeyword,
@@ -69,6 +85,7 @@ export function useGraphEntitySearch(
       }
       setSelectedNodeId(name);
       setGraphKeywords(name);
+      setSearchKeyword('');
       const entity = (selectedTemplate?.entities ?? []).find(
         (item) => getEntityDisplayName(item) === name,
       );
@@ -139,7 +156,13 @@ export function useGraphEntitySearch(
     isGraphKind,
     entityOptions,
     searchKeyword,
-    graphSelectValue: selectedEntityName || graphKeywords,
+    // Mirror the fetch driver (debouncedSearchKeyword || graphKeywords): the
+    // two keyword inputs swap whenever the result kind flips isGraphKind, so
+    // when the expandable-input channel drove the current subgraph, show its
+    // keyword — not a stale graph keyword left behind by an earlier failed
+    // Enter search.
+    graphSelectValue:
+      selectedEntityName || debouncedSearchKeyword || graphKeywords,
     highlightNodeId: selectedEntityName || null,
     handleSelectEntity,
     handleNoMatchEnter,

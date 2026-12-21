@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -61,6 +77,17 @@ func TestNormalizeParserConfigPages(t *testing.T) {
 		}
 	})
 
+	t.Run("fractional endpoint -> error", func(t *testing.T) {
+		cfg := map[string]any{
+			"Parser:X": map[string]any{
+				"pdf": map[string]any{"pages": f64([2]float64{1.5, 3})},
+			},
+		}
+		if err := NormalizeParserConfigPages(cfg); err == nil {
+			t.Fatal("expected an error for a fractional page number")
+		}
+	})
+
 	t.Run("non-list pages -> error", func(t *testing.T) {
 		cfg := map[string]any{
 			"Parser:X": map[string]any{
@@ -76,7 +103,7 @@ func TestNormalizeParserConfigPages(t *testing.T) {
 	t.Run("no pages key -> unchanged", func(t *testing.T) {
 		cfg := map[string]any{
 			"Parser:X": map[string]any{
-				"pdf": map[string]any{"output_format": "json"},
+				"pdf": map[string]any{"parse_method": "DeepDOC"},
 			},
 		}
 		if err := NormalizeParserConfigPages(cfg); err != nil {
@@ -86,7 +113,7 @@ func TestNormalizeParserConfigPages(t *testing.T) {
 		if _, ok := pdf["pages"]; ok {
 			t.Error("pages key should not exist")
 		}
-		if pdf["output_format"] != "json" {
+		if pdf["parse_method"] != "DeepDOC" {
 			t.Error("other fields should not be touched")
 		}
 	})

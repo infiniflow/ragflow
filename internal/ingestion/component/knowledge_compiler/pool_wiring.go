@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compiler
 
@@ -33,7 +34,7 @@ import (
 // core count regardless of which stage is running.
 func init() {
 	submit := func(ctx context.Context, jobs []func() error) error {
-		return knowledge_compile.SubmitCompilerJobs(ctx, jobs)
+		return knowledge_compile.SubmitCompilerLLMJobs(ctx, jobs)
 	}
 	structure.SetBatchSubmitter(submit)
 	mindmap.SetBatchSubmitter(submit)

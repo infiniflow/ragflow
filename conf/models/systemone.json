@@ -1,0 +1,21 @@
+{
+  "name": "SystemOne",
+  "rank": 986,
+  "url": {
+    "default": "https://maas.qianwenaiapi.com/compatible-mode/v1"
+  },
+  "url_suffix": {
+    "decision": "systemone",
+    "models": "models",
+    "embedding": "embeddings"
+  },
+  "class": "systemone",
+  "models": [
+    {
+      "name": "decision-model-preview",
+      "model_types": [
+        "decision"
+      ]
+    }
+  ]
+}

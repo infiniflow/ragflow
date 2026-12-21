@@ -25,16 +25,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/storage"
 
 	"github.com/google/uuid"
@@ -64,10 +64,8 @@ func anySlice(v any) []any {
 	}
 }
 
-// retrievalParams mirrors the Python RetrievalParam shape: the
-// values the canvas node declares at build time, applied as
-// defaults to the per-invocation RetrievalRequest. The fields are
-// the same the Python agent/component/retrieval.py exposes.
+// retrievalParams holds the values the canvas node declares at build
+// time, applied as defaults to the per-invocation RetrievalRequest.
 type retrievalParams struct {
 	Query                    string
 	KbIDs                    []string
@@ -80,8 +78,7 @@ type retrievalParams struct {
 	RerankID                 string
 	EmptyResponse            string
 	CrossLanguages           []string
-	TOCEnhance               bool
-	UseKG                    bool
+	Highlight                bool
 	MetaDataFilter           map[string]any
 	RetrievalFrom            string
 }
@@ -89,8 +86,7 @@ type retrievalParams struct {
 // parseRetrievalParams reads the v1 DSL node params for Retrieval.
 // Unknown keys are ignored; nil/empty/missing-key inputs yield a
 // zero-value retrievalParams which the tool layer treats as
-// "default everything". This matches Python's
-// component.retrieval.RetrievalParam.__init__ tolerance.
+// "default everything".
 func parseRetrievalParams(params map[string]any) retrievalParams {
 	out := retrievalParams{}
 	if params == nil {
@@ -117,10 +113,10 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 		out.UserID = v
 	}
 	if v, ok := params["top_n"]; ok {
-		out.TopN = toIntParam(v)
+		out.TopN, _ = common.ToInt(v)
 	}
 	if v, ok := params["top_k"]; ok {
-		out.TopK = toIntParam(v)
+		out.TopK, _ = common.ToInt(v)
 	}
 	if v, ok := params["similarity_threshold"]; ok {
 		value := toFloatParam(v)
@@ -137,14 +133,11 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 		out.EmptyResponse = v
 	}
 	out.CrossLanguages = toStringSlice(params["cross_languages"])
-	if v, ok := params["toc_enhance"].(bool); ok {
-		out.TOCEnhance = v
-	}
-	if v, ok := params["use_kg"].(bool); ok {
-		out.UseKG = v
+	if v, ok := params["highlight"].(bool); ok {
+		out.Highlight = v
 	}
 	if v, ok := params["meta_data_filter"].(map[string]any); ok {
-		out.MetaDataFilter = cloneAnyMap(v)
+		out.MetaDataFilter = maps.Clone(v)
 	}
 	if v, ok := params["retrieval_from"].(string); ok {
 		out.RetrievalFrom = v
@@ -179,7 +172,6 @@ func (c *retrievalComponent) Inputs() map[string]string {
 		"query":       "Natural-language search query.",
 		"dataset_ids": "Optional list of dataset IDs to restrict the search to (overrides node-level kb_ids).",
 		"top_n":       "Maximum chunks to return (default 8, overrides node-level top_n).",
-		"use_kg":      "GraphRAG toggle (returns ErrKGRetrievalServiceMissing until a kg adapter is registered).",
 	}
 }
 
@@ -203,6 +195,9 @@ func (c *retrievalComponent) Outputs() map[string]string {
 func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	merged := c.applyDefaults(inputs)
 	normalizeLegacyRetrievalInputs(ctx, db, merged)
+	if err := checkCanvasRetrievalDependencies(ctx, db, merged); err != nil {
+		return nil, fmt.Errorf("agent Retrieval dependency permission: %w", err)
+	}
 	query, _ := merged["query"].(string)
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		if resolved, err := runtime.ResolveTemplateAuto(query, state); err == nil {
@@ -240,6 +235,30 @@ func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 
 	return normalizeRetrievalOutputs(parseToolEnvelope(out)), nil
 
+}
+
+func checkCanvasRetrievalDependencies(ctx context.Context, db *gorm.DB, inputs map[string]any) error {
+	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
+		canvasID, _ := state.GetSysString("canvas_id")
+		userID, _ := state.GetSysString("user_id")
+		if strings.TrimSpace(canvasID) == "" && strings.TrimSpace(userID) != "" {
+			return fmt.Errorf("%w: canvas id missing from runtime state", permission.ErrInvalidPermission)
+		}
+		if strings.TrimSpace(canvasID) != "" && strings.TrimSpace(userID) == "" {
+			return permission.ErrUnauthenticated
+		}
+	}
+	datasetIDs := toStringSlice(inputs["dataset_ids"])
+	memoryIDs := toStringSlice(inputs["memory_ids"])
+	retrievalFrom, _ := inputs["retrieval_from"].(string)
+	switch {
+	case strings.EqualFold(strings.TrimSpace(retrievalFrom), "memory"):
+		return agenttool.CheckCanvasDependencies(ctx, db, permission.ResourceKindMemory, memoryIDs)
+	case strings.TrimSpace(retrievalFrom) == "" && len(datasetIDs) == 0 && len(memoryIDs) > 0:
+		return agenttool.CheckCanvasDependencies(ctx, db, permission.ResourceKindMemory, memoryIDs)
+	default:
+		return agenttool.CheckCanvasDependencies(ctx, db, permission.ResourceKindDataset, datasetIDs)
+	}
 }
 
 func (c *retrievalComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]any) (<-chan map[string]any, error) {
@@ -283,20 +302,18 @@ func normalizeRetrievalOutputs(decoded map[string]any) map[string]any {
 
 // applyDefaults folds the node-level params into the per-call
 // input map. Per-call values always win; node-level values fill
-// the gaps. This mirrors Python's RetrievalParam semantics where
-// the canvas DSL declares the defaults and the runtime input
-// overrides them.
+// the gaps declared in the canvas DSL.
 //
 // v1 → tool field name: the wrapper writes node-level kb_ids
-// (the v1 DSL / Python surface) but the tool's retrievalArgs
-// JSON struct only declares `dataset_ids`. Passing kb_ids
-// through unchanged would silently drop the filter (the tool's
-// json.Unmarshal would never see the key). To avoid that
-// regression, we normalise the merged map here: any `kb_ids`
-// present (whether from defaults or inputs) is copied into
-// `dataset_ids` (unless dataset_ids is already set), and the
-// stale `kb_ids` key is removed so the marshalled payload to
-// the tool carries exactly one canonical name.
+// (the v1 DSL surface) but the tool's retrievalArgs JSON struct
+// only declares `dataset_ids`. Passing kb_ids through unchanged
+// would silently drop the filter (the tool's json.Unmarshal would
+// never see the key). To avoid that regression, we normalise the
+// merged map here: any `kb_ids` present (whether from defaults or
+// inputs) is copied into `dataset_ids` (unless dataset_ids is
+// already set), and the stale `kb_ids` key is removed so the
+// marshalled payload to the tool carries exactly one canonical
+// name.
 func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any {
 	out := make(map[string]any, len(inputs)+8)
 	for k, v := range inputs {
@@ -339,14 +356,11 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 	if _, ok := out["cross_languages"]; !ok && len(c.params.CrossLanguages) > 0 {
 		out["cross_languages"] = append([]string(nil), c.params.CrossLanguages...)
 	}
-	if _, ok := out["toc_enhance"]; !ok && c.params.TOCEnhance {
-		out["toc_enhance"] = true
-	}
-	if _, ok := out["use_kg"]; !ok && c.params.UseKG {
-		out["use_kg"] = true
+	if _, ok := out["highlight"]; !ok && c.params.Highlight {
+		out["highlight"] = true
 	}
 	if _, ok := out["meta_data_filter"]; !ok && c.params.MetaDataFilter != nil {
-		out["meta_data_filter"] = cloneAnyMap(c.params.MetaDataFilter)
+		out["meta_data_filter"] = maps.Clone(c.params.MetaDataFilter)
 	}
 	if _, ok := out["retrieval_from"]; !ok && c.params.RetrievalFrom != "" {
 		out["retrieval_from"] = c.params.RetrievalFrom
@@ -448,7 +462,7 @@ func resolveRetrievalDatasetID(ctx context.Context, db *gorm.DB, kbName string) 
 	}
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		common.Debug("agent retrieval component: resolve dataset id context")
-		if tenantID, _ := state.Sys["tenant_id"].(string); tenantID != "" {
+		if tenantID, _ := state.GetSysString("tenant_id"); tenantID != "" {
 			if kb, lookupErr := dao.NewKnowledgebaseDAO().GetByName(ctx, db, kbName, tenantID); lookupErr == nil && kb != nil {
 				common.Debug("agent retrieval component: resolved dataset id by tenant")
 				return kb.ID
@@ -459,20 +473,31 @@ func resolveRetrievalDatasetID(ctx context.Context, db *gorm.DB, kbName string) 
 				common.Debug("agent retrieval component: tenant lookup missed")
 			}
 		}
-		if userID, _ := state.Sys["user_id"].(string); userID != "" {
-			if kbs, lookupErr := dao.NewKnowledgebaseDAO().GetKBByNameAndUserID(ctx, db, kbName, userID); lookupErr == nil && len(kbs) > 0 {
-				for _, kb := range kbs {
-					if kb == nil || kb.Status == nil || *kb.Status != string(entity.StatusValid) {
-						continue
-					}
-					common.Debug("agent retrieval component: resolved dataset id by user visibility")
-					return kb.ID
-				}
-			} else if lookupErr != nil {
-				common.Warn("agent retrieval component: resolve dataset id by name failed",
+		if userID, _ := state.GetSysString("user_id"); userID != "" {
+			kbs, lookupErr := dao.NewKnowledgebaseDAO().GetByNameInUserTenants(ctx, db, kbName, userID)
+			if lookupErr != nil {
+				common.Warn("agent retrieval component: resolve dataset id by tenant membership failed",
 					zap.Error(lookupErr))
 			} else {
-				common.Debug("agent retrieval component: user visibility lookup missed")
+				refs := make([]permission.ResourceRef, 0, len(kbs))
+				for _, kb := range kbs {
+					if kb != nil {
+						refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID})
+					}
+				}
+				accessible, accessErr := permission.NewDatabaseChecker(db).FilterResources(
+					ctx,
+
+					refs,
+					permission.OperationUse,
+				)
+				if accessErr != nil {
+					common.Warn("agent retrieval component: check dataset use permission failed",
+						zap.Error(accessErr))
+				} else if len(accessible) > 0 {
+					common.Debug("agent retrieval component: resolved dataset id by permission")
+					return accessible[0].ID
+				}
 			}
 		}
 	} else {
@@ -504,7 +529,7 @@ func newCodeExecComponent(params map[string]any) (Component, error) {
 	return &codeExecComponent{
 		inner:   agenttool.NewCodeExecTool(),
 		params:  cloned,
-		outputs: cloneAnyMap(asAnyMap(params["outputs"])),
+		outputs: maps.Clone(asAnyMap(params["outputs"])),
 	}, nil
 }
 
@@ -520,8 +545,9 @@ func (c *codeExecComponent) Inputs() map[string]string {
 }
 
 func (c *codeExecComponent) GetInputForm() map[string]any {
-	res := make(map[string]any, len(c.params))
-	for k := range c.params {
+	arguments := asAnyMap(c.params["arguments"])
+	res := make(map[string]any, len(arguments))
+	for k := range arguments {
 		res[k] = map[string]any{
 			"type": "line",
 			"name": k,
@@ -547,12 +573,21 @@ func (c *codeExecComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[
 	for k, v := range c.params {
 		merged[k] = v
 	}
+	arguments := asAnyMap(c.params["arguments"])
 	for k, v := range inputs {
-		merged[k] = v
+		if _, ok := arguments[k]; !ok {
+			merged[k] = v
+		}
 	}
 	if rawArgs, ok := merged["arguments"].(map[string]any); ok {
 		state, _ := runtime.GetStateFromContext(ctx)
-		merged["arguments"] = resolveCodeExecArguments(rawArgs, merged, state)
+		resolvedArgs := resolveCodeExecArguments(rawArgs, merged, state)
+		for k := range rawArgs {
+			if v, ok := inputs[k]; ok {
+				resolvedArgs[k] = v
+			}
+		}
+		merged["arguments"] = resolvedArgs
 	}
 	common.Debug("CodeExec wrapper invoke",
 		zap.Int("params_keys", len(c.params)),
@@ -688,17 +723,6 @@ func asAnyMap(v any) map[string]any {
 	return nil
 }
 
-func cloneAnyMap(in map[string]any) map[string]any {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
 func resolveCodeExecArguments(args map[string]any, merged map[string]any, state *runtime.CanvasState) map[string]any {
 	if args == nil {
 		return nil
@@ -756,41 +780,11 @@ func lookupCodeExecArgumentRef(ref string, merged map[string]any, state *runtime
 	return nil, false
 }
 
-// toIntParam coerces a node-param int value to int. JSON-decoded
-// values come in as float64 when numeric, so we tolerate that
-// case explicitly. Strings that parse as int also work.
-// (Renamed from toInt to avoid colliding with
-// list_operations.go's same-name helper.)
-func toIntParam(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case string:
-		n, _ := strconv.Atoi(x)
-		return n
-	}
-	return 0
-}
-
 // toFloatParam coerces a node-param float value to float64. Same
 // JSON-float64 / numeric-string tolerance as toIntParam.
 func toFloatParam(v any) float64 {
-	switch x := v.(type) {
-	case float64:
-		return x
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	case string:
-		f, _ := strconv.ParseFloat(x, 64)
-		return f
-	}
-	return 0
+	f, _ := common.ToFloat(v)
+	return f
 }
 
 // Compile-time interface checks.
@@ -805,8 +799,11 @@ var (
 // attachCodeExecArtifacts uploads the `_ARTIFACTS` produced by the
 // CodeExec tool to object storage and populates the message-facing
 // `attachments` / `_ATTACHMENT_CONTENT` outputs plus a content
-// appendix. It is a no-op when the tool returned no artifacts.
+// appendix. The attachments output remains an empty list when no files exist.
 func attachCodeExecArtifacts(ctx context.Context, decoded map[string]any) {
+	if _, ok := decoded["attachments"]; !ok {
+		decoded["attachments"] = []string{}
+	}
 	raw, ok := decoded["_ARTIFACTS"].([]any)
 	if !ok || len(raw) == 0 {
 		return
@@ -933,7 +930,8 @@ func codeExecAttachmentSection(idx int, name, mimeType, url string) string {
 	return title + "\n" + codeExecArtifactMarkdown(name, mimeType, url)
 }
 
-// codeExecAttachmentType mirrors Python's _normalize_attachment_type.
+// codeExecAttachmentType normalizes a MIME type or file extension into a
+// short attachment category label.
 func codeExecAttachmentType(name, mimeType string) string {
 	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
 	switch {

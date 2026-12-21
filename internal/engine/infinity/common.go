@@ -20,9 +20,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -43,16 +47,14 @@ func (e *Engine) dropTable(ctx context.Context, tableName string) error {
 	}
 	defer release()
 
-	// Check if table exists
-	exists, err := e.tableExistsWithDB(db, tableName)
-	if err != nil {
-		return fmt.Errorf("failed to check table existence: %w", err)
-	}
-	if !exists {
-		return fmt.Errorf("table '%s' does not exist", tableName)
-	}
-
 	_, err = db.DropTable(tableName, infinity.ConflictTypeError)
+	var infinityErr *infinity.InfinityException
+	if errors.As(err, &infinityErr) && infinity.ErrorCode(infinityErr.ErrorCode) == infinity.ErrorCodeTableNotExist {
+		// Tolerate a missing table, as Elasticsearch's dropIndex does: tables
+		// are created on first write, so callers dropping by dataset or
+		// tenant routinely name one that was never created.
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("failed to drop table: %w", err)
 	}
@@ -229,6 +231,18 @@ func fieldJSONList(fieldName string) bool {
 	}
 }
 
+// fieldVarcharJSON reports varchar columns that hold JSON text: the write path
+// json-encodes their values and readers must parse them back. They are not
+// json-typed columns, so fieldJSON does not cover them.
+func fieldVarcharJSON(fieldName string) bool {
+	switch strings.ToLower(fieldName) {
+	case "tag_feas":
+		return true
+	default:
+		return false
+	}
+}
+
 // joinBalanced renders a boolean chain as a balanced tree instead of the flat,
 // left-deep chain strings.Join produces. Infinity's filter string is parsed by
 // the SDK into a Thrift expression tree (infinity-go-sdk expression_parser.go)
@@ -288,7 +302,8 @@ func jsonListFilterConditions(fieldName string, value interface{}, tableColumns 
 			if err != nil {
 				continue
 			}
-			conditions = append(conditions, fmt.Sprintf("json_contains(%s, '%s')",
+			// Infinity requires an explicit boolean comparison for json_contains filters.
+			conditions = append(conditions, fmt.Sprintf("json_contains(%s, '%s') = true",
 				fieldName, strings.ReplaceAll(string(literal), "'", "''")))
 		case strings.Contains(columnType, "char"):
 			text, ok := item.(string)
@@ -386,7 +401,8 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 }) string {
 	var conditions []string
 
-	for k, v := range condition {
+	for _, k := range slices.Sorted(maps.Keys(condition)) {
+		v := condition[k]
 		if k == "and" || k == "or" {
 			var children []string
 			for _, child := range types.FilterClauses(v) {
@@ -410,10 +426,12 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
-		// Handle must_not conditions -> NOT (...)
+		// Handle must_not conditions -> NOT (...). Each exclusion in the list
+		// form is negated on its own: negating their conjunction would let a
+		// row that satisfies only one of them through.
 		if k == "must_not" {
-			if m, ok := v.(map[string]interface{}); ok {
-				if expr := buildFilterFromConditionRaw(m, tableColumns); expr != "" {
+			for _, exclusion := range types.FilterExclusions(v) {
+				if expr := buildFilterFromConditionRaw(exclusion, tableColumns); expr != "" {
 					conditions = append(conditions, "NOT ("+expr+")")
 				}
 			}
@@ -518,6 +536,18 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range predicate. The memory index answers its as-of / window queries
+		// with this instead of post-filtering rows in Go.
+		if bounds, ok := v.(map[string]interface{}); ok {
+			if expr := buildNumericRangeCondition(k, bounds); expr != "" {
+				conditions = append(conditions, expr)
+			}
+			// A map with no supported operator would render as Go syntax inside
+			// the SQL predicate, so it is dropped instead of passed through.
+			continue
+		}
+
 		// Handle string values
 		if strVal, ok := v.(string); ok {
 			strVal = strings.ReplaceAll(strVal, "'", "''")
@@ -533,6 +563,51 @@ func buildFilterFromConditionRaw(condition map[string]interface{}, tableColumns 
 		return "1=1"
 	}
 	return strings.Join(conditions, " AND ")
+}
+
+// buildNumericRangeCondition renders the comparison operators of a filter value
+// as one SQL predicate. Unsupported keys are ignored, so a caller that adds a
+// new operator cannot widen a query by accident.
+func buildNumericRangeCondition(field string, bounds map[string]interface{}) string {
+	if len(bounds) == 0 {
+		return ""
+	}
+	order := []string{"gte", "gt", "lte", "lt"}
+	parts := make([]string, 0, len(order))
+	for _, op := range order {
+		raw, ok := bounds[op]
+		if !ok {
+			continue
+		}
+		number, ok := filterBoundNumber(raw)
+		if !ok {
+			continue
+		}
+		symbol := map[string]string{"gte": ">=", "gt": ">", "lte": "<=", "lt": "<"}[op]
+		parts = append(parts, fmt.Sprintf("%s %s %s", field, symbol, formatFilterFloat(number)))
+	}
+	return strings.Join(parts, " AND ")
+}
+
+// filterBoundNumber reads a comparison bound out of a filter map.
+func filterBoundNumber(value interface{}) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
 }
 
 // columnExists checks if a column exists in the table
@@ -566,10 +641,69 @@ func buildChunkTableName(baseName, datasetID string) string {
 	if datasetID == "skill" {
 		return baseName
 	}
+	// Memory rows are per memory: memorySearchIndexNames already returns
+	// memory_<tenant>_<memory_id>, and callers pass it together with the memory
+	// id. Appending the id a second time targeted memory_<tenant>_<id>_<id>, a
+	// table that does not exist — and UpdateChunks treats a missing table as a
+	// successful no-op, so every memory update silently wrote nothing.
+	if strings.HasSuffix(baseName, "_"+datasetID) {
+		return baseName
+	}
 	return fmt.Sprintf("%s_%s", baseName, datasetID)
 }
 
 // buildMetadataTableName returns the metadata table name for a tenant
 func buildMetadataTableName(tenantID string) string {
 	return fmt.Sprintf("ragflow_doc_meta_%s", tenantID)
+}
+
+// analyzerLanguages are the dataset languages that need their own RAG
+// analyzer. Infinity's analyzer folds their diacritics to ASCII and skips
+// stemming, so a dataset in one of them has to be indexed and queried through
+// "rag-<language>" instead of the default "rag-coarse"/"rag-fine" pair.
+//
+// They are the only two languages whose analyzer differs from the default:
+// every other name either selects a Snowball stemmer (english, dutch, german,
+// ... -- SNOWBALL_LANGUAGE_MAP in Infinity's rag_analyzer) or is a no-op
+// (Chinese, Japanese, Korean, ... use dictionary segmentation, not stemming).
+// Naming a stemmer here would switch it for every newly created dataset in
+// that language, which is a behaviour change of its own.
+var analyzerLanguages = map[string]struct{}{
+	"czech":  {},
+	"slovak": {},
+}
+
+// ragAnalyzer is the analyzer family whose behaviour the dataset language
+// changes. Fields indexed with "whitespace-#" or "rankfeatures" carry
+// keywords, not prose.
+const ragAnalyzer = "rag"
+
+// analyzerForLanguage returns the analyzer to index a dataset in language
+// with. Infinity analyzes a query with the analyzer of the fulltext index it
+// matches against, so the language has to be baked into the index when it is
+// created -- there is no per-query analyzer to pass. Chunk tables are
+// per-dataset, which is what makes a per-dataset analyzer possible.
+//
+// Languages outside analyzerLanguages, and analyzers outside the rag family,
+// are returned unchanged.
+func analyzerForLanguage(analyzer, language string) string {
+	key := strings.ToLower(strings.TrimSpace(language))
+	if _, ok := analyzerLanguages[key]; !ok {
+		return analyzer
+	}
+	if base, _, _ := strings.Cut(analyzer, "-"); base != ragAnalyzer {
+		return analyzer
+	}
+	return analyzer + "-" + key
+}
+
+// indexNamePartRe matches everything that cannot appear in an index name.
+var indexNamePartRe = regexp.MustCompile(`[^a-zA-Z0-9]`)
+
+// fulltextIndexName is the name of the fulltext index on fieldName for the
+// configured analyzer. Queries and filters name the index explicitly (see
+// convertMatchingField), so the name is the same in every language; the
+// dataset language only changes the analyzer behind it.
+func fulltextIndexName(fieldName, analyzer string) string {
+	return fmt.Sprintf("ft_%s_%s", indexNamePartRe.ReplaceAllString(fieldName, "_"), indexNamePartRe.ReplaceAllString(analyzer, "_"))
 }

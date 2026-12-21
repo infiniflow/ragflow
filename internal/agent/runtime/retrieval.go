@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"sync"
 
+	"ragflow/internal/entity"
+
 	"gorm.io/gorm"
 )
 
@@ -32,14 +34,16 @@ import (
 // Chunk type (with document_id, docnm_kwd, position, etc.) lives in
 // internal/entity and is wired in by the retrieval adapters.
 type RetrievalChunk struct {
-	ID           string
-	Content      string
-	DocumentID   string
-	DocumentName string
-	DatasetID    string
-	ImageID      string
-	URL          string
-	Positions    any
+	ID            string
+	Content       string
+	DocumentID    string
+	DocumentName  string
+	DatasetID     string
+	ImageID       string
+	ImageRefs     []entity.ChunkImageRef
+	ImageEvidence string
+	URL           string
+	Positions     any
 	// ChunkIndex is the chunk's 0-based reading-order index within its document
 	// (ES `chunk_order_int`). Deep-read tools sort chunks by it so the model reads
 	// a document sequentially rather than in arbitrary match order.
@@ -50,7 +54,9 @@ type RetrievalChunk struct {
 	// for top-level chunks. It is threaded through so the harness can run
 	// retrieval_by_children (child fragments are promoted to their parent chunk)
 	// after search, mirroring Python settings.retriever.retrieval_by_children.
-	MomID            string
+	MomID string
+	// Highlight is the retrieval snippet with matched words wrapped in <em>.
+	Highlight        string
 	Score            float64
 	TermSimilarity   float64
 	VectorSimilarity float64
@@ -71,18 +77,17 @@ type RetrievalRequest struct {
 	RerankCandidatesCount    int
 	TopK                     int
 	KeywordsSimilarityWeight *float64
-	UseKG                    bool
 	SimilarityThreshold      *float64
 	AllowDenseFallback       *bool
 	RerankID                 string
 	CrossLanguages           []string
-	TOCEnhance               bool
+	Highlight                bool
 	MetaDataFilter           map[string]any
 	RetrievalFrom            string
 	// DocScope restricts retrieval to a set of document ids (the doc_id list
 	// routed by the dataset_navigation_by_tree tool). Empty = no doc filter.
 	DocScope []string
-	// TenantID is the calling tenant (== user_id in RAGFlow's data model).
+	// TenantID is the tenant that owns the running canvas.
 	TenantID string
 	// RankFeature is the label_question term→weight map passed through to the
 	// engine so retrieval is biased toward the query's predicted topic class.
@@ -127,11 +132,6 @@ type MemoryRetrievalService interface {
 	Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error)
 }
 
-// KGRetrievalService is the GraphRAG retrieval surface.
-type KGRetrievalService interface {
-	Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error)
-}
-
 // GrepService is the regex-search surface used by grep_chunks. It is separate
 // from RetrievalService because regex matching over chunk content is a distinct
 // retrieval mode.
@@ -154,7 +154,6 @@ type GrepRequest struct {
 	Sort []string // Ordered ascending sort fields.
 	// SelectFields limits the ES _source fields returned per hit.
 	SelectFields []string
-	TenantID     string // Calling tenant (== user_id in RAGFlow's data model).
 }
 
 // Bm25Service is the lexical full-text (BM25) search surface used by
@@ -173,7 +172,6 @@ type Bm25Request struct {
 	DatasetIDs []string // Knowledge base IDs to restrict to.
 	DocScope   []string // Document IDs to restrict to (empty = no doc filter).
 	TopN       int      // Max chunks per query before merging.
-	TenantID   string   // Calling tenant (== user_id in RAGFlow's data model).
 }
 
 // ErrRetrievalServiceMissing is returned when no RetrievalService is registered.
@@ -184,11 +182,6 @@ var ErrRetrievalServiceMissing = errors.New(
 
 // ErrMemoryRetrievalServiceMissing is returned when no MemoryRetrievalService is registered.
 var ErrMemoryRetrievalServiceMissing = errors.New("memory retrieval service not registered")
-
-// ErrKGRetrievalServiceMissing is returned when no KGRetrievalService is registered.
-var ErrKGRetrievalServiceMissing = errors.New(
-	"GraphRAG (kg) retrieval service not yet wired",
-)
 
 // ErrGrepServiceMissing is returned when no GrepService has been registered.
 var ErrGrepServiceMissing = errors.New(
@@ -201,7 +194,7 @@ var ErrBm25ServiceMissing = errors.New(
 )
 
 // ErrRegexpNotSupported is returned when the underlying doc engine does not
-// implement regex matching on chunk content (e.g. Infinity).
+// implement regex matching on chunk content (no SearchByRegexp method).
 var ErrRegexpNotSupported = errors.New(
 	"grep_chunks: regex matching is not supported by this document engine",
 )
@@ -213,6 +206,8 @@ var ErrRegexpNotSupported = errors.New(
 // apart from a transport or scope failure and degrade deliberately instead of
 // surfacing an opaque backend error.
 var ErrRegexpPushdown = errors.New("grep_chunks: regexp pushdown failed")
+
+var ErrCorpusScopeUnresolved = errors.New("grep_chunks: corpus scope could not be resolved")
 
 var (
 	retrievalServiceMu   sync.RWMutex
@@ -254,27 +249,6 @@ func GetMemoryRetrievalService() MemoryRetrievalService {
 	memoryRetrievalServiceMu.RLock()
 	defer memoryRetrievalServiceMu.RUnlock()
 	return memoryRetrievalServiceImpl
-}
-
-var (
-	kgRetrievalServiceMu   sync.RWMutex
-	kgRetrievalServiceImpl KGRetrievalService = stubKGRetrievalService{}
-)
-
-func SetKGRetrievalService(svc KGRetrievalService) {
-	kgRetrievalServiceMu.Lock()
-	defer kgRetrievalServiceMu.Unlock()
-	if svc == nil {
-		kgRetrievalServiceImpl = stubKGRetrievalService{}
-		return
-	}
-	kgRetrievalServiceImpl = svc
-}
-
-func GetKGRetrievalService() KGRetrievalService {
-	kgRetrievalServiceMu.RLock()
-	defer kgRetrievalServiceMu.RUnlock()
-	return kgRetrievalServiceImpl
 }
 
 var (
@@ -329,12 +303,6 @@ type stubMemoryRetrievalService struct{}
 
 func (stubMemoryRetrievalService) Search(_ context.Context, _ *gorm.DB, _ RetrievalRequest) ([]RetrievalChunk, error) {
 	return nil, ErrMemoryRetrievalServiceMissing
-}
-
-type stubKGRetrievalService struct{}
-
-func (stubKGRetrievalService) Search(_ context.Context, _ *gorm.DB, _ RetrievalRequest) ([]RetrievalChunk, error) {
-	return nil, ErrKGRetrievalServiceMissing
 }
 
 type stubGrepService struct{}

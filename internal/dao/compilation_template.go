@@ -119,9 +119,17 @@ func (dao *CompilationTemplateDAO) GetTemplate(ctx context.Context, db *gorm.DB,
 // ordered by create_time asc, mirroring Python
 // CompilationTemplateGroupService child loading.
 func (dao *CompilationTemplateDAO) ListByGroup(ctx context.Context, db *gorm.DB, groupID string) ([]*entity.CompilationTemplate, error) {
+	return dao.ListByGroupIDs(ctx, db, []string{groupID})
+}
+
+// ListByGroupIDs loads valid templates for the supplied groups in creation order.
+func (dao *CompilationTemplateDAO) ListByGroupIDs(ctx context.Context, db *gorm.DB, groupIDs []string) ([]*entity.CompilationTemplate, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
 	var templates []*entity.CompilationTemplate
 	if err := db.WithContext(ctx).
-		Where("group_id = ? AND status = ?", groupID, string(entity.StatusValid)).
+		Where("group_id IN ? AND status = ?", groupIDs, string(entity.StatusValid)).
 		Order("create_time asc").
 		Find(&templates).Error; err != nil {
 		return nil, err
@@ -134,7 +142,7 @@ func (dao *CompilationTemplateDAO) ListByGroup(ctx context.Context, db *gorm.DB,
 // Python duplicate-child guard.
 func (dao *CompilationTemplateDAO) NameExistsInGroup(ctx context.Context, db *gorm.DB, tenantID, groupID, name, excludeID string) (bool, error) {
 	q := db.WithContext(ctx).Model(&entity.CompilationTemplate{}).
-		Where("tenant_id = ? AND group_id = ? AND name = ? AND is_builtin = ? AND status = ?",
+		Where("tenant_id = ? AND group_id = ? AND LOWER(name) = LOWER(?) AND is_builtin = ? AND status = ?",
 			tenantID, groupID, name, false, string(entity.StatusValid))
 	if excludeID != "" {
 		q = q.Where("id <> ?", excludeID)

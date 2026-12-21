@@ -42,9 +42,9 @@ var searchOrderExpressions = []string{
 func seedOrderableSearches(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	searches := []entity.Search{
-		{ID: "s-1", TenantID: "t1", Name: "zulu", CreatedBy: "t1", SearchConfig: entity.JSONMap{}, Status: stringPtr("1"), BaseModel: entity.BaseModel{CreateTime: int64Ptr(100)}},
-		{ID: "s-2", TenantID: "t1", Name: "mike", CreatedBy: "t1", SearchConfig: entity.JSONMap{}, Status: stringPtr("1"), BaseModel: entity.BaseModel{CreateTime: int64Ptr(200)}},
-		{ID: "s-3", TenantID: "t1", Name: "alpha", CreatedBy: "t1", SearchConfig: entity.JSONMap{}, Status: stringPtr("1"), BaseModel: entity.BaseModel{CreateTime: int64Ptr(300)}},
+		{ID: "s-1", UserID: "t1", TenantID: "t1", Name: "zulu", CreatedBy: "t1", SearchConfig: entity.JSONMap{}, Status: stringPtr("1"), BaseModel: entity.BaseModel{CreateTime: int64Ptr(100)}},
+		{ID: "s-2", UserID: "t1", TenantID: "t1", Name: "mike", CreatedBy: "t1", SearchConfig: entity.JSONMap{}, Status: stringPtr("1"), BaseModel: entity.BaseModel{CreateTime: int64Ptr(200)}},
+		{ID: "s-3", UserID: "t1", TenantID: "t1", Name: "alpha", CreatedBy: "t1", SearchConfig: entity.JSONMap{}, Status: stringPtr("1"), BaseModel: entity.BaseModel{CreateTime: int64Ptr(300)}},
 	}
 	for i := range searches {
 		if err := db.Create(&searches[i]).Error; err != nil {
@@ -69,10 +69,10 @@ func assertSearchOrder(t *testing.T, rows []*entity.SearchListItem, want []strin
 	}
 }
 
-// TestSearchDAOListByTenantIDsOrderByExpressionFallsBack checks that an
+// TestSearchDAOListByResourceIDsOrderByExpressionFallsBack checks that an
 // `orderby` value that is an expression rather than an allowed column name
 // leaves the rows in the default create_time order.
-func TestSearchDAOListByTenantIDsOrderByExpressionFallsBack(t *testing.T) {
+func TestSearchDAOListByResourceIDsOrderByExpressionFallsBack(t *testing.T) {
 	db := setupSearchDetailDAOTestDB(t)
 	pushDB(t, db)
 	seedOrderableSearches(t, db)
@@ -81,18 +81,18 @@ func TestSearchDAOListByTenantIDsOrderByExpressionFallsBack(t *testing.T) {
 
 	for _, orderby := range searchOrderExpressions {
 		t.Run(orderby, func(t *testing.T) {
-			rows, _, err := d.ListByTenantIDs(ctx, db, []string{"t1"}, "t1", 1, 10, []OrderTerm{{Column: orderby}}, "")
+			rows, _, err := d.ListByResourceIDs(ctx, db, []string{"s-1", "s-2", "s-3"}, nil, 1, 10, []OrderTerm{{Column: orderby}}, "")
 			if err != nil {
-				t.Fatalf("ListByTenantIDs with orderby %q: %v", orderby, err)
+				t.Fatalf("ListByResourceIDs with orderby %q: %v", orderby, err)
 			}
 			assertSearchOrder(t, rows, []string{"s-1", "s-2", "s-3"}, orderby)
 		})
 	}
 }
 
-// TestSearchDAOListByOwnerIDsOrderByExpressionFallsBack is the ListByOwnerIDs
-// counterpart, the branch the endpoint takes when owner_ids is supplied.
-func TestSearchDAOListByOwnerIDsOrderByExpressionFallsBack(t *testing.T) {
+// TestSearchDAOListByResourceIDsWithOwnerFilterOrderByExpressionFallsBack
+// covers the same query with an owner_ids filter.
+func TestSearchDAOListByResourceIDsWithOwnerFilterOrderByExpressionFallsBack(t *testing.T) {
 	db := setupSearchDetailDAOTestDB(t)
 	pushDB(t, db)
 	seedOrderableSearches(t, db)
@@ -101,9 +101,9 @@ func TestSearchDAOListByOwnerIDsOrderByExpressionFallsBack(t *testing.T) {
 
 	for _, orderby := range searchOrderExpressions {
 		t.Run(orderby, func(t *testing.T) {
-			rows, _, err := d.ListByOwnerIDs(ctx, db, []string{"t1"}, "t1", 1, 10, []OrderTerm{{Column: orderby}}, "")
+			rows, _, err := d.ListByResourceIDs(ctx, db, []string{"s-1", "s-2", "s-3"}, []string{"t1"}, 1, 10, []OrderTerm{{Column: orderby}}, "")
 			if err != nil {
-				t.Fatalf("ListByOwnerIDs with orderby %q: %v", orderby, err)
+				t.Fatalf("ListByResourceIDs with orderby %q: %v", orderby, err)
 			}
 			assertSearchOrder(t, rows, []string{"s-1", "s-2", "s-3"}, orderby)
 		})
@@ -119,15 +119,15 @@ func TestSearchDAOListOrderByAllowedColumn(t *testing.T) {
 	ctx := t.Context()
 	d := NewSearchDAO()
 
-	rows, _, err := d.ListByTenantIDs(ctx, db, []string{"t1"}, "t1", 1, 10, []OrderTerm{{Column: "name"}}, "")
+	rows, _, err := d.ListByResourceIDs(ctx, db, []string{"s-1", "s-2", "s-3"}, nil, 1, 10, []OrderTerm{{Column: "name"}}, "")
 	if err != nil {
-		t.Fatalf("ListByTenantIDs ascending by name: %v", err)
+		t.Fatalf("ListByResourceIDs ascending by name: %v", err)
 	}
 	assertSearchOrder(t, rows, []string{"s-3", "s-2", "s-1"}, "name")
 
-	rows, _, err = d.ListByTenantIDs(ctx, db, []string{"t1"}, "t1", 1, 10, []OrderTerm{{Column: "name", Desc: true}}, "")
+	rows, _, err = d.ListByResourceIDs(ctx, db, []string{"s-1", "s-2", "s-3"}, nil, 1, 10, []OrderTerm{{Column: "name", Desc: true}}, "")
 	if err != nil {
-		t.Fatalf("ListByTenantIDs descending by name: %v", err)
+		t.Fatalf("ListByResourceIDs descending by name: %v", err)
 	}
 	assertSearchOrder(t, rows, []string{"s-1", "s-2", "s-3"}, "name")
 }
@@ -160,6 +160,7 @@ func seedSearchRowsWithCreateTime(t *testing.T, db *gorm.DB, tenantID string, co
 		createTime := int64(i * 100)
 		search := entity.Search{
 			ID:           fmt.Sprintf("s-%d", i),
+			UserID:       tenantID,
 			TenantID:     tenantID,
 			Name:         fmt.Sprintf("search-%d", i),
 			CreatedBy:    tenantID,
@@ -173,11 +174,11 @@ func seedSearchRowsWithCreateTime(t *testing.T, db *gorm.DB, tenantID string, co
 	}
 }
 
-// TestSearchDAOListByOwnerIDsPaginatesInSQL checks that page/pageSize reach the
+// TestSearchDAOListByResourceIDsPaginatesInSQL checks that page/pageSize reach the
 // query as LIMIT/OFFSET while total keeps reporting the full COUNT(*).
 // SearchService.ListSearches returns that total as the response's total field
 // and no longer slices the returned rows itself.
-func TestSearchDAOListByOwnerIDsPaginatesInSQL(t *testing.T) {
+func TestSearchDAOListByResourceIDsPaginatesInSQL(t *testing.T) {
 	db := setupSearchDetailDAOTestDB(t)
 	pushDB(t, db)
 	seedSearchRowsWithCreateTime(t, db, "t1", 5)
@@ -199,9 +200,9 @@ func TestSearchDAOListByOwnerIDsPaginatesInSQL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows, total, err := d.ListByOwnerIDs(ctx, db, []string{"t1"}, "t1", tt.page, tt.pageSize, terms, "")
+			rows, total, err := d.ListByResourceIDs(ctx, db, []string{"s-1", "s-2", "s-3", "s-4", "s-5"}, nil, tt.page, tt.pageSize, terms, "")
 			if err != nil {
-				t.Fatalf("ListByOwnerIDs(page=%d, pageSize=%d): %v", tt.page, tt.pageSize, err)
+				t.Fatalf("ListByResourceIDs(page=%d, pageSize=%d): %v", tt.page, tt.pageSize, err)
 			}
 			if total != 5 {
 				t.Fatalf("total = %d, want 5: total must count every matching row, not just the page", total)
@@ -211,10 +212,10 @@ func TestSearchDAOListByOwnerIDsPaginatesInSQL(t *testing.T) {
 	}
 }
 
-// TestSearchDAOListByOwnerIDsKeepsJoinedOwnerColumnsWhenPaginated guards the
+// TestSearchDAOListByResourceIDsKeepsJoinedOwnerColumnsWhenPaginated guards the
 // COUNT followed by the paged Scan: the second statement must still select the
 // joined user columns instead of inheriting count(*) from the first one.
-func TestSearchDAOListByOwnerIDsKeepsJoinedOwnerColumnsWhenPaginated(t *testing.T) {
+func TestSearchDAOListByResourceIDsKeepsJoinedOwnerColumnsWhenPaginated(t *testing.T) {
 	db := setupSearchDetailDAOTestDB(t)
 	pushDB(t, db)
 	seedSearchRowsWithCreateTime(t, db, "t1", 3)
@@ -224,9 +225,9 @@ func TestSearchDAOListByOwnerIDsKeepsJoinedOwnerColumnsWhenPaginated(t *testing.
 		t.Fatalf("failed to create user: %v", err)
 	}
 
-	rows, total, err := NewSearchDAO().ListByOwnerIDs(ctx, db, []string{"t1"}, "t1", 1, 2, []OrderTerm{{Column: "create_time", Desc: true}}, "")
+	rows, total, err := NewSearchDAO().ListByResourceIDs(ctx, db, []string{"s-1", "s-2", "s-3"}, nil, 1, 2, []OrderTerm{{Column: "create_time", Desc: true}}, "")
 	if err != nil {
-		t.Fatalf("ListByOwnerIDs: %v", err)
+		t.Fatalf("ListByResourceIDs: %v", err)
 	}
 	if total != 3 {
 		t.Fatalf("total = %d, want 3", total)
@@ -244,23 +245,28 @@ func TestSearchDAOListByOwnerIDsKeepsJoinedOwnerColumnsWhenPaginated(t *testing.
 	}
 }
 
-// TestSearchDAOListByOwnerIDsKeepsOwnerFilter pins the owner_ids filter: a
-// search owned by the requesting user is still excluded when its tenant_id is
-// not among ownerIDs, which the endpoint relies on after
-// SearchService.filterAccessibleSearchOwnerIDs has narrowed the list.
-func TestSearchDAOListByOwnerIDsKeepsOwnerFilter(t *testing.T) {
+// TestSearchDAOListByResourceIDsKeepsOwnerFilter pins owner_ids to the search
+// owner's user_id, independently of the tenant that contains the search.
+func TestSearchDAOListByResourceIDsKeepsOwnerFilter(t *testing.T) {
 	db := setupSearchDetailDAOTestDB(t)
 	pushDB(t, db)
 	ctx := t.Context()
 	d := NewSearchDAO()
 
-	for _, tenantID := range []string{"t1", "u-self"} {
+	for _, test := range []struct {
+		id     string
+		userID string
+	}{
+		{id: "search-user-1", userID: "user-1"},
+		{id: "search-user-2", userID: "user-2"},
+	} {
 		createTime := int64(100)
 		search := entity.Search{
-			ID:           "search-" + tenantID,
-			TenantID:     tenantID,
-			Name:         "search " + tenantID,
-			CreatedBy:    tenantID,
+			ID:           test.id,
+			UserID:       test.userID,
+			TenantID:     "t1",
+			Name:         "search " + test.userID,
+			CreatedBy:    test.userID,
 			SearchConfig: entity.JSONMap{},
 			Status:       stringPtr("1"),
 			BaseModel:    entity.BaseModel{CreateTime: &createTime},
@@ -270,12 +276,61 @@ func TestSearchDAOListByOwnerIDsKeepsOwnerFilter(t *testing.T) {
 		}
 	}
 
-	rows, total, err := d.ListByOwnerIDs(ctx, db, []string{"t1"}, "u-self", 0, 0, nil, "")
+	rows, total, err := d.ListByResourceIDs(ctx, db, []string{"search-user-1", "search-user-2"}, []string{"user-1"}, 0, 0, nil, "")
 	if err != nil {
-		t.Fatalf("ListByOwnerIDs: %v", err)
+		t.Fatalf("ListByResourceIDs: %v", err)
 	}
 	if total != 1 {
-		t.Fatalf("total = %d, want 1: only the t1 search has a tenant_id in ownerIDs", total)
+		t.Fatalf("total = %d, want 1: only the user-1 search has a user_id in ownerIDs", total)
 	}
-	assertSearchIDs(t, rows, []string{"search-t1"}, "owner filter")
+	assertSearchIDs(t, rows, []string{"search-user-1"}, "owner filter")
+}
+
+// TestSearchDAODeleteByIDRemovesRow pins the delete semantics against Python:
+// SearchService.delete_by_id inherits CommonService.delete_by_id, which issues a
+// real DELETE on the `search` table. A soft delete (status = "0") only hid the
+// row from the permission layer and left it in MySQL.
+func TestSearchDAODeleteByIDRemovesRow(t *testing.T) {
+	db := setupSearchDetailDAOTestDB(t)
+	pushDB(t, db)
+	seedOrderableSearches(t, db)
+	ctx := t.Context()
+	d := NewSearchDAO()
+
+	if err := d.DeleteByID(ctx, db, "s-2"); err != nil {
+		t.Fatalf("DeleteByID: %v", err)
+	}
+
+	// The row is gone, not merely marked invalid.
+	assertSearchRowCount(t, db, "s-2", 0)
+	assertSearchRowCount(t, db, "s-1", 1)
+
+	// Deletion is by id alone, so a row the permission layer would already hide
+	// (status != "1") is removed too, exactly as Python deletes it.
+	legacy := entity.Search{
+		ID:           "s-legacy",
+		TenantID:     "t1",
+		Name:         "legacy",
+		CreatedBy:    "t1",
+		SearchConfig: entity.JSONMap{},
+		Status:       stringPtr("0"),
+	}
+	if err := db.Create(&legacy).Error; err != nil {
+		t.Fatalf("failed to create legacy search: %v", err)
+	}
+	if err := d.DeleteByID(ctx, db, "s-legacy"); err != nil {
+		t.Fatalf("DeleteByID legacy: %v", err)
+	}
+	assertSearchRowCount(t, db, "s-legacy", 0)
+}
+
+func assertSearchRowCount(t *testing.T, db *gorm.DB, id string, want int64) {
+	t.Helper()
+	var count int64
+	if err := db.Model(&entity.Search{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		t.Fatalf("count search %s: %v", id, err)
+	}
+	if count != want {
+		t.Fatalf("search %s row count = %d, want %d", id, count, want)
+	}
 }

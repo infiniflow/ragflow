@@ -1,12 +1,25 @@
-import { FilterCollection } from '@/components/list-filter-bar/interface';
-import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import message from '@/components/ui/message';
 import { useHandleSearchChange } from '@/hooks/logic-hooks';
 import memoryService, { getMemoryDetailById } from '@/services/memory-service';
-import { groupListByType } from '@/utils/list-filter-util';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { t } from 'i18next';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { MemoryApiAction } from '../constant';
 import {
@@ -21,24 +34,29 @@ export const useFetchMemoryMessageList = () => {
   const memoryBaseId = searchParams.get('id') || id;
   const { handleInputChange, searchString, pagination, setPagination } =
     useHandleSearchChange();
-  const { filterValue, handleFilterSubmit } = useHandleFilterSubmit();
   const queryKey: (MemoryApiAction | number)[] = [
     MemoryApiAction.FetchMemoryMessage,
   ];
-  const agentIds = Array.isArray(filterValue.agentId)
-    ? filterValue.agentId
-    : [];
   const { data, isFetching: loading } = useQuery<IMessageTableProps>({
-    queryKey: [...queryKey, searchString, pagination, filterValue],
+    queryKey: [...queryKey, searchString, pagination],
     initialData: {} as IMessageTableProps,
     gcTime: 0,
+    refetchInterval: (query) => {
+      const status = query.state.data?.consolidation?.status;
+      // waiting is a queued pass parked behind extraction: still moving, so keep
+      // the view fresh instead of freezing it as if the pass were done.
+      return status === 'pending' ||
+        status === 'running' ||
+        status === 'waiting'
+        ? 4000
+        : false;
+    },
     queryFn: async () => {
       if (memoryBaseId) {
         const { data } = await getMemoryDetailById(memoryBaseId as string, {
           keywords: searchString,
           page: pagination.current,
           page_size: pagination.pageSize,
-          agentId: agentIds.length > 0 ? agentIds.join(',') : undefined,
         });
         return data?.data ?? {};
       } else {
@@ -54,8 +72,74 @@ export const useFetchMemoryMessageList = () => {
     searchString,
     pagination,
     setPagination,
-    filterValue,
-    handleFilterSubmit,
+  };
+};
+
+// The displayed memory is `?id=` first, route param second; the action has to
+// resolve the same way, or a page opened with a query id consolidates a
+// different memory than the one on screen.
+const useDisplayedMemoryId = () => {
+  const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  return searchParams.get('id') || (id as string);
+};
+
+export const useConsolidationAction = () => {
+  const queryClient = useQueryClient();
+  const memoryId = useDisplayedMemoryId();
+  const { mutateAsync, isPending } = useMutation({
+    mutationKey: [MemoryApiAction.TriggerMemoryConsolidation],
+    mutationFn: async () => {
+      const res = await memoryService.triggerMemoryConsolidation({
+        memory_id: memoryId as string,
+      });
+      return res;
+    },
+    onSuccess: () => {
+      message.success(t('memory.messages.consolidationQueued'));
+      queryClient.invalidateQueries({
+        queryKey: [MemoryApiAction.FetchMemoryMessage],
+      });
+    },
+    onError: () => {
+      message.error(t('memory.messages.consolidationQueueFailed'));
+    },
+  });
+
+  return {
+    handleConsolidate: mutateAsync,
+    consolidating: isPending,
+  };
+};
+
+// useResetConsolidation clears the rows a failed pass marked and queues the memory
+// again. It is a separate action because a plain trigger keeps the marks, so the
+// same rows would fail and be skipped again.
+export const useResetConsolidation = () => {
+  const queryClient = useQueryClient();
+  const memoryId = useDisplayedMemoryId();
+  const { mutateAsync, isPending } = useMutation({
+    mutationKey: [MemoryApiAction.ResetMemoryConsolidation],
+    mutationFn: async () => {
+      const res = await memoryService.resetMemoryConsolidation({
+        memory_id: memoryId as string,
+      });
+      return res;
+    },
+    onSuccess: () => {
+      message.success(t('memory.messages.consolidationResetQueued'));
+      queryClient.invalidateQueries({
+        queryKey: [MemoryApiAction.FetchMemoryMessage],
+      });
+    },
+    onError: () => {
+      message.error(t('memory.messages.consolidationQueueFailed'));
+    },
+  });
+
+  return {
+    handleResetConsolidation: mutateAsync,
+    resetting: isPending,
   };
 };
 
@@ -176,24 +260,3 @@ export const useMessageAction = () => {
     handleClickUpdateMessageState,
   };
 };
-
-export function useSelectFilters() {
-  const { data } = useFetchMemoryMessageList();
-  const agentId = useMemo(() => {
-    return groupListByType(
-      data?.messages?.message_list ?? [],
-      'agent_id',
-      'agent_name',
-    );
-  }, [data?.messages?.message_list]);
-
-  const filters: FilterCollection[] = [
-    {
-      field: 'agentId',
-      list: agentId,
-      label: 'Agent',
-    },
-  ];
-
-  return { filters };
-}

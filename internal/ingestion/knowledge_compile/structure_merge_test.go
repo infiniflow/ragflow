@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compile
 
 import (
@@ -42,6 +58,9 @@ func (f *fakeWriter) ProjectWikiGraph(context.Context, string, string) error {
 	return nil
 }
 func (f *fakeWriter) DropWikiGraph(context.Context, string, string) error { return nil }
+func (f *fakeWriter) removeMergedWikiLinksToPages(context.Context, string, string, []kccommon.Product) error {
+	return nil
+}
 
 // TestMergeStructureDataset_GroupsByName covers G1: structure products are
 // bucketed by name, descriptions folded, source ids unioned, and only
@@ -324,13 +343,13 @@ func TestDatasetLevelStructureID_StableAndCaseInsensitive(t *testing.T) {
 }
 
 // TestKwdToVariant_MapsStructureSubKinds covers B1a: structure doc-level products
-// stamp their inferred compile kind verbatim (hypergraph/list/set/timeline/
+// stamp their inferred compile kind verbatim (hypergraph/list/set/
 // page_index/...), and KwdToVariant must reverse-map each to VariantStructure so
 // the reader does NOT drop them before the dataset-level merge / nav dispatch.
 func TestKwdToVariant_MapsStructureSubKinds(t *testing.T) {
 	for _, kwd := range []string{
-		"hypergraph", "list", "set", "timeline", "page_index",
-		"session_essence", "session_graph", "knowledge_graph", "graph", "structure",
+		"hypergraph", "list", "set", "page_index",
+		"memory_facts", "knowledge_graph", "graph", "structure",
 	} {
 		v, err := KwdToVariant(kwd)
 		if err != nil {
@@ -401,5 +420,67 @@ func TestProductFromChunkMap_RestoresStructureTreeKind(t *testing.T) {
 	}
 	if kind, _ := tp.Meta["kind"].(string); kind != "root" {
 		t.Errorf("tree Meta.kind = %q, want root (so nav dispatch can pick it)", kind)
+	}
+}
+
+func TestProductFromChunkMap_PreservesStructurePayloadFieldsThroughMerge(t *testing.T) {
+	rows := []map[string]interface{}{
+		{
+			"id": "entity-acme", "doc_id": "d1", "compile_kwd": "knowledge_graph",
+			"content_with_weight": `{"name":" Acme Corp ","type":"organization","description":"Supplier"}`,
+			"knowledge_graph_kwd": "graph", "type_kwd": "entity", "name_kwd": "acme corp",
+		},
+		{
+			"id": "entity-beta", "doc_id": "d1", "compile_kwd": "knowledge_graph",
+			"content_with_weight": `{"text":"Beta Ltd","type":"organization","description":"Vendor"}`,
+			"knowledge_graph_kwd": "graph", "type_kwd": "entity", "name_kwd": "beta ltd",
+		},
+		{
+			"id": "relation-supplies", "doc_id": "d1", "compile_kwd": "knowledge_graph",
+			"content_with_weight": `{"from":"Acme Corp","to":"Beta Ltd","type":"supplies","description":"supply"}`,
+			"knowledge_graph_kwd": "graph", "type_kwd": "relation",
+			"from_entity_kwd": " ACME CORP ", "to_entity_kwd": "BETA LTD ",
+		},
+		{
+			"id": "relation-owns", "doc_id": "d1", "compile_kwd": "knowledge_graph",
+			"content_with_weight": `{"from":"Acme Corp","to":"Beta Ltd","type":"owns","description":"ownership"}`,
+			"knowledge_graph_kwd": "graph", "type_kwd": "relation",
+			"from_entity_kwd": " ACME CORP ", "to_entity_kwd": "BETA LTD ",
+		},
+	}
+	products := make([]kccommon.Product, 0, len(rows))
+	for _, row := range rows {
+		product, ok := productFromChunkMap(row, "t1", kccommon.VariantStructure)
+		if !ok {
+			t.Fatalf("row %q should reconstruct", row["id"])
+		}
+		products = append(products, product)
+	}
+
+	c := &Consumer{writer: &fakeWriter{}}
+	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
+		t.Fatalf("mergeStructureDataset: %v", err)
+	}
+	buckets := c.writer.(*fakeWriter).buckets
+	if len(buckets) != 4 {
+		t.Fatalf("want 2 entities and 2 typed relations, got %d: %+v", len(buckets), buckets)
+	}
+	entities := map[string]bool{}
+	relations := map[string]bool{}
+	for _, bucket := range buckets {
+		if bucket.Type == "relation" {
+			relations[bucket.RelationType] = true
+			if bucket.FromEntity != "Acme Corp" || bucket.ToEntity != "Beta Ltd" {
+				t.Errorf("relation endpoints = %q -> %q, want trimmed entity spellings", bucket.FromEntity, bucket.ToEntity)
+			}
+			continue
+		}
+		entities[bucket.Name] = true
+	}
+	if !entities["Acme Corp"] || !entities["Beta Ltd"] {
+		t.Errorf("entity display names = %v, want extracted spelling", entities)
+	}
+	if !relations["supplies"] || !relations["owns"] {
+		t.Errorf("relation types = %v, want supplies and owns", relations)
 	}
 }

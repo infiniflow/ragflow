@@ -18,9 +18,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 )
 
 // RetrievalTestRequest retrieval test request
@@ -31,7 +35,6 @@ type RetrievalTestRequest struct {
 	Size                   *int                   `json:"size,omitempty"`
 	RerankCandidatesCount  *int                   `json:"rerank_candidates_count,omitempty"`
 	DocIDs                 []string               `json:"doc_ids,omitempty"`
-	UseKG                  *bool                  `json:"use_kg,omitempty"`
 	TopK                   *int                   `json:"top_k,omitempty"`
 	CrossLanguages         []string               `json:"cross_languages,omitempty"`
 	SearchID               *string                `json:"search_id,omitempty"`
@@ -76,6 +79,7 @@ type AddChunkRequest struct {
 	Content           string      `json:"content"`
 	ImportantKeywords []string    `json:"important_keywords,omitempty"`
 	Questions         []string    `json:"questions,omitempty"`
+	TagKwd            []string    `json:"tag_kwd,omitempty"`
 	TagFeas           interface{} `json:"tag_feas,omitempty"`
 	ImageBase64       *string     `json:"image_base64,omitempty"`
 }
@@ -83,6 +87,43 @@ type AddChunkRequest struct {
 // AddChunkResponse response for adding a chunk
 type AddChunkResponse struct {
 	Chunk map[string]interface{} `json:"chunk"`
+}
+
+// PendingChunk builds the client-visible identity of a chunk that is about to
+// be written by the background add task. The id is deterministic (a hash of
+// the text and document id), so it can be handed back with the "processing"
+// acknowledgement and used by SDK/HTTP clients to track the pending chunk.
+// The returned fields mirror AddChunkResponse.Chunk so callers see the same
+// shape whether the write is synchronous or queued.
+func PendingChunk(req *AddChunkRequest) map[string]interface{} {
+	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	chunk := map[string]interface{}{
+		"id":                 chunkID,
+		"content":            req.Content,
+		"dataset_id":         req.DatasetID,
+		"document_id":        req.DocumentID,
+		"important_keywords": req.ImportantKeywords,
+		"questions":          req.Questions,
+		"tag_kwd":            req.TagKwd,
+	}
+	if chunk["important_keywords"] == nil {
+		chunk["important_keywords"] = []string{}
+	}
+	questions := make([]string, 0, len(req.Questions))
+	for _, q := range req.Questions {
+		if trimmed := strings.TrimSpace(q); trimmed != "" {
+			questions = append(questions, trimmed)
+		}
+	}
+	chunk["questions"] = questions
+	if chunk["tag_kwd"] == nil {
+		chunk["tag_kwd"] = []string{}
+	}
+	// No image_id here: the real value embeds a hash of the uploaded image
+	// bytes, which is only known after the background task stores the image.
+	// A fabricated "<dataset>-<chunkID>" would be a storage key that never
+	// exists; clients must GET the chunk later to obtain the real image_id.
+	return chunk
 }
 
 // ErrorCoder exposes an application error code alongside an error string.
@@ -124,13 +165,41 @@ func IndexName(uid string) string {
 
 // ListChunksRequest request for listing chunks
 type ListChunksRequest struct {
-	DatasetID    string   `json:"dataset_id,omitempty"`
-	DocID        string   `json:"doc_id" binding:"required"`
-	ChunkIDs     []string `json:"chunk_ids,omitempty"`
-	Page         *int     `json:"page,omitempty"`
-	Size         *int     `json:"size,omitempty"`
-	Keywords     string   `json:"keywords,omitempty"`
-	AvailableInt *int     `json:"available_int,omitempty"`
+	DatasetID string   `json:"dataset_id,omitempty"`
+	DocID     string   `json:"doc_id" binding:"required"`
+	ChunkIDs  []string `json:"chunk_ids,omitempty"`
+	// ChunkIDPrefix narrows the list to ids starting with it: the partial form of
+	// ChunkIDs.
+	ChunkIDPrefix string `json:"chunk_id_prefix,omitempty"`
+	Page          *int   `json:"page,omitempty"`
+	Size          *int   `json:"size,omitempty"`
+	Keywords      string `json:"keywords,omitempty"`
+	AvailableInt  *int   `json:"available_int,omitempty"`
+}
+
+// Chunk ids are 16 lowercase hex digits (common.ChunkID: %016x of a hash). Compiled
+// rows carry 64-digit ids, but the list hides them.
+const (
+	// ChunkIDPrefixPattern matches a whole chunk id or a leading part of one.
+	ChunkIDPrefixPattern = `^[0-9a-f]{1,16}$`
+)
+
+var chunkIDPrefixRE = regexp.MustCompile(ChunkIDPrefixPattern)
+
+// IsChunkIDPrefix reports whether value can be a whole chunk id or a leading part
+// of one.
+func IsChunkIDPrefix(value string) bool {
+	return chunkIDPrefixRE.MatchString(strings.ToLower(strings.TrimSpace(value)))
+}
+
+// NormalizeChunkIDPrefix lowercases and trims the one prefix a request may carry,
+// returning "" for a value that cannot lead a chunk id.
+func NormalizeChunkIDPrefix(raw string) string {
+	prefix := strings.ToLower(strings.TrimSpace(raw))
+	if !chunkIDPrefixRE.MatchString(prefix) {
+		return ""
+	}
+	return prefix
 }
 
 // ListChunksResponse response for listing chunks
@@ -150,15 +219,24 @@ type UpdateChunkRequest struct {
 	Questions    []string      `json:"questions,omitempty"`
 	Available    *bool         `json:"available,omitempty"`
 	Positions    []interface{} `json:"positions,omitempty"`
+	TagKwd       []string      `json:"tag_kwd,omitempty"`
 	TagFeas      interface{}   `json:"tag_feas,omitempty"`
 	// ImageBase64 and ImageUpdateMode replace or drop the chunk's stored image.
 	// ImageUpdateMode is one of append (default), replace, remove.
 	ImageBase64     *string `json:"image_base64,omitempty"`
 	ImageUpdateMode *string `json:"image_update_mode,omitempty"`
+	// ExpectedVersion carries the chunk version the caller read before
+	// editing. An edition that keeps a chunk history compares it against the
+	// current version and rejects the edit with a conflict when another edit
+	// landed first; editions without history reject the field outright.
+	ExpectedVersion *int `json:"expected_version,omitempty"`
 }
+
+var ErrChunkHasChildren = errors.New("delete all children of the parent chunk together")
 
 // RemoveChunksRequest request for removing chunks
 type RemoveChunksRequest struct {
+	DatasetID string   `json:"-"`
 	DocID     string   `json:"doc_id"`
 	ChunkIDs  []string `json:"chunk_ids,omitempty"`
 	DeleteAll bool     `json:"delete_all,omitempty"`
@@ -168,12 +246,14 @@ type RemoveChunksRequest struct {
 // It decouples the ask pipeline (KbPrompt, ChunksFormat) from the raw
 // map[string]interface{} that flows through the retrieval engine.
 type SourcedChunk struct {
-	ID               string                 // chunk_id or id
-	Content          string                 // content_with_weight or content
-	DocID            string                 // doc_id or document_id
-	DocName          string                 // docnm_kwd or document_name
-	DatasetID        string                 // kb_id or dataset_id
-	ImageID          string                 // image_id or img_id
+	ID               string // chunk_id or id
+	Content          string // content_with_weight or content
+	DocID            string // doc_id or document_id
+	DocName          string // docnm_kwd or document_name
+	DatasetID        string // kb_id or dataset_id
+	ImageID          string // image_id or img_id
+	ImageRefs        []entity.ChunkImageRef
+	ImageEvidence    []string               `json:"-"`
 	Positions        string                 // positions or position_int
 	URL              string                 // url
 	Similarity       float64                // similarity score
@@ -191,13 +271,16 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 		if ck == nil {
 			continue
 		}
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
 		out = append(out, SourcedChunk{
+			ImageEvidence:    descriptions,
 			ID:               getStr(ck, "chunk_id", "id"),
 			Content:          getStr(ck, "content_with_weight", "content"),
 			DocID:            getStr(ck, "doc_id", "document_id"),
 			DocName:          getStr(ck, "docnm_kwd", "document_name"),
 			DatasetID:        getStr(ck, "kb_id", "dataset_id"),
 			ImageID:          getStr(ck, "image_id", "img_id"),
+			ImageRefs:        entity.DecodeChunkImageRefs(ck),
 			Positions:        getStr(ck, "positions", "position_int"),
 			URL:              getStr(ck, "url"),
 			Similarity:       getFloat(ck, "similarity"),

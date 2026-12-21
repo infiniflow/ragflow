@@ -55,13 +55,23 @@ func ContainsJinjaSyntax(s string) bool {
 	if strings.Contains(s, "{#") {
 		return true
 	}
-	// Filter pipe: a '|' inside a {{...}} block. We don't need to
-	// track whether we're inside braces — the regex fast path
-	// would not match `{{x|filter}}` correctly because the '|'
-	// isn't part of the ref grammar, so any pipe anywhere is
-	// grounds for falling back to gonja.
-	if strings.ContainsRune(s, '|') {
-		return true
+	// Filter pipes only require the Jinja path when they occur inside
+	// an expression. A pipe in ordinary text must not change how the
+	// surrounding variable references are resolved.
+	for offset := 0; offset < len(s); {
+		start := strings.Index(s[offset:], "{{")
+		if start < 0 {
+			break
+		}
+		start += offset + 2
+		end := strings.Index(s[start:], "}}")
+		if end < 0 {
+			break
+		}
+		if strings.ContainsRune(s[start:start+end], '|') {
+			return true
+		}
+		offset = start + end + 2
 	}
 	return false
 }
@@ -99,16 +109,22 @@ func ResolveTemplateJinja(s string, state *CanvasState) (string, error) {
 	return out, nil
 }
 
-// stateToGonjaContext builds a map[string]any from a CanvasState
-// that gonja can resolve. Top-level keys are the cpn ids
-// (begin_0, llm_0, ...); values are the per-cpn output buckets
-// passed through unchanged so gonja can walk nested structures
-// with its native dot syntax ({{ agent_0.user.name }} resolves
-// to the bucket's "user" sub-map's "name" key).
+// stateToGonjaContext exposes component outputs, sys, env and the
+// current iteration's aliases. Only bound aliases shadow component IDs.
 func stateToGonjaContext(state *CanvasState) map[string]any {
-	ctx := make(map[string]any, len(state.Outputs))
-	for cpnID, bucket := range state.Snapshot() {
+	outputs := state.Snapshot()
+	ctx := make(map[string]any, len(outputs)+4)
+	for cpnID, bucket := range outputs {
 		ctx[cpnID] = bucket
+	}
+	sys, env, globals := state.SnapshotNamespaces()
+	ctx["sys"] = sys
+	ctx["env"] = env
+	if item, ok := globals["__item__"]; ok {
+		ctx["item"] = item
+	}
+	if index, ok := globals["__index__"]; ok {
+		ctx["index"] = index
 	}
 	return ctx
 }
@@ -139,9 +155,8 @@ func flattenMap(m map[string]any) map[string]any {
 //
 //   - It compiles to a single regex match + state lookup — no
 //     parse allocation, no map flatten.
-//   - It already handles every `{{ cpn_id@key }}` form that
-//     RAGFlow v1 fixtures use (per plan §2.11.6 entry for
-//     Switch, Categorize, etc.).
+//   - It already handles every `{{ cpn_id@key }}` form used by
+//     Switch, Categorize, and other components.
 //   - It fails loud on unresolvable refs — useful for catching
 //     misconfigured canvases at runtime.
 //

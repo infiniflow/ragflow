@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -7,9 +23,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
+	"ragflow/internal/utility"
 )
 
 const defaultMaxRerankTokens = 8196
@@ -32,11 +50,14 @@ type Message struct {
 	FunctionCall interface{}              `json:"function_call,omitempty"`
 	Refusal      interface{}              `json:"refusal,omitempty"`
 	Audio        interface{}              `json:"audio,omitempty"`
+
+	// Providers that support replaying reasoning serialize it alongside the assistant turn.
+	ReasoningContent string `json:"-"`
 }
 
-// ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.
+// ToolCallSession executes tools within the calling turn deadline.
 type ToolCallSession interface {
-	ToolCall(name string, arguments map[string]interface{}) (string, error)
+	ToolCall(ctx context.Context, name string, arguments map[string]interface{}) (string, error)
 }
 
 // ModelDriver interface for model functionality
@@ -73,6 +94,19 @@ type ModelDriver interface {
 	ListTasks(ctx context.Context, apiConfig *APIConfig) ([]ListTaskStatus, error)
 
 	ShowTask(ctx context.Context, taskID string, apiConfig *APIConfig) (*TaskResponse, error)
+
+	Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error)
+}
+
+// ImageOCREndpointResolver is an optional capability: the driver declares it
+// can parse images and resolves its own endpoint from configuration sources —
+// the instance URL, structured credentials, or a catalog-registered default
+// endpoint. An empty result or error means no safe endpoint and the caller must
+// fail explicitly. It must never fall back to process environment variables or
+// hardcoded localhost/default URLs for an explicitly selected image OCR model;
+// those sources belong to connection verification, not to parsing selection.
+type ImageOCREndpointResolver interface {
+	ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error)
 }
 
 type ChatResponse struct {
@@ -84,7 +118,6 @@ type ChatResponse struct {
 
 // TokenUsage holds token usage split for one LLM call. Consumed by
 // LLMBundle for accurate Langfuse reporting and run aggregation.
-// Mirrors Python's common.token_utils.usage_from_response() split.
 type TokenUsage struct {
 	PromptTokens     int `json:"prompt_tokens"  mapstructure:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"  mapstructure:"completion_tokens"`
@@ -122,19 +155,60 @@ type TTSResponse struct {
 	MediaType string `json:"media_type,omitempty"`
 }
 
+// OCRPage retains the source image dimensions and reading-order blocks.
+// Index is the zero-based source PDF page index, including blank pages.
+// A Normalized page gives block boxes as fractions (0-1) of the page instead
+// of source-image pixels, and leaves Width and Height zero.
+type OCRPage struct {
+	Index      int        `json:"index"`
+	Width      float64    `json:"width"`
+	Height     float64    `json:"height"`
+	Normalized bool       `json:"normalized,omitempty"`
+	Blocks     []OCRBlock `json:"blocks"`
+	// KeepPagePosition retains a page-only position for text or tables without a region.
+	KeepPagePosition bool `json:"-"`
+}
+
+// OCRBlock carries a layout region in source-image pixels, or in page
+// fractions on a Normalized page. BBox is [left, top, right, bottom]; an
+// absent box is unlocated. Drivers normalize provider coordinates to this
+// rectangle before returning blocks.
+type OCRBlock struct {
+	Text  string    `json:"text"`
+	Label string    `json:"label,omitempty"`
+	BBox  []float64 `json:"bbox,omitempty"`
+}
+
+// OCRBlockBody is the part of a block's text that the PDF projection
+// (parser.OCRPDFResult) indexes: the text without image markup, trimmed. The
+// projection drops a block whose body is empty unless it is a media region
+// with a usable position.
+func OCRBlockBody(text string) string {
+	return strings.TrimSpace(utility.StripMarkdownImages(text))
+}
+
 type OCRFileResponse struct {
+	// Text is empty (but non-nil) when the response carries only media regions.
 	Text *string `json:"text"`
+	// Pages is optional structured output for internal parsing; nil means unavailable.
+	Pages []OCRPage `json:"-"`
+	// Warnings reports partial failures internally; the public response stays text-only.
+	Warnings []string `json:"-"`
 }
 
 type ListModelResponse struct {
-	Name          string         `json:"name"`
-	ContextLength *int           `json:"context_length"`
-	MaxOutput     *int           `json:"max_output"`
-	ModelTypes    []string       `json:"model_types"`
-	Thinking      *ModelThinking `json:"thinking"`
-	MaxDimension  *int           `json:"max_dimension"`  // used by embedding models
-	MaxBatchSize  *int           `json:"max_batch_size"` // used by embedding models
-	Dimensions    []int          `json:"dimensions"`
+	Name          string   `json:"name"`
+	ContextLength *int     `json:"context_length"`
+	MaxOutput     *int     `json:"max_output"`
+	ModelTypes    []string `json:"model_types"`
+	// ModelTypesInferred reports that ModelTypes was guessed from the model
+	// name rather than declared by the provider, so a catalog entry may
+	// override it when listings are merged.
+	ModelTypesInferred bool           `json:"-"`
+	Thinking           *ModelThinking `json:"thinking"`
+	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
+	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
+	Dimensions         []int          `json:"dimensions"`
 }
 
 type ParseFileResponse struct {
@@ -155,9 +229,130 @@ type TaskResponse struct {
 	Segments []TaskSegment `json:"segments"`
 }
 
+type Question interface {
+	isQuestion()
+}
+
+type Noul struct {
+	Instructions any           `json:"instructions"`
+	Criteria     *NoulCriteria `json:"criteria,omitempty"`
+}
+
+func (Noul) isQuestion() {}
+
+func (q Noul) MarshalJSON() ([]byte, error) {
+	type question Noul
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "noul", question: question(q)})
+}
+
+type NoulCriteria struct {
+	True  any `json:"true,omitzero"`
+	False any `json:"false,omitzero"`
+}
+
+// Choice asks one question whose answers are a fixed set of labels. Criteria
+// maps each label to the criteria that label must meet; the endpoint returns the
+// label it picks plus a probability per label.
+type Choice struct {
+	Instructions any `json:"instructions"`
+	Criteria     any `json:"criteria"`
+}
+
+func (Choice) isQuestion() {}
+
+func (q Choice) MarshalJSON() ([]byte, error) {
+	type question Choice
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "choice", question: question(q)})
+}
+
+type Score struct {
+	Instructions any `json:"instructions"`
+	Criteria     any `json:"criteria"`
+}
+
+func (Score) isQuestion() {}
+
+func (q Score) MarshalJSON() ([]byte, error) {
+	type question Score
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "score", question: question(q)})
+}
+
+// Box asks the endpoint to locate something in the state it is given.
+
+type Box struct {
+	Instructions any `json:"instructions"`
+}
+
+func (Box) isQuestion() {}
+
+func (q Box) MarshalJSON() ([]byte, error) {
+	type question Box
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "box", question: question(q)})
+}
+
+type DecideRequest struct {
+	State     any                 `json:"state"`
+	Questions map[string]Question `json:"questions"`
+}
+
+// MaxDecisionQuestions is the System One endpoint's per-request question limit.
+const MaxDecisionQuestions = 16
+
+type DecisionAnswer struct {
+	Type string `json:"type"`
+	// Noul is the probability the question's statement holds, for a noul answer.
+	Noul *float64 `json:"noul,omitempty"`
+	// Choice is the label the endpoint picked, for a choice answer.
+	Choice *string `json:"choice,omitempty"`
+	// Score is the numeric answer, for a score answer.
+	Score *float64 `json:"score,omitempty"`
+	// Probabilities is the per-label distribution that ranks the labels. It is
+	// what a caller reads instead of guessing from Confidence: the winning label
+	// stays the same, but the margin between labels lives here.
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	// Confidence is the endpoint's own confidence in its answer. It is not the
+	// winning probability, so the two are reported separately.
+	Confidence *float64 `json:"confidence,omitempty"`
+	// Legend labels the scores of a score answer.
+	Legend map[string]string `json:"legend,omitempty"`
+}
+
+// ChosenLabel returns the choice label of one answer, if the answer is a choice.
+func (a DecisionAnswer) ChosenLabel() (string, bool) {
+	if a.Choice == nil || strings.TrimSpace(*a.Choice) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(*a.Choice), true
+}
+
+type DecideResponse struct {
+	ID string `json:"id"`
+	// RequestID is the same identifier under the name Nace uses for it.
+	RequestID string                    `json:"request_id,omitempty"`
+	Answers   map[string]DecisionAnswer `json:"answers"`
+	Usage     struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
+}
+
 type ModelListItem struct {
 	ID            string `json:"id"`
 	ContextLength *int   `json:"context_length"`
+	ContextWindow *int   `json:"context_window"`
+	MaxTokens     *int   `json:"max_tokens"`
 	Object        string `json:"object"`
 	OwnedBy       string `json:"owned_by"`
 }
@@ -169,14 +364,17 @@ type ModelList struct {
 
 // URLSuffix represents the URL suffixes for different API endpoints
 type URLSuffix struct {
-	Chat          string `json:"chat"`
-	AsyncChat     string `json:"async_chat"`
-	AsyncResult   string `json:"async_result"`
-	Embedding     string `json:"embedding"`
-	Rerank        string `json:"rerank"`
-	TTS           string `json:"tts"`
-	ASR           string `json:"asr"`
-	OCR           string `json:"ocr"`
+	Chat        string `json:"chat"`
+	AsyncChat   string `json:"async_chat"`
+	AsyncResult string `json:"async_result"`
+	Embedding   string `json:"embedding"`
+	Rerank      string `json:"rerank"`
+	TTS         string `json:"tts"`
+	ASR         string `json:"asr"`
+	OCR         string `json:"ocr"`
+	// Decision is the TypeSafe System One path: a separate endpoint from chat
+	// because it takes one request carrying many questions, not a message list.
+	Decision      string `json:"decision"`
 	DocumentParse string `json:"doc_parse"`
 	Models        string `json:"models"`
 	Balance       string `json:"balance"`
@@ -187,17 +385,27 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
-	Stream          *bool
-	Vision          *bool
-	Thinking        *bool
-	MaxTokens       *int
-	Temperature     *float64
-	TopP            *float64
-	DoSample        *bool
-	Stop            *[]string
-	ModelClass      *string
-	Effort          *string
-	Verbosity       *string
+	Stream           *bool
+	Vision           *bool
+	Thinking         *bool
+	MaxTokens        *int
+	Temperature      *float64
+	TopP             *float64
+	PresencePenalty  *float64
+	FrequencyPenalty *float64
+	DoSample         *bool
+	Stop             *[]string
+	ModelClass       *string
+	Effort           *string
+	Verbosity        *string
+	// RequireThinkingOff distinguishes an explicit off request from the default
+	// false Thinking value supplied when no preference was given.
+	RequireThinkingOff bool `json:"-"`
+	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
+	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
+	// it so a prose reply does not fail JSON parsing. nil leaves the request
+	// without response_format, as the provider default.
+	JSONMode        *bool
 	Tools           interface{}               `json:"tools,omitempty"`
 	ToolChoice      *string                   `json:"tool_choice,omitempty"`
 	ToolChoiceValue any                       `json:"-"`
@@ -221,7 +429,7 @@ type EmbedRequest struct {
 	Images [][]byte // for image
 	Urls   []string // for image
 	// Query selects the query-side encoding for providers that embed queries
-	// and documents differently (Python's LLMBundle.encode_queries vs encode):
+	// and documents differently:
 	// Cohere/Bedrock-Cohere input_type=search_query, Voyage input_type=query,
 	// Jina task=retrieval.query, NVIDIA input_type=query, DashScope
 	// text_type=query. Providers without an asymmetric mode ignore it.
@@ -257,22 +465,62 @@ type TTSConfig struct {
 }
 
 type OCRConfig struct {
-	Algorithm string
+	// Pages restricts OCR to these 1-indexed inclusive [from, to] ranges, the
+	// parser setup's "pages" shape. Empty means the whole document. Drivers
+	// whose backend cannot select pages ignore it.
+	Pages [][]int
+	// Timeout bounds the whole OCR call. Zero keeps the driver default.
+	// Drivers without a configurable deadline ignore it.
+	Timeout time.Duration
 }
 
 type ParseFileConfig struct {
-	ParseMethod string `json:"parse_method"`
-	Backend     string `json:"backend"`
-	ServerURL   string `json:"server_url"`
+	ParseMethod       string `json:"parse_method"`
+	Backend           string `json:"backend"`
+	ServerURL         string `json:"server_url"`
+	CropMode          string `json:"crop_mode,omitempty"`
+	NoRepeatNgramSize int    `json:"no_repeat_ngram_size,omitempty"`
+	PageGuard         *bool  `json:"page_guard,omitempty"`
+}
+
+// usageTemplateResolver, when set, resolves the usage record a typed model
+// forwards to its driver for one call: it clones the model info's
+// construction-time template for nil-usage call sites, and tops up the
+// model-group identity on caller-provided records. Enterprise editions
+// install the resolver at startup; the community build leaves it nil.
+var usageTemplateResolver func(info *ModelInfo, usage *common.ModelUsage) *common.ModelUsage
+
+// usageFor resolves the usage record for one call and stamps the call start
+// time on it. The community build forwards usage untouched.
+//
+// Every typed model entry point (chat, stream, embed, rerank) funnels through
+// here exactly once, at the start of the call, so this is the one place that
+// can guarantee a usage row carries the time the call was made even when the
+// call site forgot to set StartAt (nil usage falling back to a template clone,
+// or an explicit record built without a timestamp). A non-zero StartAt set by
+// the caller is kept untouched.
+func usageFor(info *ModelInfo, usage *common.ModelUsage) *common.ModelUsage {
+	if usageTemplateResolver == nil {
+		return usage
+	}
+	resolved := usageTemplateResolver(info, usage)
+	if resolved != nil && resolved.StartAt.IsZero() {
+		resolved.StartAt = time.Now()
+	}
+	return resolved
 }
 
 // EmbeddingModel wraps a ModelDriver with embedding-specific configuration
 type EmbeddingModel struct {
-	ModelDriver  ModelDriver
-	ModelName    *string
-	APIConfig    *APIConfig
+	ModelDriver ModelDriver
+	ModelName   *string
+	APIConfig   *APIConfig
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID      string
 	MaxTokens    int  // Max input tokens for the embedding model, used for text truncation
-	MaxBatchSize *int // Max texts per Embed request; nil means "resolve from provider capability at use site"
+	MaxBatchSize *int // Max texts per driver request; Embed resolves nil from the provider capability
 	info         *ModelInfo
 }
 
@@ -287,9 +535,12 @@ func NewEmbeddingModel(driver ModelDriver, modelName *string, apiConfig *APIConf
 }
 
 // NewEmbeddingModelWithInfo creates an embedding model with resolved metadata.
-func NewEmbeddingModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo) *EmbeddingModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewEmbeddingModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo, modelID string) *EmbeddingModel {
 	model := NewEmbeddingModel(driver, modelName, apiConfig, maxTokens)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	if info != nil && info.Catalog != nil {
 		model.MaxBatchSize = info.Catalog.MaxBatchSize
 	}
@@ -304,7 +555,7 @@ func (m *EmbeddingModel) Info() *ModelInfo {
 	return cloneModelInfo(m.info)
 }
 
-// ResolveBatchSize returns the safe maximum texts per Embed request. The
+// ResolveBatchSize returns the safe maximum texts per driver request. The
 // effective limit cannot exceed either the model's declared maximum or the
 // provider/runtime batch capability; these values can differ (for example, a
 // provider model config can declare max_batch_size=32 while its driver only
@@ -354,34 +605,58 @@ func (m *EmbeddingModel) ResolveTokenizerID() string {
 	return GetModelTokenizer(name)
 }
 
-// QuotaKey names the deployment this embedding model counts against: endpoint,
-// region, model name and an API-key prefix. The tokenizer belongs to the model, but
-// what a provider accepts is per deployment - the same model behind two endpoints
-// can have different windows - so everything that learns a real/own token ratio
-// (the ingest embedder, the dataset-nav embedder, the knowledge-compiler embedder)
-// has to key that ratio the same way; otherwise each path re-learns the same
-// rejection and none of them tightens for the others.
+// QuotaKey names the deployment this embedding model counts against: provider,
+// endpoint, region, model name and an API-key prefix. The tokenizer belongs to the
+// model, but what a provider accepts is per deployment - the same model behind two
+// endpoints can have different windows - so everything that learns a real/own token
+// ratio (the ingest embedder, the dataset-nav embedder, the knowledge-compiler
+// embedder) has to key that ratio the same way; otherwise each path re-learns the
+// same rejection and none of them tightens for the others.
 func (m *EmbeddingModel) QuotaKey() string {
 	if m == nil {
 		return ""
 	}
-	var baseURL, region, apiKey, modelName string
-	if cfg := m.APIConfig; cfg != nil {
-		if cfg.BaseURL != nil {
-			baseURL = *cfg.BaseURL
+	return quotaKeyFor(providerNameOf(m.info), m.APIConfig, m.ModelName)
+}
+
+// providerNameOf is the provider a model was resolved from, or "" when it was built
+// without catalog metadata (tests, direct construction).
+func providerNameOf(info *ModelInfo) string {
+	if info == nil {
+		return ""
+	}
+	return info.ProviderName
+}
+
+// quotaKeyFor is the shared key used by every model that calibrates a real/own
+// token ratio against a provider deployment: provider, resolved endpoint, region,
+// model name and a short API-key digest. The tokenizer belongs to the model, but the
+// accepted window belongs to the deployment, and the digest keeps two tenants of the
+// same endpoint from sharing one learned ratio.
+//
+// providerName matters when BaseURL is empty: the driver then falls back to the
+// endpoint its provider config supplies for that region, so provider + region is what
+// identifies the deployment. Without it two providers that resolve to different
+// default endpoints but agree on region, model and key would share one learned ratio,
+// and the tighter window would over-truncate the other's requests.
+func quotaKeyFor(providerName string, apiConfig *APIConfig, modelName *string) string {
+	var baseURL, region, apiKey, name string
+	if apiConfig != nil {
+		if apiConfig.BaseURL != nil {
+			baseURL = *apiConfig.BaseURL
 		}
-		if cfg.Region != nil {
-			region = *cfg.Region
+		if apiConfig.Region != nil {
+			region = *apiConfig.Region
 		}
-		if cfg.ApiKey != nil {
-			apiKey = *cfg.ApiKey
+		if apiConfig.ApiKey != nil {
+			apiKey = *apiConfig.ApiKey
 		}
 	}
-	if m.ModelName != nil {
-		modelName = *m.ModelName
+	if modelName != nil {
+		name = *modelName
 	}
 	sum := sha256.Sum256([]byte(apiKey))
-	return fmt.Sprintf("%s|%s|%s|%x", baseURL, region, modelName, sum[:8])
+	return fmt.Sprintf("%s|%s|%s|%s|%x", providerName, baseURL, region, name, sum[:8])
 }
 
 // RerankModel wraps a ModelDriver with rerank-specific configuration
@@ -389,7 +664,11 @@ type RerankModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	MaxTokens   int
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID   string
+	MaxTokens int
 
 	limiter    tokenizer.Limiter
 	limiterErr error
@@ -401,25 +680,44 @@ func NewRerankModel(driver ModelDriver, modelName *string, apiConfig *APIConfig,
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxRerankTokens
 	}
-	tokenizerID := ""
-	if modelName != nil {
-		tokenizerID = GetModelTokenizer(*modelName)
-	}
-	return &RerankModel{
+	model := &RerankModel{
 		ModelDriver: driver,
 		ModelName:   modelName,
 		APIConfig:   apiConfig,
 		MaxTokens:   maxTokens,
-		limiter:     tokenizer.LimiterFor(tokenizerID, "", tokenizer.DefaultCalibration()),
-		limiterErr:  tokenizer.RefuseUnavailableCounter(tokenizerID, "rerank"),
 	}
+	model.initLimiter()
+	return model
 }
 
 // NewRerankModelWithInfo creates a rerank model with resolved metadata.
-func NewRerankModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo) *RerankModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewRerankModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, maxTokens int, info *ModelInfo, modelID string) *RerankModel {
 	model := NewRerankModel(driver, modelName, apiConfig, maxTokens)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
+	// Rebuild the limiter now that the provider is known: it is part of the
+	// calibration key (see quotaKeyFor), and it was built without it above.
+	model.initLimiter()
 	return model
+}
+
+// initLimiter binds the model's declared tokenizer and its deployment calibration
+// key. Safe to call more than once; the constructors call it after the model's
+// metadata is set so the key can include the provider.
+func (r *RerankModel) initLimiter() {
+	tokenizerID := ""
+	if r.ModelName != nil {
+		tokenizerID = GetModelTokenizer(*r.ModelName)
+	}
+	// The calibration key is the deployment, not the model: rerank and embedding
+	// that share an endpoint still learn separate ratios, but every rerank caller
+	// of one deployment keys the same ratio and tightens it together (see
+	// RerankModel.Rerank, which records over-limit rejections against it).
+	quotaKey := r.QuotaKey()
+	r.limiter = tokenizer.LimiterFor(tokenizerID, quotaKey, tokenizer.DefaultCalibration())
+	r.limiterErr = tokenizer.RefuseUnavailableCounter(tokenizerID, quotaKey)
 }
 
 // Info returns metadata for this selected rerank model.
@@ -430,22 +728,35 @@ func (r *RerankModel) Info() *ModelInfo {
 	return cloneModelInfo(r.info)
 }
 
+// QuotaKey names the deployment this rerank model counts against, so its
+// calibration is keyed the same way as an embedding model on the same endpoint.
+func (r *RerankModel) QuotaKey() string {
+	if r == nil {
+		return ""
+	}
+	return quotaKeyFor(providerNameOf(r.info), r.APIConfig, r.ModelName)
+}
+
 // Rerank calculates similarity between query and texts. Rerank input is measured
 // and truncated with the model's declared tokenizer, just like embedding input.
+// An over-limit rejection is recovered like the embedding path: the documents are
+// re-cut with a smaller budget and the calibration is told, as an attempt - if every
+// budget is rejected the provider's error is still returned.
+//
+// The window bounds the query PLUS each document, not a single text, so only the
+// documents can shrink - the query is fixed. RERANK_TOKEN_LIMIT_MODE decides
+// whether that is wanted at all: "passthrough" sends the input untouched, and
+// "raise_error" reports an oversized document instead of trimming it, so neither
+// retries; only "truncate" (the default) shrinks-and-retries.
 func (r *RerankModel) Rerank(ctx context.Context, request RerankRequest, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	if r == nil || r.ModelDriver == nil {
 		return nil, errors.New("rerank model: driver is nil")
 	}
+	modelUsage = usageFor(r.info, modelUsage)
 	maxTokens := r.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxRerankTokens
 	}
-	if r.limiterErr != nil {
-		return nil, r.limiterErr
-	}
-	limiter := r.limiter
-	counter := limiter.Counter()
-	effectiveMaxTokens := limiter.Limit(maxTokens)
 	mode := strings.ToLower(strings.TrimSpace(common.GetEnv(common.EnvRerankTokenLimitMode)))
 	if mode == "" {
 		mode = "truncate"
@@ -453,26 +764,62 @@ func (r *RerankModel) Rerank(ctx context.Context, request RerankRequest, rerankC
 	if mode != "truncate" && mode != "passthrough" && mode != "raise_error" {
 		return nil, fmt.Errorf("%w: invalid %s %q; expected %q, %q, or %q", ErrRerankTokenLimitPolicy, common.EnvRerankTokenLimitMode, mode, "truncate", "passthrough", "raise_error")
 	}
-	if mode != "passthrough" && len(request.Documents) > 0 {
-		queryTokens := counter.Count(request.Query)
-		if mode == "truncate" {
-			documentBudget := max(effectiveMaxTokens-queryTokens, 0)
-			documentTokens := tokenizer.OverLimitLadder(documentBudget)[0]
-			documents := make([]string, len(request.Documents))
-			for i, document := range request.Documents {
-				documents[i] = counter.TrimToLimit(document, documentTokens)
-			}
-			request.Documents = documents
-		} else {
-			for i, document := range request.Documents {
-				inputTokens := queryTokens + counter.Count(document)
-				if inputTokens > effectiveMaxTokens {
-					return nil, fmt.Errorf("%w: rerank input at document index %d has %d tokens, exceeding the configured maximum of %d", ErrRerankTokenLimitPolicy, i, inputTokens, effectiveMaxTokens)
-				}
+	// passthrough opted out of measuring the input; an empty document list has
+	// nothing to cut. Neither needs the tokenizer counter, so the "declared
+	// tokenizer asset is missing" refusal does not apply to them.
+	if mode == "passthrough" || len(request.Documents) == 0 {
+		return r.ModelDriver.Rerank(ctx, r.ModelName, request, r.APIConfig, rerankConfig, modelUsage)
+	}
+	// Both remaining modes count tokens, so an unavailable declared tokenizer is a
+	// refusal rather than a silent fallback to the calibrated estimate.
+	if r.limiterErr != nil {
+		return nil, r.limiterErr
+	}
+	limiter := r.limiter
+	counter := limiter.Counter()
+	effectiveMaxTokens := limiter.Limit(maxTokens)
+
+	queryTokens := counter.Count(request.Query)
+	documentBudget := max(effectiveMaxTokens-queryTokens, 0)
+
+	if mode == "raise_error" {
+		for i, document := range request.Documents {
+			inputTokens := queryTokens + counter.Count(document)
+			if inputTokens > effectiveMaxTokens {
+				return nil, fmt.Errorf("%w: rerank input at document index %d has %d tokens, exceeding the configured maximum of %d", ErrRerankTokenLimitPolicy, i, inputTokens, effectiveMaxTokens)
 			}
 		}
+		return r.ModelDriver.Rerank(ctx, r.ModelName, request, r.APIConfig, rerankConfig, modelUsage)
 	}
-	return r.ModelDriver.Rerank(ctx, r.ModelName, request, r.APIConfig, rerankConfig, modelUsage)
+
+	// mode == "truncate": pre-cut each document to the window, then shrink and
+	// retry if the provider still rejects an input as over its window. A provider
+	// that rejects a window computed from its own declared limit is telling us the
+	// declared limit was too optimistic (an estimate, or a smaller real window);
+	// re-cutting keeps the call alive, and the observation tightens the next one.
+	original := request.Documents
+	cal, calKey := limiter.Calibration()
+	var lastErr error
+	for _, budget := range tokenizer.OverLimitLadder(documentBudget) {
+		attempt := request
+		attempt.Documents = make([]string, len(original))
+		for i, document := range original {
+			attempt.Documents[i] = counter.TrimToLimit(document, budget)
+		}
+		resp, err := r.ModelDriver.Rerank(ctx, r.ModelName, attempt, r.APIConfig, rerankConfig, modelUsage)
+		if err == nil {
+			return resp, nil
+		}
+		if !tokenizer.IsOverLimitError(err) {
+			return nil, err
+		}
+		// The provider rejected the documents we actually sent, so the true ratio is
+		// at least maxTokens / our count of that attempt's largest pair - not the
+		// original's, which is longer and would understate the ratio.
+		cal.ObserveOverLimit(calKey, queryTokens+tokenizer.OwnTokenMax(attempt.Documents, counter), maxTokens)
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 // OCRModel wraps a ModelDriver with optical-character-recognition configuration.
@@ -480,7 +827,11 @@ type OCRModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewOCRModel creates an OCR model wrapper.
@@ -489,9 +840,12 @@ func NewOCRModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *O
 }
 
 // NewOCRModelWithInfo creates an OCR model with resolved metadata.
-func NewOCRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *OCRModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewOCRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *OCRModel {
 	model := NewOCRModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -516,7 +870,11 @@ type ASRModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewASRModel creates a new ASRModel.
@@ -525,9 +883,12 @@ func NewASRModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *A
 }
 
 // NewASRModelWithInfo creates an ASR model with resolved metadata.
-func NewASRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *ASRModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewASRModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *ASRModel {
 	model := NewASRModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -554,7 +915,11 @@ type TTSModel struct {
 	ModelDriver ModelDriver
 	ModelName   *string
 	APIConfig   *APIConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewTTSModel creates a new TTSModel.
@@ -563,9 +928,12 @@ func NewTTSModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *T
 }
 
 // NewTTSModelWithInfo creates a TTS model with resolved metadata.
-func NewTTSModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *TTSModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewTTSModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *TTSModel {
 	model := NewTTSModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -595,8 +963,7 @@ type ToolConfig struct {
 	ToolCallSession ToolCallSession // session that executes tool calls
 	// TerminalTools names tools whose successful result is already the final
 	// answer. When a round executes one of them, the loop stops and returns
-	// that result instead of feeding it back for another model round. Mirrors
-	// Python's chat_mdl.terminal_tools short-circuit (chat_model.py:619-627).
+	// that result instead of feeding it back for another model round.
 	// Empty disables the short-circuit (existing behaviour).
 	TerminalTools map[string]struct{}
 }
@@ -607,7 +974,11 @@ type ChatModel struct {
 	ModelName   *string
 	APIConfig   *APIConfig
 	ToolConfig  *ToolConfig
-	info        *ModelInfo
+	// ModelID is the tenant-model ID of the concrete model (group member)
+	// this wrapper invokes; the model-group failover flip retires exactly it.
+	// Empty when the wrapper was not built from a tenant-model record.
+	ModelID string
+	info    *ModelInfo
 }
 
 // NewChatModel creates a new ChatModel
@@ -620,9 +991,12 @@ func NewChatModel(driver ModelDriver, modelName *string, apiConfig *APIConfig) *
 }
 
 // NewChatModelWithInfo creates a chat model with resolved metadata.
-func NewChatModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo) *ChatModel {
+// modelID is the tenant-model ID of the resolved target; the model-group
+// failover flip retires exactly it.
+func NewChatModelWithInfo(driver ModelDriver, modelName *string, apiConfig *APIConfig, info *ModelInfo, modelID string) *ChatModel {
 	model := NewChatModel(driver, modelName, apiConfig)
 	model.info = cloneModelInfo(info)
+	model.ModelID = modelID
 	return model
 }
 
@@ -647,7 +1021,7 @@ func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, co
 	if m.ModelName != nil {
 		modelName = *m.ModelName
 	}
-	return m.ModelDriver.ChatWithMessages(ctx, modelName, messages, m.APIConfig, config, usage)
+	return m.ModelDriver.ChatWithMessages(ctx, modelName, messages, m.APIConfig, config, usageFor(m.info, usage))
 }
 
 // ChatStreamlyWithSender streams chat deltas through sender.
@@ -663,12 +1037,15 @@ func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Messa
 	if m.ModelName != nil {
 		modelName = *m.ModelName
 	}
-	return m.ModelDriver.ChatStreamlyWithSender(ctx, modelName, messages, m.APIConfig, config, usage, sender)
+	return m.ModelDriver.ChatStreamlyWithSender(ctx, modelName, messages, m.APIConfig, config, usageFor(m.info, usage), sender)
 }
 
 func (m *ChatModel) withDefaults(config *ChatConfig) *ChatConfig {
 	if config == nil {
 		config = &ChatConfig{}
+	}
+	if config.Thinking == nil {
+		config.Thinking = new(false)
 	}
 	if m.info == nil {
 		return config
@@ -676,10 +1053,6 @@ func (m *ChatModel) withDefaults(config *ChatConfig) *ChatConfig {
 	if config.ModelClass == nil && m.info.ModelClass != "" {
 		modelClass := m.info.ModelClass
 		config.ModelClass = &modelClass
-	}
-	if config.Thinking == nil && m.info.Thinking != nil {
-		thinking := m.info.Thinking.DefaultValue
-		config.Thinking = &thinking
 	}
 	return config
 }
@@ -695,7 +1068,6 @@ func (m *ChatModel) validateMaxOutput(config *ChatConfig) error {
 }
 
 // BindTools registers tools for the ChatModel to call.
-// Mirrors Python's Base.bind_tools() in rag/llm/chat_model.py.
 func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 	// Serialize tools to JSON if it's a list/map.
 	toolsJSON := ""
@@ -719,8 +1091,7 @@ func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 
 // SetTerminalTools marks the named tools as terminal: once one executes
 // successfully, the tool loop stops and returns its result as the final answer
-// rather than re-invoking the model. Mirrors Python
-// `chat_mdl.mdl.terminal_tools = {...}`. Call after BindTools.
+// rather than re-invoking the model. Call after BindTools.
 func (cm *ChatModel) SetTerminalTools(names ...string) {
 	if cm.ToolConfig == nil {
 		return
@@ -736,11 +1107,21 @@ func (cm *ChatModel) SetTerminalTools(names ...string) {
 // credentials. ContextLength is the input/context window; MaxOutput is the
 // provider's maximum generated-token budget.
 type ModelInfo struct {
-	ID            string
-	Name          string
-	ProviderName  string
-	InstanceID    string
-	InstanceName  string
+	ID           string
+	Name         string
+	ProviderName string
+	InstanceID   string
+	InstanceName string
+	// GroupID and GroupName carry the model group a gp-<group_id> reference
+	// resolved through. They stay empty for references that point at a single
+	// model, so usage records tell group-mediated calls from direct ones.
+	GroupID string
+	// UsageTemplate carries the construction-time usage identity (tenant, user,
+	// provider, instance, model, group) installed by the model factory; the
+	// typed models clone it whenever a call site passes nil usage. Enterprise
+	// editions only; the community build never installs one.
+	UsageTemplate *common.ModelUsage `json:"-"`
+	GroupName     string
 	ModelTypes    []string
 	ContextLength int
 	MaxOutput     int

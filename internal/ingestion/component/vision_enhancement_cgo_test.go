@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package component
@@ -5,14 +21,17 @@ package component
 import (
 	"context"
 	"image"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // mockVisionEngine returns a fixed image for any rendered page so the
-// on-demand cropper can exercise CropSectionPositions without a real PDF.
+// on-demand cropper can exercise section cropping without a real PDF.
 type mockVisionEngine struct {
 	closed      *bool
 	pageWidth   float64
@@ -55,6 +74,41 @@ func cgoPositions() map[string]any {
 	return map[string]any{
 		"_pdf_positions": [][]any{{1, 10.0, 100.0, 10.0, 100.0}},
 	}
+}
+
+// expiringContext expires on demand instead of on a wall clock, so a test can
+// expire an item budget at a chosen point in the sequence. Done closes on that
+// expiry or when the parent is done, keeping Done and Err consistent.
+type expiringContext struct {
+	context.Context
+	done    chan struct{}
+	once    sync.Once
+	expired atomic.Bool
+}
+
+func newExpiringContext(parent context.Context) (*expiringContext, func()) {
+	ctx := &expiringContext{Context: parent, done: make(chan struct{})}
+	stopParent := context.AfterFunc(parent, func() { ctx.close() })
+	expire := func() {
+		ctx.expired.Store(true)
+		ctx.close()
+		stopParent()
+	}
+	return ctx, expire
+}
+
+func (c *expiringContext) close() { c.once.Do(func() { close(c.done) }) }
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c *expiringContext) Err() error {
+	if err := c.Context.Err(); err != nil {
+		return err
+	}
+	if c.expired.Load() {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // TestVisionCropImage_OnDemandFromPositions verifies the core fix: a parsed
@@ -343,7 +397,10 @@ func TestVisionCropImage_ReusesSourceAfterItemContextExpires(t *testing.T) {
 		visionEngineOpener = oldOpener
 	})
 
-	fetchStarted := make(chan struct{})
+	// Buffered: the fetcher signals with a non-blocking send, so an unbuffered
+	// channel drops the signal whenever this goroutine is not parked on the
+	// receive yet, and the test then blocks there forever.
+	fetchStarted := make(chan struct{}, 1)
 	finishFetch := make(chan struct{})
 	fetchCalls := 0
 	visionSourceFetcher = func(ctx context.Context, bucket, path string) ([]byte, error) {
@@ -371,8 +428,11 @@ func TestVisionCropImage_ReusesSourceAfterItemContextExpires(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cropper.Close() })
 
-	firstItemCtx, cancelFirstItem := context.WithTimeout(invocationCtx, 20*time.Millisecond)
-	defer cancelFirstItem()
+	// Expire the item context exactly when the shared fetch is in flight. A
+	// wall-clock deadline races Crop's entry check on a loaded runner: when the
+	// 20ms elapsed first, Crop returned before fetching and the test waited for
+	// a fetch that never started.
+	firstItemCtx, expireFirstItem := newExpiringContext(invocationCtx)
 	firstResult := make(chan struct {
 		img *visionImage
 		err error
@@ -384,8 +444,14 @@ func TestVisionCropImage_ReusesSourceAfterItemContextExpires(t *testing.T) {
 			err error
 		}{img: img, err: err}
 	}()
-	<-fetchStarted
-	<-firstItemCtx.Done()
+	// Bound the wait: an unbounded receive turns a missing fetch into a
+	// package-wide 10m timeout instead of a local failure.
+	select {
+	case <-fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("source fetch did not start")
+	}
+	expireFirstItem()
 	close(finishFetch)
 	first := <-firstResult
 	if first.err != nil {
@@ -435,5 +501,26 @@ func TestVisionCropImage_CanceledParentDoesNotRetrySource(t *testing.T) {
 	}
 	if fetchCalls != 1 {
 		t.Fatalf("source fetch calls = %d, want one; canceled parent must prevent retries", fetchCalls)
+	}
+}
+
+type regionVisionEngine struct{ mockVisionEngine }
+
+func (e regionVisionEngine) RenderRegion(_ int, _ float64, clip image.Rectangle) (*image.RGBA, error) {
+	return image.NewRGBA(clip.Sub(clip.Min)), nil
+}
+
+func TestVisionCropImage_RegionOnOversizedPDF(t *testing.T) {
+	calls := 0
+	engine := regionVisionEngine{mockVisionEngine{pageWidth: 10148, pageHeight: 1218, renderCalls: &calls}}
+	c := &visionPDFCropper{invocationCtx: t.Context(), initialized: true, engine: engine}
+	result, err := c.Crop(t.Context(), cgoPositions())
+	if err != nil || result == nil || result.Raster == nil || result.Raster.Bounds().Dx() > 300 || calls != 0 {
+		t.Fatalf("expected a local PDF crop, calls=%d err=%v", calls, err)
+	}
+	f := pdfFigureCropper{engine: engine, pages: util.NewPageCache(1)}
+	pos, _ := pdfSourcePositions(cgoPositions())
+	if b, err := f.crop(t.Context(), nil, pos); err != nil || len(b) == 0 || calls != 0 {
+		t.Fatalf("missing figure, calls=%d err=%v", calls, err)
 	}
 }

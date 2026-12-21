@@ -1,15 +1,24 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FormContainer } from '@/components/form-container';
+import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { TopNFormField } from '@/components/top-n-item';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
+import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { useTranslate } from '@/hooks/common-hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { memo } from 'react';
 import { useForm } from 'react-hook-form';
@@ -32,7 +41,6 @@ const FormSchema = z.object({
 const outputList = buildOutputList(initialSearXNGValues.outputs);
 
 function SearXNGForm({ node }: INextOperatorForm) {
-  const { t } = useTranslate('flow');
   const defaultValues = useFormValues(initialSearXNGValues, node);
 
   const form = useForm<z.infer<typeof FormSchema>>({
@@ -48,19 +56,9 @@ function SearXNGForm({ node }: INextOperatorForm) {
         <FormContainer>
           <QueryVariable></QueryVariable>
           <TopNFormField></TopNFormField>
-          <FormField
-            control={form.control}
-            name="searxng_url"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>SearXNG URL</FormLabel>
-                <FormControl>
-                  <Input {...field} placeholder="http://localhost:4000" />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+          <RAGFlowFormItem name="searxng_url" label="SearXNG URL">
+            <Input placeholder="http://localhost:4000" />
+          </RAGFlowFormItem>
         </FormContainer>
       </FormWrapper>
       <div className="p-5">

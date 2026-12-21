@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tree
 
 import (
@@ -11,12 +27,14 @@ import (
 
 // renameChat replies with a canned rename JSON for any prompt.
 type renameChat struct {
-	response string
-	prompts  []string
+	response  string
+	prompts   []string
+	jsonModes []bool
 }
 
 func (f *renameChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
 	f.prompts = append(f.prompts, req.UserPrompt)
+	f.jsonModes = append(f.jsonModes, req.JSONMode)
 	return &common.ChatResponse{Content: f.response}, nil
 }
 
@@ -44,6 +62,11 @@ func TestRewriteDuplicatesLLMRenames(t *testing.T) {
 
 	if len(chat.prompts) != 1 {
 		t.Fatalf("LLM calls = %d, want 1 (only the Alpha group qualifies)", len(chat.prompts))
+	}
+	// The prompt asks for a bare array; object mode would demand the opposite
+	// shape and break every provider that enforces it.
+	if chat.jsonModes[0] {
+		t.Error("rename request enabled JSON object mode, but the reply is an array")
 	}
 	if got := products[0].Meta["title"]; got != "Alpha Plan" {
 		t.Errorf("products[0] title = %v, want Alpha Plan", got)

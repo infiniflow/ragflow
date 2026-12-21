@@ -1,73 +1,125 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compile
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"ragflow/internal/entity"
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 )
 
-type recordingPageCommitter struct {
-	inputs []file.PageEditCommitInput
+type wikiLinkUpdateEngine struct {
+	engine.DocEngine
+	rows    []map[string]any
+	updates map[string]map[string]interface{}
 }
 
-func (c *recordingPageCommitter) RecordPageEdit(_ context.Context, input file.PageEditCommitInput) (*entity.FileCommit, error) {
-	c.inputs = append(c.inputs, input)
-	return &entity.FileCommit{ID: "commit-1"}, nil
+func (e *wikiLinkUpdateEngine) GetType() string { return "elasticsearch" }
+func (e *wikiLinkUpdateEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	field, terms := "", map[string]struct{}{}
+	for _, candidate := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+		if raw, ok := req.Filter[candidate].([]string); ok {
+			field = candidate
+			for _, term := range raw {
+				terms[term] = struct{}{}
+			}
+			break
+		}
+	}
+	rows := make([]map[string]any, 0)
+	for _, source := range e.rows {
+		matched := false
+		for _, link := range kccommon.MetaStringSlice(source, field) {
+			if _, ok := terms[link]; ok {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		row := make(map[string]any, len(req.SelectFields))
+		for _, field := range req.SelectFields {
+			if value, ok := source[field]; ok {
+				row[field] = value
+			}
+		}
+		rows = append(rows, row)
+		if len(rows) == req.Limit {
+			break
+		}
+	}
+	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+func (e *wikiLinkUpdateEngine) UpdateChunks(_ context.Context, condition, values map[string]interface{}, _, _ string) error {
+	id := condition["id"].(string)
+	e.updates[id] = values
+	for _, row := range e.rows {
+		if row["id"] != id {
+			continue
+		}
+		for key, value := range values {
+			row[key] = value
+		}
+	}
+	return nil
 }
 
-func TestWriteMergedRecordsGeneratedPageCommitOnly(t *testing.T) {
-	committer := &recordingPageCommitter{}
-	w := engineWriter{eng: &fakeEngine{}, commitService: committer}
-	products := []kccommon.Product{
-		{
-			Variant: kccommon.VariantWiki,
-			Content: "# Alpha\n\nBody",
-			Meta: map[string]any{
-				"kind":      "page",
-				"slug":      "entity/alpha",
-				"page_type": "entity",
-			},
-		},
-		{
-			Variant: kccommon.VariantWiki,
-			Content: "Body",
-			Meta: map[string]any{
-				"kind":      "section",
-				"slug":      "body",
-				"page_type": "entity",
-			},
-		},
+func TestRemoveMergedWikiLinksToDeletedPages(t *testing.T) {
+	engine := &wikiLinkUpdateEngine{
+		rows: []map[string]any{{
+			"id":                   "page-alpha",
+			"content_with_weight":  "[Beta](artifact/kb/entity/beta) and [Gamma](artifact/kb/entity/gamma)",
+			"outlinks_kwd":         []string{"entity/beta", "entity/gamma"},
+			"related_kb_pages_kwd": []string{"entity/beta", "entity/gamma"},
+		}},
+		updates: make(map[string]map[string]interface{}),
 	}
-
-	if err := w.WriteMerged(t.Context(), "tenant-1", "kb-1", products); err != nil {
-		t.Fatalf("WriteMerged: %v", err)
+	w := engineWriter{eng: engine}
+	deleted := []kccommon.Product{{Meta: map[string]any{"slug": "entity/beta"}}}
+	if err := w.removeMergedWikiLinksToPages(context.Background(), "tenant", "kb", deleted); err != nil {
+		t.Fatalf("removeMergedWikiLinksToPages: %v", err)
 	}
-	if len(committer.inputs) != 1 {
-		t.Fatalf("generated page commits = %d, want 1", len(committer.inputs))
+	update := engine.updates["page-alpha"]
+	if got := update["content_with_weight"]; got != "Beta and [Gamma](artifact/kb/entity/gamma)" {
+		t.Errorf("content_with_weight = %v, want deleted link rendered as plain text", got)
 	}
-	input := committer.inputs[0]
-	if input.DatasetID != "kb-1" || input.PageType != "entity" || input.Slug != "alpha" {
-		t.Fatalf("unexpected generated page identity: %+v", input)
-	}
-	if input.OldContent != "" || input.NewContent != "# Alpha\n\nBody" {
-		t.Fatalf("unexpected generated page content: %+v", input)
+	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+		if got, want := update[field], []string{"entity/gamma"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v", field, got, want)
+		}
 	}
 }
 
 // TestMergedChunkMapKeepsWikiFields locks the fix for the merged-row metadata
 // gap: the dataset-level merged row written by mergedChunkMap must carry the
-// wiki page fields (page_type_kwd/topic_kwd/title_kwd/slug_kwd/...) that the
+// wiki page fields (entity_type_kwd/topic_kwd/title_kwd/slug_kwd/...) that the
 // artifact API (ListArtifacts/ListWikiTopics) and page renderers read. Without
 // them the compilation page surfaces no wiki pages from the merged products.
 func TestMergedChunkMapKeepsWikiFields(t *testing.T) {
 	p := kccommon.Product{
 		ID: "merged-1", DocID: "kb1", TenantID: "t1", Variant: kccommon.VariantWiki,
-		Content: "# Alpha\n\nBody",
+		Content: "# Alpha\n\n**Body** links to [Beta](entity/beta).",
 		Vector:  []float32{0.1, 0.2, 0.3},
 		Meta: map[string]any{
 			"kind":             "page",
@@ -91,12 +143,9 @@ func TestMergedChunkMapKeepsWikiFields(t *testing.T) {
 		"entity_type_kwd":     "entity",
 		"topic_kwd":           "Knowledge/Core/Alpha",
 		"summary_with_weight": "A page about Alpha",
-		// The wiki page body goes to md_with_weight, the column Python writes
-		// and reads (wiki_incremental.py:2190); artifact_slug_kwd was a Go-only
-		// column that exists in no engine mapping.
-		"md_with_weight": "# Alpha\n\nBody",
-		"plan_kwd":       "run-abc",
-		"input_hash_kwd": "hash-123",
+		"content_with_weight": p.Content,
+		"plan_kwd":            "run-abc",
+		"input_hash_kwd":      "hash-123",
 	}
 	// The wall-clock audit fields must be stamped from `now`, not omitted.
 	if m["create_time"] != now.Format("2006-01-02 15:04:05") {
@@ -109,6 +158,9 @@ func TestMergedChunkMapKeepsWikiFields(t *testing.T) {
 		if got, _ := m[k].(string); got != want {
 			t.Errorf("merged row[%q] = %q, want %q", k, got, want)
 		}
+	}
+	if _, ok := m["md_with_weight"]; ok {
+		t.Fatal("merged Wiki rows must not duplicate the body in md_with_weight")
 	}
 	if v, _ := m["entity_names_kwd"].([]string); len(v) != 1 || v[0] != "Alpha" {
 		t.Errorf("entity_names_kwd = %#v, want [Alpha]", m["entity_names_kwd"])
@@ -172,7 +224,7 @@ func TestProductFromChunkMapRestoresWikiFields(t *testing.T) {
 
 func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 	oldID := "dataset_structure_old_type_identity"
-	eng := &fakeEngine{searchChunks: []map[string]interface{}{
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
 		{
 			"id":                            oldID,
 			"compile_kwd":                   "hypergraph",
@@ -237,9 +289,75 @@ func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 	}
 }
 
+func TestWriteMergedStructureKeepsEntityKeywordLowercase(t *testing.T) {
+	eng := &fakeEngine{engineType: "infinity"}
+	w := engineWriter{eng: eng}
+	if err := w.WriteMergedStructure(context.Background(), "t1", "kb1", []StructureBucket{{
+		Name: "Acme Corp", Type: "organization", Description: "company", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph",
+	}}); err != nil {
+		t.Fatalf("WriteMergedStructure: %v", err)
+	}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] != "entity" {
+			continue
+		}
+		if row["name_kwd"] != "acme corp" {
+			t.Errorf("name_kwd = %v, want normalized keyword acme corp", row["name_kwd"])
+		}
+		payload, _ := row["content_with_weight"].(string)
+		if !strings.Contains(payload, `"name":"Acme Corp"`) {
+			t.Errorf("entity payload = %s, want extracted spelling Acme Corp", payload)
+		}
+		for _, field := range []string{"content_ltks", "content_sm_ltks"} {
+			text, _ := row[field].(string)
+			if !strings.Contains(text, "company") || !strings.Contains(strings.ToLower(text), "acme corp") || strings.Contains(text, `"name":`) {
+				t.Errorf("%s = %q, want searchable entity payload text", field, text)
+			}
+		}
+		if _, exists := row["extra"]; exists {
+			t.Fatalf("compiler must not write extra: %#v", row["extra"])
+		}
+		return
+	}
+	t.Fatal("inserted rows contain no entity")
+}
+
+func TestWriteMergedStructurePreservesDistinctRelationTypes(t *testing.T) {
+	eng := &fakeEngine{engineType: "infinity"}
+	w := engineWriter{eng: eng}
+	buckets := []StructureBucket{
+		{Name: "Acme Corp -> Beta Ltd", Type: "relation", FromEntity: "Acme Corp", ToEntity: "Beta Ltd", RelationType: "supplies", Description: "supply", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph"},
+		{Name: "Acme Corp -> Beta Ltd", Type: "relation", FromEntity: "Acme Corp", ToEntity: "Beta Ltd", RelationType: "owns", Description: "ownership", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph"},
+	}
+	if err := w.WriteMergedStructure(context.Background(), "t1", "kb1", buckets); err != nil {
+		t.Fatalf("WriteMergedStructure: %v", err)
+	}
+	relations := map[string]bool{}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] != "relation" {
+			continue
+		}
+		for _, field := range []string{"content_ltks", "content_sm_ltks"} {
+			text, _ := row[field].(string)
+			if !strings.Contains(strings.ToLower(text), "acme corp") || !strings.Contains(strings.ToLower(text), "beta ltd") || strings.Contains(text, `"from":`) {
+				t.Errorf("%s = %q, want searchable relation payload text", field, text)
+			}
+		}
+		payload, _ := row["content_with_weight"].(string)
+		for _, relationType := range []string{"supplies", "owns"} {
+			if strings.Contains(payload, `"type":"`+relationType+`"`) {
+				relations[relationType] = true
+			}
+		}
+	}
+	if len(relations) != 2 || !relations["supplies"] || !relations["owns"] {
+		t.Errorf("stored relation types = %v, want separate supplies and owns rows", relations)
+	}
+}
+
 func TestWriteMergedStructureDoesNotDeleteForInvalidBucket(t *testing.T) {
 	oldID := "dataset_structure_old"
-	eng := &fakeEngine{searchChunks: []map[string]interface{}{
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
 		{
 			"id":                            oldID,
 			"compile_kwd":                   "hypergraph",
@@ -269,7 +387,7 @@ func TestWriteMergedStructureDoesNotDeleteForInvalidBucket(t *testing.T) {
 // the source of truth, so a wrong tenant/kb can never cascade to per-document
 // rows or to rows of other variants.
 func TestDeleteMergedScopesToMergedWikiRows(t *testing.T) {
-	eng := &fakeEngine{}
+	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
 	if err := w.DeleteMerged(context.Background(), "t1", "kb1"); err != nil {
 		t.Fatalf("DeleteMerged: %v", err)
@@ -297,7 +415,7 @@ func TestDeleteMergedScopesToMergedWikiRows(t *testing.T) {
 // slice (full rebuild) clears the full managed set — nav + wiki + structure
 // compile_kwds — plus the structure scope_kwd="dataset" sweep.
 func TestDeleteMergedForVariant_EmptySetClearsAll(t *testing.T) {
-	eng := &fakeEngine{}
+	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
 	if err := w.DeleteMergedForVariant(context.Background(), "t1", "kb1", nil); err != nil {
 		t.Fatalf("DeleteMergedForVariant: %v", err)
@@ -336,7 +454,7 @@ func TestDeleteMergedForVariant_EmptySetClearsAll(t *testing.T) {
 // wiki clean: it must issue a delete scoped to available_int=1 and the wiki
 // page/section kwds (wiki merged rows carry available_int=1).
 func TestDeleteMergedForVariant_WikiScopesToAvailableOne(t *testing.T) {
-	eng := &fakeEngine{}
+	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
 	if err := w.DeleteMergedForVariant(context.Background(), "t1", "kb1", []kccommon.Variant{kccommon.VariantWiki}); err != nil {
 		t.Fatalf("DeleteMergedForVariant: %v", err)
@@ -358,7 +476,7 @@ func TestDeleteMergedForVariant_WikiScopesToAvailableOne(t *testing.T) {
 // structure clean: dataset rows are tagged scope_kwd="dataset" (compile_kwd may
 // be the inferred sub-kind), so the delete is scoped to scope_kwd="dataset".
 func TestDeleteMergedForVariant_StructureScopesToDataset(t *testing.T) {
-	eng := &fakeEngine{}
+	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
 	if err := w.DeleteMergedForVariant(context.Background(), "t1", "kb1", []kccommon.Variant{kccommon.VariantStructure}); err != nil {
 		t.Fatalf("DeleteMergedForVariant: %v", err)
@@ -377,7 +495,7 @@ func TestDeleteMergedForVariant_StructureScopesToDataset(t *testing.T) {
 // "dataset"). A wiki+tree clean must produce one wiki delete (available_int=1)
 // and one nav delete (compile_kwd=dataset_nav, no available_int).
 func TestDeleteMergedForVariant_WikiPlusNavCoversNavRows(t *testing.T) {
-	eng := &fakeEngine{}
+	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
 	if err := w.DeleteMergedForVariant(context.Background(), "t1", "kb1",
 		[]kccommon.Variant{kccommon.VariantWiki, kccommon.VariantTree}); err != nil {
@@ -409,7 +527,7 @@ func TestDeleteMergedForVariant_WikiPlusNavCoversNavRows(t *testing.T) {
 // whose source docs are ALL deleted are ghosts and removed; rows that still have
 // a surviving source doc are kept.
 func TestDeleteStructureForDocs_RemovesGhostOnly(t *testing.T) {
-	eng := &fakeEngine{searchChunks: []map[string]interface{}{
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
 		{"id": "row_ghost", "source_doc_ids": []any{"d1", "d2"}}, // all deleted -> ghost
 		{"id": "row_keep", "source_doc_ids": []any{"d1", "d3"}},  // d3 survives -> keep
 	}}
@@ -429,7 +547,7 @@ func TestDeleteStructureForDocs_RemovesGhostOnly(t *testing.T) {
 // TestDeleteStructureForDocs_NoGhostsNoDelete covers G3: when every structure row
 // still has a surviving source doc, no delete is issued.
 func TestDeleteStructureForDocs_NoGhostsNoDelete(t *testing.T) {
-	eng := &fakeEngine{searchChunks: []map[string]interface{}{
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
 		{"id": "row_keep", "source_doc_ids": []any{"d1", "d3"}},
 	}}
 	before := len(eng.deleteConds)

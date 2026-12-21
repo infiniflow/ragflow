@@ -24,10 +24,11 @@ import (
 	"ragflow/internal/common"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	mcpclient "ragflow/internal/utility"
+	mcpclient "ragflow/internal/mcp/client"
 )
 
 // TestMCPToolAdapter_InfoReturnsMCPDescriptor: the eino ToolInfo
@@ -360,7 +361,7 @@ func TestMarshalArguments_ValidJSON(t *testing.T) {
 func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
-	var sawCall bool
+	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -373,7 +374,10 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 			w.Header().Set("Mcp-Session-Id", "test-session")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
 		case "tools/call":
-			sawCall = true
+			if calls.Add(1) == 2 {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"id":42}}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok from mcp"}],"isError":false}}`))
 		default:
 			w.WriteHeader(http.StatusAccepted)
@@ -389,8 +393,11 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 	if out != "ok from mcp" {
 		t.Errorf("out=%q, want 'ok from mcp'", out)
 	}
-	if !sawCall {
-		t.Errorf("server did not receive a tools/call request")
+	if got, err := a.InvokableRun(ctx, `{}`); err != nil || got != `{"id":42}` {
+		t.Fatalf("structured response: %q, %v", got, err)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("expected two tools/call requests, got %d", calls.Load())
 	}
 }
 
@@ -430,7 +437,7 @@ func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 // mcpLoopbackOverride swaps the SSRF guard's resolver for the
 // duration of the test so httptest's 127.0.0.1 server is
 // accepted. The pattern mirrors the one used by
-// utility/mcp_client_test.go's allowLoopbackForTests helper.
+// internal/mcp/client/mcp_client_test.go's allowLoopbackForTests helper.
 func mcpLoopbackOverride(t *testing.T) func() {
 	t.Helper()
 	orig := common.LookupHost

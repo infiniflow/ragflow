@@ -1,12 +1,33 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tool
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/permission"
 	"ragflow/internal/service/nav"
 )
 
@@ -33,6 +54,9 @@ func (f *navRoutingFake) Search(_ context.Context, _, _ string, query string, _ 
 	f.mu.Unlock()
 	return f.hits, nil
 }
+func (f *navRoutingFake) EncodeQueryVector(context.Context, string, string) []float64 {
+	return nil
+}
 func (f *navRoutingFake) ListClusters(context.Context, string, string, string, int, int) ([]nav.NavNode, int64, error) {
 	return f.clusters, int64(len(f.clusters)), nil
 }
@@ -54,6 +78,104 @@ func (f *navRoutingFake) searchedScopes() [][]string {
 	out := make([][]string, len(f.scopes))
 	copy(out, f.scopes)
 	return out
+}
+
+type navigationProbe struct {
+	navRoutingFake
+	call func(string) error
+}
+
+func (p *navigationProbe) Search(_ context.Context, _, datasetID, _ string, _ []float32, _ []string, _ int) ([]nav.NavHit, error) {
+	if err := p.call("search " + datasetID); err != nil {
+		return nil, err
+	}
+	return p.hits, nil
+}
+
+func (p *navigationProbe) ListClusters(context.Context, string, string, string, int, int) ([]nav.NavNode, int64, error) {
+	if err := p.call("clusters"); err != nil {
+		return nil, 0, err
+	}
+	return []nav.NavNode{{Name: "first"}, {Name: "second"}}, 2, nil
+}
+
+func (p *navigationProbe) ListChildren(context.Context, string, string, string, string, int, int) ([]nav.NavNode, int64, error) {
+	return nil, 0, p.call("children")
+}
+
+type navigationRecall func() ([]RetrievalChunk, error)
+
+func (recall navigationRecall) Search(context.Context, *gorm.DB, RetrievalRequest) ([]RetrievalChunk, error) {
+	return recall()
+}
+
+func TestDatasetNavigation_CallerCancellation(t *testing.T) {
+	for _, stage := range []string{"expired deadline", "search kb1", "search kb2", "partial", "recall", "recall with hits", "clusters", "children"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(navTestContext(t))
+			defer cancel()
+			wantErr := context.Canceled
+			if stage == "expired deadline" {
+				expired, stop := context.WithTimeout(ctx, 0)
+				defer stop()
+				ctx = expired
+				wantErr = context.DeadlineExceeded
+			}
+
+			cancelAt := stage
+			probe := &navigationProbe{call: func(name string) error {
+				if ctx.Err() != nil {
+					t.Errorf("called %s after %v", name, ctx.Err())
+					return ctx.Err()
+				}
+				if name == cancelAt {
+					cancel()
+				}
+				return ctx.Err()
+			}}
+			if stage == "partial" {
+				cancelAt = "search kb2"
+				probe.hits = []nav.NavHit{{DocID: "first"}}
+			}
+			defer nav.SetNavService(nav.GetNavService())
+			nav.SetNavService(probe)
+			defer SetRetrievalService(GetRetrievalService())
+			SetRetrievalService(navigationRecall(func() ([]RetrievalChunk, error) {
+				if err := probe.call("recall"); err != nil {
+					return nil, err
+				}
+				if stage == "recall with hits" {
+					cancel()
+					return []RetrievalChunk{{DocumentID: "late"}}, nil
+				}
+				return nil, nil
+			}))
+
+			out, err := NewDatasetNavigationByTree().InvokableRun(ctx, `{"topic":"travel","dataset_ids":["kb1","kb2"]}`)
+			if !errors.Is(err, wantErr) || out != "" {
+				t.Fatalf("InvokableRun = (%q, %v), want empty output and %v", out, err, wantErr)
+			}
+		})
+	}
+}
+
+func TestDatasetNavigation_BackendErrorAllowsRecall(t *testing.T) {
+	for _, backendErr := range []error{errors.New("backend unavailable"), context.DeadlineExceeded} {
+		t.Run(backendErr.Error(), func(t *testing.T) {
+			defer nav.SetNavService(nav.GetNavService())
+			nav.SetNavService(&navigationProbe{call: func(string) error { return backendErr }})
+			defer SetRetrievalService(GetRetrievalService())
+			SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{DocumentID: "recalled"}}})
+
+			out, err := NewDatasetNavigationByTree().InvokableRun(navTestContext(t), `{"topic":"travel","dataset_ids":["kb1"]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if docs := decodeNavDocs(t, out); len(docs) != 1 || docs[0] != "recalled" {
+				t.Fatalf("docs = %v, want [recalled]", docs)
+			}
+		})
+	}
 }
 
 // TestDatasetNavigation_UsesTopicRouting asserts the router queries the nav tree
@@ -204,6 +326,33 @@ func TestDatasetNavigation_DocScopeFiltersClusterFallback(t *testing.T) {
 	}
 }
 
+// TestDatasetNavigation_RecallFallbackDisablesDenseFallback pins the agentic
+// half of the split on the content-recall tier: when the nav tree routes
+// nothing the tool recalls by chunk content, and the model reads those chunks
+// as evidence, so no dense-only rescue there either.
+func TestDatasetNavigation_RecallFallbackDisablesDenseFallback(t *testing.T) {
+	fake := &navRoutingFake{}
+	prevNav := nav.GetNavService()
+	nav.SetNavService(fake)
+	defer func() { nav.SetNavService(prevNav) }()
+
+	prevSvc := GetRetrievalService()
+	svc := &capturingRetrievalService{}
+	SetRetrievalService(svc)
+	defer func() { SetRetrievalService(prevSvc) }()
+
+	tool := NewDatasetNavigationByTree()
+	if _, err := tool.InvokableRun(navTestContext(t), `{"topic":"X","dataset_ids":["kb1"]}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if svc.req.Query == "" {
+		t.Fatal("content-recall tier was not exercised: the tool never reached the retrieval service")
+	}
+	if svc.req.AllowDenseFallback == nil || *svc.req.AllowDenseFallback {
+		t.Fatal("dataset navigation is agentic and must disable the dense fallback")
+	}
+}
+
 // TestDatasetNavigation_BlankRequestScopeFallsBackToDefaults pins that a blank
 // request value cannot DISABLE the configured default scope: [" "] has a
 // non-zero length, so it suppressed the default and then compacted to an empty
@@ -232,27 +381,82 @@ func TestDatasetNavigation_BlankRequestScopeFallsBackToDefaults(t *testing.T) {
 	}
 }
 
-// TestCanvasTenantID_FromCanvasState asserts the tenant id resolves from canvas
-// state, falling back to user_id.
+// TestDatasetNavigation_MaxDocsCannotExceedCap pins the ceiling on the
+// doc-count budget: the model's argument JSON is not schema-validated, so a
+// max_docs above the cap must be clamped down to it, while a smaller value still
+// narrows the result.
+func TestDatasetNavigation_MaxDocsCannotExceedCap(t *testing.T) {
+	hits := make([]nav.NavHit, 0, 20)
+	for i := 0; i < 20; i++ {
+		hits = append(hits, nav.NavHit{Type: nav.TypeNavDoc, DocID: fmt.Sprintf("d%02d", i)})
+	}
+	cases := []struct {
+		name string
+		args string
+		want int
+	}{
+		{"above the cap", `{"topic":"X","dataset_ids":["kb1"],"max_docs":5000}`, datasetNavigationDefaultMaxDocs},
+		{"below the cap", `{"topic":"X","dataset_ids":["kb1"],"max_docs":2}`, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &navRoutingFake{hits: hits}
+			prev := nav.GetNavService()
+			nav.SetNavService(fake)
+			defer func() { nav.SetNavService(prev) }()
+
+			tool := NewDatasetNavigationByTree()
+			out, err := tool.InvokableRun(navTestContext(t), tc.args)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if docs := decodeNavDocs(t, out); len(docs) != tc.want {
+				t.Errorf("docs = %d, want %d", len(docs), tc.want)
+			}
+		})
+	}
+}
+
 func TestCanvasTenantID_FromCanvasState(t *testing.T) {
 	state := runtime.NewCanvasState("run-1", "task-1")
-	state.Sys["tenant_id"] = "canvas-tenant"
-	ctx := runtime.WithState(context.Background(), state)
+	state.SeedIdentity("user-1", "canvas-tenant")
+	ctx := runtime.WithState(permission.WithIdentity(t.Context(), "user-1", "active-tenant"), state)
 	if got := canvasTenantID(ctx); got != "canvas-tenant" {
 		t.Errorf("canvasTenantID = %q, want canvas tenant canvas-tenant", got)
 	}
 
-	// Fall back to user_id when tenant_id is absent.
-	state2 := runtime.NewCanvasState("run-1", "task-1")
-	state2.Sys["user_id"] = "user-1"
-	ctx2 := runtime.WithState(context.Background(), state2)
-	if got := canvasTenantID(ctx2); got != "user-1" {
-		t.Errorf("canvasTenantID = %q, want fallback user-1", got)
+	ctx = permission.WithIdentity(t.Context(), "user-1", "active-tenant")
+	if got := canvasTenantID(ctx); got != "active-tenant" {
+		t.Errorf("canvasTenantID = %q, want permission tenant without canvas state", got)
 	}
 
-	// No canvas state at all → empty.
-	if got := canvasTenantID(context.Background()); got != "" {
-		t.Errorf("canvasTenantID = %q, want empty without canvas state", got)
+	if got := canvasTenantID(t.Context()); got != "" {
+		t.Errorf("canvasTenantID = %q, want empty without tenant context", got)
+	}
+}
+
+func TestDatasetNavigationRequiresTenantContext(t *testing.T) {
+	service := &navRoutingFake{}
+	previous := nav.GetNavService()
+	nav.SetNavService(service)
+	t.Cleanup(func() { nav.SetNavService(previous) })
+
+	state := runtime.NewCanvasState("run-1", "session-1")
+	state.SeedIdentity("user-1", "")
+	ctx := runtime.WithState(t.Context(), state)
+	out, err := NewDatasetNavigationByTree().InvokableRun(ctx, `{"topic":"hello","dataset_ids":["kb-1"]}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	var result datasetNavigationResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if !result.NotFound || result.Error != "dataset navigation requires a tenant and dataset context" {
+		t.Errorf("result = %s, want missing tenant context", out)
+	}
+	if topics := service.searchedTopics(); len(topics) != 0 {
+		t.Errorf("searched topics = %v, want no search without tenant context", topics)
 	}
 }
 

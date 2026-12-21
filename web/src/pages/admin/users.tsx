@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
@@ -48,12 +64,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -82,11 +92,9 @@ import {
   createUser,
   deleteUser,
   grantSuperuser,
-  listRoles,
   listUsers,
   revokeSuperuser,
   updateUserPassword,
-  updateUserRole,
   updateUserStatus,
 } from '@/services/admin-service';
 
@@ -94,7 +102,6 @@ import {
   createColumnFilterFn,
   createFuzzySearchFn,
   EMPTY_DATA,
-  IS_ENTERPRISE,
   parseBooleanish,
 } from './utils';
 
@@ -136,14 +143,6 @@ function AdminUserManagement() {
   const changePasswordForm = useChangePasswordForm();
   const createUserForm = useCreateUserForm();
 
-  const { data: roleList } = useQuery({
-    queryKey: ['admin/listRoles'],
-    queryFn: async () => (await listRoles()).data.data.roles,
-    enabled: IS_ENTERPRISE,
-    retry: false,
-    placeholderData: keepPreviousData,
-  });
-
   const { data: usersList } = useQuery({
     queryKey: ['admin/listUsers'],
     queryFn: async () => (await listUsers()).data.data,
@@ -165,22 +164,12 @@ function AdminUserManagement() {
 
   // Change password mutation
   const changePasswordMutation = useMutation({
-    mutationFn: ({ email, password }: { email: string; password: string }) =>
-      updateUserPassword(email, rsaPsw(password) as string),
+    mutationFn: ({ userId, password }: { userId: string; password: string }) =>
+      updateUserPassword(userId, rsaPsw(password) as string),
     onSuccess: () => {
       // message.success(t('admin.passwordChangedSuccessfully'));
       setPasswordModalOpen(false);
       setUserToMakeAction(null);
-    },
-    retry: false,
-  });
-
-  // Update user role mutation
-  const updateUserRoleMutation = useMutation({
-    mutationFn: ({ email, role }: { email: string; role: string }) =>
-      updateUserRole(email, role),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
     },
     retry: false,
   });
@@ -190,17 +179,13 @@ function AdminUserManagement() {
     mutationFn: async ({
       email,
       password,
-      role,
+      nickname,
     }: {
       email: string;
       password: string;
-      role?: string;
+      nickname: string;
     }) => {
-      await createUser(email, rsaPsw(password) as string);
-
-      if (IS_ENTERPRISE && role) {
-        await updateUserRoleMutation.mutateAsync({ email, role });
-      }
+      await createUser(email, rsaPsw(password) as string, nickname);
     },
     onSuccess: () => {
       // message.success(t('admin.userCreatedSuccessfully'));
@@ -213,13 +198,15 @@ function AdminUserManagement() {
 
   const setSuperuserMutation = useMutation({
     mutationFn: ({
-      email,
+      userId,
       type,
     }: {
-      email: string;
+      userId: string;
       type: 'grant' | 'revoke';
     }) => {
-      return type === 'grant' ? grantSuperuser(email) : revokeSuperuser(email);
+      return type === 'grant'
+        ? grantSuperuser(userId)
+        : revokeSuperuser(userId);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
@@ -229,8 +216,8 @@ function AdminUserManagement() {
 
   // Update user status mutation
   const updateUserStatusMutation = useMutation({
-    mutationFn: (data: { email: string; isActive: boolean }) =>
-      updateUserStatus(data.email, data.isActive ? 'on' : 'off'),
+    mutationFn: ({ userId, isActive }: { userId: string; isActive: boolean }) =>
+      updateUserStatus(userId, isActive),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
     },
@@ -245,45 +232,6 @@ function AdminUserManagement() {
       columnHelper.accessor('nickname', {
         header: t('admin.nickname'),
       }),
-
-      ...(IS_ENTERPRISE
-        ? [
-            columnHelper.accessor('role', {
-              header: t('admin.role'),
-              cell: ({ row, cell }) => (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" className="min-w-16">
-                      {cell.getValue()}
-                    </Button>
-                  </DropdownMenuTrigger>
-
-                  <DropdownMenuContent>
-                    {roleList?.map(({ id, role_name }) => (
-                      <DropdownMenuItem
-                        key={id}
-                        onClick={() => {
-                          updateUserRoleMutation.mutate({
-                            email: row.original.email,
-                            role: role_name,
-                          });
-                        }}
-                      >
-                        {role_name}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ),
-              filterFn: createColumnFilterFn(
-                (row, id, filterValue) => row.getValue(id) === filterValue,
-                {
-                  autoRemove: (v) => !v,
-                },
-              ),
-            }),
-          ]
-        : []),
 
       columnHelper.accessor('is_active', {
         header: t('admin.status'),
@@ -311,7 +259,7 @@ function AdminUserManagement() {
               value={cell.getValue()}
               onValueChange={(value) =>
                 updateUserStatusMutation.mutate({
-                  email: row.original.email,
+                  userId: row.original.id,
                   isActive: parseBooleanish(value),
                 })
               }
@@ -366,7 +314,7 @@ function AdminUserManagement() {
               value={cell.getValue() ? 'superuser' : 'normal'}
               onValueChange={(value) => {
                 setSuperuserMutation.mutate({
-                  email: row.original.email,
+                  userId: row.original.id,
                   type: value === 'superuser' ? 'grant' : 'revoke',
                 });
               }}
@@ -421,9 +369,8 @@ function AdminUserManagement() {
                     <LucideUserLock />
                   </Button>
                   <Button
-                    variant="danger"
+                    variant="delete"
                     size="icon"
-                    className="border-0"
                     onClick={() => {
                       setUserToMakeAction(row.original);
                       setDeleteModalOpen(true);
@@ -440,8 +387,6 @@ function AdminUserManagement() {
     ],
     [
       t,
-      roleList,
-      updateUserRoleMutation,
       userInfo?.email,
       updateUserStatusMutation,
       setSuperuserMutation,
@@ -510,45 +455,6 @@ function AdminUserManagement() {
                   className="bg-bg-base text-text-secondary"
                 >
                   <div className="p-2 space-y-6">
-                    <EnterpriseFeature>
-                      {() => (
-                        <section>
-                          <div className="font-bold mb-3">
-                            {t('admin.role')}
-                          </div>
-
-                          <RadioGroup
-                            value={
-                              (table
-                                .getColumn('role')
-                                ?.getFilterValue() as string) ?? ''
-                            }
-                            onValueChange={(value) =>
-                              table.getColumn('role')?.setFilterValue(value)
-                            }
-                          >
-                            <Label className="flex items-center space-x-2">
-                              <RadioGroupItem value="" />
-                              <span>{t('admin.all')}</span>
-                            </Label>
-
-                            {roleList?.map(({ id, role_name }) => (
-                              <Label
-                                key={id}
-                                className="flex items-center space-x-2"
-                              >
-                                <RadioGroupItem
-                                  className="bg-bg-input border-border-button"
-                                  value={role_name}
-                                />
-                                <span>{role_name}</span>
-                              </Label>
-                            ))}
-                          </RadioGroup>
-                        </section>
-                      )}
-                    </EnterpriseFeature>
-
                     <section>
                       <div className="font-bold mb-3">{t('admin.status')}</div>
 
@@ -712,7 +618,7 @@ function AdminUserManagement() {
               variant="destructive"
               onClick={() =>
                 userToMakeAction &&
-                deleteUserMutation.mutate(userToMakeAction?.email)
+                deleteUserMutation.mutate(userToMakeAction.id)
               }
               disabled={deleteUserMutation.isPending}
               loading={deleteUserMutation.isPending}
@@ -743,7 +649,7 @@ function AdminUserManagement() {
               onSubmit={({ newPassword }) => {
                 if (userToMakeAction) {
                   changePasswordMutation.mutate({
-                    email: userToMakeAction.email,
+                    userId: userToMakeAction.id,
                     password: newPassword,
                   });
                 }

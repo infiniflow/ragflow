@@ -1,5 +1,3 @@
-//go:build cgo
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,24 +14,24 @@
 //  limitations under the License.
 //
 
+//go:build cgo
+
 package component
 
 import (
 	"context"
 	"errors"
 	"image"
-	"math"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
+
 	"ragflow/internal/common"
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
-	"ragflow/internal/parser/parser"
-
-	"gorm.io/gorm"
 )
 
 // visionSourceFetcher and visionEngineOpener are the injection seams for the
@@ -47,24 +45,13 @@ var (
 
 const visionPDFSourceBudget = 90 * time.Second
 
-type visionPageSizer interface {
-	PageSize(pageNum int) (float64, float64, error)
-}
-
-var _ visionPageSizer = (*deepdocpdf.PDFOxideEngine)(nil)
-
 func init() {
 	visionSourceFetcher = FetchBinary
 	visionEngineOpener = deepdocpdf.NewEngine
 }
 
-// visionPDFCropper crops section images on demand from the source PDF. Parser
-// output for PDF no longer carries an inlined base64 image (that is what this
-// change removes to bound parser-phase memory); instead each item carries PDF
-// positions, and the VLM path re-acquires the source bytes, opens a fresh
-// engine, renders the spanned page(s), and crops the region — exactly what the
-// chunker does at index time. The engine is opened lazily and at most once per
-// vision-enhancement call, then released via Close.
+// visionPDFCropper opens the source only for regions without cached media,
+// such as table previews. A parser-supplied MediaRef is materialized instead.
 type visionPDFCropper struct {
 	invocationCtx context.Context
 	sourceCtx     context.Context
@@ -80,8 +67,8 @@ type visionPDFCropper struct {
 }
 
 // newVisionImageCropper builds the on-demand cropper. It never touches storage
-// here; the source PDF is re-acquired lazily on the first Crop call that needs
-// it.
+// here; the source PDF is re-acquired lazily by Prepare or Crop when an item
+// has PDF positions but no inline image.
 func newVisionImageCropper(ctx context.Context, db *gorm.DB, inputs map[string]any) (visionImageCropper, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -105,12 +92,8 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if img, _ := item["image"].(string); img != "" {
 		return materializeInlineVisionImage(img)
 	}
-	matrix, ok := parser.ExtractPDFPositions(item)
+	positions, ok := pdfSourcePositions(item)
 	if !ok {
-		return nil, nil
-	}
-	positions := util.PositionsFromMatrix(matrix)
-	if len(positions) == 0 {
 		return nil, nil
 	}
 	if err := c.ensureEngine(); err != nil {
@@ -133,16 +116,16 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if c.engine == nil {
 		return nil, nil
 	}
-	// Render each distinct page the positions span (1-based → 0-based is
-	// handled by PositionsFromMatrix). Reuse the chunker's sliding-window
-	// idea but scope it to this single item: typically one page.
-	pages := make(map[int]struct{}, len(positions))
-	for _, pos := range positions {
-		for _, pn := range pos.PageNumbers {
-			pages[pn] = struct{}{}
+	if raster, err := deepdocpdf.CropLargePage(c.engine, positions, false); err != nil {
+		return nil, err
+	} else if raster != nil {
+		if renderCtx.Err() != nil {
+			return nil, renderCtx.Err()
 		}
+		return &visionImage{Raster: raster}, nil
 	}
-	if !pdfPagesRasterWithinVisionLimits(c.engine, pages) {
+	pages := pdfCropPages(c.engine, positions)
+	if len(pages) == 0 {
 		return nil, nil
 	}
 	single := make(map[int]image.Image, len(pages))
@@ -159,40 +142,24 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if len(single) == 0 {
 		return nil, nil
 	}
-	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, maxVisionImagePixels)
+	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, deepdocpdf.MaxCropPixels)
 	if raster == nil {
 		return nil, nil
 	}
 	return &visionImage{Raster: raster}, nil
 }
 
-func pdfPagesRasterWithinVisionLimits(engine deepdoctype.PDFEngine, pageNums map[int]struct{}) bool {
-	sizer, ok := engine.(visionPageSizer)
-	if !ok {
-		return false
+func (c *visionPDFCropper) Prepare(ctx context.Context, item map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	var totalPixels int64
-	for pageNum := range pageNums {
-		widthPoints, heightPoints, err := sizer.PageSize(pageNum)
-		if err != nil {
-			return false
-		}
-		widthPixels := math.Ceil(widthPoints * deepdoctype.DlaScale)
-		heightPixels := math.Ceil(heightPoints * deepdoctype.DlaScale)
-		if math.IsNaN(widthPixels) || math.IsInf(widthPixels, 0) ||
-			math.IsNaN(heightPixels) || math.IsInf(heightPixels, 0) ||
-			widthPixels <= 0 || heightPixels <= 0 ||
-			widthPixels > maxVisionImageEdge || heightPixels > maxVisionImageEdge ||
-			widthPixels*heightPixels > float64(maxVisionImagePixels) {
-			return false
-		}
-		pagePixels := int64(widthPixels * heightPixels)
-		if pagePixels > maxVisionImagePixels-totalPixels {
-			return false
-		}
-		totalPixels += pagePixels
+	if _, ok := pdfSourcePositions(item); !ok {
+		return nil
 	}
-	return true
+	if err := c.ensureEngine(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (c *visionPDFCropper) ensureEngine() error {
@@ -254,6 +221,11 @@ func (c *visionPDFCropper) acquireSource(ctx context.Context) ([]byte, error) {
 		if err != nil || ref == nil {
 			return nil, err
 		}
+		if ref.IsLocator() {
+			// A zero-copy document is read at its source; the byte-fetch seam
+			// only knows object storage.
+			return FetchRef(ctx, ref)
+		}
 		return visionSourceFetcher(ctx, ref.Bucket, ref.Path)
 	}
 	return nil, nil
@@ -263,12 +235,14 @@ func (c *visionPDFCropper) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cancelSource()
+	var closeErr error
+	if c.engine != nil {
+		closeErr = c.engine.Close()
+		c.engine = nil
+	}
 	if c.sourceErr != nil && c.invocationCtx.Err() == nil {
 		common.Warn("vision enhancement: source PDF unavailable for VLM crop", zap.Error(c.sourceErr))
 		c.sourceErr = nil
 	}
-	if c.engine != nil {
-		return c.engine.Close()
-	}
-	return nil
+	return closeErr
 }

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -48,6 +64,58 @@ func newJinaForTest(baseURL string) *JinaModel {
 			Rerank:    "rerank",
 		},
 	)
+}
+
+func TestJinaListModelsRejectsMalformedResponsesWithoutPanicking(t *testing.T) {
+	withSSRFBypass(t)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "missing data", body: `{}`},
+		{name: "data is not an array", body: `{"data":{}}`},
+		{name: "model is not an object", body: `{"data":[null]}`},
+		{name: "model id is missing", body: `{"data":[{}]}`},
+		{name: "model id is not a string", body: `{"data":[{"id":1}]}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			var callErr error
+			var panicValue any
+			func() {
+				defer func() { panicValue = recover() }()
+				_, callErr = newJinaForTest(server.URL).ListModels(t.Context(), &APIConfig{})
+			}()
+			if panicValue != nil {
+				t.Fatalf("ListModels panicked for malformed response: %v", panicValue)
+			}
+			if callErr == nil {
+				t.Fatal("ListModels error = nil, want malformed response error")
+			}
+		})
+	}
+}
+
+func TestJinaListModelsParsesValidResponse(t *testing.T) {
+	withSSRFBypass(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"id":"jina-embeddings-v3"}]}`)
+	}))
+	defer server.Close()
+
+	models, err := newJinaForTest(server.URL).ListModels(t.Context(), &APIConfig{})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(models) != 1 || models[0].Name != "jina-embeddings-v3" {
+		t.Fatalf("ListModels = %+v, want one jina-embeddings-v3 model", models)
+	}
 }
 
 func TestJinaChatHappyPath(t *testing.T) {

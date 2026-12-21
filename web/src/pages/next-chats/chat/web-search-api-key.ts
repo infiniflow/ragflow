@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   KEYLESS_WEB_SEARCH_PROVIDERS,
   WebSearchProvider,
@@ -53,13 +69,19 @@ export function getWebSearchProvider(promptConfig?: WebSearchKeyConfig) {
 // for validation, and the reader below uses it to fetch the value — three
 // callers that used to each spell the mapping out again.
 const webSearchApiKeyFields: Record<WebSearchProvider, string> = {
+  [WebSearchProvider.AnySearch]: 'anysearch_api_key',
   [WebSearchProvider.Brave]: 'brave_api_key',
   [WebSearchProvider.Exa]: 'exa_api_key',
   [WebSearchProvider.Firecrawl]: 'firecrawl_api_key',
+  [WebSearchProvider.Keirolabs]: 'keirolabs_api_key',
   [WebSearchProvider.Linkup]: 'linkup_api_key',
   [WebSearchProvider.Parallel]: 'parallel_api_key',
+  [WebSearchProvider.Perplexity]: 'perplexity_api_key',
   [WebSearchProvider.Querit]: 'querit_api_key',
+  [WebSearchProvider.Search1API]: 'search1api_api_key',
+  [WebSearchProvider.SearchApi]: 'searchapi_api_key',
   [WebSearchProvider.Serply]: 'serply_api_key',
+  [WebSearchProvider.SpecStream]: 'specstream_api_key',
   [WebSearchProvider.Tavily]: 'tavily_api_key',
   [WebSearchProvider.YouCom]: 'youcom_api_key',
 };

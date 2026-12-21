@@ -33,7 +33,7 @@
                         "frequencyPenaltyEnabled": false,
                         "frequency_penalty": 0.5,
                         "llm_id": "",
-                        "maxTokensEnabled": true,
+                        "maxTokensEnabled": false,
                         "max_retries": 3,
                         "max_rounds": 3,
                         "max_tokens": 128000,
@@ -77,7 +77,6 @@
                                     "rerank_id": "",
                                     "similarity_threshold": 0.2,
                                     "top_n": 8,
-                                    "use_kg": false,
                                     "rerank_candidates_count": 64
                                 },
                                 "id": "Retrieval:NewPumasLick"
@@ -234,7 +233,7 @@
                             "frequencyPenaltyEnabled": false,
                             "frequency_penalty": 0.5,
                             "llm_id": "",
-                            "maxTokensEnabled": true,
+                            "maxTokensEnabled": false,
                             "max_retries": 3,
                             "max_rounds": 3,
                             "max_tokens": 128000,
@@ -278,8 +277,7 @@
                                         "rerank_id": "",
                                         "similarity_threshold": 0.2,
                                         "top_k": 1024,
-                                        "top_n": 8,
-                                        "use_kg": false
+                                        "top_n": 8
                                     },
                                     "id": "Retrieval:NewPumasLick"
                                 }

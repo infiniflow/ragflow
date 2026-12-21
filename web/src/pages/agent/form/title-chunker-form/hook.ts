@@ -1,4 +1,21 @@
-import { cloneDeep } from 'lodash';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { chunkerImageValues } from '@/components/chunker-image-schema';
+import { cloneDeep, isNil } from 'lodash';
 import { useMemo } from 'react';
 import { UseFormReturn, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -55,6 +72,15 @@ function filterEmptyRules(rules: any[]) {
     .filter((rule) => rule !== null);
 }
 
+function parseChunkTokenCap(value: unknown): number {
+  if (isNil(value) || value === '') {
+    return 512;
+  }
+  const cap = Number(value);
+  return Number.isFinite(cap) ? cap : 512;
+}
+
+// Restore title/manual configuration without losing independently saved media windows.
 function transformApiResponseToForm(
   apiData: Record<string, any>,
 ): TitleChunkerFormSchemaType {
@@ -122,27 +148,30 @@ function transformApiResponseToForm(
     }
   }
 
-  let chunk_token_cap = apiData.chunk_token_cap;
-  if (
-    chunk_token_cap === undefined ||
-    chunk_token_cap === null ||
-    chunk_token_cap === ''
-  ) {
-    chunk_token_cap = 512;
-  } else {
-    chunk_token_cap = Number(chunk_token_cap);
-    if (!Number.isFinite(chunk_token_cap)) {
-      chunk_token_cap = 512;
-    }
-  }
+  // chunk_token_cap is one backend-facing key read by both methods' runtime
+  // components, but the form keeps each method's cap under its own key
+  // (mirroring the hierarchyRules/groupRules split) so editing one mode never
+  // changes the other. Configs stored before the split carry only the shared
+  // key — seed both methods from it so they behave as before until edited.
+  const sharedChunkTokenCap = parseChunkTokenCap(apiData.chunk_token_cap);
+  const hierarchyChunkTokenCap = parseChunkTokenCap(
+    apiData.hierarchyChunkTokenCap ?? sharedChunkTokenCap,
+  );
+  const groupChunkTokenCap = parseChunkTokenCap(
+    apiData.groupChunkTokenCap ?? sharedChunkTokenCap,
+  );
 
   return {
+    ...chunkerImageValues(apiData),
     method,
     hierarchyHierarchy,
     hierarchyGroup,
     include_heading_content: Boolean(apiData.include_heading_content),
     root_chunk_as_heading: Boolean(apiData.root_chunk_as_heading),
-    chunk_token_cap,
+    table_context_size: Number(apiData.table_context_size ?? 0),
+    image_context_size: Number(apiData.image_context_size ?? 0),
+    hierarchyChunkTokenCap,
+    groupChunkTokenCap,
     hierarchyRules,
     groupRules,
   };

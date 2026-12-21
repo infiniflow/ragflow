@@ -14,10 +14,8 @@
 //  limitations under the License.
 //
 
-// AudioParser validates and stores configuration for audio files.
-// The actual speech-to-text transcription is performed by the
-// component-layer maybeDispatchAudio, which mirrors Python's
-// Parser._audio() in rag/flow/parser/parser.py.
+// AudioParser validates audio file extensions; actual speech-to-text
+// transcription is performed at the component layer by maybeDispatchAudio.
 
 package parser
 
@@ -28,9 +26,8 @@ import (
 	"strings"
 )
 
-// audioExtensions mirrors Python's ParserParam.Defaults() audio suffix
-// list: ["da","wave","wav","mp3","aac","flac","ogg","aiff","au","midi",
-// "wma","realaudio","vqf","oggvorbis","ape"].
+// audioExtensions lists the audio file suffixes accepted by AudioParser
+// (kept in sync with schema.ParserParam.Defaults()).
 var audioExtensions = map[string]bool{
 	"da": true, "wave": true, "wav": true, "mp3": true,
 	"aac": true, "flac": true, "ogg": true, "aiff": true,
@@ -39,30 +36,16 @@ var audioExtensions = map[string]bool{
 }
 
 // AudioParser handles audio files for transcription.
-type AudioParser struct {
-	OutputFormat string
-}
+type AudioParser struct{}
 
 // NewAudioParser constructs an AudioParser.
 func NewAudioParser() *AudioParser {
 	return &AudioParser{}
 }
 
-// ConfigureFromSetup reads audio-specific configuration from the
-// parser setup map.
-func (p *AudioParser) ConfigureFromSetup(setup map[string]any) {
-	if p == nil || setup == nil {
-		return
-	}
-	if v, ok := setup["output_format"].(string); ok && v != "" {
-		p.OutputFormat = v
-	}
-}
-
 // ParseWithResult implements ParseResultProducer. It validates the
-// file extension against the audio extension whitelist. The actual
-// speech-to-text transcription happens via maybeDispatchAudio at the
-// component layer (mirrors Python's LLMBundle.transcription call).
+// file extension against audioExtensions; actual speech-to-text
+// transcription happens via maybeDispatchAudio at the component layer.
 func (p *AudioParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	ext := strings.ToLower(filepath.Ext(filename))
 	if len(ext) > 1 && ext[0] == '.' {
@@ -74,13 +57,7 @@ func (p *AudioParser) ParseWithResult(ctx context.Context, filename string, data
 		}
 	}
 
-	outFmt := p.OutputFormat
-	if outFmt == "" {
-		outFmt = "text"
-	}
-
 	return ParseResult{
-		OutputFormat: outFmt,
 		File: map[string]any{
 			"name": filename,
 			"size": len(data),

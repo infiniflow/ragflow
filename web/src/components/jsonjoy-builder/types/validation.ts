@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import z from 'zod';
 import type { Translation } from '../i18n/translation-keys';
 import { baseSchema, type JSONSchema } from './json-schema';
@@ -8,6 +24,7 @@ function refineRangeConsistency(
   max: number | undefined,
   isMaxExclusive: boolean,
 ): boolean {
+  if (min === undefined || max === undefined) return true;
   if (min !== undefined && max !== undefined && min > max) {
     return false;
   }
@@ -187,7 +204,7 @@ const getJsonObjectType = (t: Translation) =>
       },
     );
 
-export function getTypeValidation(type: string, t: Translation) {
+export function getTypeValidation(type: string | undefined, t: Translation) {
   const jsonTypesValidation: Record<string, z.ZodTypeAny> = {
     string: getJsonStringType(t),
     number: getJsonNumberType(t),
@@ -195,17 +212,17 @@ export function getTypeValidation(type: string, t: Translation) {
     object: getJsonObjectType(t),
   };
 
-  return jsonTypesValidation[type] || z.any();
+  return (type && jsonTypesValidation[type]) || z.any();
 }
 
 export interface TypeValidationResult {
   success: boolean;
-  errors?: z.core.$ZodIssue[];
+  errors?: z.ZodIssue[];
 }
 
 export function validateSchemaByType(
   schema: unknown,
-  type: string,
+  type: string | undefined,
   t: Translation,
 ): TypeValidationResult {
   const zodSchema = getTypeValidation(type, t);
@@ -218,7 +235,7 @@ export function validateSchemaByType(
 }
 
 export interface ValidationTreeNode {
-  name: string;
+  name: string | undefined;
   validation: TypeValidationResult;
   children: Record<string, ValidationTreeNode>;
   cumulativeChildrenErrors: number; // Total errors in this node and all its descendants
@@ -255,7 +272,7 @@ export function buildValidationTree(
                 code: 'custom',
                 message: t.validatorErrorSchemaValidation,
                 path: [],
-              } as unknown as z.core.$ZodIssue,
+              } as unknown as z.ZodIssue,
             ],
           };
 

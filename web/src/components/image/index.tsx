@@ -26,6 +26,7 @@ interface IImage extends React.ImgHTMLAttributes<HTMLImageElement> {
   documentId?: string;
   t?: string | number;
   label?: string;
+  previewButton?: React.ReactNode;
 }
 
 type ImageCacheItem = {
@@ -43,7 +44,7 @@ const imageCache = new Map<string, ImageCacheItem>();
 export const buildDocumentImageUrl = (
   id: string,
   documentId?: string,
-  t?: string | number,
+  { t, chunkId }: { t?: string | number; chunkId?: string } = {},
 ) => {
   const params = new URLSearchParams();
 
@@ -51,6 +52,7 @@ export const buildDocumentImageUrl = (
     params.set('_t', String(t));
   }
 
+  if (documentId && chunkId) params.set('chunk_id', chunkId);
   const query = params.toString();
   const path = documentId
     ? `/documents/${encodeURIComponent(documentId)}/images/${encodeURIComponent(id)}`
@@ -157,7 +159,7 @@ export const useDocumentImageUrl = (
   t?: string | number,
 ) => {
   const directUrl = useMemo(
-    () => buildDocumentImageUrl(id, documentId, t),
+    () => buildDocumentImageUrl(id, documentId, { t }),
     [documentId, id, t],
   );
   const [imageUrl, setImageUrl] = useState<string>('');
@@ -267,7 +269,7 @@ export const AuthenticatedImg = ({
 };
 
 const Image = React.forwardRef<HTMLImageElement, IImage>(function Image(
-  { id, documentId, t, label, className, ...props },
+  { id, documentId, t, label, previewButton, className, ...props },
   ref,
 ) {
   const src = useDocumentImageUrl(id, documentId, t);
@@ -287,6 +289,7 @@ const Image = React.forwardRef<HTMLImageElement, IImage>(function Image(
   return (
     <div className="relative inline-block w-full">
       {imageElement}
+      {previewButton}
       <div className="absolute bottom-2 right-2 bg-accent-primary text-white px-2 py-0.5 rounded-xl text-xs font-normal backdrop-blur-sm">
         {label}
       </div>

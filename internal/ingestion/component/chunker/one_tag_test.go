@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package chunker
 
@@ -28,11 +30,11 @@ import (
 // coordinate tags into the single emitted chunk.
 func TestOneChunkerStripsCoordTagsJSON(t *testing.T) {
 	items := []schema.ChunkDoc{
-		{Text: "Sentence one@@1\t2\t3\t4##", CKType: "text"},
-		{Text: "Sentence two@@1\t2\t3\t4##", CKType: "text"},
+		{Text: "Sentence one@@1\t2\t3\t4##"},
+		{Text: "Sentence two@@1\t2\t3\t4##"},
 	}
 	out := emitOneFromItems(items, nil)
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("want 1 chunk, got %d", len(chunks))
 	}
@@ -49,7 +51,7 @@ func TestOneChunkerStripsCoordTagsJSON(t *testing.T) {
 // path also strips coordinate tags before emitting.
 func TestOneChunkerStripsCoordTagsText(t *testing.T) {
 	out := emitOne("Hello world@@1\t2\t3\t4##", "text")
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("want 1 chunk, got %d", len(chunks))
 	}

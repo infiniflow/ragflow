@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package mock
@@ -33,13 +33,21 @@ type Connector struct {
 	PruneBatches                []syncerconnector.PruneBatch
 	PruneErrAt                  int
 	FetchBlobs                  map[string][]byte
+	FetchErrs                   map[string]error
 	OnSyncBatch                 func(index int)
 	OnPruneBatch                func(index int)
 	SyncRequests                []syncerconnector.SyncRequest
 	OpenSyncResumeInvalidAt     int
 	OpenSyncResumeInvalidAlways bool
-	openCount                   int
+	// SeedRetries makes OpenSync report the retry-seed capability, so the
+	// runner keeps the completion watermark advancing and carries failed
+	// documents on the next task row instead of holding the watermark.
+	SeedRetries bool
+	openCount   int
 }
+
+// SeedsRetries reports the configured retry-seed capability.
+func (c *Connector) SeedsRetries() bool { return c.SeedRetries }
 
 // Validate returns the configured validation error.
 func (c *Connector) Validate(ctx context.Context) error {
@@ -94,8 +102,11 @@ func (s *SyncSession) NextBatch(ctx context.Context) (syncerconnector.SyncBatch,
 	return batch, nil
 }
 
-// Fetch returns a configured lazy blob.
+// Fetch returns a configured lazy blob or error.
 func (s *SyncSession) Fetch(ctx context.Context, ref syncerconnector.FetchReference) ([]byte, error) {
+	if err := s.connector.FetchErrs[ref.Key]; err != nil {
+		return nil, err
+	}
 	return s.connector.FetchBlobs[ref.Key], nil
 }
 

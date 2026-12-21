@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package dsl
 
@@ -38,7 +39,7 @@ func TestNormalizeForRunDoesNotMutateNestedDSLValues(t *testing.T) {
 		"globals":   map[string]any{"nested": map[string]any{"value": "{IterationItem:x@item}"}},
 		"variables": []any{map[string]any{"value": "{IterationItem:x@index}"}},
 	}
-	original := deepCopyAny(in).(map[string]any)
+	original := deepCopyDSL(in)
 
 	_ = NormalizeForRun(in)
 
@@ -139,6 +140,60 @@ func TestNormalize_BuildsGraphFromComponents(t *testing.T) {
 		if _, ok := data["form"]; !ok {
 			t.Errorf("node %v data.form missing", nm["id"])
 		}
+	}
+}
+
+func TestNormalizeRestoresLoopGroupsFromComponents(t *testing.T) {
+	in := loadFixture(t, "all.json")
+	wantParents := buildParentMap(in)
+	delete(in, "graph")
+
+	canvas := NormalizeForCanvas(in)
+	if got := buildParentMap(canvas); !reflect.DeepEqual(got, wantParents) {
+		t.Errorf("derived parents = %v, want %v", got, wantParents)
+	}
+	flat := canvas["components"].(map[string]any)
+	seen := make(map[string]bool)
+	for _, id := range nodeIDs(t, canvas) {
+		parent := wantParents[id]
+		if parent != "" && !seen[parent] {
+			t.Errorf("%s appears before its parent %s", id, parent)
+		}
+		seen[id] = true
+	}
+	for id, parent := range wantParents {
+		if got := flat[id].(map[string]any)["parent_id"]; got != parent {
+			t.Errorf("%s parent_id = %v, want %s", id, got, parent)
+		}
+	}
+
+	comps := NormalizeForRun(in)["components"].(map[string]any)
+	for _, id := range []string{"LoopItem:InputUntil1Start", "IterationItem:IterStart"} {
+		if _, ok := comps[id]; ok {
+			t.Errorf("%s was not folded into its parent", id)
+		}
+	}
+	for id, want := range map[string][]any{
+		"Loop:InputUntil1":      {"Message:LoopDone", "UserFillUp:LoopInput"},
+		"Iteration:IterateList": {"Message:IterDone", "StringTransform:FmtItem"},
+	} {
+		if got := comps[id].(map[string]any)["downstream"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s downstream = %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestNormalizeSkipsUnresolvedParents(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"Loop:a": map[string]any{"name": "Loop", "parent_id": "Loop:a"},
+		"Loop:b": map[string]any{"name": "Loop", "parent_id": "missing"},
+	}}
+	canvas := NormalizeForCanvas(in)
+	if got := nodeIDs(t, canvas); !equalStringSlices(got, []string{"Loop:a", "Loop:b"}) {
+		t.Errorf("derived nodes = %v, want both loops", got)
+	}
+	if got := buildParentMap(canvas); len(got) != 0 {
+		t.Errorf("unexpected parents = %v", got)
 	}
 }
 
@@ -723,4 +778,26 @@ func equalStringSlices(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// TestDeepCopyDSL_ByteSliceSafe guards the contract of the deep copy used by
+// DSL normalization: []byte values must be copied defensively rather than
+// aliasing the caller's backing array. The local copy in normalize.go must
+// route through common.DeepCopyMap (which copies []byte), not share it by
+// reference, so a later mutation of the copy can never corrupt the caller's
+// original input.
+func TestDeepCopyDSL_ByteSliceSafe(t *testing.T) {
+	src := []byte("secret-bytes")
+	in := map[string]any{"raw": src}
+
+	got := deepCopyDSL(in)
+	bs, ok := got["raw"].([]byte)
+	if !ok {
+		t.Fatalf("[]byte value changed type: %T", got["raw"])
+	}
+	bs[0] = 'X'
+
+	if src[0] != 's' {
+		t.Fatal("deepCopyDSL shares the []byte backing array with the original input")
+	}
 }

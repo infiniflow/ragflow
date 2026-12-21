@@ -14,17 +14,15 @@
 //  limitations under the License.
 //
 
-// Package component — VariableAggregator (T3, plan §2.11.3 row 19).
+// Package component — VariableAggregator.
 //
 // For each "group" in its param, VariableAggregator walks a list of
 // variable selectors and picks the first one whose resolved value is
 // truthy. The picked value is exposed at outputs[<group_name>].
 //
-// Mirrors agent/component/variable_aggregator.py. The Python implementation
-// also records each group's variables list under the synthetic input key
-// "<group_name>.variables" for engine bookkeeping; the Go port skips that
-// side-effect because the canvas engine consumes param data directly via
-// the component factory, not via a re-emitted inputs map.
+// The canvas engine consumes param data directly via the component
+// factory, so there is no need to re-emit each group's variables list
+// under a synthetic "<group_name>.variables" input key.
 package component
 
 import (
@@ -79,7 +77,7 @@ func (p *variableAggregatorParam) Update(conf map[string]any) error {
 	out := make([]map[string]any, 0, len(groupsList))
 	for i, raw := range groupsList {
 		g, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || g == nil {
 			return &ParamError{Field: fmt.Sprintf("groups[%d]", i), Reason: "must be a map"}
 		}
 		out = append(out, g)
@@ -90,26 +88,7 @@ func (p *variableAggregatorParam) Update(conf map[string]any) error {
 
 // Check performs shallow validation. Mirrors VariableAggregatorParam.check.
 func (p *variableAggregatorParam) Check() error {
-	if len(p.Groups) == 0 {
-		return &ParamError{Field: "groups", Reason: "must not be empty"}
-	}
-	for i, g := range p.Groups {
-		name, _ := g["group_name"].(string)
-		if name == "" {
-			return &ParamError{Field: fmt.Sprintf("groups[%d].group_name", i), Reason: "must not be empty"}
-		}
-		vars, ok := g["variables"]
-		if !ok {
-			return &ParamError{Field: fmt.Sprintf("groups[%d].variables", i), Reason: "must be a list"}
-		}
-		switch vars.(type) {
-		case []any, []map[string]any:
-			// accept both shapes
-		default:
-			return &ParamError{Field: fmt.Sprintf("groups[%d].variables", i), Reason: "must be a list"}
-		}
-	}
-	return nil
+	return validateVariableAggregatorGroups(componentNameVariableAggregator, p.AsDict(), false)
 }
 
 // AsDict returns the params as a plain map.
@@ -137,7 +116,7 @@ func NewVariableAggregatorComponent(params map[string]any) (Component, error) {
 		return nil, fmt.Errorf("VariableAggregator: param update: %w", err)
 	}
 	if err := p.Check(); err != nil {
-		return nil, fmt.Errorf("VariableAggregator: param check: %w", err)
+		return nil, runtime.NewUserFacingError(err.Error())
 	}
 	return &VariableAggregatorComponent{
 		name:  componentNameVariableAggregator,
@@ -290,9 +269,9 @@ func (v *VariableAggregatorComponent) Outputs() map[string]string {
 	return out
 }
 
-// isTruthy mirrors Python's bool() coercion: nil is false, empty
-// strings/slices/maps are false, zero numbers are false, false is
-// false, everything else is true.
+// isTruthy evaluates truthiness: nil is false, empty strings/slices/maps
+// are false, zero numbers are false, false is false, everything else
+// is true.
 func isTruthy(v any) bool {
 	switch x := v.(type) {
 	case nil:

@@ -20,19 +20,46 @@ export const scrollToBottom = (element: HTMLElement) => {
   element.scrollTo(0, element.scrollHeight);
 };
 
+/** A table chunk: the backend serializes its table as markup, so everything in
+ * it is HTML rather than text. The table can share the chunk with surrounding
+ * prose, so it is detected anywhere in the string, not only at the start, and
+ * both the opening and closing tags must be present. */
+export const TableChunkPattern = /<table(?=[\s>])[\s\S]*?<\/table\s*>/i;
+
+/** The only markup a plain-text chunk carries: the <em> retrieval highlight. */
+const PlainChunkRenderedTags = new Set(['em']);
+
 /**
- * Sanitize HTML and render any <img> elements as escaped text strings
- * instead of loading them as images. Prevents image-based tracking /
- * data exfiltration via external image URLs and layout disruption, while
- * keeping the img markup visible to the user as literal text.
- *
- * Event-handler XSS (onerror) is already stripped by DOMPurify's default
- * config; this additionally neutralizes the image element itself.
+ * Escape every tag-like `<...` whose name `isRendered` rejects, so
+ * angle-bracket text (e.g. `<<RF-SPLIT>>`) stays visible instead of being
+ * parsed as an element and dropped. This runs on the raw string because an
+ * HTML parser lowercases tag names.
  */
-export const sanitizeHtmlWithImagesAsText = (html: string): string => {
-  const node = DOMPurify.sanitize(html, { RETURN_DOM: true }) as HTMLElement;
-  node.querySelectorAll('img').forEach((img) => {
-    img.replaceWith(document.createTextNode(img.outerHTML));
-  });
-  return node.innerHTML;
-};
+const escapeUnrenderedTags = (
+  text: string,
+  isRendered: (name: string) => boolean,
+): string =>
+  text.replace(
+    /<(\/?)([a-zA-Z][\w-]*)(?=[\s/>])/g,
+    (tag, slash: string, name: string) =>
+      isRendered(name.toLowerCase()) ? tag : `&lt;${slash}${name}`,
+  );
+
+/**
+ * Turn chunk text into HTML that is safe for `dangerouslySetInnerHTML`.
+ *
+ * A table chunk is markup as a whole, so its tags are rendered; <img> is
+ * shown as literal text so external images are never loaded. Any other chunk
+ * is plain text: only the <em> highlight is rendered, and every other
+ * tag-like sequence is shown as written. What is kept goes through
+ * DOMPurify.
+ */
+export const sanitizeChunkText = (text: string): string =>
+  DOMPurify.sanitize(
+    escapeUnrenderedTags(
+      text,
+      TableChunkPattern.test(text)
+        ? (name) => name !== 'img'
+        : (name) => PlainChunkRenderedTags.has(name),
+    ),
+  );

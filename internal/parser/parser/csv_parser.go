@@ -29,14 +29,16 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"ragflow/internal/parser/charset"
 )
 
 const csvSheetName = "Data"
 
 // csvDelimiters are the separators a spreadsheet actually writes into a file
 // named ".csv". Excel writes the list separator of the machine's locale, which
-// is a semicolon across most of Europe, and a tab separated export is routinely
-// saved as .csv. Mirrors CSV_DELIMITERS in deepdoc/parser/excel_parser.py.
+// is a semicolon across most of Europe, and a tab-separated export is routinely
+// saved as .csv.
 var csvDelimiters = []rune{',', ';', '\t', '|'}
 
 // How much of the file the separator detection looks at. A separator that
@@ -49,7 +51,6 @@ const (
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
 type CSVParser struct {
 	ParseMethod                    string
-	OutputFormat                   string
 	TCADPAPIServer                 string
 	TCADPAPIKey                    string
 	TCADPTableResultType           string
@@ -74,10 +75,6 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
-	if v, ok := setup["output_format"].(string); ok && v != "" {
-		p.OutputFormat = v
-	}
-	deprecatedHTML4Excel(setup, p.String())
 	deprecatedChunkRows(setup, p.String())
 	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v
@@ -105,22 +102,18 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 			ctx, filename, data, "CSV",
 			p.TCADPAPIServer, p.TCADPAPIKey,
 			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-			p.OutputFormat,
 		)
 	case "", "csv":
 		// Continue with the local CSV parser.
 	default:
 		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for CSV; treat them as the default CSV path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for CSV processing.
+		// are meaningless for CSV; fall through to the default CSV path.
 	}
 
-	decoded, encName := DecodeToUTF8(data, "text/csv")
+	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
 	text := string(decoded)
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
-			OutputFormat: spreadsheetOutputFormat,
 			File: map[string]any{
 				"name":     filename,
 				"size":     len(data),
@@ -137,7 +130,7 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	}
 
 	// Clean illegal control characters from all cells.
-	records = cleanIllegalControlChars(records)
+	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
 
 	dataRows := make([]int, len(records)-1)
 	for i := range dataRows {
@@ -145,9 +138,8 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	}
 	// One wire shape for csv as for xlsx: a single segmented HTML table with
 	// row-aligned positions (csv has no in-cell image anchors).
-	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil)
+	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
 	return ParseResult{
-		OutputFormat: spreadsheetOutputFormat,
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
@@ -155,7 +147,7 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 			"format":   "csv",
 			"sheets":   1,
 		},
-		JSON: items,
+		JSON: MapsToItems(items),
 	}
 }
 
@@ -168,7 +160,7 @@ func newCSVReader(text string, comma rune) *csv.Reader {
 	// TrimLeadingSpace also trims a tab when the tab is the separator, which
 	// would swallow the empty field in "Widget\t\t12".
 	reader.TrimLeadingSpace = comma != '\t'
-	reader.FieldsPerRecord = -1 // Allow variable column counts, matching Python csv.reader behaviour.
+	reader.FieldsPerRecord = -1 // Allow variable column counts per record.
 	return reader
 }
 

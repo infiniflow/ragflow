@@ -27,6 +27,8 @@ import (
 
 	"ragflow/internal/common"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
+	"ragflow/internal/rag/prompts"
 
 	"go.uber.org/zap"
 )
@@ -65,7 +67,7 @@ func KeywordExtraction(ctx context.Context, chatModel *modelModule.ChatModel, co
 	}
 
 	// Load keyword prompt template from file
-	keywordPromptTemplate, err := LoadPrompt("keyword_prompt")
+	keywordPromptTemplate, err := (prompts.EmbeddedPromptLoader{}).Load("keyword_prompt")
 	if err != nil {
 		return "", fmt.Errorf("failed to load keyword prompt: %w", err)
 	}
@@ -111,10 +113,15 @@ func KeywordExtraction(ctx context.Context, chatModel *modelModule.ChatModel, co
 	return result, nil
 }
 
+var (
+	outputPrefixRe = regexp.MustCompile(`(?i)^output:\s*`)
+	newlineRunRe   = regexp.MustCompile(`\n+`)
+)
+
 // CrossLanguages translates a question into multiple languages using LLM.
 // The model is fetched internally based on llmID:
 //   - If llmID is empty, fetches tenant's default chat model
-//   - If llmID is not empty, fetches the specified model (or image2text if type matches)
+//   - If llmID is not empty, fetches the specified model (or vlm if type matches)
 func CrossLanguages(ctx context.Context, tenantID string, llmID string, query string, languages []string) (string, error) {
 	common.Debug("CrossLanguages invoked",
 		zap.String("tenantID", tenantID),
@@ -122,21 +129,15 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 		zap.Strings("languages", languages))
 
 	modelFactory := NewModelFactory()
-	var chatModel *modelModule.ChatModel
-	var err error
-
-	access := ModelAccess{TenantID: tenantID}
-	if llmID != "" {
-		chatModel, err = modelFactory.NewChatModel(ctx, access, llmID)
-		if err != nil {
+	chatRef := &ChatModelRef{TenantID: tenantID, Ref: strings.TrimSpace(llmID), Factory: modelFactory}
+	chatModel, err := chatRef.Build(permission.WithTenantID(ctx, tenantID))
+	if err != nil {
+		if llmID != "" {
 			return query, fmt.Errorf("failed to get chat model: %w", err)
 		}
-	} else {
-		chatModel, err = modelFactory.NewDefaultChatModel(ctx, access)
-		if err != nil {
-			return query, fmt.Errorf("failed to get default chat model: %w", err)
-		}
+		return query, fmt.Errorf("failed to get default chat model: %w", err)
 	}
+	chatRef.Model = chatModel
 	if chatModel == nil {
 		return query, fmt.Errorf("failed to get chat model: nil chat model")
 	}
@@ -150,13 +151,13 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 	}
 
 	// Load system prompt from embedded file
-	systemPrompt, err := LoadPrompt("cross_languages_sys_prompt")
+	systemPrompt, err := (prompts.EmbeddedPromptLoader{}).Load("cross_languages_sys_prompt")
 	if err != nil {
 		return query, fmt.Errorf("failed to load system prompt: %w", err)
 	}
 
-	// Load user prompt template from file
-	userPromptTemplate, err := LoadPrompt("cross_languages_user_prompt")
+	// Load user prompt template
+	userPromptTemplate, err := (prompts.EmbeddedPromptLoader{}).Load("cross_languages_user_prompt")
 	if err != nil {
 		return query, fmt.Errorf("failed to load user prompt: %w", err)
 	}
@@ -178,14 +179,21 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 		Temperature: func() *float64 { t := 0.2; return &t }(),
 	}
 
-	// Call LLM using ChatModel
-	response, err := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
+	// Group failover: a gp- reference whose member fails the translation call
+	// flips inactive and retries on the next member.
+	var response *modelModule.ChatResponse
+	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
+		if callErr == nil && (r == nil || r.Answer == nil) {
+			callErr = fmt.Errorf("empty response from cross languages translation")
+		}
+		if callErr == nil {
+			response = r
+		}
+		return callErr
+	})
 	if err != nil {
 		return query, fmt.Errorf("failed to translate question: %w", err)
-	}
-
-	if response == nil || response.Answer == nil {
-		return query, fmt.Errorf("empty response from cross languages translation")
 	}
 
 	result := *response.Answer
@@ -198,8 +206,8 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 	}
 
 	// Parse response
-	result = regexp.MustCompile(`(?i)^output:\s*`).ReplaceAllString(result, "")
-	result = regexp.MustCompile(`\n+`).ReplaceAllString(result, "")
+	result = outputPrefixRe.ReplaceAllString(result, "")
+	result = newlineRunRe.ReplaceAllString(result, "")
 
 	parts := strings.Split(result, "===")
 	var translations []string
@@ -217,9 +225,8 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 	return query, nil
 }
 
-// fullQuestionTmpl mirrors the Python Jinja2 template
-// rag/prompts/full_question_prompt.md. The rendered output is used as the
-// system message; the user message is just "Output: ".
+// fullQuestionTmpl is rendered as the system message; the user message is
+// just "Output: ".
 var fullQuestionTmpl = template.Must(template.New("full_question").Parse(`## Role
 A helpful assistant.
 
@@ -288,13 +295,11 @@ var errorMarkerRE = regexp.MustCompile(`\*\*ERROR\*\*`)
 // FullQuestion rewrites the latest user question in light of prior
 // conversation context (pronouns, dates, follow-ups). Falls back to the
 // latest user message on LLM error.
-// When language is empty, the original language is preserved (matching Python).
+// When language is empty, the original language is preserved.
 //
-// The prompt structure mirrors Python's full_question():
+// Prompt structure:
 //   - System: fullQuestionTmpl (instructions, examples, conversation)
 //   - User: "Output: "
-//
-// This matches rag/prompts/full_question_prompt.md rendered via Jinja2.
 func FullQuestion(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
@@ -315,7 +320,7 @@ func FullQuestion(
 			continue
 		}
 		content, _ := m["content"].(string)
-		convLines = append(convLines, fmt.Sprintf("%s: %s", strings.ToUpper(role), content))
+		convLines = append(convLines, fmt.Sprintf("%s: %s", strings.ToUpper(role), historyMessageContent(role, content)))
 	}
 	conv := strings.Join(convLines, "\n")
 

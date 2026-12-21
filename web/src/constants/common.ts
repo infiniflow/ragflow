@@ -32,6 +32,8 @@ export const LanguageList = [
   'Arabic',
   'Turkish',
   'Dutch',
+  'Slovak',
+  'Czech',
 ];
 export const LanguageMap = {
   English: 'English',
@@ -51,6 +53,8 @@ export const LanguageMap = {
   Arabic: 'العربية',
   Turkish: 'Türkçe',
   Dutch: 'Nederlands',
+  Slovak: 'Slovenčina',
+  Czech: 'Čeština',
 };
 
 export enum LanguageAbbreviation {
@@ -68,6 +72,7 @@ export enum LanguageAbbreviation {
   It = 'it',
   Bg = 'bg',
   Ar = 'ar',
+  Fa = 'fa',
   Tr = 'tr',
   Ko = 'ko',
   Nl = 'nl',
@@ -90,6 +95,7 @@ export const LanguageAbbreviationMap = {
   [LanguageAbbreviation.It]: 'Italiano',
   [LanguageAbbreviation.Bg]: 'Български',
   [LanguageAbbreviation.Ar]: 'العربية',
+  [LanguageAbbreviation.Fa]: 'فارسی',
   [LanguageAbbreviation.Tr]: 'Türkçe',
   [LanguageAbbreviation.Ko]: '한국어',
   [LanguageAbbreviation.Nl]: 'Nederlands',
@@ -125,6 +131,8 @@ export const LanguageTranslationMap = {
   Arabic: 'ar',
   Turkish: 'tr',
   Dutch: 'nl',
+  Slovak: 'sk',
+  Czech: 'cs',
 };
 
 export enum FileMimeType {
@@ -187,6 +195,20 @@ export const AudioExtensions = [
   'amr',
 ];
 
+export const VideoExtensions = [
+  'mp4',
+  'avi',
+  'mov',
+  'mkv',
+  'wmv',
+  'flv',
+  'mpeg',
+  'mpg',
+  'asf',
+  'rm',
+  'rmvb',
+];
+
 // Without FileViewer
 export const ExceptiveType = [
   'xlsx',
@@ -200,6 +222,7 @@ export const ExceptiveType = [
   'pptx',
   'html',
   'htm',
+  'eml',
   'epub',
   ...Images,
 ];

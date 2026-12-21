@@ -23,27 +23,31 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
-// This file ports tools/scripts/mysql_migration.py. It backfills the tenant
-// model tables (tenant_model_provider, tenant_model_instance, tenant_model)
-// from the legacy tenant_llm table, rewrites stored model ids from
-// "<model>@<provider>" to "<model>@default@<provider>", and populates the
-// tenant_*_id columns. Every step is idempotent, so re-running a stage is safe,
-// and the two steps are gated by the database version in system_settings,
-// mirroring the two --database-version calls in tools/scripts/run_migrations.sh.
+// This file backfills the tenant model tables (tenant_model_provider,
+// tenant_model_instance, tenant_model) from the legacy tenant_llm table,
+// rewrites stored model ids from "<model>@<provider>" to
+// "<model>@default@<provider>", and populates the tenant_*_id columns. Every
+// step is idempotent, so re-running a stage is safe, and the two steps are
+// gated by the database version in system_settings, matching the two
+// --database-version calls in tools/scripts/run_migrations.sh.
 
 const modelMigrationInstanceName = "default"
 
@@ -59,6 +63,8 @@ var modelTypeStringToBit = map[string]int{
 	"rerank":      16,
 	"tts":         32,
 	"ocr":         64,
+	"decision":    128,
+	"scoring":     256,
 }
 
 // ensureTenantModelTables creates the tenant model tables the base step backfills
@@ -66,7 +72,7 @@ var modelTypeStringToBit = map[string]int{
 // CREATE TABLE IF NOT EXISTS that the Python stages run before inserting.
 //
 // Existing tables are never altered: tenant_model.model_type must keep the text
-// shape the Python stage left behind so mergeTenantModelTypes can still read the
+// shape the Python stage left behind so the seed/merge stage can still read the
 // legacy model names instead of the integer AutoMigrate would converge it to.
 func ensureTenantModelTables(ctx context.Context, db *gorm.DB) error {
 	scoped := db.WithContext(ctx)
@@ -164,11 +170,8 @@ func migrateModelData(ctx context.Context, db *gorm.DB) error {
 		zap.String("current_version", currentVersion),
 		zap.String("target_version", modelMigrationTargetVersion))
 
-	if err := seedTenantModels(ctx, db); err != nil {
-		return fmt.Errorf("seed tenant_model: %w", err)
-	}
-	if err := mergeTenantModelTypes(ctx, db); err != nil {
-		return fmt.Errorf("merge tenant_model model types: %w", err)
+	if err := seedAndMergeTenantModels(ctx, db); err != nil {
+		return fmt.Errorf("seed and merge tenant_model: %w", err)
 	}
 	if err := populateTenantModelIDColumns(ctx, db); err != nil {
 		return fmt.Errorf("populate tenant model id columns: %w", err)
@@ -346,7 +349,22 @@ func migrateTenantModelInstances(ctx context.Context, db *gorm.DB) error {
 	}
 
 	rows = filterExistingTenantModelInstances(rows, existing)
+	// The over-length filter runs before the dedup. Dedup compares canonical
+	// keys and a legacy {"api_key":K,"is_tools":true} wrapper canonicalizes to
+	// K, so an over-length wrapper and the bounded plain key of the same
+	// provider share one canonical key. The source query has no ORDER BY, so
+	// dedup could keep the over-length wrapper and drop the plain key; the
+	// filter would then drop the wrapper as well and the provider would end
+	// up with no instance at all. Filtering first keeps the bounded plain key.
+	rows, overlength := dropOverlengthTenantModelInstanceKeys(rows)
 	rows = dedupTenantModelInstances(rows)
+	for _, row := range overlength {
+		common.Warn("Skipping tenant_llm api key migration: the key exceeds the tenant_model_instance.api_key bound",
+			zap.String("tenant_id", row.TenantID),
+			zap.String("provider_id", row.ProviderID),
+			zap.Int("api_key_chars", utf8.RuneCountInString(row.APIKey.String)),
+			zap.Int("bound", tenantModelInstanceAPIKeyMaxLen))
+	}
 	if len(rows) == 0 {
 		return nil
 	}
@@ -430,6 +448,33 @@ func dedupTenantModelInstances(rows []tenantLLMSourceRecord) []tenantLLMSourceRe
 		}
 	}
 	return result
+}
+
+// tenantModelInstanceAPIKeyMaxLen is the character bound the
+// tenant_model_instance.api_key column declares (varchar(4096)). The
+// pre-backfill widening spec gives upgrades the same bound, but this backfill
+// copies whatever tenant_llm still holds — where api_key is TEXT and a legacy
+// provider key can exceed the bound — so over-length rows are filtered before
+// the INSERT: in strict mode one over-length key fails the whole backfill
+// transaction and, with the source row kept, fails every later startup the
+// same way, and a non-strict session would store the credential silently
+// truncated. The source row stays in tenant_llm untouched either way.
+const tenantModelInstanceAPIKeyMaxLen = 4096
+
+// dropOverlengthTenantModelInstanceKeys splits the backfill rows into the ones
+// that fit the tenant_model_instance.api_key bound and the ones that do not.
+// The key is measured in characters, matching how MySQL counts a varchar
+// length. Skipped rows are returned so the caller can log them: the credential
+// is neither dropped from the database nor stored truncated here.
+func dropOverlengthTenantModelInstanceKeys(rows []tenantLLMSourceRecord) (kept, overlength []tenantLLMSourceRecord) {
+	for _, row := range rows {
+		if utf8.RuneCountInString(row.APIKey.String) > tenantModelInstanceAPIKeyMaxLen {
+			overlength = append(overlength, row)
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept, overlength
 }
 
 // migrateTenantModels ports TenantModelStage combined with ModelTypeMergeStage.
@@ -615,91 +660,108 @@ func loadFactoryLLMInfos() []factoryLLMInfo {
 	return payload.FactoryLLMInfos
 }
 
-// locateLLMFactoriesFile finds conf/llm_factories.json by walking up from the
-// working directory and falling back to the executable's directory.
+// locateLLMFactoriesFile finds conf/llm_factories.json, in the same directory
+// ConfDir resolves (the app bundle's copy, an install beside the binary, or the
+// source tree).
 func locateLLMFactoriesFile() string {
-	candidates := []string{filepath.Join("conf", "llm_factories.json")}
-	if wd, err := os.Getwd(); err == nil {
-		dir := wd
-		for depth := 0; depth < 5; depth++ {
-			candidates = append(candidates, filepath.Join(dir, "conf", "llm_factories.json"))
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "conf", "llm_factories.json"))
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
+	path := filepath.Join(utility.ConfDir(), "llm_factories.json")
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return path
 	}
 	return ""
 }
 
-// Tenant model seeding ports TenantModelSeedingStage.
-
-// tenantModelSeedRow tracks an existing tenant_model row so factory-declared
-// model types can be merged into it without a second table rewrite.
-type tenantModelSeedRow struct {
-	id        string
-	modelType int
-}
-
-// seedTenantModels fills tenant_model with the models declared by
-// conf/llm_factories.json for every provider/instance created by the previous
-// steps. model_type is stored as the merged integer, so the declared factory
-// bits are OR-ed into the matching (provider_id, instance_id, model_name) row
-// and a fresh row is inserted when none exists.
-func seedTenantModels(ctx context.Context, db *gorm.DB) error {
+// seedAndMergeTenantModels combines the former seed and merge stages into one
+// pass. Providers, instances and tenant_model are read in bulk, every
+// (provider_id, instance_id, model_name) group is folded into a single row whose
+// model_type is the integer OR of its supported bits, and factory declarations
+// are added to the same groups. Models absent from tenant_model are inserted
+// already folded, so the flat-type to bit conversion can never leave one behind.
+func seedAndMergeTenantModels(ctx context.Context, db *gorm.DB) error {
 	scoped := db.WithContext(ctx)
-	for _, table := range []string{"tenant_model_provider", "tenant_model_instance", "tenant_model"} {
-		if !scoped.Migrator().HasTable(table) {
-			return nil
-		}
-	}
-
-	factories := loadFactoryLLMInfos()
-	if len(factories) == 0 {
+	if !scoped.Migrator().HasTable("tenant_model") {
 		return nil
 	}
 
-	existingExtras, err := loadTenantModelExtraMap(scoped)
+	common.Info("Seed/merge: loading tenant_model rows")
+	var rows []tenantModelMergeSource
+	if err := scoped.Raw(
+		"SELECT id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date FROM tenant_model ORDER BY id",
+	).Scan(&rows).Error; err != nil {
+		return err
+	}
+	common.Info("Seed/merge: loaded tenant_model rows", zap.Int("rows", len(rows)))
+
+	extraByName, err := loadTenantModelExtraMap(scoped)
 	if err != nil {
 		return err
 	}
-	existingStatuses, err := loadTenantModelStatusMap(scoped)
+	statusByName, err := loadTenantModelStatusMap(scoped)
 	if err != nil {
 		return err
 	}
-	existing, err := loadTenantModelRowMap(scoped)
-	if err != nil {
-		return err
+	common.Info("Seed/merge: loaded model lookup maps",
+		zap.Int("extra", len(extraByName)),
+		zap.Int("status", len(statusByName)))
+
+	type tenantModelGroup struct {
+		first       tenantModelMergeSource
+		supported   int
+		unsupported int
+		status      string
+	}
+	groups := make(map[string]*tenantModelGroup, len(rows))
+	order := make([]string, 0, len(rows))
+	for _, row := range rows {
+		key := row.ProviderID + "\x00" + row.InstanceID + "\x00" + row.ModelName.String
+		group, ok := groups[key]
+		if !ok {
+			group = &tenantModelGroup{first: row}
+			groups[key] = group
+			order = append(order, key)
+		}
+		bits := mergeTenantModelTypeBits(row.ModelType.String)
+		if row.Status.String == "unsupported" {
+			group.unsupported |= bits
+			continue
+		}
+		group.supported |= bits
+		if group.status == "" {
+			group.status = row.Status.String
+		}
 	}
 
-	nowMs := time.Now().UnixMilli()
-	now := time.Now()
-	inserted, updated := 0, 0
-	err = scoped.Transaction(func(tx *gorm.DB) error {
-		for _, factory := range factories {
+	seeded := 0
+	if scoped.Migrator().HasTable("tenant_model_provider") && scoped.Migrator().HasTable("tenant_model_instance") {
+		common.Info("Seed/merge: loading providers and instances")
+		providersByName, err := loadAllTenantModelProviders(scoped)
+		if err != nil {
+			return err
+		}
+		instancesByProvider, err := loadAllTenantModelInstances(scoped)
+		if err != nil {
+			return err
+		}
+		providerCount, instanceCount := 0, 0
+		for _, ids := range providersByName {
+			providerCount += len(ids)
+		}
+		for _, instances := range instancesByProvider {
+			instanceCount += len(instances)
+		}
+		common.Info("Seed/merge: loaded providers and instances",
+			zap.Int("providers", providerCount),
+			zap.Int("instances", instanceCount))
+		for _, factory := range loadFactoryLLMInfos() {
 			if len(factory.LLM) == 0 {
 				continue
 			}
 			providerName, extraInclude, extraExclude := factoryProviderFilter(factory.Name)
-			providerIDs, err := loadProviderIDsByName(scoped, providerName)
-			if err != nil {
-				return err
-			}
-			for _, providerID := range providerIDs {
-				instanceIDs, err := loadInstanceIDsByProvider(scoped, providerID, extraInclude, extraExclude)
-				if err != nil {
-					return err
-				}
-				for _, instanceID := range instanceIDs {
+			for _, providerID := range providersByName[providerName] {
+				for _, instance := range instancesByProvider[providerID] {
+					if !tenantModelInstanceExtraMatches(instance.extra, extraInclude, extraExclude) {
+						continue
+					}
 					for _, llm := range factory.LLM {
 						if llm.LLMName == "" {
 							continue
@@ -708,51 +770,188 @@ func seedTenantModels(ctx context.Context, db *gorm.DB) error {
 						if bits == 0 {
 							continue
 						}
-						key := providerID + "\x00" + instanceID + "\x00" + llm.LLMName
-						if row, ok := existing[key]; ok {
-							if row.modelType|bits == row.modelType {
-								continue
+						key := providerID + "\x00" + instance.id + "\x00" + llm.LLMName
+						group, ok := groups[key]
+						if !ok {
+							extra := extraByName[llm.LLMName]
+							if extra == "" {
+								extra = buildFactoryModelExtra(llm)
 							}
-							merged := row.modelType | bits
-							if err := tx.Exec(
-								"UPDATE tenant_model SET model_type = ?, update_time = ?, update_date = ? WHERE id = ?",
-								merged, nowMs, now, row.id,
-							).Error; err != nil {
-								return err
+							status := statusByName[llm.LLMName]
+							if status == "" {
+								status = "active"
 							}
-							existing[key] = tenantModelSeedRow{id: row.id, modelType: merged}
-							updated++
-							continue
+							group = &tenantModelGroup{
+								first: tenantModelMergeSource{
+									ModelName:  sql.NullString{String: llm.LLMName, Valid: true},
+									ProviderID: providerID,
+									InstanceID: instance.id,
+									Extra:      sql.NullString{String: extra, Valid: true},
+									Status:     sql.NullString{String: status, Valid: true},
+								},
+								status: status,
+							}
+							groups[key] = group
+							order = append(order, key)
+							seeded++
 						}
-						extra := existingExtras[llm.LLMName]
-						if extra == "" {
-							extra = buildFactoryModelExtra(llm)
-						}
-						status := existingStatuses[llm.LLMName]
-						if status == "" {
-							status = "active"
-						}
-						id := modelMigrationNewID()
-						if err := tx.Exec(
-							"INSERT INTO tenant_model (id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-							id, llm.LLMName, providerID, instanceID, bits, status, extra, nowMs, now, nowMs, now,
-						).Error; err != nil {
-							return err
-						}
-						existing[key] = tenantModelSeedRow{id: id, modelType: bits}
-						inserted++
+						group.supported |= bits
 					}
 				}
 			}
 		}
-		return nil
-	})
-	if err != nil {
+	}
+
+	common.Info("Seed/merge: grouping finished",
+		zap.Int("groups", len(order)),
+		zap.Int("seeded_models", seeded))
+
+	nowMs := time.Now().UnixMilli()
+	now := time.Now()
+	merged := make([]mergedTenantModelRecord, 0, len(order))
+	for _, key := range order {
+		group := groups[key]
+		status := group.status
+		if status == "" {
+			status = "active"
+		}
+		if status != "active" {
+			continue
+		}
+		record := mergedTenantModelRecord{
+			id:         group.first.ID,
+			modelName:  group.first.ModelName,
+			providerID: group.first.ProviderID,
+			instanceID: group.first.InstanceID,
+			modelType:  group.supported &^ group.unsupported,
+			status:     status,
+			extra:      group.first.Extra,
+			createTime: group.first.CreateTime,
+			createDate: group.first.CreateDate,
+			updateTime: group.first.UpdateTime,
+			updateDate: group.first.UpdateDate,
+		}
+		if !record.createTime.Valid {
+			record.createTime = sql.NullInt64{Int64: nowMs, Valid: true}
+		}
+		if !record.updateTime.Valid {
+			record.updateTime = sql.NullInt64{Int64: nowMs, Valid: true}
+		}
+		if !record.createDate.Valid {
+			record.createDate = sql.NullTime{Time: now, Valid: true}
+		}
+		if !record.updateDate.Valid {
+			record.updateDate = sql.NullTime{Time: now, Valid: true}
+		}
+		merged = append(merged, record)
+	}
+
+	if err := scoped.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("DELETE FROM tenant_model").Error; err != nil {
+			return err
+		}
+		return insertMergedTenantModelRows(tx, merged)
+	}); err != nil {
 		return err
 	}
 
-	if inserted > 0 || updated > 0 {
-		common.Info("Seeded tenant_model from llm_factories.json", zap.Int("inserted", inserted), zap.Int("merged", updated))
+	common.Info("Seeded and merged tenant_model", zap.Int("seeded", seeded), zap.Int("rows", len(merged)))
+	return nil
+}
+
+type tenantModelSeedInstance struct {
+	id    string
+	extra string
+}
+
+func loadAllTenantModelProviders(db *gorm.DB) (map[string][]string, error) {
+	var providers []struct {
+		ID           string `gorm:"column:id"`
+		ProviderName string `gorm:"column:provider_name"`
+	}
+	if err := db.Raw("SELECT id, provider_name FROM tenant_model_provider").Scan(&providers).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[string][]string, len(providers))
+	for _, provider := range providers {
+		result[provider.ProviderName] = append(result[provider.ProviderName], provider.ID)
+	}
+	return result, nil
+}
+
+func loadAllTenantModelInstances(db *gorm.DB) (map[string][]tenantModelSeedInstance, error) {
+	var instances []struct {
+		ID         string `gorm:"column:id"`
+		ProviderID string `gorm:"column:provider_id"`
+		Extra      string `gorm:"column:extra"`
+	}
+	if err := db.Raw("SELECT id, provider_id, extra FROM tenant_model_instance").Scan(&instances).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[string][]tenantModelSeedInstance, len(instances))
+	for _, instance := range instances {
+		result[instance.ProviderID] = append(result[instance.ProviderID], tenantModelSeedInstance{id: instance.ID, extra: instance.Extra})
+	}
+	return result, nil
+}
+
+// tenantModelInstanceExtraMatches applies the LIKE include/exclude patterns used
+// by the SiliconFlow factory split without issuing one query per provider.
+func tenantModelInstanceExtraMatches(extra, include, exclude string) bool {
+	if include != "" && !strings.Contains(strings.ToLower(extra), strings.ToLower(strings.Trim(include, "%"))) {
+		return false
+	}
+	if exclude != "" && strings.Contains(strings.ToLower(extra), strings.ToLower(strings.Trim(exclude, "%"))) {
+		return false
+	}
+	return true
+}
+
+func insertMergedTenantModelRows(tx *gorm.DB, rows []mergedTenantModelRecord) error {
+	const batchSize = 200
+	totalBatches := (len(rows) + batchSize - 1) / batchSize
+	// Emit at most ~20 progress lines so a multi-million-row rewrite does not
+	// flood the log, while still always reporting the final batch.
+	logEvery := totalBatches / 20
+	if logEvery < 1 {
+		logEvery = 1
+	}
+	common.Info("Seed/merge: writing merged rows",
+		zap.Int("rows", len(rows)),
+		zap.Int("batches", totalBatches),
+		zap.Int("batch_size", batchSize))
+	for start := 0; start < len(rows); start += batchSize {
+		end := start + batchSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		batch := rows[start:end]
+		var statement strings.Builder
+		statement.WriteString("INSERT INTO tenant_model (id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date) VALUES ")
+		args := make([]any, 0, len(batch)*11)
+		for i, row := range batch {
+			if i > 0 {
+				statement.WriteString(",")
+			}
+			statement.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			id := row.id
+			if id == "" {
+				id = modelMigrationNewID()
+			}
+			args = append(args, id, row.modelName, row.providerID, row.instanceID,
+				row.modelType, row.status, row.extra, row.createTime, row.createDate, row.updateTime, row.updateDate)
+		}
+		if err := tx.Exec(statement.String(), args...).Error; err != nil {
+			return err
+		}
+		batchNo := start/batchSize + 1
+		if batchNo%logEvery == 0 || batchNo == totalBatches {
+			common.Info("Seed/merge: batch written",
+				zap.Int("batch", batchNo),
+				zap.Int("batches", totalBatches),
+				zap.Int("inserted", end-start),
+				zap.Int("total", len(rows)))
+		}
 	}
 	return nil
 }
@@ -817,27 +1016,6 @@ func buildFactoryModelExtra(llm factoryLLM) string {
 	return string(encoded)
 }
 
-func loadTenantModelRowMap(db *gorm.DB) (map[string]tenantModelSeedRow, error) {
-	var rows []struct {
-		ID         string         `gorm:"column:id"`
-		ProviderID string         `gorm:"column:provider_id"`
-		InstanceID string         `gorm:"column:instance_id"`
-		ModelName  string         `gorm:"column:model_name"`
-		ModelType  sql.NullString `gorm:"column:model_type"`
-	}
-	if err := db.Raw("SELECT id, provider_id, instance_id, model_name, model_type FROM tenant_model").Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	result := make(map[string]tenantModelSeedRow, len(rows))
-	for _, row := range rows {
-		result[row.ProviderID+"\x00"+row.InstanceID+"\x00"+row.ModelName] = tenantModelSeedRow{
-			id:        row.ID,
-			modelType: mergeTenantModelTypeBits(row.ModelType.String),
-		}
-	}
-	return result, nil
-}
-
 func loadTenantModelExtraMap(db *gorm.DB) (map[string]string, error) {
 	var rows []struct {
 		ModelName string `gorm:"column:model_name"`
@@ -872,55 +1050,7 @@ func loadTenantModelStatusMap(db *gorm.DB) (map[string]string, error) {
 	return result, nil
 }
 
-func loadProviderIDsByName(db *gorm.DB, providerName string) ([]string, error) {
-	var rows []struct {
-		ID string `gorm:"column:id"`
-	}
-	if err := db.Raw("SELECT id FROM tenant_model_provider WHERE provider_name = ?", providerName).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return ids, nil
-}
-
-func loadInstanceIDsByProvider(db *gorm.DB, providerID, extraInclude, extraExclude string) ([]string, error) {
-	var (
-		rows []struct {
-			ID string `gorm:"column:id"`
-		}
-		query string
-		args  []any
-	)
-	switch {
-	case extraInclude != "" && extraExclude != "":
-		query = "SELECT id FROM tenant_model_instance WHERE provider_id = ? AND extra LIKE ? AND extra NOT LIKE ?"
-		args = []any{providerID, extraInclude, extraExclude}
-	case extraInclude != "":
-		query = "SELECT id FROM tenant_model_instance WHERE provider_id = ? AND extra LIKE ?"
-		args = []any{providerID, extraInclude}
-	case extraExclude != "":
-		query = "SELECT id FROM tenant_model_instance WHERE provider_id = ? AND extra NOT LIKE ?"
-		args = []any{providerID, extraExclude}
-	default:
-		query = "SELECT id FROM tenant_model_instance WHERE provider_id = ?"
-		args = []any{providerID}
-	}
-	if err := db.Raw(query, args...).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return ids, nil
-}
-
-// Merge tenant model types ports ModelTypeMergeStage.
-
-// tenantModelMergeSource is one tenant_model row read by mergeTenantModelTypes.
+// tenantModelMergeSource is one tenant_model row read by the seed/merge stage.
 // model_type is read as text because the stage only runs on tables that have not
 // been converted to the integer representation yet.
 type tenantModelMergeSource struct {
@@ -937,9 +1067,10 @@ type tenantModelMergeSource struct {
 	UpdateDate sql.NullTime   `gorm:"column:update_date"`
 }
 
-// mergedTenantModelRecord is one merged tenant_model row written back by
-// mergeTenantModelTypes.
+// mergedTenantModelRecord is one folded tenant_model row written back by the
+// seed/merge stage.
 type mergedTenantModelRecord struct {
+	id         string
 	modelName  sql.NullString
 	providerID string
 	instanceID string
@@ -952,136 +1083,8 @@ type mergedTenantModelRecord struct {
 	updateDate sql.NullTime
 }
 
-// mergeTenantModelTypes ports ModelTypeMergeStage: it collapses the tenant_model
-// rows sharing (provider_id, instance_id, model_name) into a single row whose
-// model_type is the integer OR of the contributing model bits, dropping the bits
-// that only ever appeared on "unsupported" rows. Groups whose merged status is
-// not "active" are dropped.
-//
-// The stage only rewrites a table whose model_type is still stored as text. When
-// the column is already an integer type the merge has been applied and the stage
-// is a no-op, mirroring ModelTypeMergeStage.check.
-func mergeTenantModelTypes(ctx context.Context, db *gorm.DB) error {
-	scoped := db.WithContext(ctx)
-	if !scoped.Migrator().HasTable("tenant_model") {
-		return nil
-	}
-
-	isInteger, err := tenantModelModelTypeIsInteger(scoped)
-	if err != nil {
-		return err
-	}
-	if isInteger {
-		common.Info("tenant_model.model_type is already an integer, merge stage skipped")
-		return nil
-	}
-
-	var rows []tenantModelMergeSource
-	if err := scoped.Raw(
-		"SELECT id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date FROM tenant_model ORDER BY id",
-	).Scan(&rows).Error; err != nil {
-		return err
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-
-	type mergeGroup struct {
-		first       tenantModelMergeSource
-		supported   int
-		unsupported int
-		status      string
-	}
-
-	groups := make(map[string]*mergeGroup, len(rows))
-	order := make([]string, 0, len(rows))
-	for _, row := range rows {
-		key := row.ProviderID + "\x00" + row.InstanceID + "\x00" + row.ModelName.String
-		group, ok := groups[key]
-		if !ok {
-			group = &mergeGroup{first: row}
-			groups[key] = group
-			order = append(order, key)
-		}
-		bits := mergeTenantModelTypeBits(row.ModelType.String)
-		if row.Status.String == "unsupported" {
-			group.unsupported |= bits
-			continue
-		}
-		group.supported |= bits
-		if group.status == "" {
-			group.status = row.Status.String
-		}
-	}
-
-	nowMs := time.Now().UnixMilli()
-	now := time.Now()
-	merged := make([]mergedTenantModelRecord, 0, len(order))
-	for _, key := range order {
-		group := groups[key]
-		status := group.status
-		if status == "" {
-			status = "active"
-		}
-		if status != "active" {
-			continue
-		}
-		record := mergedTenantModelRecord{
-			modelName:  group.first.ModelName,
-			providerID: group.first.ProviderID,
-			instanceID: group.first.InstanceID,
-			modelType:  group.supported &^ group.unsupported,
-			status:     status,
-			extra:      group.first.Extra,
-			createTime: group.first.CreateTime,
-			createDate: group.first.CreateDate,
-			updateTime: group.first.UpdateTime,
-			updateDate: group.first.UpdateDate,
-		}
-		if !record.createTime.Valid {
-			record.createTime = sql.NullInt64{Int64: nowMs, Valid: true}
-		}
-		if !record.updateTime.Valid {
-			record.updateTime = sql.NullInt64{Int64: nowMs, Valid: true}
-		}
-		if !record.createDate.Valid {
-			record.createDate = sql.NullTime{Time: now, Valid: true}
-		}
-		if !record.updateDate.Valid {
-			record.updateDate = sql.NullTime{Time: now, Valid: true}
-		}
-		merged = append(merged, record)
-	}
-
-	// The whole table is replaced even when every group was dropped, mirroring the
-	// Python stage that always swaps in the merged table. Leaving the source rows
-	// behind would keep text model_type values in place for the integer typed reads
-	// that follow.
-	if err := scoped.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("DELETE FROM tenant_model").Error; err != nil {
-			return err
-		}
-		for _, record := range merged {
-			if err := tx.Exec(
-				"INSERT INTO tenant_model (id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				modelMigrationNewID(), record.modelName, record.providerID, record.instanceID,
-				record.modelType, record.status, record.extra,
-				record.createTime, record.createDate, record.updateTime, record.updateDate,
-			).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	common.Info("Merged tenant_model model types", zap.Int("rows", len(merged)))
-	return nil
-}
-
 // mergeTenantModelTypeBits maps a stored model_type to its bit. Legacy rows hold
-// the LLMType name, while rows written by the seeding stage already hold the
+// a model type name, while rows written by an earlier pass already hold the
 // merged integer, so numeric text is accepted as well.
 func mergeTenantModelTypeBits(raw string) int {
 	trimmed := strings.TrimSpace(raw)
@@ -1094,28 +1097,13 @@ func mergeTenantModelTypeBits(raw string) int {
 	return 0
 }
 
-// tenantModelModelTypeIsInteger reports whether tenant_model.model_type is stored
-// as an integer column, in which case the merge has already been applied.
-func tenantModelModelTypeIsInteger(db *gorm.DB) (bool, error) {
-	columnTypes, err := db.Migrator().ColumnTypes("tenant_model")
-	if err != nil {
-		return false, err
-	}
-	for _, columnType := range columnTypes {
-		if columnType.Name() != "model_type" {
-			continue
-		}
-		return strings.Contains(strings.ToLower(columnType.DatabaseTypeName()), "int"), nil
-	}
-	return false, nil
-}
-
 // Model id normalization ports ModelIdConfigStage.
 
 var modelIDStringColumns = map[string][]string{
-	"tenant":        {"llm_id", "embd_id", "asr_id", "img2txt_id", "rerank_id", "tts_id", "ocr_id"},
+	"tenant":        {"llm_id", "embd_id", "asr_id", "img2txt_id", "rerank_id", "tts_id", "ocr_id", "decision_id", "scoring_id"},
+	"user_tenant":   {"scoring_id"},
 	"knowledgebase": {"embd_id"},
-	"dialog":        {"llm_id", "rerank_id"},
+	"dialog":        {"llm_id", "rerank_id", "decision_id"},
 	"memory":        {"embd_id", "llm_id"},
 }
 
@@ -1129,7 +1117,6 @@ var modelIDJSONColumns = map[string][]string{
 	"api_4_conversation":     {"dsl"},
 	"pipeline_operation_log": {"dsl"},
 	"connector":              {"config"},
-	"evaluation_runs":        {"config_snapshot"},
 }
 
 var modelIDFieldSet = map[string]bool{
@@ -1141,6 +1128,8 @@ var modelIDFieldSet = map[string]bool{
 	"img2txt_id":      true,
 	"tts_id":          true,
 	"ocr_id":          true,
+	"decision_id":     true,
+	"scoring_id":      true,
 }
 
 var searchConfigModelIDFieldSet = map[string]bool{"chat_id": true}
@@ -1159,15 +1148,6 @@ func normalizeModelID(value string) (string, bool) {
 	return modelName + "@default@" + providerName, true
 }
 
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
 // normalizeModelIDConfig recursively normalizes model id fields inside a decoded
 // JSON document, mirroring ModelIdConfigStage.normalize_config.
 func normalizeModelIDConfig(value any, path []string) (any, bool) {
@@ -1177,7 +1157,7 @@ func normalizeModelIDConfig(value any, path []string) (any, bool) {
 		normalized := make(map[string]any, len(typed))
 		for key, item := range typed {
 			keyPath := append(append([]string{}, path...), key)
-			shouldNormalize := modelIDFieldSet[key] || (searchConfigModelIDFieldSet[key] && containsString(path, "search_config"))
+			shouldNormalize := modelIDFieldSet[key] || (searchConfigModelIDFieldSet[key] && slices.Contains(path, "search_config"))
 			if shouldNormalize {
 				if str, ok := item.(string); ok {
 					normalizedValue, itemChanged := normalizeModelID(str)
@@ -1251,12 +1231,7 @@ func normalizeStoredModelIDs(ctx context.Context, db *gorm.DB) error {
 
 // sortedTableNames returns a stable ordering so the migration is deterministic.
 func sortedTableNames(columns map[string][]string) []string {
-	names := make([]string, 0, len(columns))
-	for name := range columns {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(columns))
 }
 
 func normalizeModelIDStringColumn(ctx context.Context, db *gorm.DB, table, column string) error {
@@ -1359,6 +1334,7 @@ var tenantModelIDFields = map[string][]tenantModelIDField{
 type tenantModelLookupKey struct {
 	tenantID  string
 	modelName string
+	instance  string
 	provider  string
 	modelType string
 }
@@ -1431,12 +1407,7 @@ func populateTenantModelIDColumns(ctx context.Context, db *gorm.DB) error {
 }
 
 func sortedTenantModelIDTables() []string {
-	names := make([]string, 0, len(tenantModelIDFields))
-	for name := range tenantModelIDFields {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(tenantModelIDFields))
 }
 
 func ensureTenantModelIDColumn(ctx context.Context, db *gorm.DB, table, column string) error {
@@ -1445,8 +1416,8 @@ func ensureTenantModelIDColumn(ctx context.Context, db *gorm.DB, table, column s
 	return db.Exec(statement).Error
 }
 
-// buildTenantModelLookup maps (tenant_id, model_name, provider, model_type) to
-// tenant_model.id for every active model, expanding the model_type bitmask.
+// A composite reference names a specific instance. A name-only match can
+// select another provider's credentials before model permissions are migrated.
 func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLookupKey]string, error) {
 	var rows []struct {
 		ID           string `gorm:"column:id"`
@@ -1454,13 +1425,16 @@ func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLo
 		ModelType    int    `gorm:"column:model_type"`
 		TenantID     string `gorm:"column:tenant_id"`
 		ProviderName string `gorm:"column:provider_name"`
+		InstanceName string `gorm:"column:instance_name"`
+		Active       bool   `gorm:"column:active"`
 	}
 	if err := db.Raw(`
 		SELECT tm.id AS id, tm.model_name AS model_name, tm.model_type AS model_type,
-		       tmp.tenant_id AS tenant_id, tmp.provider_name AS provider_name
+		       tmp.tenant_id AS tenant_id, tmp.provider_name AS provider_name, tmi.instance_name AS instance_name,
+		       (tm.status = 'active' AND tmi.status = 'active') AS active
 		FROM tenant_model tm
 		INNER JOIN tenant_model_provider tmp ON tm.provider_id = tmp.id
-		WHERE tm.status = 'active'`).Scan(&rows).Error; err != nil {
+		INNER JOIN tenant_model_instance tmi ON tm.instance_id = tmi.id AND tmi.provider_id = tmp.id`).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
@@ -1468,7 +1442,12 @@ func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLo
 	for _, row := range rows {
 		for typeName, typeBit := range modelTypeStringToBit {
 			if row.ModelType&typeBit != 0 {
-				lookup[tenantModelLookupKey{row.TenantID, row.ModelName, row.ProviderName, typeName}] = row.ID
+				key := tenantModelLookupKey{row.TenantID, row.ModelName, row.InstanceName, strings.ToLower(row.ProviderName), typeName}
+				if _, duplicate := lookup[key]; duplicate || !row.Active {
+					lookup[key] = ""
+				} else {
+					lookup[key] = row.ID
+				}
 			}
 		}
 	}
@@ -1521,36 +1500,10 @@ func populateTenantModelIDColumn(ctx context.Context, db *gorm.DB, table string,
 	return updated, nil
 }
 
-// resolveTenantModelID ports TenantModelIdMigrationStage._resolve_model_id.
 func resolveTenantModelID(lookup map[tenantModelLookupKey]string, tenantID, modelName, modelType string) string {
-	pureName, _, providerName := splitModelName(modelName)
-	if pureName == "" || providerName == "" {
+	name, instance, provider, err := common.ParseCompositeModelName(modelName)
+	if err != nil || name == "" || instance == "" || provider == "" {
 		return ""
 	}
-	if id, ok := lookup[tenantModelLookupKey{tenantID, pureName, providerName, modelType}]; ok {
-		return id
-	}
-	for key, id := range lookup {
-		if key.tenantID == tenantID && key.modelName == pureName && key.modelType == modelType {
-			return id
-		}
-	}
-	return ""
-}
-
-// splitModelName ports TenantModelIdMigrationStage._split_model_name:
-// "{model}@{factory}" or "{model}@{instance}@{factory}".
-func splitModelName(modelName string) (string, string, string) {
-	if modelName == "" {
-		return "", "", ""
-	}
-	parts := strings.Split(modelName, "@")
-	switch len(parts) {
-	case 1:
-		return parts[0], modelMigrationInstanceName, ""
-	case 2:
-		return parts[0], modelMigrationInstanceName, parts[1]
-	default:
-		return parts[0], parts[1], parts[2]
-	}
+	return lookup[tenantModelLookupKey{tenantID, name, instance, strings.ToLower(provider), modelType}]
 }

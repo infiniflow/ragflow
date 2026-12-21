@@ -99,7 +99,7 @@ export const EpubPreviewer = ({ className, url }: EpubPreviewerProps) => {
               <button
                 key={item.href}
                 onClick={() => goToHref(item.href)}
-                className="block w-full truncate rounded px-2 py-1.5 text-left text-sm text-text-secondary hover:bg-bg-card hover:text-text-primary"
+                className="block w-full truncate rounded-xl px-2 py-1.5 text-left text-sm text-text-secondary hover:bg-bg-card hover:text-text-primary"
               >
                 {item.label}
               </button>

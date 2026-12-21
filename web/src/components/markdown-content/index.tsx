@@ -25,8 +25,17 @@ import { citationMarkerReg } from '@/utils/citation-utils';
 import { getExtension } from '@/utils/document-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
+import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import DOMPurify from 'dompurify';
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+} from 'react';
 import Markdown from 'react-markdown';
 import SyntaxHighlighter from 'react-syntax-highlighter';
 import rehypeKatex from 'rehype-katex';
@@ -41,12 +50,11 @@ import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for
 import { useFetchDocumentThumbnailsByIds } from '@/hooks/use-document-request';
 import { useLoadingPause } from '@/hooks/use-loading-pause';
 import {
+  decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
-  replaceRetrievingToSection,
   replaceTextByOldReg,
-  replaceThinkToSection,
   unescapeAngleBrackets,
 } from '@/utils/chat';
 import classNames from 'classnames';
@@ -61,7 +69,11 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { ReasoningSegment, splitReasoningSegments } from './reasoning-segment';
+import { splitMarkdownBlocks } from './split-markdown-blocks';
+import { StreamingText } from './streaming-text';
+import { useSmoothStreamText } from './use-smooth-stream-text';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { SafeImg } from '@/components/safe-img';
 
 const getChunkIndex = (match: string) => parseCitationIndex(match);
@@ -103,6 +115,9 @@ const MarkdownCode = (props: any) => {
   const { children, className, ...rest } = props;
   const restProps = omit(rest, 'node');
   const match = /language-(\w+)/.exec(className || '');
+  // Code content is literal for react-markdown, so the &lt;/&gt; entities
+  // restored by unescapeAngleBrackets survive parsing; decode them back.
+  const codeText = decodeAngleBracketEntities(String(children));
   return match ? (
     <SyntaxHighlighter
       {...restProps}
@@ -110,21 +125,116 @@ const MarkdownCode = (props: any) => {
       language={match[1]}
       wrapLongLines
     >
-      {String(children).replace(/\n$/, '')}
+      {codeText.replace(/\n$/, '')}
     </SyntaxHighlighter>
   ) : (
     <code {...restProps} className={classNames(className, 'text-wrap')}>
-      {children}
+      {codeText}
     </code>
   );
 };
 
-const formatMetadataValue = (value: unknown) => {
-  if (Array.isArray(value)) return value.join(', ');
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
+// Context decouples citation rendering from MarkdownSegmentView's `components`
+// prop so completed prefix blocks keep identical prop references and skip
+// re-parsing DOMPurify/remark/rehype/KaTeX even when `reference.chunks` updates.
+const ReferenceRendererContext = createContext<
+  ((text: string, animateTail: boolean) => ReactNode) | null
+>(null);
+
+const SettledTypography = ({ children }: { children: string }) => {
+  const renderRef = useContext(ReferenceRendererContext);
+  return <>{renderRef ? renderRef(children, false) : children}</>;
 };
+
+const StreamingTypography = ({ children }: { children: string }) => {
+  const renderRef = useContext(ReferenceRendererContext);
+  return <>{renderRef ? renderRef(children, true) : children}</>;
+};
+
+const SettledMarkdownComponents: Record<string, any> = {
+  p: MarkdownParagraph,
+  'custom-typography': SettledTypography,
+  img: SafeImg,
+  code: MarkdownCode,
+};
+
+const StreamingMarkdownComponents: Record<string, any> = {
+  p: MarkdownParagraph,
+  'custom-typography': StreamingTypography,
+  img: SafeImg,
+  code: MarkdownCode,
+};
+
+interface MarkdownSegmentViewProps {
+  rawText: string;
+  structured: boolean;
+  loading: boolean;
+  isSoleSegment: boolean;
+  disableMath: boolean;
+  rehypePlugins: any[];
+  components: Record<string, any>;
+}
+
+/**
+ * Memoized top-level Markdown unit: completed paragraphs, tables, and code
+ * sections keep identical `rawText` across streaming ticks so DOMPurify,
+ * remark/rehype, KaTeX, and SyntaxHighlighter only run on the trailing unit.
+ */
+const MarkdownSegmentView = memo(function MarkdownSegmentView({
+  rawText,
+  structured,
+  loading,
+  isSoleSegment,
+  disableMath,
+  rehypePlugins,
+  components,
+}: MarkdownSegmentViewProps) {
+  const { t } = useTranslation();
+
+  const prepared = useMemo(() => {
+    // Preserve literal <think>/<retrieving> tags before DOMPurify strips
+    // unknown custom tags (in non-structured mode genuine reasoning segments
+    // have already been split out, so any remaining tags are literal code).
+    const preEscaped = rawText.replace(
+      /<(\/?(?:think|retrieving))>/gi,
+      '&lt;$1&gt;',
+    );
+    // Escape standalone < and > outside matched <...> tags
+    // so DOMPurify doesn't strip them as HTML.
+    const safeContent = escapeUnmatchedAngleBrackets(preEscaped);
+
+    let text = DOMPurify.sanitize(safeContent, {
+      ADD_TAGS: ['section', 'details', 'summary'],
+      ADD_ATTR: ['class'],
+    });
+
+    if (text === '' && loading && !structured && isSoleSegment) {
+      text = t('chat.searching');
+    }
+    const nextText = replaceTextByOldReg(text);
+    return unescapeAngleBrackets(
+      pipe(
+        preprocessLaTeX,
+        (value: string) =>
+          value.replace(/<(\/?(?:think|retrieving))>/gi, '&lt;$1&gt;'),
+        // Entity decoding can expose a line-leading > after the first escape.
+        escapeUnmatchedAngleBrackets,
+      )(nextText),
+    );
+  }, [isSoleSegment, loading, rawText, structured, t]);
+
+  return (
+    <Markdown
+      rehypePlugins={rehypePlugins}
+      remarkPlugins={
+        disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
+      }
+      components={components}
+    >
+      {prepared}
+    </Markdown>
+  );
+});
 
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
 const MarkdownContent = ({
@@ -132,8 +242,11 @@ const MarkdownContent = ({
   clickDocumentButton,
   content,
   loading,
+  structured = false,
   disableMath = false,
+  hideLoadingDots = false,
 }: {
+  structured?: boolean;
   content: string;
   loading: boolean;
   reference: IReference;
@@ -143,36 +256,31 @@ const MarkdownContent = ({
    * Use this for user-generated content where `$` should be treated as literal text.
    */
   disableMath?: boolean;
+  /** Suppress inline pause dots when an external bottom working bar is active. */
+  hideLoadingDots?: boolean;
 }) => {
-  const { t } = useTranslation();
   const { setDocumentIds, data: fileThumbnails } =
     useFetchDocumentThumbnailsByIds();
-  const contentWithCursor = useMemo(() => {
-    // Escape standalone < and > outside matched <...> tags
-    // so DOMPurify doesn't strip them as HTML.
-    const safeContent = escapeUnmatchedAngleBrackets(content);
 
-    let text = DOMPurify.sanitize(safeContent, {
-      ADD_TAGS: ['think', 'section', 'details', 'summary', 'retrieving'],
-      ADD_ATTR: ['class'],
-    });
+  const smoothContent = useSmoothStreamText(content, loading);
 
-    // let text = content;
-    if (text === '' && loading) {
-      text = t('chat.searching');
-    }
-    const nextText = replaceTextByOldReg(text);
-    const thinkSummary = loading
-      ? `${t('chat.thinking')}...`
-      : t('chat.thought');
-    return unescapeAngleBrackets(
-      pipe(
-        (value: string) => replaceThinkToSection(value, thinkSummary),
-        replaceRetrievingToSection,
-        preprocessLaTeX,
-      )(nextText),
-    );
-  }, [content, loading, t]);
+  const segments = useMemo(
+    () =>
+      structured
+        ? [{ kind: 'markdown' as const, text: smoothContent }]
+        : splitReasoningSegments(smoothContent),
+    [smoothContent, structured],
+  );
+
+  const renderedSegments = useMemo(
+    () =>
+      segments.map((segment) =>
+        segment.kind === 'markdown'
+          ? { ...segment, blocks: splitMarkdownBlocks(segment.text) }
+          : segment,
+      ),
+    [segments],
+  );
 
   const documentIds = useMemo(() => {
     const docAggs = reference?.doc_aggs;
@@ -275,26 +383,11 @@ const MarkdownContent = ({
           <div className={'space-y-2 max-w-[40vw]'}>
             <div
               dangerouslySetInnerHTML={{
-                __html: sanitizeHtmlWithImagesAsText(chunkItem?.content ?? ''),
+                __html: sanitizeChunkText(chunkItem?.content ?? ''),
               }}
               className={classNames(styles.chunkContentText)}
               dir="auto"
             ></div>
-            {chunkItem?.document_metadata &&
-              Object.keys(chunkItem.document_metadata).length > 0 && (
-                <section className="space-y-1 border border-border-default rounded p-2">
-                  {Object.entries(chunkItem.document_metadata).map(
-                    ([key, value]) => (
-                      <div key={key} className="text-xs">
-                        <span className="text-text-secondary">{key}:</span>{' '}
-                        <span className="text-text-primary">
-                          {formatMetadataValue(value)}
-                        </span>
-                      </div>
-                    ),
-                  )}
-                </section>
-              )}
             {documentId && (
               <section className="flex gap-1">
                 {fileThumbnail ? (
@@ -311,7 +404,10 @@ const MarkdownContent = ({
                 )}
                 <Button
                   variant="link"
-                  className={'text-wrap p-0 flex-1 h-auto'}
+                  className={classNames('text-wrap p-0 flex-1 h-auto', {
+                    'hover:no-underline cursor-default':
+                      !documentUrl && !supportsSourceLocate(fileExtension),
+                  })}
                   onClick={handleDocumentButtonClick(
                     documentId,
                     chunkItem,
@@ -331,7 +427,7 @@ const MarkdownContent = ({
   );
 
   const renderReference = useCallback(
-    (text: string) => {
+    (text: string, animateTail: boolean) => {
       const replacedText = reactStringReplace(
         text,
         ReferenceMarkerReg,
@@ -345,63 +441,133 @@ const MarkdownContent = ({
           if (!hasReference && !(loading && match.startsWith('[ID:'))) {
             return match;
           }
+          const { documentId, documentUrl, fileExtension, chunkItem } =
+            getReferenceInfo(chunkIndex);
 
           return (
             <HoverCard key={i}>
-              <HoverCardTrigger>
+              <HoverCardTrigger
+                onClick={
+                  hasReference && documentId
+                    ? handleDocumentButtonClick(
+                        documentId,
+                        chunkItem,
+                        fileExtension,
+                        documentUrl,
+                      )
+                    : undefined
+                }
+              >
                 <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
                   [{chunkIndex + 1}]
                 </bdi>
               </HoverCardTrigger>
               {hasReference && (
-                <HoverCardContent className="max-w-3xl">
-                  {getPopoverContent(chunkIndex)}
-                </HoverCardContent>
+                <HoverCardPrimitive.Portal>
+                  <HoverCardContent className="max-w-3xl">
+                    {getPopoverContent(chunkIndex)}
+                  </HoverCardContent>
+                </HoverCardPrimitive.Portal>
               )}
             </HoverCard>
           );
         },
       );
 
-      return replacedText;
+      if (!animateTail) {
+        return replacedText;
+      }
+
+      return replacedText.map((part, idx) =>
+        typeof part === 'string' ? (
+          <StreamingText key={`txt-${idx}`} text={part} streaming />
+        ) : (
+          part
+        ),
+      );
     },
-    [getPopoverContent, loading, reference?.chunks],
+    [
+      getPopoverContent,
+      getReferenceInfo,
+      handleDocumentButtonClick,
+      loading,
+      reference?.chunks,
+    ],
   );
 
   const dir = getDirAttribute(content.replace(citationMarkerReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
-  const markdownComponents = useMemo(
+  const rehypePlugins = useMemo(
     () =>
-      ({
-        p: MarkdownParagraph,
-        'custom-typography': ({ children }: { children: string }) =>
-          renderReference(children),
-        img: SafeImg,
-        code: MarkdownCode,
-      }) as any,
-    [renderReference],
+      disableMath
+        ? MarkdownRehypePlugins.filter((p) => p !== rehypeKatex)
+        : MarkdownRehypePlugins,
+    [disableMath],
   );
 
+  const renderCompletedReasoningBody = useCallback(
+    (body: string) => (
+      <MarkdownSegmentView
+        rawText={body}
+        structured
+        loading={false}
+        isSoleSegment={false}
+        disableMath={disableMath}
+        rehypePlugins={rehypePlugins}
+        components={SettledMarkdownComponents}
+      />
+    ),
+    [disableMath, rehypePlugins],
+  );
+
+  const lastSegmentIdx = renderedSegments.length - 1;
+
   return (
-    <div dir={dir} className={styles.markdownContentWrapper}>
-      <Markdown
-        rehypePlugins={
-          disableMath
-            ? MarkdownRehypePlugins.filter((p) => p !== rehypeKatex)
-            : MarkdownRehypePlugins
-        }
-        remarkPlugins={
-          disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
-        }
-        components={markdownComponents}
-      >
-        {contentWithCursor}
-      </Markdown>
-      {showLoadingDots && (
-        <LoadingDots className="ml-1 inline-block text-text-secondary" />
-      )}
-    </div>
+    <ReferenceRendererContext.Provider value={renderReference}>
+      <div dir={dir} className={styles.markdownContentWrapper}>
+        {renderedSegments.map((segment, segIdx) =>
+          segment.kind === 'markdown' ? (
+            segment.blocks.map((blockText, blockIdx) => {
+              const isActiveTrailingBlock =
+                loading &&
+                segIdx === lastSegmentIdx &&
+                blockIdx === segment.blocks.length - 1;
+              return (
+                <MarkdownSegmentView
+                  key={`md-${segIdx}-${blockIdx}`}
+                  rawText={blockText}
+                  structured={structured}
+                  loading={isActiveTrailingBlock}
+                  isSoleSegment={
+                    renderedSegments.length === 1 && segment.blocks.length === 1
+                  }
+                  disableMath={disableMath}
+                  rehypePlugins={rehypePlugins}
+                  components={
+                    isActiveTrailingBlock
+                      ? StreamingMarkdownComponents
+                      : SettledMarkdownComponents
+                  }
+                />
+              );
+            })
+          ) : (
+            <ReasoningSegment
+              key={`${segment.kind}-${segIdx}`}
+              kind={segment.kind}
+              text={segment.text}
+              closed={segment.closed}
+              loading={loading}
+              renderCompletedBody={renderCompletedReasoningBody}
+            />
+          ),
+        )}
+        {!hideLoadingDots && showLoadingDots && (
+          <LoadingDots className="ml-1 inline-block text-text-secondary" />
+        )}
+      </div>
+    </ReferenceRendererContext.Provider>
   );
 };
 

@@ -25,12 +25,8 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
-
-// ErrUserCanvasNotFound is returned by GetByIDForUser when the canvas is
-// missing or the caller has no read access. We deliberately do not
-// distinguish "missing" from "forbidden" so the response cannot be used
-// to enumerate other users' canvas ids — see plan §4.8 (IDOR mitigation).
 
 func splitUserCanvasTags(raw string) []string {
 	parts := strings.Split(raw, ",")
@@ -82,6 +78,10 @@ func NewUserCanvasDAO() *UserCanvasDAO {
 
 // Create user canvas
 func (dao *UserCanvasDAO) Create(ctx context.Context, db *gorm.DB, userCanvas *entity.UserCanvas) error {
+	if userCanvas != nil && (userCanvas.TenantID == nil || strings.TrimSpace(*userCanvas.TenantID) == "") {
+		tenantID := strings.TrimSpace(userCanvas.UserID)
+		userCanvas.TenantID = &tenantID
+	}
 	return db.WithContext(ctx).Create(userCanvas).Error
 }
 
@@ -98,94 +98,9 @@ func (dao *UserCanvasDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (
 	return &canvas, nil
 }
 
-// GetByIDForUser fetches a canvas and enforces ownership visibility:
-//
-//   - canvases with permission="me" or owned by the requesting user are
-//     always returned;
-//   - canvases with permission="team" are returned when the canvas owner
-//     is a tenant the requesting user belongs to (the team membership
-//     predicate mirrors user_canvas.ListByTenantIDs).
-//
-// Any other case — missing row, foreign private canvas, foreign team
-// canvas — yields ErrUserCanvasNotFound. The single error type stops
-// callers from leaking "exists but not yours" vs "doesn't exist" via the
-// HTTP status code.
-func (dao *UserCanvasDAO) GetByIDForUser(ctx context.Context, db *gorm.DB, canvasID, userID string, tenantIDs []string) (*entity.UserCanvas, error) {
-	if canvasID == "" {
-		return nil, ErrUserCanvasNotFound
-	}
-	if userID == "" {
-		return nil, ErrUserCanvasNotFound
-	}
-
-	// owner=userID is allowed regardless of permission, matching the
-	// ListByTenantIDs predicate used by GET /api/v1/agents.
-	ownerOrTeam := db.WithContext(ctx).Where("user_id = ?", userID)
-	if len(tenantIDs) > 0 {
-		ownerOrTeam = ownerOrTeam.Or(
-			"user_id IN ? AND permission = ?", tenantIDs, "team",
-		)
-	}
-
-	var canvas entity.UserCanvas
-	err := db.WithContext(ctx).Where("id = ?", canvasID).Where(ownerOrTeam).First(&canvas).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrUserCanvasNotFound
-		}
-		return nil, err
-	}
-	return &canvas, nil
-}
-
 // Update update user canvas
 func (dao *UserCanvasDAO) Update(ctx context.Context, db *gorm.DB, userCanvas *entity.UserCanvas) error {
 	return db.WithContext(ctx).Save(userCanvas).Error
-}
-
-// Accessible reports whether canvasID is reachable by userID under
-// the same owner-or-team rule used by GetByIDForUser. Used by
-// downstream authorization gates (e.g. the sandbox-artifact
-// download endpoint introduced by PR #16169) to confirm a caller
-// may reach a given canvas before exposing its runtime artifacts.
-// Returns false on any error (not found, DB failure, or empty
-// inputs) so callers can treat a denial as a 404-equivalent and
-// avoid leaking whether the canvas exists at all.
-//
-// Tenant scoping (PR review round 5, security review #1): unlike
-// the previous form, a `permission = "team"` canvas is only
-// reachable when userID is a member of one of the owner's tenants.
-// Passing a nil/empty tenantIDs list effectively disables the
-// team-canvas branch (no team canvas can match), which is the
-// safe default — a caller that forgot to plumb the tenant list
-// cannot accidentally bypass team-membership scoping.
-//
-// Callers that don't have a tenant list handy (rare; most
-// handlers derive it from the user context) should call
-// GetTenantIDsByUserID first and pass the result.
-func (dao *UserCanvasDAO) Accessible(ctx context.Context, db *gorm.DB, canvasID, userID string, tenantIDs []string) bool {
-	if canvasID == "" || userID == "" {
-		return false
-	}
-	// Owner can always access their own canvas regardless of permission.
-	// Team-permission canvases are reachable only when the caller is a
-	// member of one of the owner's tenants — mirrors the predicate in
-	// GetByIDForUser / ListByTenantIDs.
-	ownerOrTeam := db.WithContext(ctx).Where("user_id = ?", userID)
-	if len(tenantIDs) > 0 {
-		ownerOrTeam = ownerOrTeam.Or(
-			"user_id IN ? AND permission = ?", tenantIDs, "team",
-		)
-	}
-	var canvas entity.UserCanvas
-	err := db.WithContext(ctx).Select("id").
-		Where("id = ?", canvasID).
-		Where(ownerOrTeam).
-		First(&canvas).Error
-	if err != nil {
-		return false
-	}
-	return canvas.ID == canvasID
 }
 
 // Delete delete user canvas
@@ -212,24 +127,22 @@ func (dao *UserCanvasDAO) DeleteTx(ctx context.Context, tx *gorm.DB, id string) 
 	return tx.WithContext(ctx).Where("id = ?", id).Delete(&entity.UserCanvas{}).Error
 }
 
-// GetByUserAndTitle returns the canvas matching user_id + title (and
-// optional canvas_category), or (nil, nil) when no such canvas exists.
-// Used by service.AgentService.CreateAgent to enforce the "title
-// already exists" rule that the Python agent API mirrors with
-// UserCanvasService.query(user_id=..., title=...).
-func (dao *UserCanvasDAO) GetByUserAndTitle(ctx context.Context, db *gorm.DB, userID, title, canvasCategory string) (*entity.UserCanvas, error) {
-	q := db.WithContext(ctx).Where("user_id = ? AND title = ?", userID, title)
+// TitleExists reports whether the user already has a canvas with the given
+// title in the category, comparing titles case-insensitively. excludeID, when
+// non-empty, omits that canvas from the check so a rename can keep its own
+// title while a move into another category is still validated.
+func (dao *UserCanvasDAO) TitleExists(ctx context.Context, db *gorm.DB, userID, canvasCategory, title, excludeID string) (bool, error) {
+	q := db.WithContext(ctx).Model(&entity.UserCanvas{}).
+		Where("user_id = ? AND LOWER(title) = LOWER(?)", userID, title)
 	if canvasCategory != "" {
 		q = q.Where("canvas_category = ?", canvasCategory)
 	}
-	var row entity.UserCanvas
-	if err := q.First(&row).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
+	if excludeID != "" {
+		q = q.Where("id <> ?", excludeID)
 	}
-	return &row, nil
+	var count int64
+	err := q.Count(&count).Error
+	return count > 0, err
 }
 
 // GetList get canvases list with pagination and filtering
@@ -272,82 +185,55 @@ func (dao *UserCanvasDAO) GetList(ctx context.Context, db *gorm.DB, tenantID str
 	return canvases, err
 }
 
-// GetAllCanvasesByTenantIDs get all permitted canvases by tenant IDs
-// Similar to Python UserCanvasService.get_all_agents_by_tenant_ids
-func (dao *UserCanvasDAO) GetAllCanvasesByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string) ([]*CanvasBasicInfo, error) {
-
-	query := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Select("id, avatar, title, permission, canvas_type, canvas_category").
-		Where("user_id IN (?) AND permission = ?", tenantIDs, "team").
-		Or("user_id = ?", userID).
-		Order("create_time ASC")
-
-	var results []*CanvasBasicInfo
-	err := query.Scan(&results).Error
-	return results, err
+// ListMetadataByIDs loads only the fields needed by the version catalog.
+func (dao *UserCanvasDAO) ListMetadataByIDs(ctx context.Context, db *gorm.DB, canvasIDs []string, category string) ([]entity.UserCanvas, error) {
+	if len(canvasIDs) == 0 {
+		return []entity.UserCanvas{}, nil
+	}
+	var canvases []entity.UserCanvas
+	err := db.WithContext(ctx).Select("id", "title").
+		Where("id IN ? AND canvas_category = ?", canvasIDs, category).
+		Order("create_time DESC").Order("id ASC").Find(&canvases).Error
+	return canvases, err
 }
 
-// UserCanvasListItem is the joined row returned by ListByTenantIDs.
+// UserCanvasListItem is the joined row returned by ListByIDs.
 type UserCanvasListItem struct {
-	ID             string  `gorm:"column:id"`
-	Avatar         *string `gorm:"column:avatar"`
-	Title          *string `gorm:"column:title"`
-	Description    *string `gorm:"column:description"`
-	Permission     string  `gorm:"column:permission"`
-	UserID         string  `gorm:"column:user_id"`
-	TenantID       string  `gorm:"column:tenant_id"`
-	Nickname       *string `gorm:"column:nickname"`
-	TenantAvatar   *string `gorm:"column:tenant_avatar"`
-	CanvasType     *string `gorm:"column:canvas_type"`
-	CanvasCategory string  `gorm:"column:canvas_category"`
-	Tags           string  `gorm:"column:tags"`
-	CreateTime     *int64  `gorm:"column:create_time"`
-	UpdateTime     *int64  `gorm:"column:update_time"`
+	ID                 string  `gorm:"column:id"`
+	Avatar             *string `gorm:"column:avatar"`
+	Title              *string `gorm:"column:title"`
+	Description        *string `gorm:"column:description"`
+	Permission         string  `gorm:"column:permission"`
+	UserID             string  `gorm:"column:user_id"`
+	TenantID           string  `gorm:"column:tenant_id"`
+	Nickname           *string `gorm:"column:nickname"`
+	TenantAvatar       *string `gorm:"column:tenant_avatar"`
+	CanvasType         *string `gorm:"column:canvas_type"`
+	CanvasCategory     string  `gorm:"column:canvas_category"`
+	OperatorPermission int32   `gorm:"-"`
+	Tags               string  `gorm:"column:tags"`
+	CreateTime         *int64  `gorm:"column:create_time"`
+	UpdateTime         *int64  `gorm:"column:update_time"`
 }
 
-// ListByTenantIDs lists agent canvases accessible to the given owner IDs with optional
-// keyword filter, tag filter, pagination, and ordering.
-// Mirrors Python UserCanvasService.get_by_tenant_ids (list route only).
-func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, db *gorm.DB, ownerIDs []string, userID string, page, pageSize int, terms []OrderTerm, keywords string, canvasCategories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
-	if len(ownerIDs) == 0 {
+// ListByIDs lists permission-filtered canvases with optional metadata filters.
+func (dao *UserCanvasDAO) ListByIDs(ctx context.Context, db *gorm.DB, canvasIDs, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string, canvasCategories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+	if len(canvasIDs) == 0 {
 		return nil, 0, nil
 	}
 
-	// Canvases owned by any of the ownerIDs that are "team"-permission, plus all owned by userID.
-	base := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Select(`user_canvas.id,
-		user_canvas.avatar,
-		user_canvas.title,
-		user_canvas.description,
-		user_canvas.permission,
-		user_canvas.user_id,
-		user_canvas.user_id AS tenant_id,
-		user.nickname,
-		user.avatar AS tenant_avatar,
-		user_canvas.canvas_type,
-		user_canvas.canvas_category,
-		user_canvas.tags,
-		user_canvas.create_time,
-		user_canvas.update_time`).
-		Joins("LEFT JOIN user ON user_canvas.user_id = user.id").
-		Where("user_canvas.user_id IN ?", ownerIDs).
-		Where(
-			db.WithContext(ctx).Where("user_canvas.permission = ?", "team").
-				Or("user_canvas.user_id = ?", userID))
+	return dao.listByScope(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("user_canvas.id IN ?", canvasIDs)
+	}, ownerIDs, page, pageSize, terms, keywords, canvasCategories, canvasType, tags)
+}
 
-	if len(canvasCategories) > 0 {
-		base = base.Where("user_canvas.canvas_category IN ?", canvasCategories)
-	}
+// ListByQueryScope applies authorization before counting and paginating canvases.
+func (dao *UserCanvasDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string, canvasCategories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords, canvasCategories, canvasType, tags)
+}
 
-	if canvasType != "" {
-		base = base.Where("canvas_type = ?", canvasType)
-	}
-
-	if keywords != "" {
-		like := "%" + keywords + "%"
-		base = base.Where("user_canvas.title LIKE ? OR user_canvas.tags LIKE ?", like, like)
-	}
-	base = applyUserCanvasTagFilter(ctx, db, base, tags)
+func (dao *UserCanvasDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string, canvasCategories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+	base := canvasListProjection(filteredCanvasQuery(ctx, db, applyScope, ownerIDs, keywords, canvasCategories, canvasType, tags))
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -373,6 +259,103 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, db *gorm.DB, owne
 	return canvases, total, nil
 }
 
+// LoadListItemsByIDs loads the selected canvases within the supplied authorization scope.
+func (dao *UserCanvasDAO) LoadListItemsByIDs(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ids []string) ([]*UserCanvasListItem, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query := scope.Apply(db.WithContext(ctx).Model(&entity.UserCanvas{})).Where("user_canvas.id IN ?", ids)
+	var items []*UserCanvasListItem
+	err := canvasListProjection(query).Scan(&items).Error
+	return items, err
+}
+
+func canvasListProjection(query *gorm.DB) *gorm.DB {
+	return query.
+		Select(`user_canvas.id,
+		user_canvas.avatar,
+		user_canvas.title,
+		user_canvas.description,
+		user_canvas.permission,
+		user_canvas.user_id,
+		COALESCE(NULLIF(user_canvas.tenant_id, ''), user_canvas.user_id) AS tenant_id,
+		owner.nickname,
+		tenant.avatar AS tenant_avatar,
+		user_canvas.canvas_type,
+		user_canvas.canvas_category,
+		user_canvas.tags,
+		user_canvas.create_time,
+		user_canvas.update_time`).
+		Joins("LEFT JOIN user AS owner ON user_canvas.user_id = owner.id").
+		Joins("LEFT JOIN user AS tenant ON COALESCE(NULLIF(user_canvas.tenant_id, ''), user_canvas.user_id) = tenant.id")
+}
+
+func filteredCanvasQuery(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, keywords string, categories []string, canvasType string, tags []string) *gorm.DB {
+	base := db.WithContext(ctx).Model(&entity.UserCanvas{})
+	base = applyScope(base)
+	if len(ownerIDs) > 0 {
+		base = base.Where("user_canvas.user_id IN ?", ownerIDs)
+	}
+
+	if len(categories) > 0 {
+		base = base.Where("user_canvas.canvas_category IN ?", categories)
+	}
+
+	if canvasType != "" {
+		base = base.Where("canvas_type = ?", canvasType)
+	}
+
+	if keywords != "" {
+		like := "%" + keywords + "%"
+		base = base.Where("user_canvas.title LIKE ? OR user_canvas.tags LIKE ?", like, like)
+	}
+	return applyUserCanvasTagFilter(ctx, db, base, tags)
+
+}
+
+type MergedAgentListKey struct {
+	ID         string
+	SourceKind int
+}
+
+// ListMergedAgentKeys applies a common database sort and page to both resource types.
+func (dao *UserCanvasDAO) ListMergedAgentKeys(ctx context.Context, db *gorm.DB, scope permission.QueryScope, tenantID, userID string, ownerIDs []string, terms []OrderTerm, keywords string, categories []string, canvasType string, tags []string, page, pageSize int) ([]MergedAgentListKey, int64, error) {
+	canvases := filteredCanvasQuery(ctx, db, scope.Apply, ownerIDs, keywords, categories, canvasType, tags)
+	groups := savedCompilationGroupQuery(ctx, db, tenantID, userID, keywords, "")
+	combined := func(canvasQuery, groupQuery *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Table("(? UNION ALL ?) AS merged_agents", canvasQuery, groupQuery)
+	}
+	var total int64
+	if err := combined(canvases.Session(&gorm.Session{}).Select("user_canvas.id"),
+		groups.Session(&gorm.Session{}).Select("compilation_template_group.id")).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || page > 0 && pageSize > 0 && int64(page-1) > (total-1)/int64(pageSize) {
+		return nil, total, nil
+	}
+
+	timestamp := mergeTimestampColumn(terms)
+	// The source row number preserves the original ordering within equal timestamps.
+	// Both order clauses only render columns from their DAO allowlist.
+	canvasKeys := canvases.Select("user_canvas.id, 0 AS source_kind, COALESCE(user_canvas." + timestamp + ", 0) AS sort_time, " +
+		"ROW_NUMBER() OVER (ORDER BY " + userCanvasQualifiedOrderClause(terms) + ", user_canvas.id ASC) AS source_position")
+	groupKeys := groups.Select("compilation_template_group.id, 1 AS source_kind, COALESCE(compilation_template_group." + timestamp + ", 0) AS sort_time, " +
+		"ROW_NUMBER() OVER (ORDER BY " + compilationTemplateGroupOrderClause(terms) + ", compilation_template_group.id ASC) AS source_position")
+	order := "sort_time ASC"
+	if len(terms) > 0 && terms[0].Desc {
+		order = "sort_time DESC"
+	}
+	query := combined(canvasKeys, groupKeys).Select("id, source_kind").Order(order).Order("source_kind ASC, source_position ASC")
+	if page > 0 && pageSize > 0 {
+		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
+	}
+	var keys []MergedAgentListKey
+	if err := query.Scan(&keys).Error; err != nil {
+		return nil, 0, err
+	}
+	return keys, total, nil
+}
+
 // OwnerFilterItem is one row of the owner aggregation backing the
 // ?type=filter branch of the agents list endpoint.
 type OwnerFilterItem struct {
@@ -388,25 +371,23 @@ type CategoryFilterItem struct {
 	Count int64  `gorm:"column:count"`
 }
 
-// visibleToUserScope scopes a user_canvas query to rows the user can see:
-// team-permission canvases owned by ownerIDs plus everything the user owns.
-func visibleToUserScope(db *gorm.DB, ownerIDs []string, userID string) *gorm.DB {
-	return db.Model(&entity.UserCanvas{}).
-		Where("user_canvas.user_id IN ?", ownerIDs).
-		Where(
-			db.Where("user_canvas.permission = ?", "team").
-				Or("user_canvas.user_id = ?", userID))
-}
-
-// GetOwnerFilter aggregates visible canvases by owner, joining the user
-// table for the display label. Mirrors Python
-// UserCanvasService.get_owner_filter.
-func (dao *UserCanvasDAO) GetOwnerFilter(ctx context.Context, db *gorm.DB, ownerIDs []string, userID string) ([]*OwnerFilterItem, error) {
-	if len(ownerIDs) == 0 {
+// GetOwnerFilterByCanvasIDs aggregates permission-filtered canvases by owner.
+// A non-empty canvasCategory scopes the aggregation to that category.
+func (dao *UserCanvasDAO) GetOwnerFilterByCanvasIDs(ctx context.Context, db *gorm.DB, canvasIDs []string, canvasCategory string) ([]*OwnerFilterItem, error) {
+	if len(canvasIDs) == 0 {
 		return nil, nil
 	}
+	return dao.GetOwnerFilterByQuery(ctx, db.Model(&entity.UserCanvas{}).Where("user_canvas.id IN ?", canvasIDs), canvasCategory)
+}
+
+// GetOwnerFilterByQuery aggregates canvases matched by query.
+func (dao *UserCanvasDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB, canvasCategory string) ([]*OwnerFilterItem, error) {
 	var items []*OwnerFilterItem
-	err := visibleToUserScope(db.WithContext(ctx), ownerIDs, userID).
+	q := query.WithContext(ctx)
+	if canvasCategory != "" {
+		q = q.Where("user_canvas.canvas_category = ?", canvasCategory)
+	}
+	err := q.
 		Select("user_canvas.user_id AS id, user.nickname AS label, COUNT(user_canvas.id) AS count").
 		Joins("LEFT JOIN user ON user_canvas.user_id = user.id").
 		Group("user_canvas.user_id, user.nickname").
@@ -414,32 +395,36 @@ func (dao *UserCanvasDAO) GetOwnerFilter(ctx context.Context, db *gorm.DB, owner
 	return items, err
 }
 
-// GetCategoryFilter aggregates visible canvases by canvas_category.
-// Mirrors Python UserCanvasService.get_category_filter.
-func (dao *UserCanvasDAO) GetCategoryFilter(ctx context.Context, db *gorm.DB, ownerIDs []string, userID string) ([]*CategoryFilterItem, error) {
-	if len(ownerIDs) == 0 {
+// GetCategoryFilterByCanvasIDs aggregates permission-filtered canvases by category.
+func (dao *UserCanvasDAO) GetCategoryFilterByCanvasIDs(ctx context.Context, db *gorm.DB, canvasIDs []string) ([]*CategoryFilterItem, error) {
+	if len(canvasIDs) == 0 {
 		return nil, nil
 	}
+	return dao.GetCategoryFilterByQuery(ctx, db.Model(&entity.UserCanvas{}).Where("user_canvas.id IN ?", canvasIDs))
+}
+
+// GetCategoryFilterByQuery aggregates canvases matched by query.
+func (dao *UserCanvasDAO) GetCategoryFilterByQuery(ctx context.Context, query *gorm.DB) ([]*CategoryFilterItem, error) {
 	var items []*CategoryFilterItem
-	err := visibleToUserScope(db.WithContext(ctx), ownerIDs, userID).
+	err := query.WithContext(ctx).
 		Select("user_canvas.canvas_category AS id, COUNT(user_canvas.id) AS count").
 		Group("user_canvas.canvas_category").
 		Scan(&items).Error
 	return items, err
 }
 
-// ListTags returns tag usage counts across canvases visible to userID.
-func (dao *UserCanvasDAO) ListTags(ctx context.Context, db *gorm.DB, ownerIDs []string, userID string, canvasCategory string) (map[string]int, error) {
-	if len(ownerIDs) == 0 {
+// ListTagsByCanvasIDs returns tag usage counts across permission-filtered canvases.
+func (dao *UserCanvasDAO) ListTagsByCanvasIDs(ctx context.Context, db *gorm.DB, canvasIDs []string, canvasCategory string) (map[string]int, error) {
+	if len(canvasIDs) == 0 {
 		return map[string]int{}, nil
 	}
 
-	query := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Select("user_canvas.tags").
-		Where(
-			db.WithContext(ctx).Where("user_canvas.user_id IN ? AND user_canvas.permission = ?", ownerIDs, "team").
-				Or("user_canvas.user_id = ?", userID),
-		)
+	return dao.ListTagsByQuery(ctx, db.Model(&entity.UserCanvas{}).Where("user_canvas.id IN ?", canvasIDs), canvasCategory)
+}
+
+// ListTagsByQuery counts tags in the canvases matched by query.
+func (dao *UserCanvasDAO) ListTagsByQuery(ctx context.Context, query *gorm.DB, canvasCategory string) (map[string]int, error) {
+	query = query.WithContext(ctx).Select("user_canvas.tags")
 
 	if canvasCategory != "" {
 		query = query.Where("user_canvas.canvas_category = ?", canvasCategory)
@@ -464,16 +449,6 @@ func (dao *UserCanvasDAO) ListTags(ctx context.Context, db *gorm.DB, ownerIDs []
 // GetByCanvasID get user canvas by canvas ID (alias for GetByID)
 func (dao *UserCanvasDAO) GetByCanvasID(ctx context.Context, db *gorm.DB, canvasID string) (*entity.UserCanvas, error) {
 	return dao.GetByID(ctx, db, canvasID)
-}
-
-// CanvasBasicInfo basic canvas information for list responses
-type CanvasBasicInfo struct {
-	ID             string  `gorm:"column:id" json:"id"`
-	Avatar         *string `gorm:"column:avatar" json:"avatar,omitempty"`
-	Title          *string `gorm:"column:title" json:"title,omitempty"`
-	Permission     string  `gorm:"column:permission" json:"permission"`
-	CanvasType     *string `gorm:"column:canvas_type" json:"canvas_type,omitempty"`
-	CanvasCategory string  `gorm:"column:canvas_category" json:"canvas_category"`
 }
 
 // DeleteByUserID deletes all canvases by user ID (hard delete)

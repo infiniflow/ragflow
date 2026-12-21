@@ -28,6 +28,7 @@ package chunker
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
 )
@@ -58,7 +59,7 @@ func driveChunker(t *testing.T, params map[string]any, input map[string]any) []m
 	if msg, _ := out["_ERROR"].(string); msg != "" {
 		t.Fatalf("TokenChunker returned _ERROR: %s", msg)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	return chunks
 }
 
@@ -90,9 +91,8 @@ func TestDelimiterKeepsSentencePeriod_JSONPath(t *testing.T) {
 func TestDelimiterKeepsSentencePeriod_TextPath(t *testing.T) {
 	const src = "春眠不觉晓。处处闻啼鸟。夜来风雨声。花落知多少。"
 	input := map[string]any{
-		"name":          "t",
-		"output_format": "text",
-		"text":          src,
+		"name": "t",
+		"json": []map[string]any{{"text": src, "doc_type_kwd": "text"}},
 	}
 	chunks := driveChunker(t, map[string]any{
 		"chunk_token_size": float64(512),

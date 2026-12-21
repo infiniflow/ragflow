@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -354,6 +356,22 @@ func TestValidateMaxBodySize_OverflowGuard(t *testing.T) {
 		t.Errorf("huge mb value: err = nil, want overflow-rejection error")
 	} else if !strings.Contains(err.Error(), "exceeds maximum") {
 		t.Errorf("err = %v, want 'exceeds maximum'", err)
+	}
+}
+
+func TestParseMaxBodySizeDefaultsTo10MB(t *testing.T) {
+	for _, cfg := range []map[string]any{
+		nil,
+		{},
+		{"max_body_size": ""},
+	} {
+		got, err := parseMaxBodySize(cfg)
+		if err != nil {
+			t.Fatalf("parseMaxBodySize(%v): %v", cfg, err)
+		}
+		if got != common.MaxWebhookRequestBodyBytes {
+			t.Errorf("parseMaxBodySize(%v) = %d, want %d", cfg, got, common.MaxWebhookRequestBodyBytes)
+		}
 	}
 }
 
