@@ -268,9 +268,15 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	}
 	pushComponentDB(t, db)
 	addAgentMCPPermissionFixtures(t, db)
+	// The model endpoint this test builds is a loopback server, so name that
+	// loopback address in the resolver stub and let the guard accept a private
+	// host, the same way TestAgentMCPModelDispatch does. A stub that reports a
+	// public address while the connection goes to loopback describes a name that
+	// was rebound, which a transport that validates at dial time refuses.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup, pinned := common.LookupHost, utility.PinnedHTTPClient
 	t.Cleanup(func() { common.LookupHost, utility.PinnedHTTPClient = lookup, pinned })
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 
 	calls := make(chan mcp.RetrievalRequest, 3)
 	var deny atomic.Bool
