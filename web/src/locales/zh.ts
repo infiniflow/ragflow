@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -137,6 +153,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+      teamInvitation: '团队邀请',
     },
     home: {
       banner: '精选动态',
@@ -412,6 +429,28 @@ export default {
       noMoreData: '没有更多数据了',
       parserRequired: '分块方法必填',
       dataFlowRequired: '数据流必填',
+      dataSource: '数据来源',
+      dataSourceStandard: '标准',
+      dataSourceStandardHint: '创建后上传文件',
+      dataSourceFolder: '本地文件夹',
+      dataSourceFolderHint: '原处索引，不复制（桌面版）',
+      folderPath: '文件夹',
+      folderPathPlaceholder: '请选择文件夹',
+      pickFolder: '选择…',
+      pickFolderUnavailable:
+        '当前环境无法打开文件夹选择框，请直接输入绝对路径。',
+      folderBrowserTitle: '选择文件夹',
+      folderBrowserHint:
+        '在运行桌面后端的机器上浏览目录，原处索引所选文件夹，不复制文件。',
+      folderBrowserRoots: '磁盘',
+      folderBrowserUp: '上一级',
+      folderBrowserSelect: '选择此文件夹',
+      folderBrowserEmpty: '没有子文件夹',
+      folderBrowserLoading: '正在读取目录…',
+      folderBrowserFailed: '无法读取该目录。',
+      attachFolderFailed:
+        '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
+      folderPathRequired: '请先选择本地文件夹',
     },
     knowledgeDetails: {
       infoFields: {
@@ -421,6 +460,8 @@ export default {
         create_time: '创建时间',
         update_time: '更新时间',
       },
+      sourceRoot: '全部文件',
+      sourceDirectory: '所在目录',
       continueUpload: '继续上传',
       uploadPipelineDeletedTitle: '解析 Pipeline 不可用',
       uploadPipelineDeletedContent:
@@ -731,6 +772,13 @@ export default {
       theDocumentBeingParsedCannotBeDeleted: '正在解析的文档不能被删除',
     },
     knowledgeConfiguration: {
+      imageStrategy: '图片处理策略',
+      imageStandard: '标准',
+      imageStandardDescription:
+        '沿用当前分块器默认的图片处理方式。更改后需重新解析已有文档。',
+      imageReferences: '图片引用',
+      imageReferencesDescription:
+        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。更改后需重新解析已有文档。',
       builtInSuffix: '内置',
       builtInBadge: '内置',
       builtInPipelines: 'Built-in pipelines',
@@ -1004,7 +1052,7 @@ export default {
       tagName: '标签',
       tagMessage: '请选择标签',
       frequency: '频次',
-      frequencyMinMessage: '频次最小为 {{min}}',
+      frequencyPositiveMessage: '频次必须大于 0',
       frequencyMaxMessage: '频次最大为 {{max}}',
       searchTags: '搜索标签',
       tagCloud: '云',
@@ -1043,10 +1091,14 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      documentFigure: '文档图片',
+      figureUnavailable: '图片暂不可用',
+      fullFigureContent: '展开完整正文',
       noChange: '内容未变化，未提交修改。',
       processingTip: '已提交，后台正在处理。',
       chunk: '解析块',
       chunks: '个解析块',
+      copyChunkId: '复制解析块 ID',
       createChunk: '创建解析块',
       editChunk: '编辑解析块',
       bulk: '批量',
@@ -1156,6 +1208,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       modelTip: '大语言聊天模型',
       tokensSpent:
         '消耗 {{total}} tokens（输入 {{prompt}}, 输出 {{completion}}）',
+      cacheHit: '缓存命中 {{cached}}（{{percent}}%）',
       turnElapsed: '耗时 {{seconds}}s',
       decisionModel: '决策模型',
       decisionModelTip:
@@ -1199,6 +1252,45 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       thinkingDisabled: '关闭',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
+      turn: {
+        process: '查看过程',
+        reasoning: '思考过程',
+        starting: '正在连接',
+        running: '正在处理',
+        toolFailed: '失败',
+        stopping: '正在停止',
+        recovering: '正在核实上一轮是否已停止',
+        completed: '已完成',
+        interrupted: '已停止',
+        failed: '生成回答失败',
+        rejected: '请求被拒绝',
+        unsaved: '回答未保存',
+        attachment_unavailable: '附件已失效，请移除后重新上传',
+        unknown: '送达状态待核实',
+        elapsed: '已处理 {{seconds}} 秒',
+        tools: '调用工具 {{count}} 次',
+        commands: '运行 {{count}} 条命令',
+        command: '命令',
+        commandRunning: '正在运行 {{command}}',
+        commandCompleted: '已运行 {{command}}',
+        commandFailed: '运行 {{command}} 失败',
+        commandStopped: '已停止 {{command}}',
+        exitCode: '退出码 {{code}}',
+        truncated: '已省略 {{count}} 个步骤、{{bytes}} 字节',
+        queue: '加入队列',
+        localQueue: '仅本页排队 · {{count}} 条',
+        waiting: '等待上一轮结束',
+        sending: '正在发送',
+        changed: '对话设置已变更',
+        useSettings: '使用当前设置',
+        interrupt: '中断并发送',
+        interruptHint: '停止当前轮次，优先发送这条消息',
+        send: '发送',
+        sendHint: '立即发送这条消息',
+        not_found: '未查到请求',
+        check: '核实状态',
+        retry: '重试',
+      },
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic 模板',
@@ -1433,6 +1525,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       rssDescription:
         '连接公开的 RSS 或 Atom feed，并将 feed 条目同步到知识库。',
       confluenceDescription: '连接你的 Confluence 工作区以搜索文档内容。',
+      filesystemDescription: '直接索引本机上的文件夹，不复制文件。',
       s3Description: ' 连接你的 AWS S3 存储桶以导入和同步文件。',
       google_cloud_storageDescription:
         '连接你的 Google Cloud Storage 存储桶以导入和同步文件。',
@@ -1535,13 +1628,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '连接公开的 sitemap.xml，将其中列出的网页和 PDF 文档同步到知识库。',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL 过滤（正则）',
+      dataSourceFieldUrlExcludeFilter: 'URL 排除规则（正则）',
       dataSourceFieldFollowPdfLinks: '跟随 PDF 链接',
       dataSourceFieldRestrictPdfToDomain: '仅限 sitemap 所在域名的 PDF',
       dataSourceFieldUserAgent: 'User-Agent',
       sitemapUrlTip:
-        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。sitemap 索引会被递归跟随（最多 5 层）。',
+        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。支持 gzip 压缩的 .xml.gz 站点地图。sitemap 索引会被递归跟随（最多 5 层）。',
       sitemapUrlFilterTip:
         '可选的正则表达式。仅索引与之匹配的 URL，例如 ^https://example\\.com/docs/ 可将同步限制在站点的某个栏目。',
+      sitemapUrlExcludeFilterTip:
+        '可选的正则表达式。与之匹配的 URL（包括页面内发现的 PDF 链接）将被跳过，例如 /(tags|archive)/ 可排除指定栏目。',
       sitemapFollowPdfLinksTip: '同时索引已抓取 HTML 页面中链接的 PDF 文件。',
       sitemapRestrictPdfToDomainTip: '仅跟随与 sitemap 同域名下的 PDF 链接。',
       sitemapUserAgentTip:
@@ -1630,6 +1726,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldZendeskDomain: 'Zendesk 域名',
       dataSourceFieldZendeskEmail: 'Zendesk 邮箱',
       dataSourceFieldZendeskToken: 'Zendesk 令牌',
+      dataSourceFieldTaskadeToken: '个人访问令牌',
+      dataSourceFieldTaskadeTokenTip:
+        '在 Taskade 的 Settings > API 中创建个人访问令牌。RAGFlow 仅使用它读取数据。',
+      dataSourceFieldTaskadeWorkspaceIds: '工作区 ID',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        '可选。以逗号分隔的 Taskade 工作区 ID。留空则同步该令牌可读取的所有工作区。',
+      dataSourceFieldTaskadeIncludeNotes: '包含任务备注',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        '读取每个任务的备注。每个任务需要一次 API 请求，因此大型工作区同步较慢。',
       dataSourceFieldMaydayClientId: '客户端 ID',
       dataSourceFieldMaydayClientSecret: '客户端密钥',
       dataSourceFieldMaydayBaseUrl: 'API 基础 URL',
@@ -1819,6 +1924,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gitlabDescription:
         '连接 GitLab，同步仓库、Issue、合并请求（MR）及相关文档内容。',
       asanaDescription: '连接 Asana，同步工作区中的文件。',
+      taskadeDescription:
+        '连接 Taskade，将项目及其任务和任务备注同步为 Markdown 文档。',
       imapDescription:
         '连接你的 IMAP 邮箱，同步指定mailboxes中的邮件，用于知识检索与分析',
       r2Description: '连接你的 Cloudflare R2 存储桶以导入和同步文件。',
@@ -1875,6 +1982,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       notConnected: '未关联助手或智能体',
       chatChannelAssistant: '聊天助手',
       chatChannelAgent: '智能体',
+      chatChannelChatTab: '聊天',
       chatChannelDesc: {
         clickclack: '连接 ClickClack 机器人',
         discord: '连接 Discord 机器人',
@@ -1911,6 +2019,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       profilePage: '个人资料',
       preferences: '偏好设置',
       displayLanguage: '显示语言',
+      workingDirectory: '工作目录',
+      workingDirectoryDescription:
+        'RAGFlow 在这里保存数据库、对象存储与日志。保存只是记录选择：重启应用后才会使用新目录。',
+      workingDirectoryNoMigration:
+        '现有数据不会自动迁移：新目录从空开始，旧目录保持不变。',
+      workingDirectoryPick: '选择…',
+      workingDirectorySave: '保存',
+      workingDirectorySaved: '工作目录已保存',
+      workingDirectorySaveFailed: '工作目录保存失败',
+      workingDirectoryRestart: '已保存。重启应用后将使用新的工作目录。',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
       profileDescription: '在此更新您的照片和个人详细信息。',
@@ -2037,6 +2155,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ttsModel: 'TTS',
       ttsModelTip:
         '默认的tts模型会被用于在对话过程中请求语音生成时使用。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        '默认的 OCR 模型。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
       embeddingModel: 'Embedding',
       embeddingModelTip:
         '所有新创建的知识库使用的默认 Embedding 模型。如未显示可选模型，前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
@@ -2513,6 +2634,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       pleaseUploadAtLeastOneFile: '请上传至少一个文件',
     },
     flow: {
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       exportCurrentPage: '导出当页',
       agentCategory: '智能体分类',
       created: '创建于',
@@ -2633,23 +2758,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       imageOcr: 'OCR',
       imageOcrTip:
         '提取图片中的文字。DeepDoc 将图片视作单页文档解析，包含版面分析与表格结构；外部 OCR 模型仅返回文字。视觉增强独立于该开关，会为图片补充描述。',
-      imageOcrParsingMethod: '解析方式',
+      imageOcrParsingMethod: 'OCR 模型',
       imageOcrParsingMethodTip:
-        'DeepDoc 在本地运行，执行 OCR、版面分析与表格结构识别；外部 OCR 模型使用已添加的 PaddleOCR 模型，仅返回文字。关闭 OCR 会保留选择但不执行 OCR；SVG 直接读取文字。',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + 版面分析 + 表格结构',
-      deepdocInstance: '推理实例',
-      deepdocInstanceTip:
-        '选择解析此文件所用的 DeepDoc 推理后端：使用启动默认、内置本地推理，或已配置的实例。',
-      builtInInstance: '内置实例',
-      localInProcess: '本地推理',
-      imageOcrExternal: '外部 OCR 模型',
-      imageOcrExternalDescription: '仅提取文字，无表格结构',
+        '选择已配置的 OCR 模型实例。DeepDoc 在本地运行，包含版面分析与表格结构；外部 OCR 模型仅返回文字。',
+      imageOcrBuiltInEngine: 'DeepDoc（内置）',
       imageOcrModelPlaceholder: '选择 OCR 模型',
-      imageOcrModelsError:
-        'OCR 模型加载失败，已保留当前选择。请稍后重试，或选择 DeepDoc 使用本地 OCR。',
+      imageOcrModelsError: 'OCR 模型加载失败，已保留当前选择。请稍后重试。',
       imageOcrNoModels:
-        '尚未添加 PaddleOCR 模型。可使用本地 DeepDoc OCR，或在模型设置中添加 PaddleOCR 模型。',
+        '尚未添加可用的 OCR 模型。请在模型设置中添加，或关闭 OCR 并开启视觉增强。',
+      imageVisionModel: '此图片的视觉模型',
+      imageVisionModelTip:
+        '仅在关闭 OCR 时用于描述图片。留空则使用全局视觉模型；该选择优先于全局模型，两者都未设置时使用租户默认模型。',
       imageTextSourceRequired: '图片需要文本来源，请保留 OCR 或视觉增强。',
       visionEnhancementPromptTip:
         '自定义视觉模型的指令。留空则使用内置提示词。',
@@ -2982,6 +3101,21 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APIServiceTip:
         '所选频道的默认搜索服务。作为智能体工具时，智能体可以在每次调用时改用该频道支持的其他服务。',
       search1APIApiKeyTip: '必填。请在 app.s1.dev 申请 API Key。',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        '使用 TinyFish Search API 搜索网页、新闻或学术论文。每条结果包含标题、URL 和摘要。需要配置 API Key。',
+      tinyFishDomainType: '搜索类型',
+      tinyFishDomainTypeTip:
+        '要搜索的内容类型。作为智能体工具时，智能体可在每次调用时选择。',
+      tinyFishDomainTypeWeb: '网页',
+      tinyFishDomainTypeNews: '新闻',
+      tinyFishDomainTypeResearchPaper: '学术论文',
+      tinyFishLocation: '地区',
+      tinyFishLocationTip:
+        '用于地区定向结果的国家代码，如 US、GB 或 DE。留空则跟随语言。',
+      tinyFishLanguage: '语言',
+      tinyFishLanguageTip: '结果语言代码，如 en、fr 或 de。留空则跟随地区。',
+      tinyFishApiKeyTip: '必填。请在 agent.tinyfish.ai 申请 API Key。',
       search1APICrawl: 'Search1API 网页读取',
       search1APICrawlDescription:
         '使用 Search1API 读取网页，返回页面标题和完整正文。需要配置 API Key。',
@@ -3000,6 +3134,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      octenSearch: 'Octen',
+      octenSearchDescription:
+        '使用 Octen Web Search API 搜索实时网页。每条结果包含标题、URL、与查询相关的摘录，以及（如已知）发布日期。需要配置 API Key。',
+      octenTimeRange: '时间范围',
+      octenTimeRangeTip: '只返回最近一段时间内的结果。',
+      octenTimeRangeAny: '不限',
+      octenTimeRangeDay: '过去一天',
+      octenTimeRangeWeek: '过去一周',
+      octenTimeRangeMonth: '过去一月',
+      octenTimeRangeYear: '过去一年',
+      octenApiKeyTip: '必填。请在 octen.ai 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',
@@ -3019,6 +3164,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       anySearchDiscover: 'AnySearch 领域发现',
       anySearchDiscoverDescription:
         '列出 AnySearch 当前支持的领域，以及各领域可用的垂直标签和参数，便于智能体选择有效的标签。',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        '让智能体在不持有密钥的情况下调用 API。请求经由 OneCLI 网关发出，由网关从您的保管库中加入密钥。只能访问您授予该智能体会话的服务，在 OneCLI 中结束或暂停会话即可停止调用。',
+      oneCLISessionToken: '会话令牌',
+      oneCLISessionTokenTip:
+        'OneCLI 智能体会话的令牌，以 oc_agent_ 开头。它不是 API Key：仅对该会话被授予的服务有效，会话结束后即失效。',
+      oneCLIApiUrl: 'OneCLI API 地址',
+      oneCLIApiUrlTip:
+        '使用 OneCLI Cloud 时留空。自托管 OneCLI 请填写其 API 地址。',
       anySearchExtract: 'AnySearch 网页提取',
       anySearchExtractDescription:
         '通过 AnySearch 读取单个网页并返回其文本。支持 HTML、文本、JSON 和 Markdown（不支持 PDF 或 Office 文件）。无需 API Key 即可使用。',
@@ -3543,6 +3697,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         anySearchSearch: '正在使用 AnySearch 搜索',
         anySearchDiscover: '正在查询 AnySearch 垂直领域',
         anySearchExtract: '正在使用 AnySearch 读取网页',
+        oneCLIRequest: '正在通过 OneCLI 调用 API',
         tavilyExtract: '读取网页内容',
         exeSQL: '查询数据库',
         google: '正在网上搜索',
@@ -3618,10 +3773,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       titleChunker: 'Title Chunker',
       manualChunkerDescription:
         '手册类文档分块方式，适用于产品手册、用户指南等，可根据文档结构进行分块并保留必要的上下文。',
-      oneChunkerDescription: '此 Chunker 无需额外配置。',
-      qAChunkerDescription: '此 Chunker 无需额外配置。',
+      oneChunkerDescription: '将整篇文档合为一个分块。',
+      qAChunkerDescription: '每组问题和答案生成一个分块。',
       tableChunkerDescription: '此 Chunker 无需额外配置。',
-      pageChunkerDescription: '此 Chunker 无需额外配置。',
+      pageChunkerDescription: '保留解析器提供的页面或幻灯片边界。',
       extractor: 'Extractor',
       extractorDescription:
         '使用 LLM 从文档块（例如摘要、分类等）中提取结构化见解。',
@@ -3866,6 +4021,10 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       bulkManage: '批量管理',
       exitBulkManage: '退出批量管理',
       noServerSelected: '请至少选择一个 MCP 服务器',
+      preset: '预设',
+      presetPlaceholder: '选择预设（可选）',
+      presetTokenTip: '请在 Authorization Token 中填写你的 API 密钥。',
+      getApiKey: '获取 API 密钥',
     },
     search: {
       searchApps: '搜索',

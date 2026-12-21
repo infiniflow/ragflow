@@ -2,7 +2,8 @@
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
-//  you may not use this file except under the License.
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
@@ -11,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package chunker
 
@@ -32,6 +34,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
 )
 
@@ -255,26 +258,10 @@ func splitTitleChunkByCap(chunk map[string]any, prefix string, cap int) []map[st
 	// When no positions are present the old shallow-copy behaviour is kept.
 	_, hasPDF := chunk["_pdf_positions"]
 	_, hasPos := chunk["positions"]
-	if !hasPDF && !hasPos {
-		out := make([]map[string]any, 0, len(finalGroups))
-		for _, g := range finalGroups {
-			sub := shallowCopyChunk(chunk)
-			sub["text"] = prefix + g
-			out = append(out, sub)
-		}
-		return out
-	}
-	total := totalRunes(finalGroups)
-	if total == 0 {
-		out := make([]map[string]any, 0, len(finalGroups))
-		for _, g := range finalGroups {
-			sub := shallowCopyChunk(chunk)
-			sub["text"] = prefix + g
-			out = append(out, sub)
-		}
-		return out
-	}
+	total := max(1, totalRunes(finalGroups))
 	out := make([]map[string]any, 0, len(finalGroups))
+	figures, _ := chunk[schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	prefixLen := utf8.RuneCountInString(prefix)
 	cum := 0
 	for _, g := range finalGroups {
 		pcRunes := utf8.RuneCountInString(g)
@@ -282,6 +269,11 @@ func splitTitleChunkByCap(chunk map[string]any, prefix string, cap int) []map[st
 		endRatio := float64(cum+pcRunes) / float64(total)
 		sub := shallowCopyChunk(chunk)
 		sub["text"] = prefix + g
+		if own := takeFigures(&figures, cum, prefixLen+pcRunes, len(out) == len(finalGroups)-1); len(own) > 0 {
+			sub[schema.ChunkFiguresKey] = own
+		} else {
+			delete(sub, schema.ChunkFiguresKey)
+		}
 		if hasPDF {
 			if sliced := sliceAnyPositions(chunk["_pdf_positions"], startRatio, endRatio); sliced != nil {
 				sub["_pdf_positions"] = sliced

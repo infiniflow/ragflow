@@ -13,7 +13,7 @@ This section describes how to view, invite, and remove members of your workspace
 
 ## Open the Team Page
 
-Click your avatar in the upper-right corner, open **User settings**, then select **Team** in the left sidebar.
+Open **Team** in the main sidebar.
 
 ![Enter The Team Page](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/enter_the_team_page.jpg)
 

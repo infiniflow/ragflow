@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Gap B — `POST /api/v1/agents/<agent_id>/upload`.
 //
 // The handler follows this flow:
@@ -62,7 +64,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
 		return
 	}
-	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
 		return
 	}
 

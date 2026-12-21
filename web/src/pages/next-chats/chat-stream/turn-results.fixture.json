@@ -1,0 +1,121 @@
+{
+  "receipts": [
+    { "creation": "rejected", "error_code": "busy" },
+    { "creation": "unknown" },
+    { "creation": "not_found" },
+    { "creation": "deleted" },
+    {
+      "creation": "created",
+      "turn_id": "t1",
+      "id": "q1",
+      "phase": "failed",
+      "saved": false,
+      "released": true,
+      "error_code": "save_failed"
+    }
+  ],
+  "frames": [
+    {
+      "turn_view_version": 1,
+      "creation": "created",
+      "turn_id": "t1",
+      "attempt_id": "p1",
+      "seq": 1,
+      "phase": "running",
+      "capabilities": { "steer": true, "interrupt": true, "ask_user": true }
+    },
+    {
+      "turn_id": "t1",
+      "attempt_id": "p1",
+      "seq": 2,
+      "block_id": "a1",
+      "delta_kind": "answer",
+      "answer": "<think>literal</think>"
+    },
+    {
+      "turn_id": "t1",
+      "attempt_id": "p1",
+      "seq": 3,
+      "phase": "waiting_input",
+      "capabilities": { "steer": false, "interrupt": true, "ask_user": true },
+      "block_id": "i1",
+      "interaction": {
+        "kind": "question",
+        "request_id": "r1",
+        "status": "waiting_input",
+        "questions": [
+          {
+            "id": "choice",
+            "header": "Scope",
+            "question": "Which quarter?",
+            "isOther": true,
+            "options": []
+          }
+        ]
+      }
+    },
+    {
+      "turn_id": "t1",
+      "attempt_id": "p1",
+      "seq": 4,
+      "phase": "running",
+      "capabilities": { "steer": true, "interrupt": true, "ask_user": true },
+      "block_id": "i1",
+      "interaction": {
+        "kind": "question_resolved",
+        "request_id": "r1",
+        "status": "accepted"
+      }
+    },
+    {
+      "turn_id": "t1",
+      "attempt_id": "p1",
+      "seq": 5,
+      "phase": "failed",
+      "capabilities": { "steer": false, "interrupt": false, "ask_user": false },
+      "error_code": "generation_failed",
+      "final": true,
+      "answer": "",
+      "saved": true,
+      "released": true,
+      "turn_view": {
+        "turn_id": "t1",
+        "version": 1,
+        "phase": "failed",
+        "elapsed_ms": 410,
+        "blocks": [
+          {
+            "block_id": "a1",
+            "attempt_id": "p1",
+            "kind": "answer",
+            "text": "<think>literal</think>"
+          },
+          {
+            "block_id": "i1",
+            "attempt_id": "p1",
+            "kind": "interaction",
+            "interaction": {
+              "kind": "question_resolved",
+              "request_id": "r1",
+              "status": "accepted"
+            }
+          },
+          {
+            "block_id": "omitted",
+            "attempt_id": "p1",
+            "kind": "truncated",
+            "omitted_bytes": 1024,
+            "omitted_blocks": 2
+          },
+          {
+            "block_id": "error",
+            "attempt_id": "p1",
+            "kind": "error",
+            "error_code": "generation_failed",
+            "message": "Generation failed"
+          }
+        ]
+      }
+    }
+  ]
+}

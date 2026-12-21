@@ -22,11 +22,11 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 )
 
@@ -42,7 +42,7 @@ func openVastbaseMetaForSQL(t *testing.T) *gorm.DB {
 	}), &gorm.Config{
 		DryRun:               true,
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open vastbase dialector: %v", err)
@@ -156,7 +156,7 @@ func TestVastbaseWithoutReturningEscapeHatch(t *testing.T) {
 	}), &gorm.Config{
 		DryRun:               true,
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open vastbase dialector: %v", err)
@@ -206,7 +206,7 @@ func TestIsVastbaseMetaDBTargetsTheWrapperType(t *testing.T) {
 	}), &gorm.Config{
 		DryRun:               true,
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open plain postgres dialector: %v", err)

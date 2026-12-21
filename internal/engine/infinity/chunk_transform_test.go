@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package infinity
 
@@ -540,6 +542,22 @@ func TestDecodeVarcharJSONFieldsRoundTripsTagFeatures(t *testing.T) {
 	}
 	if want := float64(8); got["售后服务"] != want {
 		t.Errorf("tag_feas[售后服务] = %#v, want %#v", got["售后服务"], want)
+	}
+}
+
+func TestFormatRankFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		weight float64
+		want   string
+	}{
+		{0.25, "tag_feas^finance^0.25"},
+		{0.75, "tag_feas^finance^0.75"},
+		{1.125, "tag_feas^finance^1.125"},
+		{4, "tag_feas^finance^4"},
+	} {
+		if got := formatRankFeatures(map[string]float64{"finance": tc.weight}); got != tc.want {
+			t.Errorf("query weight %g formatted as %q, want %q", tc.weight, got, tc.want)
+		}
 	}
 }
 

@@ -24,6 +24,9 @@ import { FormSchema as ExeSQLFormSchema } from '../form/exesql-form/use-submit-f
 import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
 import { isEmptyMessageContent } from '../utils';
+import { isOctenOperator } from './octen-tool-name';
+import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
+import { isTinyFishOperator } from './tinyfish-tool-name';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 
 /**
@@ -110,7 +113,18 @@ function isApiKeyRequiredOperator(value: unknown): boolean {
   if (typeof value !== 'string') {
     return false;
   }
-  return ApiKeyRequiredOperators.includes(value) || isPerplexityOperator(value);
+  return (
+    ApiKeyRequiredOperators.includes(value) ||
+    isPerplexityOperator(value) ||
+    isOctenOperator(value) ||
+    isTinyFishOperator(value) ||
+    isOneCLIOperator(value)
+  );
+}
+
+// The tool constructors trim the key, so whitespace alone is a missing key.
+function isBlankApiKey(value: unknown): boolean {
+  return typeof value !== 'string' || !value.trim();
 }
 
 function collectStrings(value: unknown): string[] {
@@ -729,7 +743,7 @@ export function collectCanvasIssues({
       });
     }
 
-    if (isApiKeyRequiredOperator(label) && !form?.api_key) {
+    if (isApiKeyRequiredOperator(label) && isBlankApiKey(form?.api_key)) {
       issues.push({
         ...target,
         type: CanvasIssueType.MissingRequired,
@@ -770,7 +784,11 @@ export function collectCanvasIssues({
         const toolNode = findToolCanvasNode(edges, nodeMap, node.id);
         for (const tool of form.tools) {
           const isRetrieval = tool?.component_name === Operator.Retrieval;
-          const needsApiKey = isApiKeyRequiredOperator(embeddedToolName(tool));
+          // OneCLI is also built from a record whose function name is
+          // `onecli` under a component the Go registry does not know.
+          const needsApiKey =
+            isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+            isOneCLIToolRecord(tool);
           // Point at the concrete tool under the concrete agent — the Tool
           // canvas node's own name is just the operator label (legacy canvases
           // even carry the raw i18n key), which says nothing about which tool
@@ -806,7 +824,7 @@ export function collectCanvasIssues({
               }),
             );
           }
-          if (needsApiKey && !tool?.params?.api_key) {
+          if (needsApiKey && isBlankApiKey(tool?.params?.api_key)) {
             issues.push({
               ...toolTarget,
               type: CanvasIssueType.MissingRequired,

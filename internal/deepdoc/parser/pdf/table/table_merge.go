@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -38,6 +54,15 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			first[item.page] = i
 		}
 		last[item.page] = i
+	}
+	// An inner detection can have a later top than the surrounding table.
+	// Use the enclosing region as the page tail when they cover the same columns.
+	for i, item := range items {
+		tail := items[last[item.page]].region
+		if item.region.Top <= tail.Top && item.region.Bottom > tail.Bottom &&
+			hasTableWidthOverlap(item.region, tail) {
+			last[item.page] = i
+		}
 	}
 	boxesByPage := make(map[int][]pdf.TextBox)
 	for _, box := range boxes {

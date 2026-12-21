@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -10,10 +26,14 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/chunkcache"
+	"ragflow/internal/ingestion/component"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -278,7 +298,7 @@ func (s *IngestionTaskService) emitLifecycleEventAsync(parentCtx context.Context
 	if logID != nil && *logID != "" && s.pipelineLogDAO != nil && db != nil {
 		run, _ = s.pipelineLogDAO.GetByID(ctx, db, *logID)
 	}
-	ctx = s.enrichIngestIdentity(ctx, db, task, doc)
+	ctx = s.EnrichIngestIdentity(ctx, db, task, doc)
 	// event_type now carries the event scope, which for lifecycle events is
 	// always "task"; the lifecycle state itself is carried by status.
 	log := observability.BuildIngestLog(ctx, task, doc, run, "task", snap.status, snap.errorInfo)
@@ -288,14 +308,14 @@ func (s *IngestionTaskService) emitLifecycleEventAsync(parentCtx context.Context
 	s.eventEmitter.EmitIngestLog(ctx, log)
 }
 
-// enrichIngestIdentity attaches the owning user and tenant display names to the
+// EnrichIngestIdentity attaches the owning user and tenant display names to the
 // context from which observability.BuildIngestLog reads them. The ingestor name,
 // NATS subject and worker are injected upstream on the ingestor's own context;
 // this completes the user/tenant half, which is only knowable from the task's
 // owner id and its document's knowledgebase. Resolution is best-effort: a missing
 // dao handle, an unresolvable id, or an empty name leaves the field empty so the
 // sink omits it rather than disrupting the parse pipeline.
-func (s *IngestionTaskService) enrichIngestIdentity(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, doc *entity.Document) context.Context {
+func (s *IngestionTaskService) EnrichIngestIdentity(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, doc *entity.Document) context.Context {
 	if db == nil {
 		return ctx
 	}
@@ -488,7 +508,7 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
 	switch stopTargetStatus(task.Status) {
 	case common.STOPPED:
-		stopped, err := s.transitionToWithRun(ctx, dao.DB, task.ID, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
+		stopped, err := s.transitionToWithRun(ctx, dao.DB, task, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
 		if err != nil {
 			// The CAS can lose a race with the worker promoting the task to
 			// RUNNING between the caller's read and this transition. The
@@ -530,22 +550,47 @@ func stopTargetStatus(status string) string {
 }
 
 // transitionToWithRun applies the shared status CAS, optionally bound to one run.
-func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
+	if task == nil {
+		return nil, errors.New("cannot transition a nil ingestion task")
+	}
+	var transitioned *entity.IngestionTask
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite ignores FOR UPDATE; acquire its writer lock before reading.
+			if err := tx.Exec("UPDATE ingestion_task SET id = id WHERE id = ?", task.ID).Error; err != nil {
+				return err
+			}
+		}
+		current, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return common.ErrTaskNotFound
+		}
+		if err != nil {
+			return err
+		}
+		transitioned, err = s.transitionLockedTask(ctx, tx, current, fromStatuses, to, pipelineLogID)
+		return err
+	})
+	return transitioned, err
+}
+
+// transitionLockedTask requires the caller to hold the task row lock.
+func (s *IngestionTaskService) transitionLockedTask(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
 	for _, from := range fromStatuses {
 		if err := validateTransition(from, to); err != nil {
-			return nil, &InvalidTaskTransitionError{TaskID: taskID, From: from, To: to}
+			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
 		}
 	}
-	query := db
+	query := tx
 	if pipelineLogID != "" {
 		query = query.Where("pipeline_log_id = ?", pipelineLogID)
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, taskID, fromStatuses, to)
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
 	if err != nil {
 		return nil, err
 	}
-	// Read through the supplied handle: a transaction may own the only connection.
-	task, err := s.ingestionTaskDAO.GetByID(ctx, db, taskID)
+	current, err := s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.ErrTaskNotFound
 	}
@@ -553,9 +598,9 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 		return nil, err
 	}
 	if !updated {
-		return nil, &TaskStatusConflictError{TaskID: taskID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: task.Status}
+		return nil, &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
 	}
-	return task, nil
+	return current, nil
 }
 
 func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
@@ -796,6 +841,11 @@ func (s *IngestionTaskService) Remove(ctx context.Context, taskID string, userID
 			}
 		}
 	}
+	if _, _, terminal := terminalRunSettlement(task.Status); terminal {
+		if err := s.SettleImageUploads(ctx, task); err != nil {
+			return nil, err
+		}
+	}
 	info, err := s.ingestionTaskDAO.Delete(ctx, dao.DB, taskID, userID)
 	if err != nil {
 		return nil, err
@@ -932,7 +982,11 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 }
 
 func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
-	return s.transitionToWithRun(ctx, dao.DB, taskID, fromStatuses, to, "")
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return s.transitionToWithRun(ctx, dao.DB, task, fromStatuses, to, "")
 }
 
 func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to string) (*entity.IngestionTask, error) {
@@ -947,7 +1001,7 @@ func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to
 		}
 		return task, err
 	}
-	return s.transitionToWithRun(ctx, dao.DB, taskID, []string{task.Status}, to, "")
+	return s.transitionToWithRun(ctx, dao.DB, task, []string{task.Status}, to, "")
 }
 
 func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
@@ -979,6 +1033,9 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 			}
 			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		case common.FAILED, common.STOPPED:
+			if err := s.SettleImageUploads(ctx, existing); err != nil {
+				return nil, fmt.Errorf("settle previous image uploads: %w", err)
+			}
 			boundLogID, err := s.retryWithFreshRunIdentity(ctx, existing, kbCache)
 			if err != nil {
 				return nil, fmt.Errorf("retry run identity for task %s: %w", existing.ID, err)
@@ -1727,4 +1784,22 @@ func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context,
 	if err := s.documentDAO.UpdateByID(ctx, dao.DB, task.DocumentID, updates); err != nil {
 		common.Warn(fmt.Sprintf("reset progress for stopped task %s document %s: %v", task.ID, task.DocumentID, err))
 	}
+}
+
+func (*IngestionTaskService) SettleImageUploads(ctx context.Context, task *entity.IngestionTask) error {
+	run := component.NewImageUploadRun(task, chunkcache.Client())
+	return run.Settle(ctx, func(refs []entity.ImageRefOwner) error {
+		if dao.DB == nil {
+			return errors.New("chunk image cleanup requires the dataset database")
+		}
+		tenantID, err := dao.GetTenantIDByKBID(ctx, dao.DB, task.DatasetID)
+		if err != nil {
+			return err
+		}
+		eng, index := engine.Get(), IndexName(tenantID)
+		if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+			return err
+		}
+		return chunkversion.ReclaimImageRefs(ctx, eng, index, task.DatasetID, task.DocumentID, refs)
+	})
 }

@@ -7,6 +7,12 @@
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package tool implements minimal implementations of the Trino DSN
 // helpers referenced by exesql_trino_test.go. The real
@@ -66,9 +72,7 @@ func splitTrinoCatalogSchema(db string) (catalog, schema string) {
 	return db, "default"
 }
 
-// trinoDSN builds a Trino DSN from the project's exesql connection
-// params. Honours the Python-side quirks documented in
-// design doc §10.1 + gap analysis §11.4.1 row 5c.
+// trinoDSN builds a Trino DSN from the project's exesql connection params.
 func trinoDSN(p exesqlConnParams) string {
 	scheme := "http"
 	if common.GetEnv(common.EnvTrinoUseTls) != "" {

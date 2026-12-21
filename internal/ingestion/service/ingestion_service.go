@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
@@ -114,8 +115,8 @@ type Ingestor struct {
 	// (e.g. tests that don't exercise it).
 	memorySvc *servicepkg.MemoryMessageService
 
-	// knowledgeCompile is the dataset-level post-processing consumer (§11,
-	// Option E) owned by this ingestor. It is driven by kcConcurrency owned
+	// knowledgeCompile is the dataset-level post-processing consumer owned by
+	// this ingestor. It is driven by kcConcurrency owned
 	// worker goroutines, each running the Consumer's Run loop (poll MySQL
 	// scheduling rows + NATS notify → claim closed batch → merge → ack). The
 	// MySQL knowledge_compile_docs and its queue tables are the scheduling
@@ -399,6 +400,7 @@ func (e *Ingestor) taskReconcileLoop() {
 			if err := e.reconcileStaleTasks(e.ctx); err != nil && !errors.Is(err, context.Canceled) {
 				common.Warn(fmt.Sprintf("reconcile stranded SCHEDULED tasks: %v", err))
 			}
+			chunkversion.RetryImageCleanup(e.ctx, e.deps.Engine, e.deps.KV)
 		}
 	}
 }
@@ -581,22 +583,11 @@ func (e *Ingestor) SetKnowledgeCompileModelConfig(llmID, embedding string) {
 	e.kcEmbedding = embedding
 }
 
-// SetKnowledgeCompileConcurrency sets the number of parallel dataset-level
-// compile workers. Multiple datasets compile concurrently (each worker runs its
-// own Run loop that claims a KB's closed batch and merges it); the per-KB claim
-// row serializes the same dataset, preserving the §11 O(unique pairs)
-// merged-dedup invariant. Call before Start. A value <= 0 falls back to
-// runtime.NumCPU() at start time.
-func (e *Ingestor) SetKnowledgeCompileConcurrency(n int32) {
-	e.kcConcurrency = n
-}
-
 // startDatasetKnowledgeCompile provisions the dataset-level compile scheduling
 // store (MySQL scheduling tables + NATS notify subject), builds the
 // Consumer, and starts the owned compile-worker pool. The consumer is driven by
 // the ingestor's own goroutine set — kcConcurrency compileLoop workers, each
-// running the Consumer's Run loop (see §11.7 of knowledge_compile_design.md) —
-// so its lifecycle shares the ingestor's. Best-effort: any provisioning failure
+// running the Consumer's Run loop — so its lifecycle shares the ingestor's. Best-effort: any provisioning failure
 // is logged and the pipeline continues to write available_int=0 compiled
 // chunks; they just won't be merged until a scheduler is available.
 func (e *Ingestor) startDatasetKnowledgeCompile() {
@@ -618,7 +609,7 @@ func (e *Ingestor) startDatasetKnowledgeCompile() {
 	// kcConcurrency owned workers, each running its own Run loop. Concurrency is
 	// bounded by the goroutine count itself (no extra semaphore). Different
 	// datasets compile in parallel while the same dataset is serialized by its
-	// MySQL claim row — preserving the §11 invariant that merged dedup stays
+	// MySQL claim row — preserving the invariant that merged dedup stays
 	// O(unique pairs) instead of O(N).
 	for i := int32(0); i < n; i++ {
 		e.compileWg.Add(1)
@@ -750,6 +741,18 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			return
 		}
 		task = validatedTask
+		if task.Status != common.RUNNING {
+			if task.Status == common.STOPPING {
+				// The owning worker must observe STOPPING and settle cancellation.
+				e.nackHandle(hb, handle, taskMessage.TaskID)
+				return
+			} else if !common.IsTerminalTaskStatus(task.Status) {
+				e.nackHandle(hb, handle, taskMessage.TaskID)
+				return
+			}
+			e.ackHandle(hb, handle, taskMessage.TaskID)
+			return
+		}
 		if !e.claimTask(task.ID) {
 			common.Warn(fmt.Sprintf("task %s redelivered while worker still processing, renew lease (task_id=%s doc_id=%s kb_id=%s)",
 				taskMessage.TaskID, task.ID, task.DocumentID, task.DatasetID))
@@ -1443,6 +1446,7 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	if err != nil {
 		return fmt.Errorf("load task context for %s: %w", ingestionTask.ID, err)
 	}
+	ctx = e.ingestionTaskSvc.EnrichIngestIdentity(ctx, e.deps.DB, ingestionTask, &docTaskCtx.Doc)
 
 	pipelineID := strings.TrimSpace(docTaskCtx.PipelineID)
 	parserID := strings.TrimSpace(docTaskCtx.Doc.ParserID)
@@ -1522,6 +1526,14 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	sink.Close()
 	if err != nil {
 		return err
+	}
+	if pipelineLogID != "" {
+		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
+		if err != nil {
+			common.Warn(fmt.Sprintf("update completed progress for run %s: %v", pipelineLogID, err))
+		} else if !found {
+			common.Warn(fmt.Sprintf("completed progress refresh found no run %s", pipelineLogID))
+		}
 	}
 	e.stagePendingCompileEvent(ingestionTask.ID, docTaskCtx.Tenant.ID, result)
 	// The run closes the history for whoever queued it. This context is the

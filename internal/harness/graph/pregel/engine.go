@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package pregel provides the Pregel execution algorithm for graph processing.
 package pregel
 
@@ -354,12 +370,6 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 			channelRegistry.Register(name, ch.Copy())
 		}
 
-		// Apply input to channels
-		if err := e.applyInput(channelRegistry, input); err != nil {
-			errCh <- fmt.Errorf("failed to apply input: %w", err)
-			return
-		}
-
 		// Get thread ID for checkpointing
 		// threadID already resolved above (before deferred cleanup).
 
@@ -456,7 +466,8 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				}
 			}
 		}
-		// Apply input only when no checkpoint was loaded.
+		// Fresh start: seed channels from the caller's input. On resume the
+		// checkpoint restore above already populated them.
 		if !didLoadCheckpoint {
 			if err := e.applyInput(channelRegistry, input); err != nil {
 				errCh <- fmt.Errorf("failed to apply input: %w", err)

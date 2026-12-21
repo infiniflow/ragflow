@@ -16,14 +16,8 @@ FROM ubuntu:24.04 AS base
 USER root
 SHELL ["/bin/bash", "-c"]
 
+# NEED_MIRROR=1 selects the apt mirror.
 ARG NEED_MIRROR=1
-
-#Optional parameter
-#NEED_MIRROR=1 (the default) points apt at mirrors.aliyun.com and clones the resource
-#repository from gitee. Set NEED_MIRROR=0 to use the upstream origins instead.
-#GITEE_TOKEN is optional: gitee only needs it when it stops serving the repository
-#anonymously.
-ARG GITEE_TOKEN
 
 WORKDIR /ragflow
 
@@ -117,35 +111,6 @@ RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
     apt update && \
     apt --no-install-recommends install -y ca-certificates curl vim unzip iproute2 fonts-dejavu fonts-crosextra-carlito fonts-liberation fontconfig && \
     fc-cache -f
-
-# Download resource from GitHub to /usr/share/infinity
-# Ship only the directories required by the runtime tokenizer:
-#   rag     - base analyzer dictionaries (mandatory)
-#   opencc  - Traditional/Simplified Chinese conversion
-#   wordnet - WordNet resources
-RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,id=ragflow_apt_lists,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && \
-    apt-get install -y --no-install-recommends git && \
-    mkdir -p /usr/share/infinity/resource && \
-    if [ "$NEED_MIRROR" == "1" ]; then \
-        # Mirror mode means the GitHub origin is slow or unreachable from here, so take
-        # the domestic mirror. GITEE_TOKEN is optional: it is only needed if gitee
-        # stops serving the repository anonymously.
-        repo="https://gitee.com/infiniflow/resource"; \
-        if [ -n "$GITEE_TOKEN" ]; then \
-            repo="https://oauth2:${GITEE_TOKEN}@gitee.com/infiniflow/resource"; \
-        fi; \
-    else \
-        repo="https://github.com/infiniflow/resource.git"; \
-    fi && \
-    git clone --depth 1 --single-branch "$repo" /tmp/resource && \
-    for d in rag opencc wordnet; do \
-        cp -r "/tmp/resource/$d" /usr/share/infinity/resource/; \
-    done && \
-    rm -rf /tmp/resource && \
-    apt-get purge -y git && \
-    apt-get autoremove -y
 
 ARG NGINX_VERSION=1.31.10-1~noble
 RUN --mount=type=cache,id=ragflow_apt,target=/var/cache/apt,sharing=locked \
@@ -268,15 +233,12 @@ ARG ORT_VERSION=1.29.0
 # falling back to downloading the native archives from GitHub.
 ARG NATIVE_LIBS_REQUIRED=0
 
-RUN git config --global safe.directory "*" && \
-    cd /ragflow && ./build.sh --cpp
-
 # type=bind is read-only by default, but a partial cache is fine: build.sh fills
 # any missing version-keyed archive via its controlled auto-download into
 # RAGFLOW_NATIVE_LIBS_DIR. rw lets that downloader complete the cache inside
 # this RUN. Writes are discarded when the RUN finishes and never enter the image
 # layer; the named context is a copy of the host dir, so the runner's cache is
-# unaffected. Only /ragflow/bin is copied into the production stage.
+# unaffected. Copy the dictionaries out while this cache mount is available.
 RUN --mount=type=cache,id=ragflow_gomod,target=/root/.cache/gomod,sharing=locked \
     --mount=type=cache,id=ragflow_gobuild,target=/root/.cache/gobuild \
     --mount=type=bind,from=native-libs,target=/ragflow/.native-libs,rw \
@@ -296,7 +258,9 @@ RUN --mount=type=cache,id=ragflow_gomod,target=/root/.cache/gomod,sharing=locked
     else \
       export RAGFLOW_NATIVE_LIBS_DIR=/root/ragflow-native-libs; \
     fi; \
-    ./build.sh --go
+    ./build.sh --go; \
+    mkdir -p /ragflow/analyzer-resource; \
+    cp -aL bin/resource/{rag,opencc,wordnet} /ragflow/analyzer-resource/
 
 
 ##### production stage
@@ -307,6 +271,7 @@ WORKDIR /ragflow
 
 # Copy the compiled Go backend binaries (set exec bits at copy time to avoid a redundant chmod layer)
 COPY --from=go-builder --chmod=755 /ragflow/bin/ragflow_server /ragflow/bin/ragflow_server
+COPY --from=go-builder /ragflow/analyzer-resource /usr/share/infinity/resource
 
 ENV PYTHONPATH=/ragflow/
 

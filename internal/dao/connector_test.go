@@ -27,6 +27,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestResumeFailedSyncTaskRefusesDisabledConnector(t *testing.T) {
@@ -98,6 +99,7 @@ func setupConnectorTestDB(t *testing.T) *gorm.DB {
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -154,5 +156,173 @@ func TestListByDatasetIDTxCollapsesDuplicateLinks(t *testing.T) {
 	}
 	if seen["connector-a"] != "1" || seen["connector-b"] != "0" {
 		t.Fatalf("unexpected auto_parse values: %#v", seen)
+	}
+}
+
+func seedBindingDataset(t *testing.T, db *gorm.DB, kbID string) {
+	t.Helper()
+	if err := db.Create(&entity.Knowledgebase{
+		ID:           kbID,
+		TenantID:     "tenant-1",
+		Name:         "dataset",
+		EmbdID:       "embd",
+		Permission:   "me",
+		CreatedBy:    "user-1",
+		ParserID:     "naive",
+		ParserConfig: entity.JSONMap{},
+	}).Error; err != nil {
+		t.Fatalf("create knowledgebase: %v", err)
+	}
+}
+
+func seedBindingConnector(t *testing.T, db *gorm.DB, id, source string, status string) {
+	t.Helper()
+	if err := db.Create(&entity.Connector{
+		ID:        id,
+		TenantID:  "tenant-1",
+		UserID:    "user-1",
+		Name:      id,
+		Source:    source,
+		InputType: "poll",
+		Config:    entity.ConnectorConfig{"root": "/tmp/" + id},
+		Status:    status,
+	}).Error; err != nil {
+		t.Fatalf("create connector %s: %v", id, err)
+	}
+}
+
+func bindingIDs(t *testing.T, db *gorm.DB, kbID string) map[string]bool {
+	t.Helper()
+	var rows []entity.Connector2Kb
+	if err := db.Where("kb_id = ?", kbID).Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		out[row.ConnectorID] = true
+	}
+	return out
+}
+
+// Adding or removing the local folder source must not touch the dataset's
+// other (remote) connector bindings.
+func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector2Kb{}); err != nil {
+		t.Fatal(err)
+	}
+	seedBindingDataset(t, db, "kb-1")
+	seedBindingConnector(t, db, "conn-remote", "s3", "schedule")
+	seedBindingConnector(t, db, "conn-local", "filesystem", "schedule")
+	connectors := NewConnectorDAO()
+	ctx := context.Background()
+
+	if _, err := connectors.LinkDatasetConnectors(ctx, db, "kb-1", []DatasetConnectorLink{{ID: "conn-remote", AutoParse: "1", ImportMode: "copy"}}); err != nil {
+		t.Fatalf("link remote: %v", err)
+	}
+	if _, err := connectors.LinkDatasetConnector(ctx, db, "kb-1", DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
+		t.Fatalf("link local: %v", err)
+	}
+	bindings := bindingIDs(t, db, "kb-1")
+	if !bindings["conn-remote"] || !bindings["conn-local"] || len(bindings) != 2 {
+		t.Fatalf("bindings after adding local source = %v, want remote+local", bindings)
+	}
+
+	if err := connectors.UnlinkDatasetConnector(ctx, db, "kb-1", "conn-local"); err != nil {
+		t.Fatalf("unlink local: %v", err)
+	}
+	bindings = bindingIDs(t, db, "kb-1")
+	if !bindings["conn-remote"] || bindings["conn-local"] || len(bindings) != 1 {
+		t.Fatalf("bindings after unlinking local source = %v, want remote only", bindings)
+	}
+	var canceledLocal int64
+	if err := db.Model(&entity.SyncLogs{}).Where("connector_id = ? AND status = ?", "conn-local", string(entity.TaskStatusCancel)).Count(&canceledLocal).Error; err != nil {
+		t.Fatal(err)
+	}
+	if canceledLocal == 0 {
+		t.Fatal("local source tasks were not canceled when its binding was removed")
+	}
+	var canceledRemote int64
+	if err := db.Model(&entity.SyncLogs{}).Where("connector_id = ? AND status = ?", "conn-remote", string(entity.TaskStatusCancel)).Count(&canceledRemote).Error; err != nil {
+		t.Fatal(err)
+	}
+	if canceledRemote != 0 {
+		t.Fatal("remote source tasks must stay untouched")
+	}
+
+	if _, err := connectors.LinkDatasetConnector(ctx, db, "kb-1", DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
+		t.Fatalf("relink local: %v", err)
+	}
+	if err := connectors.RemoveDatasetConnector(ctx, db, "kb-1", "conn-local"); err != nil {
+		t.Fatalf("remove local connector: %v", err)
+	}
+	var count int64
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-local").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("local connector row was not deleted")
+	}
+	bindings = bindingIDs(t, db, "kb-1")
+	if !bindings["conn-remote"] || len(bindings) != 1 {
+		t.Fatalf("bindings after removing local connector = %v, want remote only", bindings)
+	}
+}
+
+// Background watcher work must not revive a disabled local source, while an
+// explicit scheduling call (user-triggered enable/scan) still works.
+func TestScheduleLocalSourceTasksRespectsEnabledState(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector2Kb{}); err != nil {
+		t.Fatal(err)
+	}
+	seedBindingDataset(t, db, "kb-1")
+	seedBindingConnector(t, db, "conn-local", "filesystem", "schedule")
+	connectors := NewConnectorDAO()
+	ctx := context.Background()
+	if _, err := connectors.LinkDatasetConnector(ctx, db, "kb-1", DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
+		t.Fatalf("link local: %v", err)
+	}
+	if err := connectors.CancelConnectorTasks(ctx, db, "conn-local", "kb-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := connectors.UpdateByID(ctx, db, "conn-local", map[string]any{"status": string(entity.TaskStatusCancel)}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskIDs, err := connectors.ScheduleLocalSourceTasks(ctx, db, "conn-local")
+	if err != nil {
+		t.Fatalf("schedule disabled: %v", err)
+	}
+	if len(taskIDs) != 0 {
+		t.Fatalf("disabled source scheduled %v, want none", taskIDs)
+	}
+	connector, err := connectors.GetByID(ctx, db, "conn-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connector.Status != string(entity.TaskStatusCancel) {
+		t.Fatalf("disabled source status = %q, want cancel", connector.Status)
+	}
+
+	if err := connectors.UpdateByID(ctx, db, "conn-local", map[string]any{"status": string(entity.TaskStatusFail)}); err != nil {
+		t.Fatal(err)
+	}
+	taskIDs, err = connectors.ScheduleLocalSourceTasks(ctx, db, "conn-local")
+	if err != nil {
+		t.Fatalf("schedule failed-but-active: %v", err)
+	}
+	if len(taskIDs) == 0 {
+		t.Fatal("failed-but-active local source was not scheduled")
+	}
+	connector, err = connectors.GetByID(ctx, db, "conn-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connector.Status != string(entity.TaskStatusSchedule) {
+		t.Fatalf("scheduled source status = %q, want schedule", connector.Status)
+	}
+	if ids, err := connectors.ScheduleLocalSourceTasks(ctx, db, "conn-missing"); err != nil || len(ids) != 0 {
+		t.Fatalf("missing connector schedule = %v, %v; want empty nil", ids, err)
 	}
 }

@@ -276,10 +276,10 @@ func Info(msg string, fields ...zap.Field) {
 	Logger.Info(msg, fields...)
 }
 
-// LogRequestResponseInfo writes the request portion in bright cyan. The
+// logRequestResponseWarn writes the request portion in bright cyan. The
 // response portion is green for success and red for failure on stdout. File
 // output remains uncolored.
-func LogRequestResponseInfo(request, response string, responseSucceeded bool) {
+func logRequestResponseWarn(request, response string, responseSucceeded bool) {
 	if Logger == nil {
 		return
 	}
@@ -287,7 +287,7 @@ func LogRequestResponseInfo(request, response string, responseSucceeded bool) {
 	if responseSucceeded {
 		responseMarker = greenLogMarker
 	}
-	Logger.Info(cyanLogMarker + request + responseMarker + " " + response + resetLogMarker)
+	Logger.Warn(cyanLogMarker + request + responseMarker + " " + response + resetLogMarker)
 }
 
 func Error(msg string, err error, fields ...zap.Field) {

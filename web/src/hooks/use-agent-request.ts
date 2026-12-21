@@ -18,12 +18,14 @@ import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
 import { AgentCategory, AgentGlobals } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
 import {
   AgentListItem,
+  AgentListItemType,
   DSL,
   IAgentLogResponse,
   IAgentLogsRequest,
@@ -36,10 +38,12 @@ import {
   ITraceData,
   IWebhookTrace,
 } from '@/interfaces/database/agent';
+import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
 import { IAgentWebhookTraceRequest } from '@/interfaces/request/agent';
 import i18n from '@/locales/config';
 import { IInputs } from '@/pages/agent/interface';
 import { useGetSharedChatSearchParams } from '@/pages/next-chats/hooks/use-send-shared-message';
+import { compilationTemplateGroupService } from '@/services/compilation-template-group-service';
 import agentService, {
   createAgentSession,
   deleteAgentSession,
@@ -59,10 +63,15 @@ import agentService, {
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { normalizeAgentTemplates } from '@/utils/agent-template';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { get, isEmpty, set } from 'lodash';
-import { useCallback, useContext, useState } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
 import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { useParams, useSearchParams } from 'react-router';
 import {
@@ -130,6 +139,12 @@ export const AgentKeys = {
       ? ([AgentApiAction.FetchAgentListByPage] as const)
       : ([AgentApiAction.FetchAgentListByPage, params] as const),
   all: () => [AgentApiAction.FetchAllAgentList] as const,
+  // Paginated picker list; shares the list/detail prefixes so the existing
+  // invalidations refresh it.
+  listPage: (keywords: string) =>
+    [AgentApiAction.FetchAgentListByPage, 'page', keywords] as const,
+  selectDetail: (agentId?: string) =>
+    [AgentApiAction.FetchAgentDetail, 'select', agentId] as const,
   listAll: (canvasCategory?: string) =>
     [AgentApiAction.FetchAgentList, canvasCategory] as const,
   filters: (canvasCategory?: string) =>
@@ -207,6 +222,8 @@ const buildAgentListParams = ({
   return params;
 };
 
+const PickerPageSize = 30;
+
 export const useFetchAgentListByPage = (canvasCategory?: string) => {
   const { searchString, setSearchString, handleInputChange } =
     useHandleSearchChange();
@@ -245,6 +262,42 @@ export const useFetchAgentListByPage = (canvasCategory?: string) => {
     },
     gcTime: 0,
     queryFn: async () => {
+      if (IS_DESKTOP_BUILD) {
+        // Desktop Studio keeps compilation templates and built-in ingestion
+        // pipelines, but has no workflow canvases and no generic /agents API.
+        if (canvasCategory === AgentListItemType.CompilationTemplateGroup) {
+          const { data } = await compilationTemplateGroupService.listGroups(
+            {
+              params: {
+                keywords: debouncedSearchString || '',
+                page: pagination.current,
+                page_size: pagination.pageSize,
+              },
+            },
+            true,
+          );
+          const groups = (data?.data?.groups ??
+            []) as unknown as ICompilationTemplateGroup[];
+          return {
+            canvas: groups.map((group) => ({
+              ...group,
+              type: AgentListItemType.CompilationTemplateGroup,
+            })) as unknown as AgentListItem[],
+            total: Number(data?.data?.total ?? groups.length),
+          };
+        }
+        if (canvasCategory === AgentCategory.DataflowCanvas) {
+          const { data } = await agentService.listAgents(
+            {
+              params: requestParams,
+            },
+            true,
+          );
+          return data?.data ?? { canvas: [], total: 0 };
+        }
+        return { canvas: [], total: 0 };
+      }
+
       const { data } = await agentService.listAgents(
         {
           params: requestParams,
@@ -314,6 +367,79 @@ export function useFetchAllAgentList() {
 
   return { data, loading };
 }
+
+// Agents for pickers and other scroll-loaded views: only agent canvases, one
+// page at a time. Builtin pipelines and compilation groups never appear.
+export const useFetchAgentListInfinite = (keywords: string) => {
+  const { data, fetchNextPage, hasNextPage, isFetching } = useInfiniteQuery<{
+    agents: IFlow[];
+    total: number;
+  }>({
+    queryKey: AgentKeys.listPage(keywords),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const page = pageParam as number;
+      const { data } = await agentService.listAgents(
+        {
+          params: buildAgentListParams({
+            page,
+            pageSize: PickerPageSize,
+            keywords: keywords || undefined,
+            canvasCategory: AgentCategory.AgentCanvas,
+          }),
+        },
+        true,
+      );
+      const canvas = (data?.data?.canvas ?? []) as AgentListItem[];
+      return {
+        agents: canvas.filter((item): item is IFlow => 'title' in item),
+        total: data?.data?.total ?? 0,
+      };
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce(
+        (count, page) => count + page.agents.length,
+        0,
+      );
+      return loaded < lastPage.total ? allPages.length + 1 : undefined;
+    },
+  });
+
+  const agents = useMemo(
+    () => data?.pages.flatMap((page) => page.agents) ?? [],
+    [data],
+  );
+
+  return {
+    agents,
+    total: data?.pages[data.pages.length - 1]?.total ?? 0,
+    hasNextPage,
+    fetchNextPage,
+    isFetching,
+  };
+};
+
+// Resolve an agent by id for callers that only have a stored reference (e.g. a
+// selected value whose list page hasn't loaded).
+export const useFetchAgentById = (id?: string) => {
+  const { data, isFetching } = useQuery<IFlow | undefined>({
+    queryKey: AgentKeys.selectDetail(id),
+    enabled: !!id,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!id) {
+        return undefined;
+      }
+      const { data } = await agentService.getAgent(id);
+      return data?.data;
+    },
+  });
+
+  return { data, isFetching };
+};
 
 export const useUpdateAgentSetting = () => {
   const queryClient = useQueryClient();
@@ -389,6 +515,7 @@ export const useFetchAgentTags = (canvasCategory?: string) => {
     queryKey: AgentKeys.tags(canvasCategory),
     initialData: [],
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgentTags(
         {
@@ -829,7 +956,7 @@ export const useFetchCanvasVersionList = (canvasId?: string) => {
   } = useQuery({
     ...canvasVersionListQuery(canvasId),
     gcTime: 0,
-    enabled: !!canvasId,
+    enabled: !IS_DESKTOP_BUILD && !!canvasId,
   });
 
   return { data, loading, isError };
@@ -1151,6 +1278,7 @@ export const useFetchAgentFilters = (canvasCategory?: string) => {
       total: 0,
     },
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgents(
         {

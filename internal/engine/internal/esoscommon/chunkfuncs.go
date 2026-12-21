@@ -1,20 +1,39 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package esoscommon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -191,6 +210,21 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 	return result
 }
 
+// CopyChunkFields keeps extra as JSON text so the first producer (e.g. CAD
+// or PDF) cannot give this shared field a conflicting dynamic mapping.
+func CopyChunkFields(fields map[string]any) (map[string]any, error) {
+	doc := CopyFields(fields)
+	switch extra := doc["extra"].(type) {
+	case map[string]any, entity.JSONMap:
+		raw, err := json.Marshal(extra)
+		if err != nil {
+			return nil, fmt.Errorf("encode chunk extra: %w", err)
+		}
+		doc["extra"] = string(raw)
+	}
+	return doc, nil
+}
+
 func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
 	if v == nil {
 		return nil, false
@@ -204,70 +238,59 @@ func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
 			return json.RawMessage(b), true
 		}
 	}
-	type kv struct {
-		k string
-		v int
+	type tagWeight struct {
+		name  string
+		score float64
+		value any // Marshal the original number to preserve integer precision.
 	}
-	var kvs []kv
-	roundScore := func(f float64) int {
-		if f < 0 {
-			return int(f - 0.5)
-		}
-		return int(f + 0.5)
-	}
-
+	var weights []tagWeight
 	switch m := v.(type) {
 	case map[string]int:
-		kvs = make([]kv, 0, len(m))
-		for k, val := range m {
-			kvs = append(kvs, kv{k, val})
+		weights = make([]tagWeight, 0, len(m))
+		for name, value := range m {
+			weights = append(weights, tagWeight{name, float64(value), value})
 		}
 	case map[string]float64:
-		kvs = make([]kv, 0, len(m))
-		for k, val := range m {
-			kvs = append(kvs, kv{k, roundScore(val)})
+		weights = make([]tagWeight, 0, len(m))
+		for name, value := range m {
+			weights = append(weights, tagWeight{name, value, value})
 		}
 	case map[string]any:
-		kvs = make([]kv, 0, len(m))
-		for k, val := range m {
-			switch score := val.(type) {
-			case int:
-				kvs = append(kvs, kv{k, score})
-			case float64:
-				kvs = append(kvs, kv{k, roundScore(score)})
-			case int64:
-				kvs = append(kvs, kv{k, int(score)})
-			case json.Number:
-				if f, err := score.Float64(); err == nil {
-					kvs = append(kvs, kv{k, roundScore(f)})
+		weights = make([]tagWeight, 0, len(m))
+		for name, value := range m {
+			if n, ok := value.(json.Number); ok {
+				if score, err := n.Float64(); err == nil {
+					weights = append(weights, tagWeight{name, score, n})
 				}
+			} else if score, ok := ToFloat64(value); ok {
+				weights = append(weights, tagWeight{name, score, value})
 			}
 		}
 	default:
 		return nil, false
 	}
 
-	if len(kvs) == 0 {
-		return json.RawMessage("{}"), true
-	}
-
-	sort.Slice(kvs, func(i, j int) bool {
-		if kvs[i].v != kvs[j].v {
-			return kvs[i].v > kvs[j].v
+	sort.Slice(weights, func(i, j int) bool {
+		if weights[i].score != weights[j].score {
+			return weights[i].score > weights[j].score
 		}
-		return kvs[i].k < kvs[j].k
+		return weights[i].name < weights[j].name
 	})
 
 	var buf bytes.Buffer
 	buf.WriteByte('{')
-	for i, item := range kvs {
+	for i, weight := range weights {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		kb, _ := json.Marshal(item.k)
-		buf.Write(kb)
+		key, _ := json.Marshal(weight.name)
+		value, err := json.Marshal(weight.value)
+		if err != nil {
+			return nil, false
+		}
+		buf.Write(key)
 		buf.WriteByte(':')
-		buf.WriteString(strconv.Itoa(item.v))
+		buf.Write(value)
 	}
 	buf.WriteByte('}')
 	return json.RawMessage(buf.Bytes()), true
@@ -952,4 +975,39 @@ func TokenizeMemoryMessageContent(content string) string {
 		return tokenized
 	}
 	return fine
+}
+
+// RefreshChunkIndex makes earlier no-refresh bulk writes visible before
+// recovery searches or deletes their owners.
+func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string) error {
+	if index == "" {
+		return fmt.Errorf("missing chunk index")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(index)+"/_refresh", nil)
+	if err != nil {
+		return err
+	}
+	res, err := perform(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var result struct {
+		Shards *struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("refresh chunk index %s: %w", index, err)
+	}
+	if res.StatusCode == http.StatusNotFound && result.Error.Type == "index_not_found_exception" {
+		return nil
+	}
+	if res.StatusCode != http.StatusOK || result.Shards == nil || result.Shards.Failed != 0 {
+		return fmt.Errorf("incomplete refresh of chunk index %s (HTTP %d)", index, res.StatusCode)
+	}
+	return nil
 }

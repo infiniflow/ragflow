@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 jest.mock('@/constants/agent', () => ({
   Operator: {
     TavilySearch: 'TavilySearch',
@@ -13,9 +29,14 @@ jest.mock('@/constants/agent', () => ({
     Search1APISearch: 'Search1APISearch',
     Search1APICrawl: 'Search1APICrawl',
     SearchApiSearch: 'SearchApiSearch',
+    TinyFishSearch: 'TinyFishSearch',
+    OctenSearch: 'OctenSearch',
     Begin: 'Begin',
+    Agent: 'Agent',
+    Retrieval: 'Retrieval',
     SpecStreamSearch: 'SpecStreamSearch',
     SpecStreamExtract: 'SpecStreamExtract',
+    OneCLIRequest: 'OneCLIRequest',
   },
   AgentDialogueMode: { Webhook: 'Webhook' },
 }));
@@ -311,6 +332,377 @@ describe('clearSensitiveFields', () => {
       expect(dsl.tools[0].params.api_key).toBe('searchapi-tool-secret');
     },
   );
+
+  it.each([
+    'OctenSearch',
+    'octensearch',
+    'octen',
+    'octen_search',
+    ' OctenSearch ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'octen-graph-secret',
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'octen-tool-secret',
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe('octen-graph-secret');
+      expect(dsl.tools[0].params.api_key).toBe('octen-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'OctenSearch' }],
+    ['name', { name: 'octen_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'OctenSearch' },
+    ],
+  ])(
+    'clears an Octen tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'octen-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('octen-tool-secret');
+    },
+  );
+
+  it.each([
+    'TinyFishSearch',
+    'tinyfishsearch',
+    'tinyfish',
+    'tinyfish_search',
+    ' TinyFishSearch ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'tinyfish-graph-secret',
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'tinyfish-tool-secret',
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe(
+        'tinyfish-graph-secret',
+      );
+      expect(dsl.tools[0].params.api_key).toBe('tinyfish-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'TinyFishSearch' }],
+    ['name', { name: 'tinyfish_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'TinyFishSearch' },
+    ],
+  ])(
+    'clears a TinyFish tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'tinyfish-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('tinyfish-tool-secret');
+    },
+  );
+
+  it.each([
+    ['top-level function_name', { function_name: 'tinyfish' }, {}],
+    ['params.function_name', {}, { function_name: 'tinyfish_search' }],
+  ])(
+    'clears an unregistered component that builds TinyFish through %s',
+    (_label, topLevel, extraParams) => {
+      const dsl = {
+        tools: [
+          {
+            component_name: 'CustomSearch',
+            ...topLevel,
+            params: {
+              api_key: 'tinyfish-tool-secret',
+              top_n: 5,
+              ...extraParams,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('tinyfish-tool-secret');
+    },
+  );
+
+  it('clears a OneCLI session token from an Agent tool and keeps the API address', () => {
+    const tool = (componentName: string) => ({
+      component_name: componentName,
+      name: 'OneCLI',
+      params: {
+        api_key: 'oc_agent_session-token',
+        api_url: 'https://onecli.example.test',
+      },
+    });
+    const dsl = {
+      graph: {
+        nodes: [
+          {
+            data: {
+              label: 'Agent',
+              form: { tools: [tool('OneCLIRequest'), tool('onecli_request')] },
+            },
+          },
+        ],
+      },
+      components: {
+        'Agent:0': {
+          obj: {
+            component_name: 'Agent',
+            params: { tools: [tool('OneCLIRequest'), tool(' onecli ')] },
+          },
+        },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    for (const sanitizedTool of [
+      ...sanitized.graph.nodes[0].data.form.tools,
+      ...sanitized.components['Agent:0'].obj.params.tools,
+    ]) {
+      expect(sanitizedTool.params).toEqual({
+        api_key: '',
+        api_url: 'https://onecli.example.test',
+      });
+    }
+    expect(JSON.stringify(sanitized)).not.toContain('oc_agent_');
+    expect(dsl.graph.nodes[0].data.form.tools[0].params.api_key).toBe(
+      'oc_agent_session-token',
+    );
+  });
+
+  it('clears a OneCLI session token built by function_name or kept in tool_params', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'CustomCall',
+          function_name: 'onecli',
+          params: { api_key: 'oc_agent_via-function-name' },
+        },
+        { component_name: 'OneCLIRequest', function_name: 'api_call' },
+        {
+          component_name: 'Retrieval',
+          function_name: 'onecli',
+          params: { api_key: 'retrieval-setting' },
+        },
+        'kb_lookup',
+        'crm_call',
+      ],
+      tool_params: {
+        onecli: { api_key: 'oc_agent_alias-keyed' },
+        api_call: { api_key: 'oc_agent_named' },
+        crm_call: {
+          component_name: 'OneCLIRequest',
+          api_key: 'oc_agent_direct',
+        },
+        kb_lookup: { component_name: 'Retrieval', api_key: 'kept-setting' },
+        tinyfish: { api_key: 'tinyfish-secret' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl) as any;
+
+    expect(sanitized.tools[0].params.api_key).toBe('');
+    expect(sanitized.tools[2].params.api_key).toBe('retrieval-setting');
+    expect(sanitized.tool_params.onecli.api_key).toBe('');
+    expect(sanitized.tool_params.api_call.api_key).toBe('');
+    expect(sanitized.tool_params.crm_call).toEqual({
+      component_name: 'OneCLIRequest',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.kb_lookup.api_key).toBe('kept-setting');
+    // Both owners of tool_params secrets are cleared in one pass.
+    expect(sanitized.tool_params.tinyfish.api_key).toBe('');
+    expect(JSON.stringify(sanitized)).not.toContain('oc_agent_');
+  });
+
+  it('clears a tool_params token when the entry carries a misleading name', () => {
+    // BuildByName reads only component_name from these params, so `name` and
+    // `tool_name` do not change which tool the key builds.
+    const dsl = {
+      tools: ['onecli', 'tinyfish'],
+      tool_params: {
+        onecli: { name: 'perplexity', api_key: 'oc_agent_named-otherwise' },
+        tinyfish: { tool_name: 'Retrieval', api_key: 'tinyfish-secret' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl) as any;
+
+    expect(sanitized.tool_params.onecli).toEqual({
+      name: 'perplexity',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.tinyfish.api_key).toBe('');
+  });
+
+  it('clears a UI operator without a Go tool that builds TinyFish by function_name', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'Bing',
+          function_name: 'tinyfish',
+          params: { api_key: 'tinyfish-via-bing' },
+        },
+      ],
+    };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe('');
+  });
+
+  it('clears a tool_params entry that names the TinyFish component itself', () => {
+    const dsl = {
+      tools: ['web_lookup', 'kb_lookup'],
+      tool_params: {
+        web_lookup: { component_name: 'TinyFishSearch', api_key: 'direct-key' },
+        kb_lookup: { component_name: 'Retrieval', api_key: 'kept-setting' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    expect(sanitized.tool_params.web_lookup).toEqual({
+      component_name: 'TinyFishSearch',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.kb_lookup.api_key).toBe('kept-setting');
+  });
+
+  it('leaves a registered component named tinyfish by function_name alone', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'Retrieval',
+          function_name: 'tinyfish',
+          params: { api_key: 'retrieval-setting', kb_ids: ['kb-a'] },
+        },
+      ],
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    expect(sanitized.tools[0].params.api_key).toBe('retrieval-setting');
+  });
+
+  it('clears TinyFish keys an Agent supplies in tool_params', () => {
+    const agentParams = () => ({
+      tools: [
+        { component_name: 'TinyFishSearch' },
+        { component_name: 'TinyFishSearch', function_name: 'web_lookup' },
+        { component_name: 'Retrieval', function_name: 'kb_lookup' },
+      ],
+      tool_params: {
+        tinyfish: { api_key: 'alias-secret', top_n: 5 },
+        web_lookup: { api_key: 'named-secret' },
+        kb_lookup: { kb_ids: ['kb-a'] },
+      },
+    });
+    const dsl = {
+      graph: {
+        nodes: [{ data: { label: 'Agent', form: agentParams() } }],
+      },
+      components: {
+        'Agent:0': { obj: { component_name: 'Agent', params: agentParams() } },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    for (const params of [
+      sanitized.graph.nodes[0].data.form,
+      sanitized.components['Agent:0'].obj.params,
+    ]) {
+      expect(params.tool_params.tinyfish).toEqual({ api_key: '', top_n: 5 });
+      expect(params.tool_params.web_lookup).toEqual({ api_key: '' });
+      expect(params.tool_params.kb_lookup).toEqual({ kb_ids: ['kb-a'] });
+    }
+    expect(dsl.graph.nodes[0].data.form.tool_params.tinyfish.api_key).toBe(
+      'alias-secret',
+    );
+  });
 
   it.each([
     'SpecStreamSearch',

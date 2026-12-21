@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FileType } from '@/constants/file';
 import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import omit from 'lodash/omit';
@@ -48,7 +64,6 @@ export function transformParserParams(params: ParserFormSchemaType) {
             ...filteredSetup,
             parse_method: cur.parse_method,
             layout_recognizer: cur.layout_recognizer,
-            deepdoc_instance_id: cur.deepdoc_instance_id,
             mineru_parse_method: cur.mineru_parse_method,
             mineru_lang: cur.mineru_lang,
             mineru_formula_enable: cur.mineru_formula_enable ?? true,
@@ -96,11 +111,15 @@ export function transformParserParams(params: ParserFormSchemaType) {
           }
           break;
         case FileType.Image:
+          // The unified image contract must survive the save boundary. This is
+          // a whitelist serializer: every contract field has to be listed here
+          // or it is silently dropped after the form writes it.
           filteredSetup = {
             ...filteredSetup,
             ocr_enabled: cur.ocr_enabled || false,
-            ocr_model_id: cur.ocr_model_id,
-            deepdoc_instance_id: cur.deepdoc_instance_id,
+            parse_method: cur.parse_method,
+            layout_recognizer: cur.layout_recognizer,
+            image_vision_model_id: cur.image_vision_model_id,
           };
           break;
         case FileType.Email:

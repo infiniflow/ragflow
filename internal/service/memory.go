@@ -125,10 +125,6 @@ You are an expert at analyzing conversations to extract structured memory.
 `
 
 // TYPE_INSTRUCTIONS contains specific instructions for each memory type extraction.
-// Kept in lockstep with Python's memory/utils/prompt_util.py TYPE_INSTRUCTIONS —
-// both implementations drive the same extraction contract, and a rule present on
-// only one side (e.g. the semantic Default line) drifts extraction behavior across
-// languages (see #18415).
 var TYPE_INSTRUCTIONS = map[string]string{
 	"semantic": `
 **EXTRACT SEMANTIC KNOWLEDGE:**
@@ -556,9 +552,9 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 	if err := permission.NewDatabaseChecker(s.db).CheckFeature(ctx, "memory", permission.ActionWrite); err != nil {
 		return nil, err
 	}
-	// Resolve tenant model IDs, mirroring Python's ensure_tenant_model_ids_for_params.
-	// Resolution failure is non-fatal (e.g. Builtin models that have no
-	// tenant_model row) — we leave the tenant_*_id fields nil and proceed.
+	// Resolve tenant model IDs. Resolution failure is non-fatal (e.g. Builtin
+	// models that have no tenant_model row) — leave the tenant_*_id fields nil
+	// and proceed.
 	modelFactory := NewModelFactory()
 	if req.LLMID != "" && req.TenantLLMID == nil {
 		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, req.LLMID)
@@ -636,6 +632,10 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		SystemPrompt:     &systemPrompt,
 	}
 
+	// embd_id / llm_id are authoritative: persist the resolved row id (or gp-
+	// reference) there too, keeping tenant_*_id in sync during dual-write.
+	memory.EmbdID = ModelWriteRef(memory.EmbdID, ptrStringValue(req.TenantEmbdID))
+	memory.LLMID = ModelWriteRef(memory.LLMID, ptrStringValue(req.TenantLLMID))
 	// Attach tenant model IDs (string form) to memory
 	if req.TenantEmbdID != nil {
 		memory.TenantEmbdID = req.TenantEmbdID
@@ -657,7 +657,7 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		return nil, fmt.Errorf("could not create new memory: %w", err)
 	}
 
-	return formatRetDataFromMemory(createdMemory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(createdMemory)), nil
 }
 
 // UpdateMemory updates an existing memory with the provided fields
@@ -731,45 +731,66 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 		updateDict["permissions"] = perm
 	}
 
-	// Resolve tenant model IDs when llm_id / embd_id is provided, mirroring
-	// Python's ensure_tenant_model_ids_for_params. The frontend sends model
-	// names (or model_id UUIDs); the backend must resolve them to
+	// Resolve tenant model IDs when llm_id / embd_id is provided. The frontend
+	// sends model names (or model_id UUIDs); the backend must resolve them to
 	// tenant_model row IDs so downstream code that depends on
 	// tenant_llm_id / tenant_embd_id stays consistent after an update.
 	// Resolution failure is non-fatal (e.g. Builtin models).
 	modelFactory := NewModelFactory()
 	if req.LLMID != nil {
-		updateDict["llm_id"] = *req.LLMID
-		if req.TenantLLMID == nil && *req.LLMID != "" {
+		// When the caller round-trips both llm_id and tenant_llm_id, the paired
+		// tenant value is the resolved row id; use it as such instead of leaving
+		// the authoritative llm_id as a composite display name.
+		resolvedLLMID := strings.TrimSpace(ptrStringValue(req.TenantLLMID))
+		if resolvedLLMID == "" && *req.LLMID != "" {
 			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, *req.LLMID)
 			if err != nil {
 				common.Warn("UpdateMemory: failed to resolve tenant LLM id",
 					zap.String("tenant_id", ownerTenantID), zap.String("llm_id", *req.LLMID), zap.Error(err))
-			} else if info != nil && info.ID != "" {
-				updateDict["tenant_llm_id"] = info.ID
+			} else if info != nil {
+				resolvedLLMID = info.ID
 			}
+		}
+		// llm_id is authoritative: persist the resolved row id (or gp-
+		// reference) there too, keeping tenant_llm_id in sync.
+		updateDict["llm_id"] = ModelWriteRef(*req.LLMID, resolvedLLMID)
+		if resolvedLLMID != "" {
+			updateDict["tenant_llm_id"] = resolvedLLMID
 		}
 	}
 
 	if req.EmbdID != nil {
-		updateDict["embd_id"] = *req.EmbdID
-		if req.TenantEmbdID == nil && *req.EmbdID != "" {
+		// Same paired-ID handling as llm_id: the tenant value from a
+		// round-tripped request is the resolved row id.
+		resolvedEmbdID := strings.TrimSpace(ptrStringValue(req.TenantEmbdID))
+		if resolvedEmbdID == "" && *req.EmbdID != "" {
 			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeEmbedding, *req.EmbdID)
 			if err != nil {
 				common.Warn("UpdateMemory: failed to resolve tenant embedding id",
 					zap.String("tenant_id", ownerTenantID), zap.String("embd_id", *req.EmbdID), zap.Error(err))
-			} else if info != nil && info.ID != "" {
-				updateDict["tenant_embd_id"] = info.ID
+			} else if info != nil {
+				resolvedEmbdID = info.ID
 			}
+		}
+		// embd_id is authoritative (dual-written with tenant_embd_id).
+		updateDict["embd_id"] = ModelWriteRef(*req.EmbdID, resolvedEmbdID)
+		if resolvedEmbdID != "" {
+			updateDict["tenant_embd_id"] = resolvedEmbdID
 		}
 	}
 
 	if req.TenantLLMID != nil {
 		updateDict["tenant_llm_id"] = *req.TenantLLMID
+		if _, ok := updateDict["llm_id"]; !ok {
+			updateDict["llm_id"] = ModelWriteRef("", *req.TenantLLMID)
+		}
 	}
 
 	if req.TenantEmbdID != nil {
 		updateDict["tenant_embd_id"] = *req.TenantEmbdID
+		if _, ok := updateDict["embd_id"]; !ok {
+			updateDict["embd_id"] = ModelWriteRef("", *req.TenantEmbdID)
+		}
 	}
 
 	if req.MemoryType != nil && len(req.MemoryType) > 0 {
@@ -834,7 +855,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	}
 
 	if len(updateDict) == 0 {
-		return formatRetDataFromMemory(currentMemory), nil
+		return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(currentMemory)), nil
 	}
 
 	currentMemoryTypes := dao.GetMemoryTypeHuman(currentMemory.MemoryType)
@@ -936,7 +957,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	updateDict = filteredUpdateDict
 
 	if len(updateDict) == 0 {
-		return formatRetDataFromMemory(currentMemory), nil
+		return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(currentMemory)), nil
 	}
 
 	notAllowedUpdate := []string{}
@@ -978,7 +999,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 		return nil, fmt.Errorf("failed to get updated memory: %w", err)
 	}
 
-	return formatRetDataFromMemory(updatedMemory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(updatedMemory)), nil
 }
 
 func normalizeMemoryTypes(memoryTypes []string) []string {
@@ -1054,9 +1075,9 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 	return nil
 }
 
-// ForgetMessage marks a memory message as forgotten by setting forget_at.
-// This mirrors Python memory_api_service.forget_message and keeps the message
-// record for retention/cleanup policies instead of deleting it immediately.
+// ForgetMessage marks a memory message as forgotten by setting forget_at,
+// keeping the message record for retention/cleanup policies instead of
+// deleting it immediately.
 func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, messageID int64) error {
 	memory, err := s.memoryWithAccess(ctx, memoryID, permission.OperationUpdate)
 	if err != nil {
@@ -1321,11 +1342,9 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 }
 
 // memoryMessageNotForgottenCondition returns the filter that hides forgotten
-// messages, i.e. records whose forget_at is set. Python's message store
-// connectors apply the same default (hide_forgotten=True), for example
-// memory/utils/es_conn.py and memory/utils/ob_conn.py, so memory retrievals
-// must skip these records regardless of the backing engine. OceanBase's memory
-// handling adds the same must_not when the caller leaves it absent.
+// messages, i.e. records whose forget_at is set, so memory retrievals skip
+// forgotten records across all backing engines. OceanBase's memory handling
+// adds the same must_not when the caller leaves it absent.
 func memoryMessageNotForgottenCondition() map[string]interface{} {
 	return map[string]interface{}{
 		"must_not": map[string]interface{}{"exists": "forget_at"},
@@ -1365,10 +1384,8 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	if _, ok := conditionDict["status"]; !ok {
 		conditionDict["status"] = 1
 	}
-	// SearchMessage hides forgotten messages by default, matching Python's
-	// MessageService.search_message which relies on hide_forgotten=True in the
-	// store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
+	// Hide forgotten messages by default so non-OceanBase engines do not
+	// return records whose forget_at is set.
 	for key, value := range memoryMessageNotForgottenCondition() {
 		if _, present := conditionDict[key]; !present {
 			conditionDict[key] = value
@@ -1614,8 +1631,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if err != nil {
 		return nil, err
 	}
-	// Query: true — the memory store is searched by question (Python
-	// memory/services/query.py uses emb_mdl.encode_queries).
+	// Query: true — the memory store is searched by question.
 	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil)
 	if err != nil {
 		return nil, err
@@ -1671,10 +1687,8 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
 		conditionDict["session_id"] = sessionID
 	}
-	// Hide forgotten messages by default, matching Python's
-	// MessageService.get_recent_messages which relies on hide_forgotten=True in
-	// the store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
+	// Hide forgotten messages by default so non-OceanBase engines do not
+	// return records whose forget_at is set.
 	for key, value := range memoryMessageNotForgottenCondition() {
 		if _, present := conditionDict[key]; !present {
 			conditionDict[key] = value
@@ -1808,8 +1822,8 @@ func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, mem
 		memoryMap := map[string]interface{}{
 			"id":                  resp.ID,
 			"user_id":             resp.UserID,
-			"llm_id":              ResolveTenantModelDisplayName(ctx, s.db, ptrStringValue(resp.TenantLLMID), resp.LLMID, modelNameCache),
-			"embd_id":             ResolveTenantModelDisplayName(ctx, s.db, ptrStringValue(resp.TenantEmbdID), resp.EmbdID, modelNameCache),
+			"llm_id":              ResolveTenantModelDisplayName(ctx, s.db, resp.LLMID, resp.LLMID, modelNameCache),
+			"embd_id":             ResolveTenantModelDisplayName(ctx, s.db, resp.EmbdID, resp.EmbdID, modelNameCache),
 			"name":                resp.Name,
 			"avatar":              resp.Avatar,
 			"tenant_id":           resp.TenantID,
@@ -1906,7 +1920,7 @@ func (s *MemoryService) getMemoryConfig(ctx context.Context, memoryID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("get memory %q: %w", memoryID, err)
 	}
-	return formatRetDataFromMemoryListItem(memory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemoryListItem(memory)), nil
 }
 
 func (s *MemoryService) GetMemoryMessages(ctx context.Context, memoryID string, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {
@@ -2174,13 +2188,12 @@ func memoryMessageKey(value interface{}) string {
 }
 
 // sortMemoryExtractMessages orders the extracts grouped under one raw message
-// by the combined key (valid_at desc, message_id asc), porting the Python fix
-// in memory/services/messages.py (PR #21246). The engine query only sorts by
-// valid_at, so facts sharing a second-granularity valid_at — the common case,
-// since extraction stamps them with the conversation time — come back in
-// storage order, which reshuffles whenever a document is rewritten (e.g. an
-// enable/disable toggle). Two stable passes mirror the Python sort calls:
-// the tie-breaker ascending first, then the primary key descending.
+// by the combined key (valid_at desc, message_id asc). The engine query only
+// sorts by valid_at, so facts sharing a second-granularity valid_at — the
+// common case, since extraction stamps them with the conversation time — come
+// back in storage order, which reshuffles whenever a document is rewritten
+// (e.g. an enable/disable toggle). Two stable passes apply the tie-breaker
+// ascending first, then the primary key descending.
 func sortMemoryExtractMessages(extracts []map[string]interface{}) {
 	sort.SliceStable(extracts, func(i, j int) bool {
 		return memoryMessageIDSortKey(extracts[i]["message_id"]) < memoryMessageIDSortKey(extracts[j]["message_id"])
@@ -2193,7 +2206,7 @@ func sortMemoryExtractMessages(extracts []map[string]interface{}) {
 // memoryMessageIDSortKey renders a message_id as a number for ordering.
 // Elasticsearch returns it as a JSON number and Infinity as a string, so a
 // plain string comparison would order "10" before "9". Missing or unparseable
-// values sort first, matching Python's _message_id_sort_key.
+// values sort first (-1).
 func memoryMessageIDSortKey(value interface{}) int64 {
 	switch v := value.(type) {
 	case int64:
@@ -2212,8 +2225,7 @@ func memoryMessageIDSortKey(value interface{}) int64 {
 
 // memoryValidAtSortKey renders valid_at as a comparable string. Timestamps
 // are stored normalized as "YYYY-MM-DD HH:mm:ss", so lexicographic order is
-// chronological order. Missing values become "", sorting oldest, matching
-// Python's _valid_at_sort_key.
+// chronological order. Missing values become "", sorting oldest.
 func memoryValidAtSortKey(value interface{}) string {
 	if value == nil {
 		return ""
@@ -2266,6 +2278,20 @@ func formatRetDataFromMemory(memory *entity.Memory) *CreateMemoryResponse {
 		OwnerName:  nil,
 		MemoryType: memoryTypes,
 	}
+	return resp
+}
+
+// withResolvedModelDisplayNames restores caller-facing model references on a
+// memory response. The authoritative *_id columns hold resolved tenant_model
+// row IDs, so create/update/config responses need the same reverse lookup the
+// list path already performs.
+func (s *MemoryService) withResolvedModelDisplayNames(ctx context.Context, resp *CreateMemoryResponse) *CreateMemoryResponse {
+	if resp == nil {
+		return nil
+	}
+	cache := make(map[string]string, 2)
+	resp.LLMID = ResolveTenantModelDisplayName(ctx, s.db, resp.LLMID, resp.LLMID, cache)
+	resp.EmbdID = ResolveTenantModelDisplayName(ctx, s.db, resp.EmbdID, resp.EmbdID, cache)
 	return resp
 }
 

@@ -21,8 +21,10 @@ import { TimezoneList } from '@/constants/setting';
 import { supportedLanguages } from '@/locales/config';
 import { type FC, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useCapabilities } from '@/hooks/use-local-source';
 import { AccountField } from '../components/account-field';
 import { usePreferences } from './hooks/use-preferences';
+import { WorkingDirectoryField } from './working-directory';
 
 const SelectTriggerClassName = 'w-full border-0 bg-bg-input';
 
@@ -47,6 +49,7 @@ const PreferencesPage: FC = () => {
     selectTimezone,
     changeLanguage,
   } = usePreferences();
+  const { capabilities } = useCapabilities();
 
   const themeOptions = useMemo(
     () => [
@@ -99,6 +102,10 @@ const PreferencesPage: FC = () => {
             triggerClassName={SelectTriggerClassName}
           />
         </AccountField>
+
+        {/* The working directory is a desktop-build concept: the server build
+            reports desktop=false and never renders it. */}
+        {capabilities.desktop && <WorkingDirectoryField />}
       </div>
     </article>
   );

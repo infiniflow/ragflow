@@ -1,17 +1,17 @@
 //
-//  Copyright (c) 2026 InfiniFlow. All rights reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//  RAGFlow Enterprise Edition — Proprietary and Confidential.
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//  This file is part of the RAGFlow Enterprise Edition and is licensed,
-//  not sold, under the RAGFlow Enterprise Commercial License Agreement.
-//  Unauthorized copying, modification, distribution, or disclosure of this
-//  file, via any medium, is strictly prohibited.
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-//  Portions of this file may incorporate code from RAGFlow Community Edition,
-//  which is licensed under the Apache License, Version 2.0.
-//
-//  For commercial licensing inquiries: sales@infiniflow.ai
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package cli
@@ -27,6 +27,33 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestAdminActivateUserSendsEmailAndBoolean(t *testing.T) {
+	var requests atomic.Int32
+	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v1/admin/users/user@example.com/status" || body["enabled"] != false {
+			t.Errorf("activation request = %s %s %v", r.Method, r.URL, body)
+		}
+		io.WriteString(w, `{"code":0}`)
+	}))
+	client.LoginToken = new("admin-token")
+	c := &CLI{Config: &CommandLineConfig{CLIMode: AdminMode}, AdminServerClient: client}
+	cmd, err := NewParser("ALTER USER ACTIVE 'user@example.com' off;").Parse(AdminMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecuteCommand(1, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want 1", got)
+	}
+}
 
 func TestAdminListUserAgentsCommandPassesOptions(t *testing.T) {
 	tests := []struct {
