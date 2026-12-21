@@ -66,7 +66,7 @@ type documentServiceIface interface {
 	GetDocumentsByAuthorID(ctx context.Context, authorID, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	GetThumbnails(ctx context.Context, docIDs []string) (map[string]string, error)
 	GetDocumentImage(ctx context.Context, imageID string) ([]byte, error)
-	GetDocumentImageForDocument(ctx context.Context, docID, imageID string) ([]byte, error)
+	GetDocumentImageForDocument(ctx context.Context, docID, imageID, chunkID string) ([]byte, error)
 	GetDocumentThumbnail(ctx context.Context, docID string) ([]byte, error)
 	GetMetadataSummary(ctx context.Context, kbID string, docIDs []string) (map[string]interface{}, error)
 	GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]interface{}, error)
@@ -218,7 +218,22 @@ func (h *DocumentHandler) GetDocumentImageForDocument(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
-	data, err := h.documentService.GetDocumentImageForDocument(c.Request.Context(), c.Param("id"), c.Param("image_id"))
+	chunkID, scoped := c.GetQuery("chunk_id")
+	if scoped && strings.TrimSpace(chunkID) == "" {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "chunk_id cannot be empty")
+		return
+	}
+	data, err := h.documentService.GetDocumentImageForDocument(c.Request.Context(), c.Param("id"), c.Param("image_id"), chunkID)
+	if scoped {
+		if errors.Is(err, document.ErrDocumentImageNotFound) || err == nil && documentImageContentType(data) == "" {
+			common.Respond(c, http.StatusNotFound, common.CodeNotFound, nil, "Image not found")
+			return
+		}
+		if err != nil {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, "Could not read image")
+			return
+		}
+	}
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, "Image not found: "+err.Error())
 		return
@@ -330,8 +345,7 @@ func (h *DocumentHandler) GetDocumentPreview(c *gin.Context) {
 	// Use the shared preview-headers helper so that safe types get
 	// Content-Disposition: inline with filename, while dangerous
 	// types (HTML, SVG, XML) fall back to forced attachment with
-	// nosniff. Mirrors Python document_api.py:2063 which calls
-	// apply_preview_file_response_headers() with the document name.
+	// nosniff.
 	utility.SetPreviewFileResponseHeaders(c.Writer.Header(), preview.ContentType, ext, preview.FileName)
 
 	c.Data(http.StatusOK, preview.ContentType, preview.Data)
@@ -691,7 +705,7 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	// Use kbID to filter documents.
 	// Note: create_time_from / create_time_to are applied post-query (not at DB level)
-	// so that total reflects the unfiltered count, matching the Python API contract.
+	// so that total reflects the unfiltered count.
 	documents, total, err := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, opts, page, pageSize)
 	if err != nil {
 		common.RespondError(c, 1, "failed to get documents: "+err.Error())
@@ -851,7 +865,7 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 
 // applyDocumentMetadataFilter intersects metadata matches with the existing document scope.
 func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.DocumentListOptions) (dao.DocumentListOptions, string) {
-	// Mirror Python's metadata_condition query-param validation.
+	// Validate that metadata_condition, when provided, is a JSON object.
 	if raw := strings.TrimSpace(c.Query("metadata_condition")); raw != "" {
 		var mc interface{}
 		if err := json.Unmarshal([]byte(raw), &mc); err != nil {
@@ -1062,7 +1076,7 @@ func normalizeRunStatusFilter(statuses []string) []string {
 }
 
 // invalidRunStatuses returns the raw filter values that do not map to a valid
-// run status, mirroring Python's "Invalid filter run status conditions: ...".
+// run status.
 func invalidRunStatuses(statuses []string) []string {
 	invalid := make([]string, 0)
 	for _, status := range statuses {
@@ -1141,8 +1155,7 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 	}
 
 	// Optional parser_config override — only the allow-listed table column keys.
-	// Python ignores malformed or non-object input here instead of failing the
-	// whole upload request.
+	// Ignore malformed or non-object input here instead of failing the whole upload.
 	var override map[string]interface{}
 	if raw := strings.TrimSpace(c.PostForm("parser_config")); raw != "" {
 		var parsed map[string]interface{}
@@ -1274,7 +1287,6 @@ func (h *DocumentHandler) uploadWebDocument(c *gin.Context, kb *entity.Knowledge
 // mapDocKeysWithRunStatus renames a freshly-created document's raw keys to the
 // public response shape (chunk_num→chunk_count, token_num→token_count,
 // kb_id→dataset_id) and sets ingestion_status to UNSTART.
-// Mirrors Python map_doc_keys_with_run_status / map_doc_keys.
 func mapDocKeysWithRunStatus(raw map[string]interface{}) map[string]interface{} {
 	ingestionStatus := "UNSTART"
 	if s, ok := raw["ingestion_status"].(string); ok && s != "" {
@@ -1295,7 +1307,7 @@ func mapDocKeysWithRunStatus(raw map[string]interface{}) map[string]interface{} 
 	return out
 }
 
-// isValidHTTPURL mirrors Python is_valid_url: requires an http/https scheme and a host.
+// isValidHTTPURL reports whether raw is a valid http or https URL with a non-empty host.
 func isValidHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -1836,13 +1848,12 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	}
 	var req document.UpdateDatasetDocumentRequest
 	if err = json.Unmarshal(body, &req); err != nil {
-		// Mirror pydantic's "Field: <f> - Message: <m> - Value: <v>" format.
+		// Format type errors as "Field: <f> - Message: <m> - Value: <v>".
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
 			value := typeErr.Value
 			if rawValue, ok := raw[typeErr.Field]; ok {
-				// Render scalars the way Python's str() does: strings
-				// unquoted, other JSON values verbatim.
+				// Render strings unquoted and other JSON scalars verbatim.
 				var scalar interface{}
 				if jsonErr := json.Unmarshal(rawValue, &scalar); jsonErr == nil {
 					if str, isStr := scalar.(string); isStr {

@@ -77,7 +77,7 @@ const ChatApiKeyModal = ({
                         <div className="flex items-center gap-2">
                           <CopyToClipboard text={tokenItem.token} />
                           <Button
-                            variant="ghost"
+                            variant="delete"
                             size="icon"
                             onClick={() => removeToken(tokenItem.token)}
                           >

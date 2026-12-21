@@ -37,11 +37,11 @@ describe('getDefaultModelIdByField — ocr_id', () => {
     );
   });
 
-  // Corner: a model without a persistent id falls back to the composite value.
-  it('falls back to the composite value when model_id is empty', () => {
+  // A missing persistent id must not be replaced with a legacy composite ref.
+  it('returns empty when model_id is empty', () => {
     expect(
       getDefaultModelIdByField([ocrDefault({ model_id: '' })], 'ocr_id'),
-    ).toBe('PaddleOCR@default@PaddleOCR');
+    ).toBe('');
   });
 
   // Error/edge: a disabled default must not be selected.

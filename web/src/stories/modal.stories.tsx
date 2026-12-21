@@ -178,7 +178,7 @@ export const Default: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Modal Content</h3>
-        <p className="text-muted-foreground">
+        <p className="text-text-secondary">
           This is the default modal with standard size and functionality.
         </p>
       </div>
@@ -216,7 +216,7 @@ const [open, setOpen] = useState(false);
 >
   <div>
     <h3 className="text-lg font-medium mb-2">Modal Content</h3>
-    <p className="text-muted-foreground">
+    <p className="text-text-secondary">
       This is the default modal with standard size and functionality.
     </p>
   </div>
@@ -236,7 +236,7 @@ export const Small: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Small Modal</h3>
-        <p className="text-muted-foreground">
+        <p className="text-text-secondary">
           This is a small modal, suitable for simple confirmations or short
           messages.
         </p>
@@ -281,7 +281,7 @@ const [open, setOpen] = useState(false);
 >
   <div>
     <h3 className="text-lg font-medium mb-2">Small Modal</h3>
-    <p className="text-muted-foreground">
+    <p className="text-text-secondary">
       This is a small modal, suitable for simple confirmations or short messages.
     </p>
   </div>
@@ -301,11 +301,11 @@ export const Large: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Large Modal</h3>
-        <p className="text-muted-foreground mb-4">
+        <p className="text-text-secondary mb-4">
           This is a large modal with more content. It can accommodate forms,
           tables, or other complex content.
         </p>
-        <div className="bg-muted p-4 rounded-md">
+        <div className="bg-bg-card p-4 rounded-md">
           <p>Additional content area</p>
           <p className="mt-2">You can put any content here</p>
         </div>
@@ -350,10 +350,10 @@ const [open, setOpen] = useState(false);
 >
   <div>
     <h3 className="text-lg font-medium mb-2">Large Modal</h3>
-    <p className="text-muted-foreground mb-4">
+    <p className="text-text-secondary mb-4">
       This is a large modal with more content. It can accommodate forms, tables, or other complex content.
     </p>
-    <div className="bg-muted p-4 rounded-md">
+    <div className="bg-bg-card p-4 rounded-md">
       <p>Additional content area</p>
       <p className="mt-2">You can put any content here</p>
     </div>
@@ -373,7 +373,7 @@ export const WithCustomFooter: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Modal with Custom Footer</h3>
-        <p className="text-muted-foreground">
+        <p className="text-text-secondary">
           This modal has a custom footer with multiple buttons.
         </p>
       </div>
@@ -437,7 +437,7 @@ const [open, setOpen] = useState(false);
 >
   <div>
     <h3 className="text-lg font-medium mb-2">Modal with Custom Footer</h3>
-    <p className="text-muted-foreground">
+    <p className="text-text-secondary">
       This modal has a custom footer with multiple buttons.
     </p>
   </div>
@@ -456,7 +456,7 @@ export const WithoutFooter: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Modal without Footer</h3>
-        <p className="text-muted-foreground">
+        <p className="text-text-secondary">
           This modal has no footer. The content area extends to the bottom of
           the modal.
         </p>
@@ -501,7 +501,7 @@ const [open, setOpen] = useState(false);
 >
   <div>
     <h3 className="text-lg font-medium mb-2">Modal without Footer</h3>
-    <p className="text-muted-foreground">
+    <p className="text-text-secondary">
       This modal has no footer. The content area extends to the bottom of the modal.
     </p>
   </div>
@@ -520,11 +520,11 @@ export const FullScreen: Story = {
     children: (
       <div className="h-96 flex flex-col">
         <h3 className="text-lg font-medium mb-2">Full Screen Modal</h3>
-        <p className="text-muted-foreground mb-4">
+        <p className="text-text-secondary mb-4">
           This modal takes up the full screen. Useful for complex workflows or
           when you need maximum space.
         </p>
-        <div className="flex-grow bg-muted rounded-md p-4">
+        <div className="flex-grow bg-bg-card rounded-md p-4">
           <p>Content area that can expand to fill available space</p>
         </div>
       </div>
@@ -568,10 +568,10 @@ const [open, setOpen] = useState(false);
 >
   <div className="h-96 flex flex-col">
     <h3 className="text-lg font-medium mb-2">Full Screen Modal</h3>
-    <p className="text-muted-foreground mb-4">
+    <p className="text-text-secondary mb-4">
       This modal takes up the full screen. Useful for complex workflows or when you need maximum space.
     </p>
-    <div className="flex-grow bg-muted rounded-md p-4">
+    <div className="flex-grow bg-bg-card rounded-md p-4">
       <p>Content area that can expand to fill available space</p>
     </div>
   </div>
@@ -590,7 +590,7 @@ export const LoadingState: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Modal with Loading State</h3>
-        <p className="text-muted-foreground">
+        <p className="text-text-secondary">
           The OK button shows a loading spinner when confirmLoading is true.
         </p>
       </div>
@@ -655,7 +655,7 @@ const handleOk = () => {
 >
   <div>
     <h3 className="text-lg font-medium mb-2">Modal with Loading State</h3>
-    <p className="text-muted-foreground">
+    <p className="text-text-secondary">
       The OK button shows a loading spinner when confirmLoading is true.
     </p>
   </div>
@@ -676,7 +676,7 @@ export const Interactive: Story = {
     children: (
       <div>
         <h3 className="text-lg font-medium mb-2">Interactive Modal</h3>
-        <p className="text-muted-foreground">
+        <p className="text-text-secondary">
           Click OK to see the loading state, or click Cancel/Close to close the
           modal.
         </p>
@@ -738,7 +738,7 @@ function InteractiveModal() {
       >
         <div>
           <h3 className="text-lg font-medium mb-2">Interactive Modal</h3>
-          <p className="text-muted-foreground">
+          <p className="text-text-secondary">
             Click OK to see the loading state, or click Cancel/Close to close the modal.
           </p>
         </div>

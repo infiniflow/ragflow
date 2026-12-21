@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,13 +199,14 @@ Create a concise and faithful summary of the provided text content.
 // RWMutex; tests swap it via SetExtractorChatInvoker.
 type ExtractorComponent struct {
 	Param schema.ExtractorParam
-	// resume holds the extraction mode attachResumeHook registered at
+	// exclusive holds the extraction mode attachExtractorHook registered at
 	// construction; nil when none is enabled.
-	resume resumeHook
+	exclusive extractorHook
+	disabled  bool
 }
 
 // A non-nil hook owns extraction for this component.
-type resumeHook interface {
+type extractorHook interface {
 	Run(ctx context.Context, db *gorm.DB, in extractorInputs, w progress.Window) error
 }
 
@@ -237,10 +239,12 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 			p.LLMID = v
 		}
 
-		attachResumeHook(c, params)
+		if err := attachExtractorHook(c, params); err != nil {
+			return nil, err
+		}
 	}
 
-	if params != nil && c.resume == nil {
+	if params != nil && c.exclusive == nil && !c.disabled {
 
 		// 1. Keywords
 		if kwRaw, ok := params["keywords"].(map[string]any); ok {
@@ -813,6 +817,9 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	// of being re-resolved in every callRaw / fitExtractorMessages.
 	ctx = withExtractorModelCache(ctx)
 	in := c.resolveInputs(inputs)
+	if c.disabled {
+		return map[string]any{"chunks": in.chunks}, ctx.Err()
+	}
 	if in.lang == "" {
 		in.lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
 	}
@@ -838,17 +845,25 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}, nil
 	}
 
-	resumeOn := c.resume != nil
+	// Enrich the original rows in place. Image children are already model
+	// output and only need tokenization and embedding.
+	rows := in.chunks
+	isDescription := func(row map[string]any) bool { return entity.SourceImageID(row) != "" }
+	if slices.ContainsFunc(rows, isDescription) {
+		in.chunks = slices.DeleteFunc(slices.Clone(rows), isDescription)
+	}
+
+	exclusiveOn := c.exclusive != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled
-	phaseWindows := progress.NewSplit(resumeOn, keywordsOn, tagsOn, remainingOn)
+	phaseWindows := progress.NewSplit(exclusiveOn, keywordsOn, tagsOn, remainingOn)
 
 	// The attached mode runs first so its keywords and metadata are
 	// available to downstream stages without triggering generic summary
 	// shadowing.
-	if resumeOn {
-		if err := c.resume.Run(ctx, db, in, phaseWindows.Take(true).WithPhase("chunk:resume")); err != nil {
+	if exclusiveOn {
+		if err := c.exclusive.Run(ctx, db, in, phaseWindows.Take(true)); err != nil {
 			return nil, fmt.Errorf("extractor: %w", err)
 		}
 	}
@@ -884,7 +899,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks": in.chunks,
+		"chunks": rows,
 	}, nil
 }
 
@@ -1989,9 +2004,9 @@ func extractorContextLengthUncached(ctx context.Context, db *gorm.DB, llmID stri
 	return modelcontext.ResolveModelContentLength(ctx, db, tid, llmID, "", "")
 }
 
-// defaultChatModelRef returns the tenant's default chat model reference —
-// the tenant_model UUID when one is pinned, otherwise the composite
-// "model@provider" id — or "" when the tenant has no default chat model.
+// defaultChatModelRef returns the tenant's default chat model reference from
+// the authoritative llm_id column (backfilled to a tenant_model UUID or gp-
+// group reference), or "" when the tenant has no default chat model.
 func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) string {
 	if db == nil {
 		// No database to read the tenant's default chat model from.
@@ -2000,9 +2015,6 @@ func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) stri
 	membership, err := resolveDefaultModelMembership(ctx, db, tenantID)
 	if err != nil || membership == nil {
 		return ""
-	}
-	if membership.TenantLLMID != nil && *membership.TenantLLMID != "" {
-		return *membership.TenantLLMID
 	}
 	return membership.LLMID
 }
@@ -2179,9 +2191,8 @@ func mapInt(v interface{}) int {
 	return n
 }
 
-// init registers Extractor under CategoryIngestion (per plan §4
-// Phase 2.5). Metadata is derived from the Inputs()/Outputs()
-// methods on ExtractorComponent so the API layer (Phase 4) can
+// init registers Extractor under CategoryIngestion. Metadata is derived from
+// the Inputs()/Outputs() methods on ExtractorComponent so the API layer can
 // enumerate the catalog without instantiating the component.
 func init() {
 	c := &ExtractorComponent{}

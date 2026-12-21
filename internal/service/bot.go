@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // BotService is the shared service layer for the public
 // chatbot/agentbot endpoints (api/v1/chatbots/...,
@@ -41,7 +41,6 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
@@ -180,7 +179,7 @@ func embedWebSessionName(subject string) string {
 	if subject == "" {
 		return embedWebSessionNamePrefix
 	}
-	return utility.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
+	return common.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
 }
 
 // AgentbotLogs returns the stored execution timeline for an agentbot run.

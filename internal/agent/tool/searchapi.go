@@ -30,7 +30,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"ragflow/internal/utility"
+	"ragflow/internal/common"
 )
 
 const searchAPIToolName = "searchapi_search"
@@ -287,7 +287,7 @@ func buildSearchAPIReferences(envelope map[string]any) ([]map[string]any, []map[
 		if !ok {
 			continue
 		}
-		content := utility.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
+		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
 		if content == "" {
 			continue
 		}
