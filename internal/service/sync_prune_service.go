@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package service
@@ -47,7 +47,27 @@ func NewSyncPruneService(deleter SyncDocumentDeleter, store DocumentStore) *Sync
 // DeleteStale removes documents missing from the complete source snapshot.
 func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTaskContext, retain map[string]struct{}, onDelete func(docID string, err error)) (int64, error) {
 	sourceType := SourceType(taskContext.Connector.Source, taskContext.Connector.ID)
-	existing, err := s.store.ListIDs(ctx, taskContext.Knowledgebase.ID, sourceType)
+	load := func(ctx context.Context) (map[string]struct{}, error) {
+		return s.store.ListIDs(ctx, taskContext.Knowledgebase.ID, sourceType)
+	}
+	remove := func(ctx context.Context, docID string) error {
+		if s.deleter == nil {
+			return ErrSyncDocumentDeleterNotConfigured
+		}
+		err := s.deleter.DeleteDocument(ctx, docID)
+		if onDelete != nil {
+			onDelete(docID, err)
+		}
+		return err
+	}
+	policy, err := syncPruneIdentityPolicy(ctx, taskContext)
+	if err != nil {
+		return 0, err
+	}
+	if policy != nil {
+		return policy.Prune(ctx, load, retain, remove)
+	}
+	existing, err := load(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -56,13 +76,7 @@ func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTask
 		if _, ok := retain[docID]; ok {
 			continue
 		}
-		if s.deleter == nil {
-			return removed, ErrSyncDocumentDeleterNotConfigured
-		}
-		err = s.deleter.DeleteDocument(ctx, docID)
-		if onDelete != nil {
-			onDelete(docID, err)
-		}
+		err = remove(ctx, docID)
 		if err != nil {
 			return removed, err
 		}

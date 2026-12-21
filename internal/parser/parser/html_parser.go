@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -54,9 +54,9 @@ func (p *HTMLParser) String() string {
 	return "HTMLParser"
 }
 
-// ConfigureFromSetup reads the HTML family setup map. Mirrors the
-// Python parser.py HTML setup keys: remove_header_footer (pre-parse
-// tag strip) and remove_toc (post-parse text heuristic).
+// ConfigureFromSetup reads the HTML family setup keys:
+// remove_header_footer (pre-parse tag strip) and remove_toc (post-parse
+// text heuristic).
 func (p *HTMLParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
@@ -73,13 +73,11 @@ func (p *HTMLParser) ConfigureFromSetup(setup map[string]any) {
 // and independent image items for valid inline image payloads.
 func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	// x/net/html assumes UTF-8 input, so a GBK/Big5/Shift-JIS page would
-	// otherwise surface as U+FFFD mojibake. Decode first, mirroring the
-	// Python dataflow path (RAGFlowHtmlParser decodes the blob via
-	// rag.nlp.find_codec before parsing). See decodeHTMLToUTF8.
+	// otherwise surface as U+FFFD mojibake. Decode to UTF-8 before parsing;
+	// see decodeHTMLToUTF8.
 	data, encName := decodeHTMLToUTF8(data)
 	// remove_header_footer: pre-parse strip of <header>/<footer> tags
-	// and ARIA role=banner/contentinfo elements (mirrors Python
-	// parser.py:1083-1084 remove_header_footer_html_blob).
+	// and ARIA role=banner/contentinfo elements.
 	if p.RemoveHeaderFooter {
 		cleaned, err := stripHTMLHeaderFooter(data)
 		if err != nil {
@@ -118,8 +116,7 @@ func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data 
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}
-	// remove_toc: post-parse text heuristic (mirrors Python
-	// parser.py:1087-1088 remove_toc → remove_contents_table).
+	// remove_toc: post-parse text heuristic to drop table-of-contents items.
 	if p.RemoveTOC {
 		items = removeContentsTable(items, isEnglishItems(items))
 	}
@@ -401,8 +398,8 @@ func walkHTMLBlocksWithState(root *html.Node, out *[]map[string]any, state *html
 }
 
 // renderTableHTML serializes a <table> node back to its outer HTML markup
-// (tags preserved), mirroring Python's HtmlParser which keeps the full
-// <table>…</table> string as the section text. This preserves row/column
+// (tags preserved) so the full <table>…</table> string is kept as the
+// section text. This preserves row/column
 // structure for embedding, retrieval, and LLM rendering, instead of
 // flattening cells into a single text blob. It is used both for top-level
 // tables (walkHTMLBlocks) and for tables reached via the leaf-text extractor
@@ -640,6 +637,12 @@ func walkHTMLLeaf(n *html.Node, w *leafWriter, out *[]map[string]any, layout str
 			if state.err != nil {
 				return
 			}
+			if !w.pre && child.Type == html.ElementNode && child.Data == "pre" {
+				// Give nested code the same verbatim item as a top-level pre.
+				flushLeafText(w, out, layout, trim)
+				htmlLeafTextWithState(child, out, htmlTagToLayout(child.Data), false, state)
+				continue
+			}
 			walkHTMLLeaf(child, w, out, layout, trim, state)
 		}
 		if !w.pre && isBlockTag(n.Data) && w.b.Len() > 0 && !w.endsNL {
@@ -773,6 +776,9 @@ func appendHTMLImageItem(out *[]map[string]any, state *htmlWalkState, src string
 	}
 	if state.refOnly && ref != nil {
 		item["media_ref"] = ref
+		if state.ctx != nil && state.ctx.Value(inlineImagesKey{}) == true && item["text"] != "" {
+			item["alt"] = item["text"]
+		}
 	}
 	if parentTableID != "" {
 		item["parent_table_id"] = parentTableID

@@ -274,7 +274,9 @@ func buildParallelOuterWorkflow(
 		}
 		localState.SetGlobal("__item__", itemMap["item"])
 		localState.SetGlobal("__index__", index)
-		return runtime.WithDeferredNodeRegistry(runtime.WithState(withAgentNodeParent(ctx, key), localState)), nil
+		ctx = runtime.WithState(withAgentNodeParent(ctx, key), localState)
+		ctx = runtime.WithParallelMessageScope(ctx)
+		return runtime.WithDeferredNodeRegistry(ctx), nil
 	}))
 
 	parNode, err := workflowx.AddParallelNode[map[string]any, map[string]any](

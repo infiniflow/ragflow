@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -158,6 +174,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: 'Help',
+      teamInvitation: 'Team invitation',
     },
     home: {
       banner: 'Featured updates',
@@ -366,16 +383,21 @@ export default {
         'Analyzes conversation content, extracts key information, and generates structured memory summaries.',
       embeddingModelTooltip:
         'Converts text into numerical vectors for meaning similarity search and memory retrieval.',
+      decisionModel: 'Decision model',
+      decisionModelTooltip:
+        'Optional. A decision model — not a chat model. It answers with label probabilities, so it does two jobs: it screens stored rows before they are merged (a restatement, a contradiction or small talk is recognised instead of being written as a new observation), and it reranks what recall returns. Leave empty to merge every row unscreened and to keep the fused recall order.',
+      rerankModel: 'Rerank model',
+      rerankModelTooltip:
+        'Optional fallback. Used to order recall results only when no decision model is configured; a decision model, being the sharper of the two, wins when both are set.',
       embeddingModelError:
         'Memory type is required and "raw" cannot be deleted.',
       memoryTypeTooltip: `Raw: The raw dialogue content between the user and the agent (Required by default).
-Semantic Memory: General knowledge and facts about the user and world.
-Episodic Memory: Time-stamped records of specific events and experiences.
-Procedural Memory: Learned skills, habits, and automated procedures.`,
+Memory facts: Facts extracted from the conversation, built into a hindsight-style fact graph.`,
       raw: 'raw',
-      semantic: 'semantic',
-      episodic: 'episodic',
-      procedural: 'procedural',
+      memoryFacts: 'Memory Facts',
+      memoryPipeline: 'Compilation pipeline',
+      memoryPipelineTip:
+        'Which built-in pipeline extracts this memory. Memory Facts is the default: it extracts the facts in the conversation and builds the fact graph.',
       editName: 'Edit name',
       memory: 'Memory',
       createMemory: 'Create memory',
@@ -417,6 +439,26 @@ Procedural Memory: Learned skills, habits, and automated procedures.`,
         source: 'Source',
         enable: 'Enable',
         action: 'Action',
+        observations: 'Observations',
+        observationsDescription:
+          'Facts and notes are folded into observations. A restated fact adds evidence; a changed value updates the sentence.',
+        noObservations: 'No observations yet.',
+        observationSources: '{{count}} source(s)',
+        consolidateNow: 'Consolidate now',
+        consolidationQueued: 'Consolidation queued.',
+        retryFailedRows: 'Retry failed rows',
+        consolidationResetQueued: 'Failed rows cleared; consolidation queued.',
+        consolidationQueueFailed: 'Failed to queue consolidation.',
+        consolidationIdle: 'Up to date',
+        consolidationPending: 'Pending',
+        consolidationWaiting: 'Waiting for extraction',
+        consolidationExhausted: 'Gave up after repeated failures',
+        consolidationRunning: 'Running',
+        consolidationFailed: 'Failed',
+        consolidatedAt: 'Consolidated at',
+        neverConsolidated: 'Not consolidated yet',
+        consolidationAttempts: 'Attempts',
+        consolidationError: 'Last error',
       },
       config: {
         titleDescription:
@@ -457,6 +499,28 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       noMoreData: `That's all. Nothing more.`,
       parserRequired: 'Chunk method is required',
       dataFlowRequired: 'Data flow is required',
+      dataSource: 'Data source',
+      dataSourceStandard: 'Standard',
+      dataSourceStandardHint: 'Upload files after creation',
+      dataSourceFolder: 'Local folder',
+      dataSourceFolderHint: 'Index in place, no copy (desktop)',
+      folderPath: 'Folder',
+      folderPathPlaceholder: 'Choose a folder',
+      pickFolder: 'Choose…',
+      pickFolderUnavailable:
+        'The folder dialog is unavailable here; type the absolute path instead.',
+      folderBrowserTitle: 'Choose a folder',
+      folderBrowserHint:
+        'Browse the machine that runs the desktop backend and pick the folder to index in place.',
+      folderBrowserRoots: 'Volumes',
+      folderBrowserUp: 'Up',
+      folderBrowserSelect: 'Select this folder',
+      folderBrowserEmpty: 'No subfolders',
+      folderBrowserLoading: 'Reading folders…',
+      folderBrowserFailed: 'Could not read this folder.',
+      attachFolderFailed:
+        'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
+      folderPathRequired: 'Choose a local folder first',
     },
     knowledgeDetails: {
       infoFields: {
@@ -466,6 +530,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         create_time: 'Created at',
         update_time: 'Updated at',
       },
+      sourceRoot: 'All files',
+      sourceDirectory: 'Folder',
       continueUpload: 'Continue upload',
       uploadPipelineDeletedTitle: 'Parsing pipeline unavailable',
       uploadPipelineDeletedContent:
@@ -797,9 +863,17 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       reRankModelWaring: 'Re-rank model is very time consuming.',
     },
     knowledgeConfiguration: {
+      imageStrategy: 'Image strategy',
+      imageStandard: 'Standard',
+      imageStandardDescription:
+        'Use the default image handling for this chunker. Reparse existing documents to apply changes.',
+      imageReferences: 'Image references',
+      imageReferencesDescription:
+        'Show images with their surrounding text in retrieval results and chat citations. Reparse existing documents to apply changes.',
       builtInSuffix: 'Built in',
       builtInBadge: 'Built in',
       builtInPipelines: 'Built-in pipelines',
+      builtin: 'Built-in',
       parserSelectPlaceholder: 'Select a parser',
       parserOptionUnavailable: 'unavailable',
       parserOptionUnavailableMessage:
@@ -1086,6 +1160,8 @@ Paragraphs:
       randomSeedMessage: 'Random seed is required',
       entityTypes: 'Entity types',
       compilationTemplate: 'Operator',
+      templateGroups: 'Template groups',
+      builtinCompilers: 'Builtin compilers',
       compilationTemplateRequired: 'Please select an operator',
       compilationTemplateUnavailable:
         'The selected operator is unavailable (deleted or no permission), please select another one',
@@ -1097,7 +1173,7 @@ Paragraphs:
       tagName: 'Tag',
       tagMessage: 'Please select a tag',
       frequency: 'Frequency',
-      frequencyMinMessage: 'Frequency must be at least {{min}}',
+      frequencyPositiveMessage: 'Frequency must be greater than 0',
       frequencyMaxMessage: 'Frequency must be at most {{max}}',
       searchTags: 'Search tags',
       tagCloud: 'Cloud',
@@ -1139,6 +1215,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      documentFigure: 'Document figure',
+      figureUnavailable: 'Image unavailable',
+      fullFigureContent: 'Show full chunk',
       noChange: 'No changes were made; nothing was submitted.',
       processingTip:
         'Submitted. The chunk is being processed in the background.',
@@ -1423,9 +1502,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       howUseId: 'How to use chat ID?',
       description: 'Description of assistant',
       descriptionPlaceholder: "I'm a chat assistant.",
-      useKnowledgeGraph: 'Use knowledge graph',
-      useKnowledgeGraphTip:
-        'Whether to use knowledge graph(s) in the specified dataset(s) during retrieval for multi-hop question answering. When enabled, this would involve iterative searches across entity, relationship, and community report chunks, greatly increasing retrieval time.',
       keyword: 'Keyword analysis',
       keywordTip: `Use LLM to analyze user's questions, extract keywords which will be emphasize during the relevance computation. Works well with lengthy queries but will increase response time.`,
       languageTip:
@@ -1891,6 +1967,8 @@ Example: Virtual Hosted Style`,
         'Connect to a public RSS or Atom feed and sync feed entries into your dataset.',
       confluenceDescription:
         'Integrate your Confluence workspace to search documentation.',
+      filesystemDescription:
+        'Index a folder on this computer in place, without copying the files.',
       s3Description:
         'Connect to your AWS S3 bucket to import and sync stored files.',
       google_cloud_storageDescription:
@@ -2346,6 +2424,17 @@ Example: Virtual Hosted Style`,
       profilePage: 'Profile',
       preferences: 'Preferences',
       displayLanguage: 'Display language',
+      workingDirectory: 'Working directory',
+      workingDirectoryDescription:
+        'Where RAGFlow keeps its database, object store and logs. Saving only records the choice: restart the app to use it.',
+      workingDirectoryNoMigration:
+        'Existing data is not moved. The new directory starts empty and the old one is left untouched.',
+      workingDirectoryPick: 'Choose…',
+      workingDirectorySave: 'Save',
+      workingDirectorySaved: 'Working directory saved',
+      workingDirectorySaveFailed: 'Could not save the working directory',
+      workingDirectoryRestart:
+        'Saved. Restart the app to use the new working directory.',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
       profileDescription: 'Update your photo and personal details here.',
@@ -2846,6 +2935,10 @@ Example: Virtual Hosted Style`,
       rechunkRules: 'Rechunking rules',
       rechunkRulesPlaceholder:
         'Describe how the LLM should group source chunks for this compilation task.',
+      outputFields: 'Output fields',
+      outputFieldsTip:
+        'Extra keys this section makes the model emit, declared by the template and rendered into the response format. They are part of the compiled row and are edited in the template, not per group.',
+      outputFieldRequired: 'required',
       configuration: 'Configuration',
       jsonPreview: 'JSON preview',
       compilationTitleSuffix: ' dataset',
@@ -3019,6 +3112,10 @@ Example: Virtual Hosted Style`,
       pleaseUploadAtLeastOneFile: 'Please upload at least one file',
     },
     flow: {
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       exportCurrentPage: 'Export current page',
       tags: 'Tags',
       agentCategory: 'Agent category',
@@ -3542,6 +3639,15 @@ Best for: Documents with flowing, contextually connected content — such as boo
       anySearchExtract: 'AnySearch Extract',
       anySearchExtractDescription:
         'Reads one web page through AnySearch and returns its text. Supports HTML, text, JSON and Markdown (not PDF or Office files). Works without an API key.',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        'Lets the Agent call an API without holding its key. The request goes through the OneCLI gateway, which adds the key from your vault. Only the services you gave the agent session can be reached, and ending or pausing the session in OneCLI stops the calls.',
+      oneCLISessionToken: 'Session token',
+      oneCLISessionTokenTip:
+        'The token of a OneCLI agent session. It starts with oc_agent_. It is not an API key: it works only for the services the session was given, until the session ends.',
+      oneCLIApiUrl: 'OneCLI API URL',
+      oneCLIApiUrlTip:
+        'Leave empty for OneCLI Cloud. For a self-hosted OneCLI, enter the address of its API.',
       anySearchExtractUrl: 'URL',
       anySearchExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
@@ -4173,6 +4279,7 @@ This process aggregates variables from multiple branches into a single variable 
         anySearchSearch: 'Searching with AnySearch',
         anySearchDiscover: 'Looking up AnySearch verticals',
         anySearchExtract: 'Reading the page with AnySearch',
+        oneCLIRequest: 'Calling an API through OneCLI',
         tavilyExtract: 'Reading the page',
         exeSQL: 'Querying database',
         google: 'Searching the web',
@@ -4259,20 +4366,21 @@ This process aggregates variables from multiple branches into a single variable 
       titleChunker: 'Title Chunker',
       manualChunkerDescription:
         'A chunking method for manual-style documents such as product manuals and user guides, with structure-aware splitting that preserves relevant context.',
-      oneChunkerDescription:
-        'No additional configuration is required for this chunker.',
-      qAChunkerDescription:
-        'No additional configuration is required for this chunker.',
+      oneChunkerDescription: 'Keep the document in one chunk.',
+      qAChunkerDescription: 'Create a chunk for each question and answer.',
       tableChunkerDescription:
         'No additional configuration is required for this chunker.',
       pageChunkerDescription:
-        'No additional configuration is required for this chunker.',
+        'Keep the page or slide boundaries provided by the parser.',
       extractor: 'Extractor',
       extractorDescription:
         'Use an LLM to extract structured insights from document chunks—such as summaries, classifications, etc.',
       compiler: 'Compiler',
       compilerDescription:
         'Compiles document chunks using knowledge compilation templates into structured artifacts.',
+      memoryMessage: 'Message',
+      memoryMessageDescription:
+        'Starts a memory pipeline: publishes the conversation a memory task is processing so the extraction nodes downstream can read it.',
       outputFormat: 'Output format',
       fileFormatOptions: {
         pdf: 'PDF',
@@ -4380,6 +4488,15 @@ Important structured information may include: names, dates, locations, events, k
         embedding: 'Embedding',
       },
       filenameEmbeddingWeight: 'Filename embedding weight',
+      memoryWindowChars: 'Window characters',
+      memoryWindowCharsTip:
+        "A conversation is cut into compile units of this many characters, at a paragraph, line or sentence boundary — never mid-sentence. 3000 matches hindsight's retain chunker.",
+      memoryWindowTurns: 'Window turns',
+      memoryWindowTurnsTip:
+        'Most conversation turns one window may hold. Default 30.',
+      memoryWindowGapMinutes: 'Session gap (minutes)',
+      memoryWindowGapMinutesTip:
+        'A silence longer than this ends a window and starts another sitting. Default 30.',
       tokenizerFieldsOptions: {
         text: 'Processed text',
         keywords: 'Keywords',
@@ -4539,6 +4656,10 @@ Important structured information may include: names, dates, locations, events, k
       exitBulkManage: 'Exit bulk manage',
       selected: 'Selected',
       noServerSelected: 'Please select at least one MCP server',
+      preset: 'Preset',
+      presetPlaceholder: 'Select a preset (optional)',
+      presetTokenTip: 'Enter your API key in Authorization Token.',
+      getApiKey: 'Get an API key',
     },
     search: {
       searchApps: 'Search apps',

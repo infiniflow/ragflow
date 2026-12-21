@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -74,13 +74,19 @@ type RetrySeedCapable interface {
 type SourceDocument struct {
 	SourceID           string
 	SemanticIdentifier string
-	Extension          string
-	Blob               []byte
-	FetchRef           *FetchReference
-	UpdatedAt          time.Time
-	SizeBytes          int64
-	Metadata           map[string]any
-	Fingerprint        string
+	// DisplayName preserves a source's path in metadata; storage keys use a sanitized filename.
+	DisplayName string
+	Extension   string
+	Blob        []byte
+	// Locator is the source-native path of a document whose bytes stay at the
+	// source. It is empty for sources that always hand over bytes, and for a
+	// reference import it is what the document stores instead of an object key.
+	Locator     string
+	FetchRef    *FetchReference
+	UpdatedAt   time.Time
+	SizeBytes   int64
+	Metadata    map[string]any
+	Fingerprint string
 }
 
 // FetchReference describes a lazy document fetch.
@@ -106,20 +112,21 @@ type SyncCheckpoint struct {
 
 // SyncCheckpointState is the running checkpoint for one sync task.
 type SyncCheckpointState struct {
-	Version       int             `json:"version"`
-	TaskID        string          `json:"task_id"`
-	ConnectorID   string          `json:"connector_id"`
-	KBID          string          `json:"kb_id"`
-	WindowStart   *time.Time      `json:"window_start,omitempty"`
-	WindowEnd     time.Time       `json:"window_end"`
-	NextCommitSeq int64           `json:"next_commit_seq"`
-	Checkpoint    *SyncCheckpoint `json:"checkpoint,omitempty"`
-	RestartCount  int             `json:"restart_count,omitempty"`
-	Added         int64           `json:"added,omitempty"`
-	Updated       int64           `json:"updated,omitempty"`
-	Skipped       int64           `json:"skipped,omitempty"`
-	ErrorCount    int64           `json:"error_count,omitempty"`
-	ErrorMsg      string          `json:"error_msg,omitempty"`
+	Version        int             `json:"version"`
+	TaskID         string          `json:"task_id"`
+	ConnectorID    string          `json:"connector_id"`
+	ConfigRevision int64           `json:"config_revision"`
+	KBID           string          `json:"kb_id"`
+	WindowStart    *time.Time      `json:"window_start,omitempty"`
+	WindowEnd      time.Time       `json:"window_end"`
+	NextCommitSeq  int64           `json:"next_commit_seq"`
+	Checkpoint     *SyncCheckpoint `json:"checkpoint,omitempty"`
+	RestartCount   int             `json:"restart_count,omitempty"`
+	Added          int64           `json:"added,omitempty"`
+	Updated        int64           `json:"updated,omitempty"`
+	Skipped        int64           `json:"skipped,omitempty"`
+	ErrorCount     int64           `json:"error_count,omitempty"`
+	ErrorMsg       string          `json:"error_msg,omitempty"`
 }
 
 // SyncRequest describes one fixed sync window.
@@ -134,6 +141,9 @@ type SyncRequest struct {
 	WindowStart   *time.Time
 	WindowEnd     time.Time
 	Resume        *SyncCheckpoint
+	// ImportMode is the binding's mode. A reference binding asks the source to
+	// emit a locator and skip the per-document fetch entirely.
+	ImportMode string
 	// RetrySources lists documents an earlier run failed to fetch. A connector
 	// that implements RetrySeedCapable selects them even when they fall
 	// outside the window.

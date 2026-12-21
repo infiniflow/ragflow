@@ -1,5 +1,3 @@
-//go:build cgo
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build cgo
 
 package component
 
@@ -212,6 +212,11 @@ func (c *visionPDFCropper) acquireSource(ctx context.Context) ([]byte, error) {
 		ref, err := ResolveDocumentStorage(ctx, c.db, docID)
 		if err != nil || ref == nil {
 			return nil, err
+		}
+		if ref.IsLocator() {
+			// A zero-copy document is read at its source; the byte-fetch seam
+			// only knows object storage.
+			return FetchRef(ctx, ref)
 		}
 		return visionSourceFetcher(ctx, ref.Bucket, ref.Path)
 	}

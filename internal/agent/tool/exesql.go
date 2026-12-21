@@ -18,15 +18,12 @@
 //
 // ExeSQL lets an Agent component execute a SQL statement on a
 // user-configured external database and return the rows as
-// column→value maps. It mirrors the Python `agent/tools/exesql.py`
-// semantics: per-invocation open/close of a fresh `database/sql` connection
+// column→value maps via a per-invocation `database/sql` connection
 // scoped to the tool's params (host/port/database/username/password),
-// no ORM, no GORM — those layers are for RAGFlow's own metadata DB
+// without ORM or GORM — those layers are for RAGFlow's own metadata DB
 // (`internal/dao`) and would be the wrong abstraction here.
 //
 // Why `database/sql` (not GORM, not sqlx):
-//   - The Python equivalent uses `pymysql.connect()` / `psycopg2.connect()`
-//     directly with no ORM in the path.
 //   - ExeSQL returns `[]map[string]any` (dynamic schema, LLM-supplied
 //     SQL), so there is nothing to struct-scan — sqlx's headline
 //     feature would be unused.
@@ -97,9 +94,9 @@ const (
 	exesqlDefaultTimeout    = 60 * time.Second
 )
 
-// exesqlConnParams mirrors Python's ExeSQLParam fields. SQL is the only
-// model-emitted runtime input; the remaining fields are Canvas node
-// configuration and are not exposed from Info.
+// exesqlConnParams holds the ExeSQL connection and query configuration. SQL
+// is the only model-emitted runtime input; the remaining fields are Canvas
+// node configuration and are not exposed from Info.
 type exesqlConnParams struct {
 	SQL        string `json:"sql" doc:"The SQL statement to execute. Must be a SELECT (read-only)." required:"true"`
 	DBType     string `json:"db_type" schema:"-"` // mysql | postgres | mariadb | mssql | oceanbase
@@ -127,7 +124,7 @@ func defaultExeSQLConnParams() exesqlConnParams {
 type ExeSQLConnParams = exesqlConnParams
 
 // NewExeSQLConnParams decodes a canvas-node params map into an
-// ExeSQLConnParams. Python defaults are applied before node values;
+// ExeSQLConnParams. Defaults are applied before node values;
 // host, database, and username remain required configuration.
 //
 // Callers (e.g. the Universe A exesqlComponent wrapper) build the
@@ -167,16 +164,14 @@ func NewExeSQLConnParams(params map[string]any) (ExeSQLConnParams, error) {
 	return conn, nil
 }
 
-// exesqlArgs is the JSON shape the model sends in. It matches Python's
-// ExeSQLParam ToolMeta: SQL is the only runtime parameter.
+// exesqlArgs is the JSON shape the model sends in; SQL is the only runtime
+// parameter.
 type exesqlArgs struct {
 	SQL string `json:"sql"`
 }
 
-// exesqlResult is the JSON envelope returned to the model. The shape
-// matches the Python tool's `rows` / `_ERROR` output convention so
-// downstream nodes can pattern-match unchanged. `Columns` lets the
-// caller preserve order even when `Rows` is empty.
+// exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
+// `Columns` lets the caller preserve order even when `Rows` is empty.
 type exesqlResult struct {
 	Columns []string         `json:"columns,omitempty"`
 	Rows    []map[string]any `json:"rows,omitempty"`
@@ -189,8 +184,7 @@ type exesqlResult struct {
 // required.
 //
 // Returning a *sql.DB (not a Tx) means each statement gets its own
-// fresh conn from the pool, matching the Python tool's
-// open → execute → close lifecycle.
+// fresh conn from the pool for an open → execute → close lifecycle.
 type exesqlDialer func(driver, dsn string) (*sql.DB, error)
 
 func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
@@ -198,10 +192,9 @@ func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The Python tool does not pool — every call is a fresh connect.
-	// Match that: set MaxOpenConns=1 and Close() in InvokableRun so
-	// we never leak a connection. Timeouts are honoured by the caller's
-	// context.
+	// Do not pool across tool calls — every invocation uses a fresh connect:
+	// set MaxOpenConns=1 and Close() in InvokableRun so we never leak a
+	// connection. Timeouts are honoured by the caller's context.
 	db.SetMaxOpenConns(1)
 	return db, nil
 }
@@ -248,11 +241,8 @@ func (e *ExeSQLTool) WithExeSQLDialer(d exesqlDialer) *ExeSQLTool {
 	return e
 }
 
-// Info returns the tool's metadata for the chat model. Mirrors the
-// Python ExeSQLParam ToolMeta: only `sql` is visible to the LLM.
-// Connection params are not exposed here —
-// they're set on the tool instance, matching the Python convention
-// where ExeSQLParam fields like `db_type` / `host` are tool
+// Info returns the tool's metadata for the chat model. Only `sql` is
+// visible to the LLM; connection params are set on the tool instance as
 // configuration, not function-call arguments.
 func (e *ExeSQLTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return BuildToolInfo(exesqlToolName, exesqlToolDescription, exesqlConnParams{})
@@ -276,8 +266,7 @@ func (e *ExeSQLTool) ComponentSpec() ComponentSpec {
 // InvokableRun validates the SQL, opens a fresh connection scoped to
 // the tool's params, executes each semicolon-separated statement, and
 // returns the rows. Per-statement errors do not abort the node: they
-// are accumulated in the `Errors` slice of the response (the Python
-// tool does the same — `sql_res.append({"content": msg})`).
+// are accumulated in the response.
 func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	if argumentsInJSON == "" {
 		return exesqlErrorResult(errors.New("exesql: empty arguments")), errors.New("exesql: empty arguments")
@@ -308,10 +297,9 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 
 	// The DB host/port are node-author-controlled and are connected to
 	// server-side, so guard against SSRF (internal hosts, loopback, cloud
-	// metadata) before any driver dispatch — mirroring the
-	// `test_db_connection` endpoint guard. Connect to the validated,
+	// metadata) before any driver dispatch. Connect to the validated,
 	// resolved public IP so a later DNS change cannot rebind the host
-	// to an internal address (mirrors agent/tools/exesql.py PR #15609).
+	// to an internal address.
 	safeHost, ssrfErr := ValidateDBHost(conn.Host)
 	if ssrfErr != nil {
 		return exesqlErrorResult(ssrfErr), ssrfErr

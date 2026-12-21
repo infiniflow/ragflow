@@ -25,7 +25,7 @@ import (
 )
 
 // sentenceSplitRE splits text on Chinese / English / Arabic sentence-ending
-// punctuation.  Matches the Python regex in rag/nlp/search.py:insert_citations.
+// punctuation for citation alignment.
 var sentenceSplitRE = regexp.MustCompile(`([^\|][；。？!！,؛؟.\n]|[a-z؀-ۿ][.?;!،؛؟][ \n])`)
 
 const minSentenceLen = 5
@@ -48,9 +48,8 @@ var badCitationPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\[\s*ref\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*\]`),                // [ref12]
 	regexp.MustCompile(`(?i)\bref\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\b`),                      // ref12
 	// (**ID:5**) / (*ID: 5*) — markdown-asterisk-wrapped parenthetical cites that
-	// models sometimes emit instead of [ID:5]. Mirrors Python agentic_rag.py:885
-	// `re.sub(r"\(\**(ID:\d+)\**\)", r"[\1]", ...)`, which deep-research runs over
-	// its final answer before it reaches the UI.
+	// models sometimes emit instead of [ID:5], normalized before the final answer
+	// reaches the UI.
 	regexp.MustCompile(`\(\s*\**\s*ID\s*[:： ]*\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*\**\s*\)`), // (**ID: 12**)
 }
 
@@ -92,7 +91,7 @@ func replaceStandaloneRefCitations(text string, replacement func(string) string)
 
 // InsertCitations decorates answer with [ID:n] citation markers.
 //
-// Algorithm mirrors Python Dealer.insert_citations:
+// Algorithm:
 //  1. Split into sentences, preserving ``` code blocks.
 //  2. Drop sentences shorter than minSentenceLen.
 //  3. Encode sentences → sentence vectors.

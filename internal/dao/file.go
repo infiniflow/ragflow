@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -663,8 +664,15 @@ func (dao *FileDAO) newAFileFromDataset(ctx context.Context, db *gorm.DB, tenant
 	return file, nil
 }
 
-// addFileFromKB adds a file record from knowledgebase document
+// addFileFromKB adds a file record from knowledgebase document.
+//
+// A mirrored document (one whose bytes stay at a zero-copy source) keeps the
+// folder that mirrors its source path: re-parenting it to the dataset folder on
+// every listing would flatten the tree. Everything else keeps the historical
+// behaviour of living directly under the dataset folder.
 func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string, file2DocumentDAO *File2DocumentDAO) error {
+	mirrored := doc.SourceLocator != nil && *doc.SourceLocator != ""
+
 	var f2dCount int64
 	err := db.WithContext(ctx).Model(&entity.File2Document{}).
 		Where("document_id = ?", doc.ID).
@@ -682,10 +690,24 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 			if mapping.FileID == nil {
 				continue
 			}
+			if mirrored {
+				// A mirrored row belongs to the dataset whose source created it
+				// (its folder, source_type and owner). A second dataset that
+				// links the same file must not re-parent it or take its
+				// ownership; only fill an empty owner.
+				if err := db.WithContext(ctx).Model(&entity.File{}).
+					Where("id = ? AND tenant_id = ? AND source_type = ? AND source_locator IS NOT NULL AND (user_id IS NULL OR user_id = '')",
+						*mapping.FileID, tenantID, doc.SourceType).
+					Update("user_id", ownerUserID).Error; err != nil {
+					return err
+				}
+				continue
+			}
 			// Linking an uploaded file must preserve its folder and owner.
+			updates := map[string]interface{}{"user_id": ownerUserID, "parent_id": datasetFolderID}
 			if err := db.WithContext(ctx).Model(&entity.File{}).
 				Where("id = ? AND tenant_id = ? AND source_type = ?", *mapping.FileID, tenantID, string(entity.FileSourceKnowledgebase)).
-				Updates(map[string]interface{}{"user_id": ownerUserID, "parent_id": datasetFolderID}).Error; err != nil {
+				Updates(updates).Error; err != nil {
 				return err
 			}
 		}
@@ -697,24 +719,34 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 		docName = *doc.Name
 	}
 
-	docLocation := ""
-	if doc.Location != nil {
-		docLocation = *doc.Location
-	}
-
-	fileID := common.GenerateToken()
+	parentID := datasetFolderID
+	sourceType := string(entity.FileSourceKnowledgebase)
 	file := &entity.File{
-		ID:         fileID,
-		ParentID:   datasetFolderID,
+		ID:         common.GenerateToken(),
 		UserID:     ownerUserID,
 		TenantID:   tenantID,
 		CreatedBy:  doc.CreatedBy,
 		Name:       docName,
 		Type:       doc.Type,
 		Size:       doc.Size,
-		Location:   &docLocation,
-		SourceType: "knowledgebase",
+		SourceType: sourceType,
 	}
+	if mirrored {
+		sourceType = doc.SourceType
+		file.SourceType = sourceType
+		parentID = dao.ensureMirrorFolders(ctx, db, doc, datasetFolderID, tenantID, ownerUserID)
+		locator := *doc.SourceLocator
+		file.SourceLocator = &locator
+		identity := "path:" + locator
+		file.SourceIdentity = &identity
+	} else {
+		docLocation := ""
+		if doc.Location != nil {
+			docLocation = *doc.Location
+		}
+		file.Location = &docLocation
+	}
+	file.ParentID = parentID
 
 	if err = db.WithContext(ctx).Create(file).Error; err != nil {
 		return err
@@ -723,7 +755,7 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 	f2dID := common.GenerateToken()
 	f2d := &entity.File2Document{
 		ID:         f2dID,
-		FileID:     &fileID,
+		FileID:     &file.ID,
 		DocumentID: &doc.ID,
 	}
 
@@ -732,4 +764,219 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 	}
 
 	return nil
+}
+
+// AddMirroredFile creates the file row (and its folder chain) for a document
+// whose bytes stay at a zero-copy source. The document service delegates here so
+// a synced document lands in the mirrored tree, not flat under the dataset.
+func (dao *FileDAO) AddMirroredFile(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {
+	return dao.AddMirroredFileTx(ctx, db, doc, datasetFolderID, tenantID, ownerUserID)
+}
+
+// AddMirroredFileTx is AddMirroredFile inside the caller's transaction, which is
+// how an upload commits its document, file row and dataset version together.
+func (dao *FileDAO) AddMirroredFileTx(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {
+	return dao.addFileFromKB(ctx, db, doc, datasetFolderID, tenantID, ownerUserID, NewFile2DocumentDAO())
+}
+
+// IsMirrorRow reports whether a file-manager row was created to mirror a
+// zero-copy source entry (a document's file row or one of its folders). Such a
+// row owns no blob and carries the source path, which is what tells it apart
+// from a file that merely links into the dataset from the user's file space.
+func IsMirrorRow(file *entity.File) bool {
+	if file == nil || file.SourceLocator == nil || *file.SourceLocator == "" {
+		return false
+	}
+	return file.Location == nil || *file.Location == ""
+}
+
+// RemoveMirroredFile deletes a mirrored file row and then walks up the mirror
+// folders, deleting each parent that no longer holds any child. It stops at the
+// first folder that is not a mirror folder (the dataset folder) or still has
+// children, so a folder shared with another document survives until its last
+// document goes.
+func (dao *FileDAO) RemoveMirroredFile(ctx context.Context, db *gorm.DB, file *entity.File) error {
+	if !IsMirrorRow(file) {
+		return nil
+	}
+	if _, err := dao.DeleteByIDs(ctx, db, []string{file.ID}); err != nil {
+		return err
+	}
+	return dao.pruneEmptyMirrorAncestors(ctx, db, file.ParentID, file.SourceType)
+}
+
+// pruneEmptyMirrorAncestors walks up from a removed mirror row and deletes each
+// mirror folder that no longer holds a child. It stops at a folder with
+// children, at a folder owned by another source, or at the dataset folder.
+func (dao *FileDAO) pruneEmptyMirrorAncestors(ctx context.Context, db *gorm.DB, parentID, sourceType string) error {
+	for parentID != "" {
+		var folder entity.File
+		if err := db.WithContext(ctx).Where("id = ?", parentID).First(&folder).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if folder.Type != "folder" || folder.SourceType != sourceType || !IsMirrorRow(&folder) {
+			return nil
+		}
+		var children int64
+		if err := db.WithContext(ctx).Model(&entity.File{}).
+			Where("parent_id = ?", folder.ID).Count(&children).Error; err != nil {
+			return err
+		}
+		if children > 0 {
+			return nil
+		}
+		if _, err := dao.DeleteByIDs(ctx, db, []string{folder.ID}); err != nil {
+			return err
+		}
+		parentID = folder.ParentID
+	}
+	return nil
+}
+
+// PruneOrphanMirrorRows deletes mirrored file rows of one source type that no
+// document mapping references any more and then removes the folders they left
+// empty. It heals rows left behind by deletions made before the document
+// removal learned to clean its mirror view.
+func (dao *FileDAO) PruneOrphanMirrorRows(ctx context.Context, db *gorm.DB, sourceType string) (int64, error) {
+	var rows []entity.File
+	if err := db.WithContext(ctx).
+		Where("source_type = ? AND type <> ?", sourceType, "folder").
+		Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	var removed int64
+	for i := range rows {
+		file := &rows[i]
+		if !IsMirrorRow(file) {
+			continue
+		}
+		var refs int64
+		if err := db.WithContext(ctx).Model(&entity.File2Document{}).
+			Where("file_id = ?", file.ID).Count(&refs).Error; err != nil {
+			return removed, err
+		}
+		if refs > 0 {
+			continue
+		}
+		if _, err := dao.DeleteByIDs(ctx, db, []string{file.ID}); err != nil {
+			return removed, err
+		}
+		removed++
+		if err := dao.pruneEmptyMirrorAncestors(ctx, db, file.ParentID, sourceType); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+// MoveMirrorFile re-points a mirrored file row at the folder that mirrors its
+// new source path. It is the file-tree half of "a rename is not a re-parse".
+func (dao *FileDAO) MoveMirrorFile(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {
+	var mapping entity.File2Document
+	err := db.WithContext(ctx).Where("document_id = ?", doc.ID).First(&mapping).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if mapping.FileID == nil {
+		return nil
+	}
+	updates := map[string]interface{}{
+		"parent_id": dao.ensureMirrorFolders(ctx, db, doc, datasetFolderID, tenantID, ownerUserID),
+	}
+	if doc.Name != nil {
+		updates["name"] = *doc.Name
+	}
+	if doc.SourceLocator != nil {
+		updates["source_locator"] = *doc.SourceLocator
+	}
+	if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", *mapping.FileID).Updates(updates).Error; err != nil {
+		return err
+	}
+	if doc.SourceLocator != nil {
+		// A document linked into another dataset resolves through the same file
+		// row, so its stored address must follow the source move too.
+		return dao.PropagateMirrorLocator(ctx, db, *mapping.FileID, *doc.SourceLocator, doc.ID)
+	}
+	return nil
+}
+
+// PropagateMirrorLocator copies a mirrored file's current locator onto every
+// document mapped to that file row (including documents linked into another
+// dataset), except the one that was just updated by the caller. Copies without
+// a source locator are untouched.
+func (dao *FileDAO) PropagateMirrorLocator(ctx context.Context, db *gorm.DB, fileID, locator, exceptDocID string) error {
+	var mappings []entity.File2Document
+	if err := db.WithContext(ctx).Where("file_id = ?", fileID).Find(&mappings).Error; err != nil {
+		return err
+	}
+	dir := ""
+	if index := strings.LastIndex(locator, "/"); index > 0 {
+		dir = locator[:index]
+	}
+	for _, mapping := range mappings {
+		if mapping.DocumentID == nil || *mapping.DocumentID == "" || *mapping.DocumentID == exceptDocID {
+			continue
+		}
+		if err := db.WithContext(ctx).Model(&entity.Document{}).
+			Where("id = ? AND source_locator IS NOT NULL", *mapping.DocumentID).
+			Updates(map[string]interface{}{
+				"source_locator": locator,
+				"source_dir":     dir,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureMirrorFolders creates the folder rows that mirror a source document's
+// directory, and returns the folder the file row belongs to. Folders are
+// matched by (parent, name, type) so re-running a scan is idempotent.
+func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *entity.Document, rootID, tenantID, ownerUserID string) string {
+	locator := strings.Trim(*doc.SourceLocator, "/")
+	parts := strings.Split(locator, "/")
+	if len(parts) <= 1 {
+		return rootID
+	}
+	parentID := rootID
+	for index := 0; index < len(parts)-1; index++ {
+		name := parts[index]
+		prefix := strings.Join(parts[:index+1], "/")
+		var existing entity.File
+		err := db.WithContext(ctx).
+			Where("tenant_id = ? AND parent_id = ? AND name = ? AND type = ?", tenantID, parentID, name, "folder").
+			First(&existing).Error
+		if err == nil {
+			parentID = existing.ID
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return parentID
+		}
+		identity := "path:" + prefix
+		folderLocator := prefix
+		folder := &entity.File{
+			ID:             common.GenerateToken(),
+			ParentID:       parentID,
+			UserID:         ownerUserID,
+			TenantID:       tenantID,
+			CreatedBy:      doc.CreatedBy,
+			Name:           name,
+			Type:           "folder",
+			SourceType:     doc.SourceType,
+			SourceIdentity: &identity,
+			SourceLocator:  &folderLocator,
+		}
+		if err := db.WithContext(ctx).Create(folder).Error; err != nil {
+			return parentID
+		}
+		parentID = folder.ID
+	}
+	return parentID
 }

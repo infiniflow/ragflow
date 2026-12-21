@@ -132,7 +132,11 @@ func TestCanvasState_RestoreNumberTypesAtSafeIntegerBoundary(t *testing.T) {
 func TestCanvasState_RestoreRejectsInvalidPayloadWithoutChangingState(t *testing.T) {
 	t.Parallel()
 
-	for _, wire := range []string{`{"run_id":"new","env":{"overflow":1e400}}`, `{"run_id":"new"} {}`} {
+	// 1e400 is a syntactically valid JSON number whose magnitude exceeds
+	// float64's range: since the out-of-range fix it is PRESERVED (as a
+	// json.Number), not rejected — so the invalid-payload case here is the
+	// trailing-data one, which a decoder refuses outright.
+	for _, wire := range []string{`{"run_id":"new"} {}`} {
 		state := NewCanvasState("old", "session")
 		state.SetEnv("kept", "value")
 		if err := state.UnmarshalJSON([]byte(wire)); err == nil {
@@ -141,6 +145,18 @@ func TestCanvasState_RestoreRejectsInvalidPayloadWithoutChangingState(t *testing
 		if state.RunID != "old" || state.Env["kept"] != "value" {
 			t.Fatalf("invalid checkpoint changed state: run=%q, env=%#v", state.RunID, state.Env)
 		}
+	}
+	// The out-of-range exponent must not corrupt the restore either: it stays
+	// a json.Number and the rest of the payload still lands.
+	state := NewCanvasState("old", "session")
+	if err := state.UnmarshalJSON([]byte(`{"run_id":"new","env":{"overflow":1e400}}`)); err != nil {
+		t.Fatalf("UnmarshalJSON rejected an out-of-range exponent: %v", err)
+	}
+	if state.RunID != "new" {
+		t.Fatalf("exponent restore = run=%q, env=%#v", state.RunID, state.Env)
+	}
+	if overflow, ok := state.Env["overflow"].(json.Number); !ok || overflow.String() != "1e400" {
+		t.Fatalf("overflow = %#v (%T), want the preserved json.Number", state.Env["overflow"], state.Env["overflow"])
 	}
 }
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import "fmt"
@@ -41,6 +57,8 @@ type EmbeddingCheckResponse struct {
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
 type SearchDatasetsRequest struct {
+	DiversifyDatasets        bool                   `json:"-"`
+	BoostEvidence            bool                   `json:"-"`
 	DatasetIDs               []string               `json:"dataset_ids" binding:"required"`
 	Question                 string                 `json:"question" binding:"required"`
 	Page                     *int                   `json:"page,omitempty"`
@@ -49,7 +67,6 @@ type SearchDatasetsRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
 	KNNNumCandidates         *int                   `json:"knn_num_candidates,omitempty"`
@@ -85,7 +102,6 @@ type SearchDatasetRequest struct {
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocumentIDs              []string               `json:"document_ids,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	KNNTopK                  *int                   `json:"knn_top_k,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"` // Legacy alias for knn_top_k.
 	KNNNumCandidates         *int                   `json:"knn_num_candidates,omitempty"`
@@ -117,7 +133,6 @@ func (req *SearchDatasetRequest) ToSearchDatasetsRequest(datasetID string) *Sear
 		RerankCandidatesCount:    req.RerankCandidatesCount,
 		DocumentIDs:              req.DocumentIDs,
 		DocIDs:                   req.DocIDs,
-		UseKG:                    req.UseKG,
 		KNNTopK:                  req.KNNTopK,
 		TopK:                     req.TopK,
 		KNNNumCandidates:         req.KNNNumCandidates,
