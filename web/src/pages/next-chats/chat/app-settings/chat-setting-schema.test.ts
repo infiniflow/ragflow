@@ -51,6 +51,19 @@ function parseSettings(
 }
 
 describe('buildChatSettingFormSchema', () => {
+  it.each([0, 1024])(
+    'preserves a knowledge budget of %i when saving other settings',
+    (budget) => {
+      const result = parseSettings(
+        { knowledge_compression_tokens: budget },
+        { name: 'Renamed' },
+      );
+      expect(result.data?.prompt_config).toMatchObject({
+        knowledge_compression_tokens: budget,
+      });
+    },
+  );
+
   it('rejects a blank system prompt', () => {
     const result = parseSettings({ system: '' });
     expect(result.success).toBe(false);

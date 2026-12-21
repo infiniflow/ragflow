@@ -194,6 +194,68 @@ func TestPatchChatHandlerSuccess(t *testing.T) {
 	}
 }
 
+func TestChatUpdateRejectsRoundedCompressionBudget(t *testing.T) {
+	db := setupChatHandlerTestDB(t)
+	createChatHandlerTestChat(t, db, "chat-1", "user-1")
+	h := NewChatHandler(service.NewChatService(), service.NewUserService())
+	for _, method := range []string{"PUT", "PATCH"} {
+		for _, literal := range []string{"1.00000000000000001", "1e-400", "128"} {
+			payload := `{"prompt_config":{"knowledge_compression_tokens":` + literal + `}}`
+			c, w := setupGinContextWithUser(method, "/api/v1/chats/chat-1", payload)
+			c.Params = []gin.Param{{Key: "chat_id", Value: "chat-1"}}
+			if method == "PUT" {
+				h.UpdateChat(c)
+			} else {
+				h.PatchChat(c)
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if (resp["code"] == float64(common.CodeSuccess)) != (literal == "128") {
+				t.Errorf("%s budget %s: code=%v message=%v", method, literal, resp["code"], resp["message"])
+			}
+		}
+	}
+}
+
+func TestChatUpdateRejectsUnreadableNumbersBeforeWriting(t *testing.T) {
+	for _, method := range []string{"PUT", "PATCH"} {
+		t.Run(method, func(t *testing.T) {
+			db := setupChatHandlerTestDB(t)
+			createChatHandlerTestChat(t, db, "chat-1", "user-1")
+			h := NewChatHandler(service.NewChatService(), service.NewUserService())
+			for _, payload := range []string{
+				`{"meta_data_filter":{"threshold":1e400}}`,
+				`{"prompt_config":{"rules":[{"weight":-1e400}]}}`,
+			} {
+				c, w := setupGinContextWithUser(method, "/api/v1/chats/chat-1", payload)
+				c.Params = []gin.Param{{Key: "chat_id", Value: "chat-1"}}
+				if method == "PUT" {
+					h.UpdateChat(c)
+				} else {
+					h.PatchChat(c)
+				}
+				var resp map[string]any
+				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if resp["code"] != float64(common.CodeDataError) {
+					t.Fatalf("expected invalid request for %s, got %v", payload, resp)
+				}
+				// A failed read after a successful write would also return an error.
+				var saved entity.Chat
+				if err := db.First(&saved, "id = ?", "chat-1").Error; err != nil {
+					t.Fatalf("chat no longer readable after %s: %v", payload, err)
+				}
+				if saved.PromptConfig["system"] != "sys" || (saved.MetaDataFilter != nil && len(*saved.MetaDataFilter) != 0) {
+					t.Fatalf("invalid request changed the stored chat: %+v", saved)
+				}
+			}
+		})
+	}
+}
+
 func TestUpdateChatHandlerRejectsNonOwner(t *testing.T) {
 	db := setupChatHandlerTestDB(t)
 	createChatHandlerTestChat(t, db, "chat-1", "tenant-2")

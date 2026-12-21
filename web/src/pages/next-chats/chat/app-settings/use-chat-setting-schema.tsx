@@ -42,6 +42,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
     keyword: z.boolean(),
     tts: z.boolean(),
     empty_response: z.string().optional(),
+    knowledge_compression_tokens: z.number().int().nonnegative().optional(),
     prologue: z.string().optional(),
     system: z.string().min(1, { message: t('systemMessage') }),
     refine_multiturn: z.boolean(),

@@ -521,6 +521,13 @@ func TestRepairBadCitationFormats(t *testing.T) {
 }
 
 func TestCitationStreamFilterPreservesURLRefQuery(t *testing.T) {
+	const url = "See HTTPS://example.org/?ref=0&x=2 and [ID:0]end"
+	for i := 0; i <= len(url); i++ {
+		filter := citationStreamFilter{scope: citationScope{false}}
+		if got := filter.write(url[:i]) + filter.write(url[i:]) + filter.flush(); got != "See HTTPS://example.org/?ref=0&x=2 and end" {
+			t.Fatalf("split at %d: %q", i, got)
+		}
+	}
 	var filter citationStreamFilter
 	got := filter.write("See https://example.com/?ref=") + filter.write("12 now.") + filter.flush()
 	if got != "See https://example.com/?ref=12 now." {
