@@ -557,7 +557,7 @@ func hasIndependentRecord(tail []entity.TableCell, fragments [][]entity.TableCel
 				// A confirmed ID column uses its format to recognize a new
 				// value, including a skipped or restarted sequence. It does
 				// not establish a new pattern from candidate text.
-				if _, compatible := pattern.value(text); compatible || sameCompactIDStructure(cell.Text, text) {
+				if _, compatible := pattern.value(text); compatible || sameCompactIDStructure(cell.Text, text, false) {
 					return true
 				}
 			}
@@ -567,9 +567,9 @@ func hasIndependentRecord(tail []entity.TableCell, fragments [][]entity.TableCel
 				if _, ok := independentNumberPattern(cell.Text, text, col == firstField, false); ok {
 					return true
 				}
-				// Matching compact alphanumeric fields also protect skipped
+				// Matching compact ID fields also protect skipped
 				// identifiers. This is a veto, not +1 evidence.
-				if sameCompactIDStructure(cell.Text, text) {
+				if sameCompactIDStructure(cell.Text, text, markedContinuation && leading && col == firstField) {
 					return true
 				}
 			}
@@ -584,13 +584,21 @@ func hasIndependentRecord(tail []entity.TableCell, fragments [][]entity.TableCel
 	return false
 }
 
-// sameCompactIDStructure keeps the legacy independent alphanumeric field
-// boundary when the next record skips a number.
-func sameCompactIDStructure(previous, next string) bool {
+// sameCompactIDStructure recognizes a complete record boundary without
+// learning a sequence. Unlabelled numeric IDs require a leading field;
+// ordinary decimal amounts and dates still lack that identity evidence.
+func sameCompactIDStructure(previous, next string, allowNumeric bool) bool {
 	previous, next = recordBody(previous), recordBody(next)
-	if !standaloneRecordID.MatchString(previous) || !standaloneRecordID.MatchString(next) ||
-		!strings.ContainsFunc(previous, unicode.IsLetter) || !strings.ContainsFunc(next, unicode.IsLetter) ||
-		(completeAmount.MatchString(previous) && completeAmount.MatchString(next)) {
+	if !standaloneRecordID.MatchString(previous) || !standaloneRecordID.MatchString(next) {
+		return false
+	}
+	if !strings.ContainsFunc(previous, unicode.IsLetter) || !strings.ContainsFunc(next, unicode.IsLetter) {
+		if !allowNumeric || !atomicRecordNumber(previous) || !atomicRecordNumber(next) {
+			return false
+		}
+	}
+	if completeAmount.MatchString(previous) && completeAmount.MatchString(next) &&
+		(!allowNumeric || strings.Trim(previous, "0123456789") != "" || strings.Trim(next, "0123456789") != "") {
 		return false
 	}
 	return slices.Equal(digitRuns.Split(recordIDLetters.ReplaceAllString(previous, "A"), -1), digitRuns.Split(recordIDLetters.ReplaceAllString(next, "A"), -1))

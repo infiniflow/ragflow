@@ -645,6 +645,47 @@ func TestCanonicalRetainsStandaloneAndSkippedRecordIDs(t *testing.T) {
 		rowContinuationPage(1, 70, [][]string{fragment, next}, [2]float64{10, 31}, [2]float64{32, 51}))
 }
 
+// A complete numeric ID in the marker's own cell keeps an independent row
+// even when there is no preceding consecutive sequence to learn from.
+func TestCanonicalMarkerPrefixedNumericRecordBoundary(t *testing.T) {
+	const out = " (Continued on next page)"
+	const in = "(Continued from previous page) "
+	for _, tc := range []struct {
+		previous, next string
+		join           bool
+	}{
+		{"8.", "10.", false},
+		{"8.", "1.", false},
+		{"8)", "10)", false},
+		{"8", "10", false},
+		{"８．", "１０．", false},
+		{"8.", "10 items remain.", true},
+		{"8.", "remaining details.", true},
+		{"2026-01-01", "2026-01-03", true},
+		{"12.50", "14.50", true},
+	} {
+		t.Run(tc.previous+"/"+tc.next, func(t *testing.T) {
+			first := []string{tc.previous + out, "Issue", "First record"}
+			fragment := []string{in + tc.next, "Other issue", "Independent record"}
+			left := rowContinuationPage(0, 750, [][]string{first}, [2]float64{10, 31})
+			right := rowContinuationPage(1, 70, [][]string{fragment}, [2]float64{10, 31})
+			if tc.join {
+				checkContinuationRows(t, left, right, [][]string{{first[0] + " " + fragment[0], "Issue Other issue", "First record Independent record"}})
+			} else {
+				legacyMergedPair(t, left, right)
+			}
+		})
+	}
+}
+
+func TestCanonicalMarkerPrefixedNonleadingNumericContent(t *testing.T) {
+	first := []string{"8", "8. (Continued on next page)", "First record"}
+	fragment := []string{"", "(Continued from previous page) 10.", "More content"}
+	checkContinuationRows(t, rowContinuationPage(0, 750, [][]string{first}, [2]float64{10, 31}),
+		rowContinuationPage(1, 70, [][]string{fragment}, [2]float64{10, 31}),
+		[][]string{{"8", first[1] + " " + fragment[1], "First record More content"}})
+}
+
 func TestCanonicalPrefersEarliestConfirmedNumbering(t *testing.T) {
 	const outgoing = "First. (Continued on next page)"
 	const incoming = "(Continued from previous page) Last."
