@@ -19,8 +19,8 @@ package common
 import "encoding/json"
 
 // StringSlice is a []string that unmarshals from either a JSON string or
-// a JSON array of strings.  This matches Python endpoints that accept
-// both "kb1" and ["kb1", "kb2"] for list-valued parameters.
+// a JSON array of strings, supporting endpoints that accept both "kb1" and
+// ["kb1", "kb2"] for list-valued parameters.
 type StringSlice []string
 
 // UnmarshalJSON implements json.Unmarshaler.

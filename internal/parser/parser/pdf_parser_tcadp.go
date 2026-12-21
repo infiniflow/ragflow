@@ -100,10 +100,8 @@ func tcadpAnyToItems(raw any) []map[string]any {
 			m := map[string]any{"text": text, "doc_type_kwd": docType, "layout": layout}
 			if page > 0 {
 				m["page_number"] = page
-				// 1-indexed 5-tuple. addPDFPositions is a passthrough so
-				// the final position_int / page_num_int carry the same
-				// 1-indexed page number the caller passes. Mirrors
-				// Python presentation.py:148-149.
+				// 1-indexed 5-tuple; addPDFPositions passes it through so
+				// position_int / page_num_int preserve the 1-indexed page number.
 				m["positions"] = []float64{float64(page), 0, 0, 0, 0}
 			}
 			return []map[string]any{m}
@@ -145,8 +143,7 @@ func tcadpAnyToItems(raw any) []map[string]any {
 // extractTCADPPage returns the 1-indexed page number carried by a raw TCADP
 // element, using the same key set collectPDFPageNumbers walks
 // (pdf_parser_remote_common.go). It returns 0 when the element has no page
-// information (e.g. spreadsheet TCADP), so callers can skip position emission
-// and remain parity-correct with Python (table.py sets no page either).
+// information (e.g. spreadsheet TCADP), so callers skip position emission.
 func extractTCADPPage(v map[string]any) int {
 	for _, key := range []string{"page_number", "page_num", "page_no", "page_index", "page_idx", "page"} {
 		if page := int(numberValue(v[key])); page > 0 {

@@ -282,8 +282,8 @@ func rowKind(row structureRow) string {
 	return normalizeKindKey(kind)
 }
 
-// parseCompiledStructure merges the two row shapes (graph blob / per-entity /
-// per-relation) into entities / relations, mirroring _query in navigation.py.
+// parseCompiledStructure merges compiled structure rows (graph blob,
+// per-entity, and per-relation) into unified entities and relations slices.
 func parseCompiledStructure(rows []structureRow, kinds []string) ([]map[string]any, []map[string]any) {
 	want := map[string]bool{}
 	for _, k := range kinds {
@@ -354,8 +354,8 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	return out, rels
 }
 
-// queryTerms mirrors navigation.py's regex tokenizer: lowercase coarse word
-// tokens of length >= 2 (the BM25-ish keyword signal).
+// queryTerms tokenizes q into lowercase coarse word tokens ([a-z0-9_]) of
+// length >= 2 for keyword matching.
 func queryTerms(q string) []string {
 	if q == "" {
 		return nil
@@ -780,7 +780,7 @@ func structureNodeLoader(ctx context.Context, datasetIDs, ids []string) []chunkW
 }
 
 // structureKindsFor maps a navigate_structure kind string to the compiled-kinds
-// set to read, mirroring navigation.py _structure_kinds_for. Defaults to catalog.
+// set to read, defaulting to catalog.
 func structureKindsFor(kind string) map[string]bool {
 	k := strings.TrimSpace(strings.ToLower(kind))
 	if k == "" {

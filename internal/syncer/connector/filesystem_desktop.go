@@ -31,10 +31,9 @@ import (
 	"strings"
 	"time"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/localfs"
+	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 )
 
@@ -112,7 +111,7 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 	// Validation runs on an unsaved form that has no stored identity yet, so
 	// here only the path's current volume must be identifiable. Runtime scans
 	// use checkVolume and compare the stored identity.
-	if localfs.RootIdentity(c.root) == "" {
+	if RootIdentity(c.root) == "" {
 		return fmt.Errorf("cannot identify the volume holding %s", c.root)
 	}
 	entries, err := os.ReadDir(c.root)
@@ -127,7 +126,7 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 // path: the inode keys stored for the old volume would all miss, and the scan
 // would look like "everything was deleted and replaced".
 func (c *FilesystemConnector) checkVolume() error {
-	current := localfs.RootIdentity(c.root)
+	current := RootIdentity(c.root)
 	if current == "" {
 		return fmt.Errorf("cannot identify the volume holding %s; the source cannot be scanned safely", c.root)
 	}
@@ -570,4 +569,4 @@ func configStringList(value any) []string {
 	}
 }
 
-var _ blobs.Resolver = filesystemReader{}
+var _ storage.Resolver = filesystemReader{}

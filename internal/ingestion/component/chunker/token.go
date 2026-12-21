@@ -56,18 +56,14 @@
 //	    cropImageChunks crops the text region and writes a preview image,
 //	    then imageUploadDecorator uploads it to img_id. See pdfcrop_cgo.go.
 //
-//	  - OVER-BUDGET UNITS (contract #17799): a single item that exceeds
-//	    chunk_token_size is KEPT WHOLE as its own chunk and is NOT
-//	    atom-split; the embedding/rerank layer truncates it later. The
-//	    TokenChunker must never sub-split a single item (the naive_merge
-//	    invariant). If oversized-unit handling is ever needed to avoid a
-//	    single mega-chunk, it belongs at the CHUNKER side (or a dedicated
-//	    PreSplitter stage between Parser and Chunker), fed by an EXPLICIT
-//	    token budget + tokenizer — NOT in the parser, and NOT as a
-//	    char-window atom-split. The earlier splitOversizedUnit /
-//	    splitAtomByTokenBudget helpers were a misplaced (parser-layer logic
-//	    wrongly living in the chunker) and unwired vestige; they were
-//	    removed to align with this contract.
+//	  - OVER-BUDGET UNITS: a single item that exceeds chunk_token_size is
+//	    KEPT WHOLE as its own chunk and is NOT atom-split; the
+//	    embedding/rerank layer truncates it later. TokenChunker must never
+//	    sub-split a single item (the naive_merge invariant). If oversized-unit
+//	    handling is ever needed to avoid a single mega-chunk, it belongs at
+//	    the CHUNKER side (or a dedicated PreSplitter stage between Parser and
+//	    Chunker), fed by an EXPLICIT token budget + tokenizer — NOT in the
+//	    parser, and NOT as a char-window atom-split.
 package chunker
 
 import (
@@ -331,7 +327,7 @@ var sentenceDelimiter = regexp.MustCompile(`(\n|[!?;。；！？])`)
 // overlapCut returns the visible-text rune offset where the overlap prefix
 // begins, mirroring the cut computed inside computeOverlapPrefix. It is split
 // out so the coordinate-carrying path reuses the exact same cut as the text
-// path (#18148).
+// path.
 func overlapCut(prevText string, overlappedPct float64) int {
 	visible := removeTag(prevText)
 	runes := []rune(visible)
@@ -376,10 +372,9 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, delimPattern, chil
 	target := c.param.ChunkTokenSize
 	overlapPct := c.param.OverlappedPercent
 	// Clamp to [0,100] so the merge math below never produces a
-	// negative/inverted threshold for an out-of-range value (review:
-	// yuzhichang, PR #17396). c.param.OverlappedPercent is already in
-	// [0,90] via Update/Validate, so this is a defensive no-op in
-	// normal operation.
+	// negative/inverted threshold for an out-of-range value.
+	// c.param.OverlappedPercent is already in [0,90] via Update/Validate,
+	// so this is a defensive no-op in normal operation.
 	if overlapPct < 0 {
 		overlapPct = 0
 	} else if overlapPct > 100 {
@@ -1075,7 +1070,7 @@ func collectContext(chunks []schema.ChunkDoc, i, ctxTokens int, above bool) stri
 //     trimmed to fit, so the hard cap still holds with overlap enabled.
 //
 // Token counts use the RUNNING SUM of per-unit counts (never re-tokenizing the
-// joined string), matching tk_nums += current["tk_nums"] (#17948)
+// joined string), matching tk_nums += current["tk_nums"].
 // As a hard-cap safety net the merge ALSO re-checks the actual joined text via
 // tokenizeStr before accepting a merge: joinSep (e.g. "\n" on the JSON path)
 // can add tokens beyond the running sum, so a candidate whose joined text
@@ -1088,7 +1083,7 @@ func collectContext(chunks []schema.ChunkDoc, i, ctxTokens int, above bool) stri
 // visible text and its coordinate box groups. Tracking items (not just the
 // flattened position list) lets the overlap path map a visible-text offset
 // range back to the exact boxes that belong to it, so the overlap prefix
-// carries only the previous chunk's tail coordinates (#18148).
+// carries only the previous chunk's tail coordinates.
 type mergeItem struct {
 	Text         string
 	PDFPositions json.RawMessage
@@ -1100,9 +1095,7 @@ type mergeItem struct {
 // the portion that lies within the overlap tail. Storing them as SEPARATE
 // merged_items entries (alongside cur) lets the next overlap select only the
 // true tail and converge to a sliding window, instead of carrying the previous
-// chunk's HEAD coordinates forward again -- the chained over-carry defect that
-// the old fused single-item storage (superseded by this function, #18148)
-// suffers from.
+// chunk's HEAD coordinates forward again (as fused single-item storage would).
 //
 // Offset model: the overlap path stores the previous chunk's merged_items as
 // [tailItems..., cur] and builds cp.Text = overlap + cp.Text. So the source
@@ -1112,8 +1105,8 @@ type mergeItem struct {
 // overlapCut/overlapFitPrefix, which carve the overlap from removeTag'd text.
 // Inserting a separator before cur (as the raw "concatenate all items with
 // joinSep" model does) would inflate the offsets by one rune on the JSON path
-// (joinSep="\n") and over-truncate the tail -- the chained-overlap convergence
-// defect flagged by CodeRabbit #1 on #19068.
+// (joinSep="\n") and over-truncate the tail, breaking chained-overlap
+// convergence.
 //
 // Limitation: a chunk may also have been built via the non-overlap merge path
 // (mergeUnits appends cur with "prev.Text + joinSep + ck.Text"), in which case
@@ -1184,7 +1177,7 @@ func mergeUnits(units []schema.ChunkDoc, target int, overlapPct float64, joinSep
 	// was built from. Tracking items (not just the flattened position list)
 	// lets the overlap path map a visible-text offset range back to the exact
 	// boxes that belong to it, so the overlap prefix carries only the previous
-	// chunk's tail coordinates (#18148).
+	// chunk's tail coordinates.
 	mergedItems := make([][]mergeItem, 0, len(units))
 	prevIdx := -1
 	for i := range units {
@@ -1218,8 +1211,8 @@ func mergeUnits(units []schema.ChunkDoc, target int, overlapPct float64, joinSep
 			// The hard cap must hold on the ACTUAL joined text: joinSep (e.g.
 			// "\n" on the JSON path) can add tokens beyond the running sum, so
 			// re-check the candidate. The running-sum decision and bookkeeping
-			// stay unchanged ( parity #17948); this guard only splits
-			// when the joined text itself would exceed target.
+			// stay unchanged; this guard only splits when the joined text
+			// itself would exceed target.
 			candidate := prev.Text + ck.Text
 			if prev.Text != "" && ck.Text != "" {
 				candidate = prev.Text + joinSep + ck.Text
@@ -1233,18 +1226,18 @@ func mergeUnits(units []schema.ChunkDoc, target int, overlapPct float64, joinSep
 			if overlapPct > 0 && prev.Text != "" {
 				// Unconditional overlap prefix (mirrors JSON). The
 				// prefix is a duplicate of prev's tail; carry prev's tail
-				// coordinates so the overlap region is highlighted (#18148),
+				// coordinates so the overlap region is highlighted,
 				// then keep only cur's coordinates for the non-overlap part.
 				// If the prefix would push the fresh chunk over target it is
 				// trimmed to fit so the hard cap still holds.
 				overlap, _ := computeOverlapPrefix(prev.Text, overlapPct)
 				overlap, trimRunes := overlapFitPrefix(overlap, cp.Text, target)
 				// Keep the previous chunk's tail as SEPARATE merged_items
-				// entries (truncated to the overlap portion, #18148) so the
+				// entries (truncated to the overlap portion) so the
 				// next overlap selects only the true tail and the window
-				// converges instead of accumulating head coordinates (chained
-				// over-carry fix). The flattened tail boxes are still carried
-				// into the output chunk so the overlap region stays highlighted.
+				// converges instead of accumulating head coordinates. The
+				// flattened tail boxes are still carried into the output chunk
+				// so the overlap region stays highlighted.
 				tailItems := overlapTailItems(mergedItems[prevIdx], overlapCut(prev.Text, overlapPct)+trimRunes, joinSep)
 				var pdfTail, posTail json.RawMessage
 				for _, it := range tailItems {
@@ -1779,7 +1772,7 @@ func extendRawJSONArray(a, b json.RawMessage) json.RawMessage {
 		// the fast path may later mutate its backing array in place. Returning
 		// b directly would alias the caller's (possibly shared) source bytes,
 		// e.g. the overlap branch re-extends the same growing buffer and would
-		// corrupt the original unit coordinate list (see #18148 overlap chain).
+		// corrupt the original unit coordinate list.
 		return append(json.RawMessage(nil), b...)
 	}
 	if len(b) == 0 {
