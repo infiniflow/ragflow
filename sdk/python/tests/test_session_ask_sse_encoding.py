@@ -19,7 +19,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 _UNICODE_ANSWER = "你好, café! 🚀"
 
 
@@ -192,14 +191,13 @@ def test_agent_stream_keeps_event_intact_when_answer_contains_u0085():
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     import requests
-
     from ragflow_sdk.modules.session import Session
 
     answer = "first\u0085second"
     body = _agent_sse_body(answer)
 
     class _Handler(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802 - http.server API
+        def do_POST(self):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
