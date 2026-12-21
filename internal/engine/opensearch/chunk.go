@@ -2082,11 +2082,9 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 // The MatchingText is lowercased: the *_tks/*_ltks fields it targets are
 // tokenized with the whitespace analyzer and RAGFlow's ingest pipeline stores
 // pre-lowercased tokens there, but the whitespace search analyzer does NOT
-// lowercase the query. Capitalized terms (any proper noun: "Ross Feldner",
-// "New Age Graphics") therefore silently match nothing, and a keyword query
-// consisting only of proper nouns returns zero hits — observed live when a
-// perfect pivot query ("Isabel Wood co-lead Ross Feldner ...") dead-ended a
-// benchmark question that was answerable from the corpus (q156).
+// lowercase the query. Capitalized terms (such as proper nouns) would
+// otherwise silently match nothing, causing a keyword query consisting only
+// of proper nouns to return zero hits.
 
 // buildRankFeatureQuery builds rank_feature queries for learning to rank
 

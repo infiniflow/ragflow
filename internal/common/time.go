@@ -32,7 +32,7 @@ import (
 //   - No timezone:  "2006-01-02T15:04:05"
 //   - Date only:    "2006-01-02"
 //
-// Z suffix is automatically normalised to +00:00 before parsing (PR #16483).
+// Z suffix is automatically normalised to +00:00 before parsing.
 func ParseISO8601(dateString string) (time.Time, error) {
 	// Normalise Z → +00:00 for compatibility with time.RFC3339.
 	normalized := dateString
@@ -99,7 +99,7 @@ func FormatISO8601ToYMDHMS(timeStr string) string {
 //	DeltaSeconds("2024-01-01 12:00:00")
 //	DeltaSeconds("2026-04-09T18:55:46+08:00")
 func DeltaSeconds(dateString string) (float64, error) {
-	// Try ISO 8601 / RFC3339 with flexible parsing (PR #16483).
+	// Try ISO 8601 / RFC3339 with flexible parsing.
 	dt, err := ParseISO8601(dateString)
 	if err == nil {
 		return time.Since(dt).Seconds(), nil
