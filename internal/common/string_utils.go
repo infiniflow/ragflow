@@ -19,6 +19,7 @@ package common
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // ContainsFold reports whether substr is contained in s after folding both to
@@ -74,4 +75,21 @@ func CleanMarkdownBlock(s string) string {
 		s = markdownFenceCloseRe.ReplaceAllString(s, "")
 	}
 	return strings.TrimSpace(s)
+}
+
+// TruncateRunes returns s truncated to at most max runes, preserving the
+// original bytes when shorter. Truncation counts runes (not bytes), so
+// multibyte characters are never split. A non-positive max yields the empty
+// string.
+//
+// This is the single shared implementation previously duplicated in
+// internal/ingestion/task/debug_log_sink.go and internal/service/agent_sessions.go.
+func TruncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max])
 }

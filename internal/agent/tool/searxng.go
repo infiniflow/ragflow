@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,7 +33,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const (
@@ -264,7 +264,7 @@ func buildSearXNGReferences(envelope map[string]any) ([]map[string]any, []map[st
 			continue
 		}
 		content = searxngDataImagePattern.ReplaceAllString(content, "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}
