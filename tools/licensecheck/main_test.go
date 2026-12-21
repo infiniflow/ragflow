@@ -379,6 +379,9 @@ func TestUnsafeHeadersRequireReview(t *testing.T) {
 }
 
 func TestEnterpriseSuffixRequiresConstraint(t *testing.T) {
+	if !enterpriseLicenseCheckEnabled() {
+		t.Skip("enterprise suffix constraints are enforced by the ee checker")
+	}
 	for _, prefix := range []string{"", "//go:build !ee\n\n", "//go:build ee || linux\n\n"} {
 		if _, err := processFile("foo_ee.go", []byte(prefix+"package foo\n"), "2026", true); err == nil {
 			t.Errorf("accepted enterprise suffix with %q", prefix)
