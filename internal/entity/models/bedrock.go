@@ -53,16 +53,22 @@ const (
 	bedrockStreamSuffixSuffix      = "-stream"
 )
 
-// Bedrock signing services and endpoint hostnames.
+// Bedrock signing service and endpoint hostnames.
 //
 // The control plane (foundation-model catalog) and the runtime plane
-// (Converse / Converse-Stream) sit on different subdomains and sign
-// against different SigV4 service names.
+// (Converse / Converse-Stream / InvokeModel) sit on different subdomains,
+// while AWS SigV4 signs both planes against the "bedrock" service name.
 const (
-	bedrockRuntimeService  = "bedrock-runtime"
-	bedrockControlService  = "bedrock"
+	bedrockSigningService  = "bedrock"
 	bedrockRuntimeHostTmpl = "bedrock-runtime.%s.amazonaws.com"
 	bedrockControlHostTmpl = "bedrock.%s.amazonaws.com"
+)
+
+type bedrockEndpointPlane int
+
+const (
+	bedrockPlaneRuntime bedrockEndpointPlane = iota
+	bedrockPlaneControl
 )
 
 // Bedrock authentication modes. The API key is stored as a JSON blob
@@ -579,10 +585,10 @@ func signBedrockRequest(ctx context.Context, req *http.Request, body []byte, cre
 	return nil
 }
 
-func authorizeBedrockRequest(ctx context.Context, req *http.Request, body []byte, key *bedrockKey, service, region string) error {
+func authorizeBedrockRequest(ctx context.Context, req *http.Request, body []byte, key *bedrockKey, plane bedrockEndpointPlane, region string) error {
 	if key.AuthMode == bedrockAuthAPIKey {
 		expectedHost := fmt.Sprintf(bedrockRuntimeHostTmpl, region)
-		if service == bedrockControlService {
+		if plane == bedrockPlaneControl {
 			expectedHost = fmt.Sprintf(bedrockControlHostTmpl, region)
 		}
 		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, expectedHost) || req.URL.User != nil {
@@ -595,7 +601,7 @@ func authorizeBedrockRequest(ctx context.Context, req *http.Request, body []byte
 	if err != nil {
 		return err
 	}
-	return signBedrockRequest(ctx, req, body, creds, service, region)
+	return signBedrockRequest(ctx, req, body, creds, bedrockSigningService, region)
 }
 
 // ChatWithMessages sends a non-streaming Converse request and returns
@@ -638,7 +644,7 @@ func (b *BedrockModel) ChatWithMessages(ctx context.Context, modelName string, m
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if err := authorizeBedrockRequest(ctx, req, raw, key, bedrockRuntimeService, region); err != nil {
+	if err := authorizeBedrockRequest(ctx, req, raw, key, bedrockPlaneRuntime, region); err != nil {
 		return nil, err
 	}
 
@@ -726,7 +732,7 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/vnd.amazon.eventstream")
-	if err := authorizeBedrockRequest(ctx, req, raw, key, bedrockRuntimeService, region); err != nil {
+	if err := authorizeBedrockRequest(ctx, req, raw, key, bedrockPlaneRuntime, region); err != nil {
 		return err
 	}
 
@@ -917,7 +923,7 @@ func (b *BedrockModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 		return nil, fmt.Errorf("bedrock: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	if err = authorizeBedrockRequest(ctx, req, nil, key, bedrockControlService, region); err != nil {
+	if err = authorizeBedrockRequest(ctx, req, nil, key, bedrockPlaneControl, region); err != nil {
 		return nil, err
 	}
 
@@ -1046,7 +1052,7 @@ func (b *BedrockModel) invokeEmbeddingModel(ctx context.Context, modelID string,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if err := authorizeBedrockRequest(ctx, req, raw, key, bedrockRuntimeService, region); err != nil {
+	if err := authorizeBedrockRequest(ctx, req, raw, key, bedrockPlaneRuntime, region); err != nil {
 		return nil, err
 	}
 
