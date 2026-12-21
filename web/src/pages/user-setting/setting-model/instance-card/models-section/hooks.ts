@@ -98,6 +98,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
 export const STATIC_CATALOG_LIST_PROVIDERS: string[] = [
   'MonkeyOCR',
   'MonkeyOCRv2',
+  'Lingee-OCR',
   LLMFactory.Nace,
 ];
 

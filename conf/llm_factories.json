@@ -8252,6 +8252,21 @@
             ]
         },
         {
+            "name": "Lingee-OCR",
+            "logo": "",
+            "tags": "OCR",
+            "status": "1",
+            "rank": "930",
+            "llm": [
+                {
+                    "llm_name": "Lingee-OCR",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "model_type": "ocr"
+                }
+            ]
+        },
+        {
             "name": "Mistral OCR",
             "logo": "",
             "tags": "OCR",
