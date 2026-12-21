@@ -286,6 +286,8 @@ export const useSendAgentMessage = ({
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
   const inputs = useSelectBeginNodeDataInputs();
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const currentSessionId = useRef(activeSessionId ?? sessionId);
+  currentSessionId.current = activeSessionId ?? sessionId;
   const { send, answerList, done, stopOutputMessage, resetAnswerList } =
     useSendMessageBySSE(url || api.agentChatCompletion);
   const firstAnswer = answerList[0];
@@ -398,9 +400,15 @@ export const useSendAgentMessage = ({
         }
       }
 
+      const requestSessionId = activeSessionId ?? exploreSessionId ?? sessionId;
       try {
         memoryErrorShownRef.current = undefined;
         const res = await send(params);
+        if (
+          (res?.response?.status === 403 || res?.data?.code === 403) &&
+          currentSessionId.current !== requestSessionId
+        )
+          return;
 
         clearUploadResponseList();
 
@@ -431,6 +439,7 @@ export const useSendAgentMessage = ({
       }
     },
     [
+      activeSessionId,
       agentId,
       inputs,
       beginParams,
@@ -449,6 +458,7 @@ export const useSendAgentMessage = ({
 
   const sendFormMessage = useCallback(
     async (body: { inputs: Record<string, BeginQuery> }) => {
+      const requestSessionId = activeSessionId ?? sessionId;
       addNewestOneQuestion({
         content: Object.entries(body.inputs)
           .map(([, val]) => `${val.name}: ${val.value}`)
@@ -464,7 +474,8 @@ export const useSendAgentMessage = ({
         session_id: sessionId,
         ...(releaseMode ? { release: releaseMode } : {}),
       });
-      if (res?.response.status === 403 || res?.data?.code === 403) {
+      if (res?.response?.status === 403 || res?.data?.code === 403) {
+        if (currentSessionId.current !== requestSessionId) return;
         addNewestOneAnswer({
           answer: `403: ${res.data.message || res.response.statusText}`,
         });
@@ -473,6 +484,7 @@ export const useSendAgentMessage = ({
       refetch?.();
     },
     [
+      activeSessionId,
       addNewestOneQuestion,
       addNewestOneAnswer,
       agentId,

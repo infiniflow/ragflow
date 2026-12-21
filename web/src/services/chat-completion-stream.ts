@@ -51,6 +51,8 @@ export type ChatCompletionStreamParams = {
 };
 
 export type CompletionChunk = Partial<IAnswer> & {
+  code?: number;
+  message?: string;
   seq?: number;
   session_id?: string;
   block_id?: string;
@@ -139,17 +141,23 @@ export async function* parseCompletionEventStream(
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) return;
-      const { data, code } = JSON.parse(chunk.value.data);
+      const { data, code, message } = JSON.parse(chunk.value.data);
       if (data === true) return;
       if (!data || typeof data !== 'object' || Array.isArray(data))
         throw new Error('Invalid chat frame');
       if (code && !data.creation) {
         if (typeof data.answer !== 'string' || !data.answer)
           throw new Error('Chat request failed');
-        yield { answer: data.answer, phase: 'failed', final: true };
+        yield {
+          answer: data.answer,
+          code,
+          message,
+          phase: 'failed',
+          final: true,
+        };
         return;
       }
-      yield data;
+      yield code ? { ...data, code, message } : data;
     }
   } finally {
     void reader.cancel().catch(() => {});
