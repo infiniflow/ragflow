@@ -50,12 +50,11 @@ func replayPipelineGridVariant(t *testing.T, variant, name string) *pdf.ParseRes
 	} else if pages, _ := engine.PageCount(); util.DetectEnglish(engine.PageChars(), pages, nil) {
 		engine.ClearChars()
 	}
-	RegisterReplayTableBuilder()
 	cfg := pdf.DefaultParserConfig()
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, dirs.DLA, dirs.TSRRaw, dirs.OCR, engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}

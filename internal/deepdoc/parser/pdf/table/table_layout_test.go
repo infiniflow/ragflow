@@ -338,7 +338,7 @@ func TestAnnotateBoxesWithGridAndRows_RealPDFSpanRIndex(t *testing.T) {
 		{X0: 210.3, Y0: 135.3, X1: 249.7, Y1: 229.7, Label: "table spanning cell"},
 	}
 
-	grid := (&DeepDocTableBuilder{}).GroupCells(cells)
+	grid := (&DeepDocTableBuilder{}).groupCells(cells)
 	if grid == nil {
 		t.Fatal("GroupCells returned nil")
 	}

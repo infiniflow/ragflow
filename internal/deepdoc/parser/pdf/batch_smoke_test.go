@@ -241,7 +241,7 @@ func parseOne(ctx context.Context, pdfDir, name string, deepDoc pdf.DocAnalyzer)
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
 	t0 := time.Now()
-	parsed, err := p.ParseRaw(ctx, eng, deepDoc)
+	parsed, err := p.ParseRawViaPageClient(ctx, eng, deepDoc)
 	elapsed := time.Since(t0).Seconds()
 	if err != nil {
 		return nil, fmt.Errorf("parse: %w", err)

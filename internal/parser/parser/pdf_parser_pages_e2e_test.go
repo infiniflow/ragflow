@@ -84,9 +84,12 @@ func TestPDFParser_PagesEndToEnd_FromConfigureFromSetup(t *testing.T) {
 	cfg.Pages = p.Pages
 	docParser := deepdocpdf.NewParser(cfg)
 
-	result, err := docParser.ParseRaw(context.Background(), eng, noopDocAnalyzer{})
+	localParser := deepdocpdf.NewLocalPageParser(docParser, func() (deepdoctype.DocAnalyzer, bool) {
+		return noopDocAnalyzer{}, true
+	})
+	result, err := docParser.ParseWithPageClient(context.Background(), eng, localParser)
 	if err != nil {
-		t.Fatalf("ParseRaw: %v", err)
+		t.Fatalf("ParseWithPageClient: %v", err)
 	}
 
 	// 3. [1,3] -> 0-based 0..2 ; [8,10] -> 7..9
@@ -99,3 +102,5 @@ func TestPDFParser_PagesEndToEnd_FromConfigureFromSetup(t *testing.T) {
 		t.Errorf("PageHeight keys = %v, want %v", gotPages, want)
 	}
 }
+
+func (noopDocAnalyzer) Table() deepdoctype.TableBuilder { return deepdoctype.NoopTableBuilder{} }

@@ -23,7 +23,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
-	deepdoctype "ragflow/internal/deepdoc/parser/type"
+	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 )
 
 // TestNewParserComponent_NormalizesImageSetup pins the D1 invariant: the image
@@ -169,12 +169,12 @@ func TestParserNormalization_DoesNotTouchPDF(t *testing.T) {
 func TestMigratedImageSetup_EndToEnd(t *testing.T) {
 	withFileComponentTestDB(t)
 
-	prev := resolveImageDeepDocAnalyzerHook
-	t.Cleanup(func() { resolveImageDeepDocAnalyzerHook = prev })
+	prevPage := resolveImagePageServiceHook
+	t.Cleanup(func() { resolveImagePageServiceHook = prevPage })
 	var gotRef string
-	resolveImageDeepDocAnalyzerHook = func(_ context.Context, _ *gorm.DB, _ string, ref string) (deepdoctype.DocAnalyzer, error) {
+	resolveImagePageServiceHook = func(_ context.Context, _ *gorm.DB, _ string, ref string) (deepdocpdf.PageParser, error) {
 		gotRef = ref
-		return &pictureTableAnalyzer{}, nil
+		return &recordingPageParser{}, nil
 	}
 
 	component, err := NewParserComponent(map[string]any{

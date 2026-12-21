@@ -126,7 +126,6 @@ func TestPipelineParity(t *testing.T) {
 	// Phase 2: replay Python's DLA + TSR intermediates through Go's assembly
 	// so tables are built from Python's inference, not a mock. The factory is
 	// keyed on the analyzer type, so non-replay parses are unaffected.
-	RegisterReplayTableBuilder()
 
 	total, passed, noncellText, intentional, ignored, failed := 0, 0, 0, 0, 0, 0
 	for _, e := range entries {
@@ -170,7 +169,7 @@ func TestPipelineParity(t *testing.T) {
 		cfg.SortByTop = true
 		analyzer := NewPythonIntermediateDocAnalyzer(name, dlaDir, tsrDir, ocrDir, engine.PageDims())
 		p := NewParser(cfg)
-		result, err := p.ParseRaw(t.Context(), engine, analyzer)
+		result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 		if err != nil {
 			t.Errorf("%s: Parse: %v", name, err)
 			continue

@@ -26,7 +26,7 @@ func TestDeepDocTableBuildService_GroupCells_Basic4x5(t *testing.T) {
 	b := &DeepDocTableBuilder{}
 
 	cells := buildOSSCells(4, 5, 0, 0, 500, 200)
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 
 	if len(grid) != 4 {
 		t.Fatalf("expected 4 rows, got %d", len(grid))
@@ -42,7 +42,7 @@ func TestDeepDocTableBuildService_GroupCells_Coords(t *testing.T) {
 	b := &DeepDocTableBuilder{}
 
 	cells := buildOSSCells(2, 2, 0, 0, 200, 100)
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 
 	// grid[0][0] = row[0] × col[0]
 	if grid[0][0].X0 != 0 || grid[0][0].Y0 != 0 {
@@ -75,7 +75,7 @@ func TestDeepDocTableBuildService_GroupCells_HeaderPropagation(t *testing.T) {
 		{X0: 0, Y0: 0, X1: 200, Y1: 50, Label: "table column header"},
 	}
 
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 	if len(grid) != 3 {
 		t.Fatalf("expected 3 rows, got %d", len(grid))
 	}
@@ -110,7 +110,7 @@ func TestDeepDocTableBuildService_HeaderPropagationIgnoresTouchingDataRow(t *tes
 		{X0: 0, Y0: 0, X1: 200, Y1: 50.2, Label: "table column header"},
 	}
 
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 
 	if len(grid) != 3 {
 		t.Fatalf("expected 3 rows, got %d", len(grid))
@@ -144,7 +144,7 @@ func TestDeepDocTableBuildService_SpanInjectionUsesRawRowCenters(t *testing.T) {
 		{X0: 100, Y0: 0, X1: 300, Y1: 50, Label: "table spanning cell"},
 	}
 
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 
 	if len(grid) != 3 || len(grid[0]) != 3 {
 		t.Fatalf("expected 3×3 grid, got %d×%d", len(grid), len(grid[0]))
@@ -172,7 +172,7 @@ func TestDeepDocTableBuildService_GroupCells_SpanInjection(t *testing.T) {
 		{X0: 0, Y0: 0, X1: 200, Y1: 50, Label: "table spanning cell"},
 	}
 
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 	if len(grid) != 2 || len(grid[0]) != 3 {
 		t.Fatalf("expected 2×3 grid, got %d×%d", len(grid), len(grid[0]))
 	}
@@ -210,7 +210,7 @@ func TestDeepDocTableBuildService_GroupCells_SpanInjection(t *testing.T) {
 func TestDeepDocTableBuildService_GroupCells_IrregularSize(t *testing.T) {
 	b := &DeepDocTableBuilder{}
 	cells := buildOSSCells(3, 2, 0, 0, 200, 120)
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 
 	if len(grid) != 3 {
 		t.Fatalf("expected 3 rows, got %d", len(grid))
@@ -222,7 +222,7 @@ func TestDeepDocTableBuildService_GroupCells_IrregularSize(t *testing.T) {
 
 func TestDeepDocTableBuildService_GroupCells_EmptyInput(t *testing.T) {
 	b := &DeepDocTableBuilder{}
-	grid := b.GroupCells(nil)
+	grid := b.groupCells(nil)
 	if len(grid) != 0 {
 		t.Errorf("expected empty grid, got %d rows", len(grid))
 	}
@@ -234,7 +234,7 @@ func TestDeepDocTableBuildService_GroupCells_NoRows(t *testing.T) {
 	cells := []pdf.TSRCell{
 		{X0: 0, Y0: 0, X1: 500, Y1: 200, Label: "table"},
 	}
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 	if len(grid) != 0 {
 		t.Errorf("expected empty grid without row cells, got %d rows", len(grid))
 	}
@@ -265,7 +265,7 @@ func TestDeepDocTableBuildService_GroupCells_SpanOriginIsTopLeft(t *testing.T) {
 		{X0: 120, Y0: 60, X1: 280, Y1: 140, Label: "table spanning cell"},
 	}
 
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 	if len(grid) != 3 || len(grid[0]) != 3 {
 		t.Fatalf("expected 3×3 grid, got %d×%d", len(grid), len(grid[0]))
 	}
@@ -314,7 +314,7 @@ func TestDeepDocTableBuildService_GroupCells_NoColumns(t *testing.T) {
 		{X0: 0, Y0: 0, X1: 500, Y1: 50, Label: "table row"},
 		{X0: 0, Y0: 50, X1: 500, Y1: 100, Label: "table row"},
 	}
-	grid := b.GroupCells(cells)
+	grid := b.groupCells(cells)
 	if len(grid) != 2 {
 		t.Fatalf("expected 2 rows, got %d", len(grid))
 	}

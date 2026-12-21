@@ -121,11 +121,11 @@ func PageConcurrency() int {
 
 // pageTask holds the per-page work handed to the shared worker pool.
 type pageTask struct {
-	parser      *Parser
-	engine      pdf.PDFEngine
-	pageNumber  int
-	docAnalyzer pdf.DocAnalyzer
-	tb          pdf.TableBuilder
+	parser     *Parser
+	engine     pdf.PDFEngine
+	pageNumber int
+	zoom       float64
+	pageParser PageParser
 	// progress reports this run's page completions; the worker fires the
 	// caller's callback as soon as its page finishes.
 	progress *pageProgress
@@ -187,10 +187,9 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 		}
 		pagePool = utility.NewWorkerPool(workers, workers*pageWorkerQueueFactor,
 			func(ctx context.Context, task pageTask) (pageResult, error) {
-				result := task.parser.processPage(ctx, task.engine, task.pageNumber,
-					task.docAnalyzer, task.tb)
-				task.progress.finish(result.Err == nil)
-				return result, nil
+				defer task.progress.finish()
+				return task.parser.parsePageViaParser(ctx, task.engine, task.pageNumber,
+					task.zoom, task.pageParser), nil
 			})
 	})
 	return pagePool
@@ -226,19 +225,6 @@ func SetPageWorkerPoolSize(workers int) {
 // which clamps them to the core budget so local inference cannot oversubscribe
 // the machine. A call site cannot escape the outer budget by bypassing a
 // backend-specific boundary.
-
-// renderPageToImage renders a page at the default DLA DPI. Native PDFium
-// access inside the engine is serialized by the process-wide pdfsync.Mu
-// (see pdfsync/pdfsync.go), so no per-Parser engine limiter is needed here.
-func (p *Parser) renderPageToImage(ctx context.Context, eng pdf.PDFEngine, pageNum int) (image.Image, error) {
-	return RenderPageToImage(eng, pageNum)
-}
-
-// renderAtDPI invokes the engine's DPI-parameterized render path. As with
-// renderPageToImage, native PDFium serialization is handled by pdfsync.Mu.
-func (p *Parser) renderAtDPI(ctx context.Context, eng pdf.PDFEngine, pageNum int, dpi float64) (image.Image, error) {
-	return eng.RenderPageImage(pageNum, dpi)
-}
 
 // inferDLA invokes the per-page DLA call for a healthy analyzer. Page workers
 // and enrichOnePageWithDeepDoc callers route through this wrapper so an
@@ -278,20 +264,6 @@ func reportPageInferenceFailure(ctx context.Context, msg string, page int, err e
 		issue.record(fmt.Errorf("%s: %w", msg, err))
 	}
 	common.Warn(msg, zap.Int("page", page), zap.Error(err))
-}
-
-// inferTSR invokes TSR for a single cropped table region.
-func (p *Parser) inferTSR(ctx context.Context, tb pdf.TableBuilder, cropped image.Image) ([]pdf.TSRCell, error) {
-	if tb == nil {
-		return nil, nil
-	}
-	if err := doctype.AcquireInference(ctx); err != nil {
-		return nil, err
-	}
-	defer doctype.ReleaseInference()
-	finish := p.trackModelCall(ctx, "TSR")
-	defer finish()
-	return tb.DetectCells(ctx, cropped)
 }
 
 // inferOCRDetect invokes OCR detection for a healthy analyzer. ocrMergeChars and

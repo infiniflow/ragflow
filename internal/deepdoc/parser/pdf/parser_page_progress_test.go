@@ -42,7 +42,7 @@ func TestParseRaw_OnPageDone_ReportsEveryPage(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestParseRaw_OnPageDone_TotalIsSubmittedPages(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
@@ -93,7 +93,7 @@ func TestParseRaw_OnPageDone_NilIsNoop(t *testing.T) {
 	eng := makePageTaggedEngine(4)
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestParseRaw_OnPageDone_FiresBeforeSubmissionDrains(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 	if late.Load() {

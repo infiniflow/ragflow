@@ -43,12 +43,11 @@ func TestCrossPageMerge_HeaderRowKeepsColumns(t *testing.T) {
 	if err != nil {
 		t.Skipf("charspy dump missing: %v", err)
 	}
-	RegisterReplayTableBuilder()
 	cfg := pdf.DefaultParserConfig()
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, dirs.DLA, dirs.TSRRaw, dirs.OCR, engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

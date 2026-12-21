@@ -51,6 +51,8 @@ type pictureOCRAnalyzer struct {
 
 func (*pictureOCRAnalyzer) Health() bool { return true }
 
+func (*pictureOCRAnalyzer) Table() deepdoctype.TableBuilder { return deepdoctype.NoopTableBuilder{} }
+
 func (*pictureOCRAnalyzer) DLA(context.Context, image.Image) ([]deepdoctype.DLARegion, error) {
 	return nil, nil
 }
@@ -873,6 +875,10 @@ type unhealthyPictureOCRAnalyzer struct {
 
 func (*unhealthyPictureOCRAnalyzer) Health() bool { return false }
 
+func (*unhealthyPictureOCRAnalyzer) Table() deepdoctype.TableBuilder {
+	return deepdoctype.NoopTableBuilder{}
+}
+
 func TestMaybeDispatchImageUnhealthyOCRKeepsImage(t *testing.T) {
 	original := deepdoctype.NativeDocAnalyzerFactory
 	t.Cleanup(func() { deepdoctype.NativeDocAnalyzerFactory = original })
@@ -887,7 +893,10 @@ func TestMaybeDispatchImageUnhealthyOCRKeepsImage(t *testing.T) {
 	if !handled || len(result.JSON) != 1 || result.JSON[0].ToMap()["text"] != "" || result.JSON[0].ToMap()["image"] == "" {
 		t.Fatalf("unhealthy OCR should retain an image without text: result = %+v, handled = %v", result, handled)
 	}
-	if !strings.Contains(strings.Join(result.Warnings, "\n"), "image OCR unavailable: local OCR analyzer is unavailable") {
+	// The unified page pipeline treats an unhealthy analyzer as an empty page
+	// (failure-tolerant) and reports that no text was extracted; the image is
+	// still retained.
+	if !strings.Contains(strings.Join(result.Warnings, "\n"), "image OCR returned no text") {
 		t.Fatalf("missing unhealthy OCR warning: %v", result.Warnings)
 	}
 }

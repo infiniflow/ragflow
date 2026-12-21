@@ -102,3 +102,5 @@ func TestInferenceGateIsEvaluatedPerCall(t *testing.T) {
 		t.Error("gate did not re-evaluate on the next call after license switch")
 	}
 }
+
+func (*gateStubAnalyzer) Table() deepdoctype.TableBuilder { return deepdoctype.NoopTableBuilder{} }
