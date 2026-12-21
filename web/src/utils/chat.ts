@@ -217,7 +217,11 @@ function* markdownFenceRanges(text: string): Generator<MarkdownFenceRange> {
     | { start: number; fence: string; containers: MarkdownContainer[] }
     | undefined;
   let inheritedContainers: MarkdownContainer[] = [];
-  for (const line of text.matchAll(/([^\r\n]*)(?:\r\n|\r|\n|$)/g)) {
+  const lines = /([^\r\n]*)(?:\r\n|\r|\n|$)/g;
+  // Legacy reasoning can start immediately after its wrapper. Scan its first
+  // line from the content offset so fence positions still refer to the source.
+  if (text.startsWith('<think>')) lines.lastIndex = '<think>'.length;
+  for (const line of text.matchAll(lines)) {
     if (!line[0]) break;
     const whole = line[1];
     // Tab columns affect container indentation. Keep source offsets unexpanded.

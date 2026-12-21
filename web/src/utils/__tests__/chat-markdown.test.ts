@@ -178,6 +178,38 @@ it.each([
   );
 });
 
+it.each(['~~~', String.fromCharCode(96).repeat(3)])(
+  'keeps exactly one closed fence when legacy reasoning starts with %s',
+  (fence) => {
+    const opening = '<think>' + fence + 'xml\nexample\n';
+    const [message] = buildMessageListWithUuid([
+      {
+        id: 'stored-answer',
+        role: MessageType.Assistant,
+        content: opening + fence + '</think>Final answer.',
+      },
+    ]);
+
+    expect(message.content).toBe(
+      opening + fence + '\n</think>\n\nFinal answer.',
+    );
+    expect(removeThinkSection(message.content)).toBe('Final answer.');
+  },
+);
+
+it('closes an unfinished fence immediately after the stored reasoning wrapper', () => {
+  const opening = '<think>~~~xml\nexample\n';
+  const [message] = buildMessageListWithUuid([
+    {
+      role: MessageType.Assistant,
+      content: opening + '</think>Final answer.',
+    },
+  ]);
+
+  expect(message.content).toBe(opening + '~~~\n</think>\n\nFinal answer.');
+  expect(removeThinkSection(message.content)).toBe('Final answer.');
+});
+
 it.each([
   '~~~xml\n<think>example</think>\n~~~\nFinal answer.',
   '<think>Reasoning\n~~~xml\n</think>\n~~~\n</think>Final answer.',

@@ -21,7 +21,9 @@ import type { Root } from 'mdast';
 import type { PluggableList, Plugin } from 'unified';
 import { visit } from 'unist-util-visit';
 
-const currencyNote = /^[ \t]*\([ \t]*(?:\p{Script=Han}|\p{L}{2})/u;
+const currencyNote = /^[ \t]*\(([\p{L}\p{M}\p{N} \t.,%'’]+)\)/u;
+const currencyNoteProse =
+  /\p{Script=Han}|\p{L}{2}[. \t]+\p{L}{2}|\b(?:discount|excl|gross|incl|net|tax|vat)\b/iu;
 const currencyPeriod =
   /^[ \t]*\/[ \t]*(?:annum|year|yr|month|mo|week|wk|day|hour|hr)(?=$|[\s,.;:!?，。；：、（])/i;
 
@@ -45,6 +47,7 @@ export const remarkCurrencyAmounts: Plugin<[], Root> = () => (tree, file) => {
     const tail = node.value.slice(amount.length - 1);
     const magnitude = /^(?:[bm]n|mm|[kmbt])/i.exec(tail);
     const suffix = magnitude ? tail.slice(magnitude[0].length) : tail;
+    const note = currencyNote.exec(suffix)?.[1] ?? '';
     // A unit, prose separator, or range delimiter distinguishes a pair of
     // amounts from arithmetic such as $2+2$ or a numeric formula like $100$.
     if (
@@ -52,7 +55,7 @@ export const remarkCurrencyAmounts: Plugin<[], Root> = () => (tree, file) => {
         /^[ \t]*[-–—~～/][ \t]*$|^[ \t]*[.,;:!?，。；：、（]|^\s+\p{L}/u.test(
           suffix,
         )) ||
-      currencyNote.test(suffix) ||
+      currencyNoteProse.test(note) ||
       currencyPeriod.test(suffix) ||
       /^[ \t]*[\p{Script=Han}，、：；（,;:%!?]/u.test(tail) ||
       /^\s+\p{L}{2}/u.test(tail) ||
