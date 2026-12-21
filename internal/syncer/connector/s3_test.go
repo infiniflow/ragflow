@@ -566,3 +566,39 @@ func TestS3SemanticNameDisambiguatesCollisions(t *testing.T) {
 		}
 	}
 }
+
+// TestS3ConnectorCollidingBasenamesWithPrefix verifies that NextBatch applies
+// the connector's configured key prefix when disambiguating colliding basenames.
+// Two keys docs/sub/a.txt and docs/other/a.txt must produce "sub / a.txt" and
+// "other / a.txt", not "docs / sub / a.txt" and "docs / other / a.txt".
+func TestS3ConnectorCollidingBasenamesWithPrefix(t *testing.T) {
+	connector := newTestS3Connector(t, []s3Object{
+		{Key: "docs/sub/a.txt", LastModified: mustTime(t, "2026-01-01T00:00:00Z"), Size: 1, ETag: "a"},
+		{Key: "docs/other/a.txt", LastModified: mustTime(t, "2026-01-02T00:00:00Z"), Size: 1, ETag: "b"},
+	})
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	var docs []SourceDocument
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("NextBatch: %v", err)
+		}
+		docs = append(docs, batch.Documents...)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("got %d documents, want 2", len(docs))
+	}
+	names := map[string]bool{}
+	for _, d := range docs {
+		names[d.SemanticIdentifier] = true
+	}
+	if !names["sub / a.txt"] || !names["other / a.txt"] {
+		t.Errorf("semantic identifiers = %v, want {sub / a.txt, other / a.txt}", names)
+	}
+}

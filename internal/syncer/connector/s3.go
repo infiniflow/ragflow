@@ -280,6 +280,7 @@ type s3ObjectStore interface {
 	sourceName() string
 	listObjectPage(ctx context.Context, startAfter string, maxKeys int32) ([]s3Object, string, bool, error)
 	sourceID(key string) string
+	keyPrefix() string
 	sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool)
 	Fetch(ctx context.Context, ref FetchReference) ([]byte, error)
 }
@@ -313,8 +314,7 @@ func (s *s3SyncSession) scanBasenames(ctx context.Context) error {
 		if !hasMore {
 			break
 		}
-		prefix := s.connector.sourceID("")
-		startAfter = strings.TrimPrefix(nextStartAfter, prefix)
+		startAfter = strings.TrimPrefix(nextStartAfter, s.connector.sourceID(""))
 	}
 	s.basenameCount = count
 	return nil
@@ -365,7 +365,7 @@ func (s *s3SyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 			if !includeS3Object(s.request, sourceID, object) {
 				continue
 			}
-			semanticName := s3SemanticName(object.Key, s.connector.sourceID(""), s.basenameCount)
+			semanticName := s3SemanticName(object.Key, s.connector.keyPrefix(), s.basenameCount)
 			document, ok := s.connector.sourceDocument(sourceID, object, semanticName)
 			if ok {
 				documents = append(documents, document)
@@ -440,6 +440,10 @@ func (c *S3Connector) sourceName() string {
 
 func (c *S3Connector) sourceID(key string) string {
 	return s3SourceID(s3Source, c.bucketName, key)
+}
+
+func (c *S3Connector) keyPrefix() string {
+	return c.prefix
 }
 
 func (c *S3Connector) sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool) {

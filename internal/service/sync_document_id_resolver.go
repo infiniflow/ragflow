@@ -80,9 +80,13 @@ func (r *DocumentIDResolver) ListFingerprintsBySourceType(ctx context.Context, k
 //
 // Three ID schemes are checked, oldest first, to handle documents imported
 // by earlier Python releases:
-//   - Hash128(sourceID) — Python v0.25.1 and earlier stored raw hash128(external_id)
+//   - Hash128(sourceID) — Python v0.24.0–v0.25.1 stored raw hash128(external_id)
 //   - Hash128(connectorID+":"+sourceID) — Go and Python v0.27.1 legacy scheme
 //   - Hash128(kbID+":"+connectorID+":"+sourceID) — current scheme
+//
+// Note: Python <= v0.22.1 assigned a random UUID as doc_id and ignored the
+// syncer-provided external_id. Documents created by those releases cannot be
+// matched by any hash candidate and are outside the scope of this resolver.
 func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sourceType, sourceID string) (ResolvedDocumentID, error) {
 	oldestLegacyID := Hash128(sourceID)
 	legacyID := Hash128(connectorID + ":" + sourceID)

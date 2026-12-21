@@ -257,6 +257,10 @@ func (c *S3CompatibleConnector) sourceID(key string) string {
 	return s3SourceID(c.source, c.bucketName, key)
 }
 
+func (c *S3CompatibleConnector) keyPrefix() string {
+	return c.prefix
+}
+
 func (c *S3CompatibleConnector) sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool) {
 	return newS3SourceDocument(sourceID, object, semanticName, c.allowImages, nil)
 }
