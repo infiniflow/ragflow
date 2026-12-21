@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -236,7 +237,9 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 	}
 	out["text"] = engineText(row)
 	if id := entity.SourceImageID(row); id != "" {
-		out["extra"] = map[string]any{"source_image_id": id}
+		extra := cloneChunkExtra(row["extra"])
+		extra["source_image_id"] = id
+		out["extra"] = extra
 	}
 	// The Extractor's skip check looks for the keys themselves, so only feed
 	// keywords/questions the caller explicitly supplied. A stale stored value
@@ -250,6 +253,24 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		out["questions"] = stringListValue(v)
 	}
 	return out
+}
+
+func cloneChunkExtra(value any) map[string]any {
+	var extra map[string]any
+	switch value := value.(type) {
+	case map[string]any:
+		extra = value
+	case entity.JSONMap:
+		extra = map[string]any(value)
+	case string:
+		_ = json.Unmarshal([]byte(value), &extra)
+	case []byte:
+		_ = json.Unmarshal(value, &extra)
+	}
+	if extra == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(extra)
 }
 
 // componentInputField reports whether an engine column is safe and useful to

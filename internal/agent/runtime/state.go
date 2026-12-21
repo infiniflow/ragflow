@@ -41,6 +41,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ragflow/internal/entity"
+
 	"github.com/cloudwego/eino/compose"
 )
 
@@ -944,6 +946,13 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	for _, chunk := range chunks {
 		if id, ok := retrievalReferenceID(chunk); ok {
 			if _, exists := seenChunkIDs[id]; exists {
+				for _, value := range chunkValues {
+					existing, ok := value.(map[string]any)
+					if ok && retrievalReferenceIDEquals(existing, id) {
+						mergeRetrievalImageReferences(existing, chunk)
+						break
+					}
+				}
 				continue
 			}
 			seenChunkIDs[id] = struct{}{}
@@ -984,6 +993,34 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	}
 	s.Retrieval["chunks"] = chunkValues
 	s.Retrieval["doc_aggs"] = docAggValues
+}
+
+func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
+	got, ok := retrievalReferenceID(chunk)
+	return ok && got == id
+}
+
+func mergeRetrievalImageReferences(dst, src map[string]any) {
+	incoming := entity.DecodeChunkImageRefs(src)
+	if len(incoming) == 0 {
+		return
+	}
+	merged := entity.DecodeChunkImageRefs(dst)
+	positions := make(map[string]int, len(merged))
+	for i, ref := range merged {
+		positions[ref.ImageID] = i
+	}
+	for _, ref := range incoming {
+		if i, ok := positions[ref.ImageID]; ok {
+			if ref.MatchRank > 0 && (merged[i].MatchRank == 0 || ref.MatchRank < merged[i].MatchRank) {
+				merged[i].MatchRank = ref.MatchRank
+			}
+			continue
+		}
+		positions[ref.ImageID] = len(merged)
+		merged = append(merged, ref)
+	}
+	dst[entity.ChunkImageRefsKey] = merged
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {

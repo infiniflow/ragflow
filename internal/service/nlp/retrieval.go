@@ -471,6 +471,15 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	if searchResult.Total == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
+	// Generated image descriptions must pass owner visibility before they are
+	// sent to a remote reranker. The filter also removes descriptions whose
+	// owner lookup fails while preserving ordinary passage hits.
+	if err := s.filterImageDescriptionsBeforeScoring(ctx, searchResult); err != nil {
+		return nil, err
+	}
+	if searchResult.Total == 0 || len(searchResult.IDs) == 0 {
+		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+	}
 
 	sim, termSimilarity, vectorSimilarity, err := s.scoreSearchResult(ctx, req, searchResult)
 	if err != nil {
@@ -531,11 +540,6 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 	if len(validIdx) == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
-	}
-
-	validIdx, err = s.filterImageDescriptions(ctx, searchResult, validIdx)
-	if err != nil {
-		return nil, err
 	}
 
 	// A multi-dataset question can have disjoint vocabulary in each source.
@@ -1420,6 +1424,49 @@ func ImageEvidence(chunk map[string]any) string {
 
 // Check description candidates before paging so an unavailable passage
 // cannot displace a valid hit. Grouping rechecks ownership when reading the body.
+func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Context, result *RetrievalSearchResult) error {
+	hasDescriptions := false
+	for _, id := range result.IDs {
+		if entity.SourceImageID(result.Field[id]) != "" {
+			hasDescriptions = true
+			break
+		}
+	}
+	if !hasDescriptions {
+		return nil
+	}
+	ranked := make([]int, len(result.IDs))
+	for i := range ranked {
+		ranked[i] = i
+	}
+	valid, err := s.filterImageDescriptions(ctx, result, ranked)
+	if err != nil {
+		return err
+	}
+	keep := make(map[int]struct{}, len(valid))
+	for _, i := range valid {
+		keep[i] = struct{}{}
+	}
+	ids := make([]string, 0, len(valid))
+	chunks := make([]map[string]interface{}, 0, len(valid))
+	fields := make(map[string]map[string]interface{}, len(valid))
+	for i, id := range result.IDs {
+		if _, ok := keep[i]; !ok {
+			continue
+		}
+		ids = append(ids, id)
+		if chunk, ok := result.Field[id]; ok {
+			chunks = append(chunks, chunk)
+			fields[id] = chunk
+		}
+	}
+	result.IDs = ids
+	result.Chunks = chunks
+	result.Field = fields
+	result.Total = int64(len(ids))
+	return nil
+}
+
 func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *RetrievalSearchResult, ranked []int) ([]int, error) {
 	type match struct{ doc, owner, image string }
 	pending := make(map[string]map[match]int)
@@ -1454,14 +1501,24 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 			owners[key.owner] = true
 		}
 		for ids := range slices.Chunk(slices.Collect(maps.Keys(owners)), 512) {
+			ownerIDs := make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				ownerIDs[id] = struct{}{}
+			}
 			err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
 				IndexNames: result.IndexNames, KbIDs: []string{kb}, IncludeUnavailable: true,
 				SelectFields: []string{"id", "doc_id", "kb_id", "extra", "available_int", "chunk_order_int"},
 				Filter:       map[string]any{"id": ids},
 			}, func(rows []map[string]any) error {
 				for _, row := range rows {
-					if common.FirstEngineString(row["kb_id"]) != kb || disabledImageOwner(row) {
+					if _, ok := ownerIDs[common.FirstEngineString(row["id"])]; !ok || common.FirstEngineString(row["kb_id"]) != kb || disabledImageOwner(row) {
 						continue
+					}
+					if isHiddenParent(row) {
+						enabled, childErr := s.hasEnabledTextChild(ctx, result.IndexNames, kb, row)
+						if childErr != nil || !enabled {
+							continue
+						}
 					}
 					key := match{doc: common.FirstEngineString(row["doc_id"]), owner: common.FirstEngineString(row["id"])}
 					for _, ref := range entity.StoredChunkImageRefs(row) {
@@ -1474,7 +1531,9 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 				return nil
 			})
 			if err != nil {
-				return nil, fmt.Errorf("check image owners: %w", err)
+				// Fail closed only for descriptions. Ordinary passages remain
+				// usable when the owner lookup is temporarily unavailable.
+				return slices.DeleteFunc(ranked, func(i int) bool { return rejected[i] }), nil
 			}
 		}
 	}
@@ -1482,6 +1541,37 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 		return ranked, nil
 	}
 	return slices.DeleteFunc(ranked, func(i int) bool { return rejected[i] }), nil
+}
+
+func isHiddenParent(row map[string]any) bool {
+	order, _ := common.GetInt(row["chunk_order_int"])
+	return order >= common.ParentChunkOrderBase
+}
+
+func (s *RetrievalService) hasEnabledTextChild(ctx context.Context, indexes []string, kb string, parent map[string]any) (bool, error) {
+	parentID := common.FirstEngineString(parent["id"])
+	docID := common.FirstEngineString(parent["doc_id"])
+	if parentID == "" || docID == "" {
+		return false, nil
+	}
+	children, err := s.docEngine.Search(ctx, &types.SearchRequest{
+		IndexNames: indexes, KbIDs: []string{kb}, IncludeUnavailable: true,
+		SelectFields: []string{"id", "extra", "available_int"},
+		Filter:       map[string]any{"doc_id": docID, "mom_id": parentID}, Limit: 128,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, child := range children.Chunks {
+		if entity.SourceImageID(child) != "" {
+			continue
+		}
+		available, ok := common.GetInt(child["available_int"])
+		if !ok || available != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func disabledImageOwner(row map[string]any) bool {

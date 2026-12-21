@@ -2239,28 +2239,23 @@ func TestImageDescriptionRetrieval(t *testing.T) {
 }
 
 func TestImageDescriptionPagination(t *testing.T) {
-	newRetrievalTestDB(t, "doc-1")
-	old := globalQueryBuilder
-	globalQueryBuilder = NewQueryBuilder()
-	defer func() { globalQueryBuilder = old }()
 	owner := map[string]any{"id": "p", "doc_id": "doc-1", "kb_id": "kb", "available_int": 0}
 	entity.SetChunkImageRefs(owner, []entity.ChunkImageRef{{ImageID: "kb-A"}})
-	eng := &retrievalCountEngine{rows: []map[string]any{
-		{"id": "child", "doc_id": "doc-1", "kb_id": "kb", "mom_id": "p", "extra": map[string]any{"source_image_id": "kb-A"}, "content_with_weight": "chart", "_score": 0.99},
-		{"id": "text", "doc_id": "doc-1", "kb_id": "kb", "content_with_weight": "chart", "_score": 0.8},
-		owner,
-	}}
-	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
-	threshold, weight, aggs := 0.1, 0.9, false
-	for _, tc := range []struct {
-		order int
-		want  string
-	}{{0, "text"}, {common.ParentChunkOrderBase, "child"}} {
-		owner["chunk_order_int"] = tc.order
-		got, err := svc.Retrieval(t.Context(), &RetrievalRequest{Question: "chart", TenantIDs: []string{"tenant"}, Page: 1, PageSize: 1, SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight, Aggs: &aggs})
-		if err != nil || len(got.Chunks) != 1 || got.Chunks[0]["chunk_id"] != tc.want {
-			t.Fatalf("want %s, got %+v err=%v", tc.want, got, err)
-		}
+	result := &RetrievalSearchResult{
+		IDs:    []string{"child", "text"},
+		Chunks: []map[string]interface{}{{"id": "child"}, {"id": "text"}},
+		Field: map[string]map[string]interface{}{
+			"child": {"id": "child", "doc_id": "doc-1", "kb_id": "kb", "mom_id": "p", "extra": map[string]any{"source_image_id": "kb-A"}, "content_with_weight": "chart"},
+			"text":  {"id": "text", "doc_id": "doc-1", "kb_id": "kb", "content_with_weight": "chart"},
+		},
+		IndexNames: []string{"idx"},
+	}
+	service := &RetrievalService{docEngine: &parentChunkScopeEngine{parentChunk: owner}}
+	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.IDs, []string{"text"}) {
+		t.Fatalf("filtered ids = %v, want [text]", result.IDs)
 	}
 }
 
