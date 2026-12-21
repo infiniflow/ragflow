@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -63,12 +79,18 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		orderedIDs = append(orderedIDs, datasetID)
 	}
 
-	// Authorize and load every dataset before reading any document config, so
-	// nothing belonging to an inaccessible dataset is fetched.
-	loadedKBs, loadErr := service.LoadAuthorizedKBs(ctx, dao.DB, permission.NewDatabaseChecker(dao.DB), d.kbDAO, orderedIDs, permission.OperationRead)
-	if loadErr != nil {
-		code, permissionErr := permissionresponse.Normalize(loadErr)
+	// Resolve readable documents first. This both authorizes each dataset and
+	// applies the document boundary, so loading datasets afterward must not
+	// repeat the same permission check.
+	readableDocumentIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, orderedIDs, nil)
+	if err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
+	}
+	loadedKBs, err := service.LoadKBsInOrder(ctx, dao.DB, d.kbDAO, orderedIDs)
+	if err != nil {
+		code, loadErr := permissionresponse.Normalize(err)
+		return nil, code, loadErr
 	}
 	type authorizedDataset struct {
 		id     string
@@ -85,7 +107,7 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		})
 	}
 
-	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs)
+	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs, readableDocumentIDs)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Database operation failed: %w", err)
 	}

@@ -234,6 +234,78 @@ func TestWriteMergedRecordsMergedRowsAndSkipsPages(t *testing.T) {
 	}
 }
 
+// TestWikiStagingAndPointerCloseOnTheBatchVersion pins the split this closes: the
+// document-level pages and their retractions were stamped with the version of the
+// edit that scheduled the compile, while the compile pointer took whatever the head
+// was when the worker finished - a later version. A restore of a version between the
+// two found the pages without the pointer, and a compile without a pointer treats
+// every page of the document as affected.
+func TestWikiStagingAndPointerCloseOnTheBatchVersion(t *testing.T) {
+	installArtifactHistory(t, 11)
+
+	var stagingVersion, removalVersion, activeVersion int64
+	var stagedRows, retracted int
+	SetWikiStagingVersionRecorder(func(_ context.Context, _ string, version int64, _, _ string, rows []map[string]any) error {
+		stagingVersion, stagedRows = version, len(rows)
+		return nil
+	})
+	SetWikiStagingRemovalRecorder(func(_ context.Context, _, _ string, version int64, ids []string) error {
+		removalVersion, retracted = version, len(ids)
+		return nil
+	})
+	SetWikiActiveVersionRecorder(func(_ context.Context, version int64, _ []kccommon.WikiMapActiveState) error {
+		activeVersion = version
+		return nil
+	})
+	t.Cleanup(func() {
+		SetWikiStagingVersionRecorder(nil)
+		SetWikiStagingRemovalRecorder(nil)
+		SetWikiActiveVersionRecorder(nil)
+	})
+
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	if !RecordWikiStagingChanges(ctx, "kb-1", "doc-1", "embd-1", "en", []map[string]any{{"id": "page-1"}}) {
+		t.Fatal("RecordWikiStagingChanges = false, want the batch to own the rows")
+	}
+	if !RecordWikiStagingRemovals(ctx, "kb-1", "doc-1", []string{"page-2"}) {
+		t.Fatal("RecordWikiStagingRemovals = false, want the batch to own the retraction")
+	}
+	if !RecordWikiActiveStates(ctx, []kccommon.WikiMapActiveState{{
+		Key: "k", DocumentID: "doc-1", DatasetID: "kb-1", Payload: []byte("{}"),
+	}}) {
+		t.Fatal("RecordWikiActiveStates = false, want the batch to own the pointer")
+	}
+	if stagingVersion != 0 || activeVersion != 0 {
+		t.Fatalf("staged before the batch closed: staging=%d active=%d", stagingVersion, activeVersion)
+	}
+	// A page change is what makes the batch open a version of its own.
+	recordArtifactPageChanges(ctx, "kb-1", []entity.DatasetVersionChange{{Entity: "wiki_page", DocID: "page-1", Action: "update"}})
+	flush()
+
+	if stagingVersion != 11 || removalVersion != 11 || activeVersion != 11 {
+		t.Fatalf("versions = staging %d / removal %d / active %d, want 11 for all three",
+			stagingVersion, removalVersion, activeVersion)
+	}
+	if stagedRows != 1 || retracted != 1 {
+		t.Fatalf("rows = staging %d / retracted %d, want both 1", stagedRows, retracted)
+	}
+}
+
+// TestWikiStagingOutsideABatchKeepsItsOwnPath pins the other half: a caller with no
+// batch around it gets false and writes the rows itself, at a version of its own.
+func TestWikiStagingOutsideABatchKeepsItsOwnPath(t *testing.T) {
+	if RecordWikiStagingChanges(context.Background(), "kb-1", "doc-1", "embd-1", "en",
+		[]map[string]any{{"id": "page-1"}}) {
+		t.Fatal("RecordWikiStagingChanges = true outside a batch")
+	}
+	if RecordWikiStagingRemovals(context.Background(), "kb-1", "doc-1", []string{"page-2"}) {
+		t.Fatal("RecordWikiStagingRemovals = true outside a batch")
+	}
+	if RecordWikiActiveStates(context.Background(), []kccommon.WikiMapActiveState{{Key: "k"}}) {
+		t.Fatal("RecordWikiActiveStates = true outside a batch")
+	}
+}
+
 // stripEngine is a DocEngine for the strip path: it serves one dataset-level row
 // and records the partial updates and reads the writer performs.
 type stripEngine struct {

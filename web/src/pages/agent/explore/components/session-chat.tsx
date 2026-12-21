@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FileUploadProps } from '@/components/file-upload';
 import { NextMessageInput } from '@/components/message-input/next';
 import MarkdownContent from '@/components/next-markdown-content';
@@ -217,7 +233,7 @@ export function SessionChat({ session }: SessionChatProps) {
               </div>
             ) : (
               <VirtualMessageList
-                className="w-full pr-5"
+                className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
                 items={derivedMessages}
                 virtualizer={virtualizer}
                 renderItem={(message, i) => {
@@ -283,27 +299,29 @@ export function SessionChat({ session }: SessionChatProps) {
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
               interleave its frames into the same answer list. */}
-          {!isEmbedSession && beginInputs.length > 0 && (
-            <SessionParameterBar
-              beginInputs={beginInputs}
-              params={beginParams}
-              missing={isBeginParamsMissing}
-              onFill={openParameterDialog}
+          <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+            {!isEmbedSession && beginInputs.length > 0 && (
+              <SessionParameterBar
+                beginInputs={beginInputs}
+                params={beginParams}
+                missing={isBeginParamsMissing}
+                onFill={openParameterDialog}
+              />
+            )}
+            <NextMessageInput
+              value={value}
+              sendLoading={sendLoading}
+              disabled={inputDisabled}
+              sendDisabled={sendLoading || inputDisabled}
+              isUploading={isUploading || isWaiting}
+              onPressEnter={handleSessionPressEnter}
+              onInputChange={handleInputChange}
+              stopOutputMessage={stopOutputMessage}
+              onUpload={handleUploadFile}
+              removeFile={removeFile}
+              conversationId=""
             />
-          )}
-          <NextMessageInput
-            value={value}
-            sendLoading={sendLoading}
-            disabled={inputDisabled}
-            sendDisabled={sendLoading || inputDisabled}
-            isUploading={isUploading || isWaiting}
-            onPressEnter={handleSessionPressEnter}
-            onInputChange={handleInputChange}
-            stopOutputMessage={stopOutputMessage}
-            onUpload={handleUploadFile}
-            removeFile={removeFile}
-            conversationId=""
-          />
+          </div>
         </section>
       </section>
 

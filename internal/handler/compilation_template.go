@@ -44,9 +44,6 @@ func NewCompilationTemplateHandler(svc *service.CompilationTemplateService) *Com
 //	@Success 200 {object} map[string]interface{}
 //	@Router /v1/compilation-templates/builtins [get]
 func (h *CompilationTemplateHandler) ListBuiltins(c *gin.Context) {
-	if !requireRoleAction(c, "agent", permission.ActionRead) {
-		return
-	}
 	templates, err := h.compilationTemplateService.ListBuiltins(c.Request.Context())
 	if err != nil {
 		common.RespondError(c, common.CodeExceptionError, err.Error())

@@ -30,6 +30,7 @@ import (
 
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/globals"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 // imageUploadSem caps concurrent object-storage uploads process-wide. Default
@@ -177,4 +178,15 @@ func resolveImageUploadContext(ctx context.Context, inputs map[string]any) (kbID
 	kbID = globals.GlobalOrInput(ctx, inputs, "kb_id", "")
 	docID = globals.GlobalOrInput(ctx, inputs, "doc_id", "")
 	return kbID, docID
+}
+
+func readChunkImage(ctx context.Context, item schema.ChunkDoc) ([]byte, error) {
+	if item.Image != "" {
+		return decodeChunkImage(item.Image)
+	}
+	if item.MediaRef == nil {
+		return nil, nil
+	}
+	data, _, err := component.ResolveMediaRef(ctx, map[string]any{"media_ref": item.MediaRef})
+	return data, err
 }

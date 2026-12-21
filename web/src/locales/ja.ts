@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -929,6 +945,9 @@ export default {
       noChange: '変更が行われなかったため、何も送信されませんでした。',
       processingTip:
         '送信されました。チャンクはバックグラウンドで処理されています。',
+      updated: 'チャンクの内容が更新されました。最新の内容を確認してください。',
+      processingLater:
+        'バックグラウンドで処理中です。しばらくしてから再度確認してください。',
       type: 'タイプ',
 
       docType: {
@@ -1138,11 +1157,6 @@ export default {
       howUseId: 'チャットIDの使い方？',
       description: 'アシスタントの説明',
       descriptionPlaceholder: '例: 履歴書用のチャットアシスタント',
-      useKnowledgeGraph: 'ナレッジグラフを使用',
-
-      useKnowledgeGraphTip:
-        'ナレッジグラフを利用してエンティティや関係をまたいだ検索を行います。マルチホップ質問応答が可能になりますが、検索時間が大幅に増加します。',
-
       keyword: 'キーワード解析',
       keywordTip: `LLMでユーザーの質問を解析し、重要キーワードを抽出して関連性計算で強調します。長文クエリに有効ですが応答速度が遅くなります。`,
 
@@ -3229,18 +3243,15 @@ export default {
       imageOcr: 'OCR',
       imageOcrTip:
         '画像からテキストを抽出します。DeepDocは画像を1ページのドキュメントとして解析するため、レイアウト解析と表構造の認識が含まれます。外部OCRモデルはテキストのみを返します。ビジョン拡張はこのスイッチとは独立して説明を追加します。',
-      imageOcrParsingMethod: '解析方法',
+      imageOcrParsingMethod: 'OCRモデル',
       imageOcrParsingMethodTip:
-        'DeepDocはローカルで動作し、OCR、レイアウト解析、表構造認識を行います。外部OCRモデルは追加されたPaddleOCRモデルを使い、テキストのみを返します。OCRをオフにするとこの選択は保持されますがOCRはスキップされます。SVGのテキストは直接読み取られます。',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR＋レイアウト解析＋表構造',
-      imageOcrExternal: '外部OCRモデル',
-      imageOcrExternalDescription: 'テキストのみ（表構造なし）',
+        '設定済みのOCRモデルインスタンスを選択します。DeepDocはローカルで動作し、レイアウト解析と表構造を含みます。外部OCRモデルはテキストのみを返します。',
+      imageOcrBuiltInEngine: 'DeepDoc（組み込み）',
       imageOcrModelPlaceholder: 'OCRモデルを選択',
       imageOcrModelsError:
-        'OCRモデルを読み込めませんでした。選択は変更されていません。しばらくしてから再試行するか、ローカルOCRにはDeepDocを選択してください。',
+        'OCRモデルを読み込めませんでした。選択は変更されていません。しばらくしてから再試行してください。',
       imageOcrNoModels:
-        'PaddleOCRモデルが追加されていません。ローカルOCRにはDeepDocを使うか、モデル設定でPaddleOCRモデルを追加してください。',
+        '利用可能なOCRモデルが追加されていません。モデル設定で追加するか、OCRをオフにしてビジョン拡張を有効にしてください。',
       imageTextSourceRequired:
         '画像にはテキストソースが必要です。OCRまたはビジョン拡張をオンのままにしてください。',
       visionEnhancementPromptTip:

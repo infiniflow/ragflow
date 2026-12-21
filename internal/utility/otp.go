@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-// Forgot-password constants — match api/utils/web_utils.py.
+// Forgot-password OTP and rate-limit constants.
 const (
 	OTPLength              = 4
 	OTPTTL                 = 5 * time.Minute
@@ -36,34 +36,27 @@ const (
 	OTPResendCooldown      = 60 * time.Second
 )
 
-// otpUpperAlphabet is the OTP alphabet (uppercase letters, same as
-// Python “string.ascii_uppercase“).
+// otpUpperAlphabet is the OTP alphabet (ASCII uppercase letters).
 const otpUpperAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-// captchaAlphabet is the captcha alphabet (uppercase letters + digits,
-// same as Python “string.ascii_uppercase + string.digits“).
+// captchaAlphabet is the captcha alphabet (ASCII uppercase letters + digits).
 const captchaAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-// normalizeEmail lowercases and trims an email address for keying. Mirrors
-// the leading “email = (email or "").strip().lower()“ in Python's
-// otp_keys helper.
+// normalizeEmail lowercases and trims an email address for keying.
 func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
 // CaptchaIDRedisKey returns the Redis key that holds the active captcha
-// for a server-issued captcha_id. The handler returns the id to the
-// client and never the code itself, so an attacker cannot read the
-// expected answer from the response. Diverges from Python's
-// email-keyed “captcha_key“ on purpose — captchas are 60s-lived
-// and never cross between Go and Python in practice, so there is no
-// shared-state requirement.
+// for a server-issued captcha_id. Keying by captcha_id (rather than email)
+// lets the handler return the id to the client and never the code itself,
+// so an attacker cannot read the expected answer from the response.
 func CaptchaIDRedisKey(captchaID string) string {
 	return "captcha:" + captchaID
 }
 
 // OTPRedisKeys returns the four Redis keys used by the forgot-password
-// flow, in the same order as Python's “otp_keys“ helper:
+// flow in order:
 //
 //	code, attempts, last_sent, lock
 func OTPRedisKeys(email string) (codeKey, attemptsKey, lastSentKey, lockKey string) {
@@ -75,14 +68,13 @@ func OTPRedisKeys(email string) (codeKey, attemptsKey, lastSentKey, lockKey stri
 }
 
 // OTPVerifiedRedisKey returns the Redis key that records a successful OTP
-// verification, used as the gate for the password-reset step (matches
-// Python “_verified_key“).
+// verification, used as the gate for the password-reset step.
 func OTPVerifiedRedisKey(email string) string {
 	return "otp:verified:" + normalizeEmail(email)
 }
 
 // HashOTPCode computes the HMAC-SHA256 of an OTP using the given salt and
-// returns its hex digest, matching Python's “hash_code“ helper.
+// returns its hex digest.
 func HashOTPCode(code string, salt []byte) string {
 	mac := hmac.New(sha256.New, salt)
 	mac.Write([]byte(code))
@@ -90,7 +82,7 @@ func HashOTPCode(code string, salt []byte) string {
 }
 
 // GenerateOTPSalt returns a cryptographically random 16-byte salt for
-// hashing an OTP — same width as Python “os.urandom(16)“.
+// hashing an OTP.
 func GenerateOTPSalt() ([]byte, error) {
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
@@ -100,24 +92,21 @@ func GenerateOTPSalt() ([]byte, error) {
 }
 
 // GenerateOTPCode generates an OTP of length “OTPLength“ drawn uniformly
-// from “otpUpperAlphabet“ using crypto/rand (matches Python
-// “secrets.choice“).
+// from “otpUpperAlphabet“ using crypto/rand.
 func GenerateOTPCode() (string, error) {
 	return randomStringFromAlphabet(otpUpperAlphabet, OTPLength)
 }
 
 // GenerateCaptchaCode generates a captcha of length “OTPLength“ drawn
-// uniformly from “captchaAlphabet“ using crypto/rand. The shared length
-// is intentional — Python uses “OTP_LENGTH“ for both.
+// uniformly from “captchaAlphabet“ using crypto/rand (intentionally sharing
+// “OTPLength“ with OTP codes).
 func GenerateCaptchaCode() (string, error) {
 	return randomStringFromAlphabet(captchaAlphabet, OTPLength)
 }
 
-// EncodeOTPStorageValue serializes the (hash, salt) pair the way Python
-// stores it in Redis: “"<hex_hash>:<hex_salt>"“. Returning the salt's
-// hex form (not raw bytes) keeps the value safe to store as a Redis
-// string and matches the Python encoding so either backend can verify a
-// code minted by the other.
+// EncodeOTPStorageValue serializes the (hash, salt) pair for Redis storage as
+// “"<hex_hash>:<hex_salt>"“. Returning the salt's hex form (not raw bytes)
+// keeps the value safe to store as a Redis string.
 func EncodeOTPStorageValue(codeHash string, salt []byte) string {
 	return codeHash + ":" + hex.EncodeToString(salt)
 }

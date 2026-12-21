@@ -12,7 +12,7 @@ sidebar_custom_props: {
 
 **Parser** extracts document content into structured items for a downstream Chunker. The available controls depend on the file category and the selected parser.
 
-1. Open an editable pipeline under **Agent > Ingestion pipeline** and click **Parser**.
+1. Open an editable pipeline under **Studio > Pipeline** and click **Parser**.
 2. Configure the categories your files require: **PDF**, **Spreadsheet**, **Image**, **Email**, **Markdown**, **Text & Code**, **HTML**, **DOC**, **DOCX**, **PPTX**, and **Audio**. There is no separate Video category in the current panel.
 3. Review the shared vision settings and the options for each required category below.
 

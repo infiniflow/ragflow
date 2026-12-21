@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -50,8 +52,7 @@ const pretokenPunctPattern = `^[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？�
 
 var rePretokenPunct = regexp.MustCompile(pretokenPunctPattern)
 
-// TermWeightDealer calculates term weights for text processing
-// Reference: rag/nlp/term_weight.py
+// TermWeightDealer calculates term weights for text processing.
 type TermWeightDealer struct {
 	stopWords map[string]struct{}
 	ne        map[string]string // named entities
@@ -170,7 +171,6 @@ func loadDict(fnm string) map[string]int {
 }
 
 // Pretoken preprocesses and tokenizes text with the dataset language.
-// Reference: term_weight.py L92-114
 func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang string) []string {
 	res := []string{}
 	tokenized, err := tokenizer.New(lang).Tokenize(txt)
@@ -203,8 +203,7 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 	return res
 }
 
-// TokenMerge merges short tokens into phrases
-// Reference: term_weight.py L116-143
+// TokenMerge merges short tokens into phrases.
 func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	oneTerm := func(t string) bool {
 		// Use rune count for proper Unicode handling
@@ -279,8 +278,7 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	return filtered
 }
 
-// Ner gets named entity type for a term
-// Reference: term_weight.py L145-150
+// Ner gets named entity type for a term.
 func (d *TermWeightDealer) Ner(t string) string {
 	if d.ne == nil {
 		return ""
@@ -291,8 +289,7 @@ func (d *TermWeightDealer) Ner(t string) string {
 	return ""
 }
 
-// Split splits text into tokens, merging consecutive English words
-// Reference: term_weight.py L152-161
+// Split splits text into tokens, merging consecutive English words.
 func (d *TermWeightDealer) Split(txt string) []string {
 	if txt == "" {
 		return []string{""}
@@ -325,7 +322,6 @@ func (d *TermWeightDealer) Split(txt string) []string {
 }
 
 // Weights calculates weights for tokens with the dataset language ("" = English).
-// Reference: term_weight.py L163-246
 func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) []TermWeight {
 	tok := tokenizer.New(lang)
 	// One dictionary lookup per distinct term. Both halves come from the same
@@ -482,11 +478,10 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) [
 		return 3
 	}
 
-	// idf function
-	// Uses common.PyLog10 (C library's log10 via cgo) instead of
-	// math.Log10 to match Python's math.log10 exactly. Go's pure-Go
-	// math.Log10 can differ by 1 ULP from glibc's log10, causing parity
-	// test failures.
+	// idf function.
+	// Uses common.PyLog10 (libc log10 via cgo) instead of Go's pure-Go
+	// math.Log10 so log10 rounding stays deterministic against glibc's log10
+	// (which can otherwise differ by 1 ULP).
 	idf := func(s, N float64) float64 {
 		arg := 10 + ((N - s + 0.5) / (s + 0.5))
 		result := common.PyLog10(arg)
@@ -551,7 +546,8 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) [
 		return tw
 	}
 
-	// Use PairwiseSum to match Python's np.sum() which uses pairwise summation
+	// Use pairwise summation to reduce floating-point rounding error when
+	// summing weights for normalization.
 	weightBuf := make([]float64, len(tw))
 	for i, twItem := range tw {
 		weightBuf[i] = twItem.Weight

@@ -17,7 +17,9 @@
 package infinity
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,6 +31,11 @@ import (
 
 // Key pattern for validation
 var keyPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// Date filter values only compare against date-shaped stored values, matching
+// the in-memory filter and ES's coerceScalar. LIKE '_' matches one character,
+// so this shape check needs no extra SQL function.
+var dateRegex = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // Supported operators
 var supportedOperators = map[string]bool{
@@ -47,6 +54,10 @@ var supportedOperators = map[string]bool{
 	"empty":        true,
 	"not empty":    true,
 }
+
+// Negative operators are rendered here. Whether a field is multi-valued is a
+// MySQL type contract, not something the engine knows: the service layer gates
+// negative conditions for list/unknown fields before calling us.
 
 // Range operators mapping
 var rangeOps = map[string]string{
@@ -79,6 +90,27 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 	if !supportedOperators[op] {
 		return "", fmt.Errorf("unknown operator %q", op)
 	}
+	// Same value guard as ES: every non-empty operator needs a usable value.
+	if op != "empty" && op != "not empty" {
+		switch v := value.(type) {
+		case nil:
+			return "", fmt.Errorf("operator %q requires a value", op)
+		case string:
+			if strings.TrimSpace(v) == "" {
+				return "", fmt.Errorf("operator %q requires a non-empty value", op)
+			}
+		case []interface{}:
+			if len(v) == 0 {
+				return "", fmt.Errorf("operator %q requires at least one value", op)
+			}
+		}
+	}
+
+	if op != "empty" && op != "not empty" {
+		if literal, ok := unpairedParenOperand(op, value, flt); ok {
+			return "", fmt.Errorf("value %q cannot be pushed down: its parentheses do not pair up, and the SDK filter parser would regroup the predicate around them", literal)
+		}
+	}
 
 	switch op {
 	case "empty":
@@ -86,176 +118,338 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 	case "not empty":
 		return t.translateNotEmpty(key), nil
 	case "=":
-		return t.translateEqual(key, value, flt), nil
+		return t.translateEqual(key, value, flt)
 	case "≠":
-		return t.translateNotEqual(key, value, flt), nil
+		return t.translateNotEqual(key, value, flt)
 	case ">", "<", "≥", "≤":
 		return t.translateRange(key, op, value, flt), nil
 	case "in":
-		return t.translateIn(key, value, flt), nil
+		return t.translateIn(key, value, flt)
 	case "not in":
-		return t.translateNotIn(key, value, flt), nil
+		return t.translateNotIn(key, value, flt)
 	case "contains":
 		return t.translateContains(key, value, flt)
 	case "not contains":
-		return t.translateNotContains(key, value, flt), nil
+		return t.translateNotContains(key, value, flt)
 	case "start with":
-		return t.translateStartWith(key, value, flt), nil
+		return t.translateStartWith(key, value, flt)
 	case "end with":
-		return t.translateEndWith(key, value, flt), nil
+		return t.translateEndWith(key, value, flt)
 	}
 
 	return "", fmt.Errorf("no handler for operator %q", op)
 }
 
-// translateEmpty answers "this field has no value" the way every backend does:
-// the key is absent, or it holds a blank. `""` alone is not enough - a metadata
-// row written before the blank-is-absence rule existed can simply lack the key,
-// and a stored `[]` is as empty as a stored `""` (ES does not index an empty
-// array at all, OceanBase/OpenGauss treat it as empty).
-//
-// JSON_EXISTS_PATH returns false for a missing key (and is never NULL, unlike
-// JSON_EXTRACT_STRING, which is NULL where the key is missing), so the absent
-// case needs no extra null handling: a NULL comparison against the empty string
-// is not true, and the OR still holds.
-//
-// The comparison is against the empty string, not against a quoted pair of
-// double quotes: JSON_EXTRACT_STRING returns the unquoted value of a string
-// leaf (Infinity #3411), which is the same convention the range, start-with and
-// end-with clauses here rely on.
+// translateEmpty matches rows whose key is absent or blank ("" or "[]"). The
+// clause is a positive disjunction because Infinity v0.7.6 rejects CASE and
+// `NOT JSON_EXISTS_PATH`. Row-less documents are added by the service layer
+// (MetadataService.rowlessDocumentIDs).
 func (t *MetaFilterTranslator) translateEmpty(key string) string {
-	path := "$." + key
-	return fmt.Sprintf(
-		"(NOT JSON_EXISTS_PATH(meta_fields, '%s') OR JSON_EXTRACT_STRING(meta_fields, '%s') = '' OR JSON_EXTRACT_STRING(meta_fields, '%s') = '[]')",
-		path, path, path)
+	raw := jsonRawExpr(key)
+	return fmt.Sprintf("(%s IS NULL OR %s = '' OR %s = '[]')", raw, raw, raw)
 }
 
-// translateNotEmpty is the complement of translateEmpty: the key exists and
-// holds something that is neither "" nor an empty list. Requiring the exists
-// test keeps a missing key out of both buckets - without it, a missing key
-// would be "not empty" purely because a NULL comparison is not true, which is a third
-// state no caller can name.
+// translateNotEmpty matches rows whose key exists and is neither "" nor "[]".
+// It uses fieldExistsPredicate so array-valued keys are seen on Infinity builds
+// where JSON_EXISTS_PATH misses them.
 func (t *MetaFilterTranslator) translateNotEmpty(key string) string {
-	path := "$." + key
-	return fmt.Sprintf(
-		"(JSON_EXISTS_PATH(meta_fields, '%s') AND JSON_EXTRACT_STRING(meta_fields, '%s') != '' AND JSON_EXTRACT_STRING(meta_fields, '%s') != '[]')",
-		path, path, path)
+	raw := jsonRawExpr(key)
+	return fmt.Sprintf("(%s AND %s != '' AND %s != '[]')", fieldExistsPredicate("$."+key), raw, raw)
 }
 
-func (t *MetaFilterTranslator) translateEqual(key string, value interface{}, flt map[string]interface{}) string {
-	coerced := coerceScalar(value, flt)
-	if s, ok := coerced.(string); ok {
-		escaped := escapeSQLString(s)
-		return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped)
-	}
-	return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %v)", key, coerced)
+// jsonRawExpr is the unquoted leaf for one key: the value for a string leaf,
+// the JSON dump for an array.
+func jsonRawExpr(key string) string {
+	return fmt.Sprintf("JSON_EXTRACT_STRING(meta_fields, '$.%s')", key)
 }
 
-func (t *MetaFilterTranslator) translateNotEqual(key string, value interface{}, flt map[string]interface{}) string {
+// jsonDumpExpr is jsonRawExpr lower-cased for case-insensitive text compares.
+func jsonDumpExpr(key string) string {
+	return "LOWER(" + jsonRawExpr(key) + ")"
+}
+
+// jsonDoubleExpr is the numeric view of one metadata key.
+func jsonDoubleExpr(key string) string {
+	return fmt.Sprintf("JSON_EXTRACT_DOUBLE(meta_fields, '$.%s')", key)
+}
+
+// numericEqualsPredicate guards numeric equality with IS NOT NULL: a NULL
+// comparison is not false, which breaks OR/NOT composition.
+func numericEqualsPredicate(key, numberText string) string {
+	double := jsonDoubleExpr(key)
+	return fmt.Sprintf("(%s IS NOT NULL AND %s = %s)", double, double, numberText)
+}
+
+// likeEscape prepares text for a LIKE pattern literal: wildcard escaping first,
+// then the SQL string quoting.
+func likeEscape(s string) string {
+	return escapeSQLString(escapeLikeWildcards(s))
+}
+
+// hasJSONQuoting reports whether a needle cannot be embedded in a LIKE pattern
+// over the JSON dump at all: a quote or a backslash appears escaped in the dump
+// (\" and \\) in a way LIKE cannot reproduce. Such a filter declines the
+// push-down and leaves the answer to the in-memory filter.
+func hasJSONQuoting(s string) bool {
+	return strings.ContainsAny(s, "\"\\")
+}
+
+// hasMemberDelimiter reports whether a needle contains a character that also
+// delimits array members in the dump. A substring test over the dump would then
+// be able to match across two members (the "","" between them), so only the
+// anchored member predicates below can express it.
+func hasMemberDelimiter(s string) bool {
+	return strings.ContainsAny(s, ",[]")
+}
+
+// arrayMemberEqualsPredicate matches exactly one array member equal to needle,
+// for a quoted (string) member. The pattern is anchored on the element
+// delimiters: a '[' or ',' has to sit immediately before the member's opening
+// quote and a ',' or ']' immediately after its closing quote. An unanchored
+// LIKE '%"x"%' would also match the "","" between two members, which is how a
+// needle of "," used to match documents that never stored it.
+func arrayMemberEqualsPredicate(key, needle string) string {
+	dump := jsonDumpExpr(key)
+	esc := likeEscape(needle)
+	patterns := []string{
+		fmt.Sprintf(`%s LIKE '["%s",%%'`, dump, esc),
+		fmt.Sprintf(`%s LIKE '["%s"]%%'`, dump, esc),
+		fmt.Sprintf(`%s LIKE '%%,"%s",%%'`, dump, esc),
+		fmt.Sprintf(`%s LIKE '%%,"%s"]%%'`, dump, esc),
+	}
+	return "(" + strings.Join(patterns, " OR ") + ")"
+}
+
+// arrayMemberNumberPredicate is arrayMemberEqualsPredicate for an unquoted
+// (numeric) member: the dump of [111,222] has no quotes to anchor on, and the
+// comma itself is the anchor. It keeps a numeric list exact, so "11" does not
+// match a stored 111.
+func arrayMemberNumberPredicate(key, numberText string) string {
+	dump := jsonDumpExpr(key)
+	esc := likeEscape(numberText)
+	patterns := []string{
+		fmt.Sprintf(`%s LIKE '[%s,%%'`, dump, esc),
+		fmt.Sprintf(`%s LIKE '[%s]%%'`, dump, esc),
+		fmt.Sprintf(`%s LIKE '%%,%s,%%'`, dump, esc),
+		fmt.Sprintf(`%s LIKE '%%,%s]%%'`, dump, esc),
+	}
+	return "(" + strings.Join(patterns, " OR ") + ")"
+}
+
+// stringEqualPredicate matches a string case-insensitively for both scalar and
+// array fields, mirroring ES's case_insensitive .keyword term. A scalar leaf is
+// compared directly (guarded by "not a dump", i.e. not starting with '['), and
+// an array needs one anchored member test at a time.
+func stringEqualPredicate(key, lower string) string {
+	raw := jsonRawExpr(key)
+	dump := jsonDumpExpr(key)
+	scalar := fmt.Sprintf("(%s NOT LIKE '[%%' AND %s = '%s')", raw, dump, escapeSQLString(lower))
+	array := fmt.Sprintf("(%s LIKE '[%%' AND %s)", raw, arrayMemberEqualsPredicate(key, lower))
+	return "(" + scalar + " OR " + array + ")"
+}
+
+func (t *MetaFilterTranslator) translateEqual(key string, value interface{}, flt map[string]interface{}) (string, error) {
 	coerced := coerceScalar(value, flt)
 	if s, ok := coerced.(string); ok {
-		escaped := escapeSQLString(s)
-		return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped)
+		lower := strings.ToLower(s)
+		if hasJSONQuoting(lower) {
+			return "", fmt.Errorf("value %q cannot be pushed down: it needs JSON quoting the dump does not carry", s)
+		}
+		return stringEqualPredicate(key, lower), nil
 	}
-	return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %v)", key, coerced)
+	// Numbers compare through the numeric view; JSON_CONTAINS is not a usable
+	// filter predicate on Infinity v0.7.6.
+	return numericEqualsPredicate(key, fmt.Sprintf("%v", coerced)), nil
+}
+
+// Negative comparisons require the key to exist, matching ES and the in-memory
+// filter: a missing key is not "not equal", it is simply unknown. String
+// equality is lowercased by stringEqualPredicate, matching memory and ES.
+func (t *MetaFilterTranslator) translateNotEqual(key string, value interface{}, flt map[string]interface{}) (string, error) {
+	equal, err := t.translateEqual(key, value, flt)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("(%s AND NOT %s)", fieldExistsPredicate("$."+key), equal), nil
 }
 
 func (t *MetaFilterTranslator) translateRange(key string, op string, value interface{}, flt map[string]interface{}) string {
 	coerced := coerceRangeValue(value, flt)
 	sqlOp := rangeOps[op]
 	if s, ok := coerced.(string); ok {
+		path := "$." + key
 		escaped := escapeSQLString(s)
-		return fmt.Sprintf("JSON_EXTRACT_STRING(meta_fields, '$.%s') %s '%s'", key, sqlOp, escaped)
+		if dateRegex.MatchString(s) {
+			return fmt.Sprintf("(JSON_EXTRACT_STRING(meta_fields, '%s') LIKE '____-__-__' AND JSON_EXTRACT_STRING(meta_fields, '%s') %s '%s')", path, path, sqlOp, escaped)
+		}
+		return fmt.Sprintf("LOWER(JSON_EXTRACT_STRING(meta_fields, '%s')) %s '%s'", path, sqlOp, escapeSQLString(strings.ToLower(s)))
 	}
-	return fmt.Sprintf("JSON_EXTRACT_DOUBLE(meta_fields, '$.%s') %s %v", key, sqlOp, coerced)
+	return fmt.Sprintf("%s %s %v", jsonDoubleExpr(key), sqlOp, coerced)
 }
 
-func (t *MetaFilterTranslator) translateIn(key string, value interface{}, flt map[string]interface{}) string {
+// translateIn is a disjunction of member matches: the string form (which also
+// covers a scalar leaf) plus, for a numeric member, the numeric view and the
+// exact numeric element of a list. The numeric branches mirror the in-memory
+// comparison key, which stringifies both the stored value and the member.
+func (t *MetaFilterTranslator) translateIn(key string, value interface{}, flt map[string]interface{}) (string, error) {
 	members := csvOrList(value, flt)
 
-	var stringParts, numParts []string
+	var parts []string
 	for _, m := range members {
-		coerced := coerceRangeValue(m, flt)
-		if num, ok := coerceToFloat(coerced); ok {
-			numParts = append(numParts, fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %v)", key, num))
-		} else if s, ok := coerced.(string); ok {
-			escaped := escapeSQLString(s)
-			stringParts = append(stringParts, fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped))
+		text := setMemberString(m)
+		if hasJSONQuoting(text) {
+			return "", fmt.Errorf("in value %q cannot be pushed down: it needs JSON quoting the dump does not carry", text)
+		}
+		parts = append(parts, stringEqualPredicate(key, text))
+		if num, numeric := setMemberNumber(m, flt); numeric {
+			numText := strconv.FormatFloat(num, 'f', -1, 64)
+			raw := jsonRawExpr(key)
+			parts = append(parts, numericEqualsPredicate(key, numText))
+			parts = append(parts, fmt.Sprintf("(%s LIKE '[%%' AND (%s OR %s))",
+				raw, arrayMemberEqualsPredicate(key, numText), arrayMemberNumberPredicate(key, numText)))
 		}
 	}
 
-	var conditions []string
-	if len(stringParts) > 0 {
-		conditions = append(conditions, joinBalanced(stringParts, " OR "))
-	}
-	if len(numParts) > 0 {
-		conditions = append(conditions, joinBalanced(numParts, " OR "))
-	}
-
-	return "(" + strings.Join(conditions, " OR ") + ")"
+	return "(" + strings.Join(parts, " OR ") + ")", nil
 }
 
-func (t *MetaFilterTranslator) translateNotIn(key string, value interface{}, flt map[string]interface{}) string {
-	members := csvOrList(value, flt)
-
-	var stringParts, numParts []string
-	for _, m := range members {
-		coerced := coerceRangeValue(m, flt)
-		if num, ok := coerceToFloat(coerced); ok {
-			numParts = append(numParts, fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %v)", key, num))
-		} else if s, ok := coerced.(string); ok {
-			escaped := escapeSQLString(s)
-			stringParts = append(stringParts, fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped))
-		}
+// translateNotIn is the complement of translateIn behind the exists guard.
+func (t *MetaFilterTranslator) translateNotIn(key string, value interface{}, flt map[string]interface{}) (string, error) {
+	inPredicate, err := t.translateIn(key, value, flt)
+	if err != nil {
+		return "", err
 	}
-
-	var conditions []string
-	if len(stringParts) > 0 {
-		conditions = append(conditions, "("+strings.Join(stringParts, " AND ")+")")
-	}
-	if len(numParts) > 0 {
-		conditions = append(conditions, "("+strings.Join(numParts, " AND ")+")")
-	}
-
-	return strings.Join(conditions, " AND ")
+	return fmt.Sprintf("(%s AND NOT %s)", fieldExistsPredicate("$."+key), inPredicate), nil
 }
 
-func (t *MetaFilterTranslator) translateContains(key string, value interface{}, flt map[string]interface{}) (string, error) {
-	// Python guard: if not value and value != 0 -> raise ValueError.
-	// Returning "" here would let the empty fragment slip into the
-	// joined SQL (e.g. "( AND other_condition)"), so we surface the
-	// error instead and let the caller decide how to respond.
-	//
-	// isEmptyValue mirrors Python's `not value` truthiness check so
-	// nil, "", empty slices, and empty maps are all caught — a plain
-	// fmt.Sprintf("%v", ...) == "" test misses those last two.
+// isFiniteNumberText reports whether a needle is a plain finite number, which
+// is what makes a declared list's text match exact ("11" must not match "111").
+func isFiniteNumberText(s string) bool {
+	n, err := strconv.ParseFloat(s, 64)
+	return err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
+}
+
+// fieldExistsPredicate tolerates Infinity builds where JSON_EXISTS_PATH does
+// not report an object key whose value is an array. JSON_EXTRACT_STRING is NULL
+// only when the path is absent (or JSON null), so it is a reliable second
+// existence test for scalar and array values alike.
+func fieldExistsPredicate(path string) string {
+	return fmt.Sprintf("(JSON_EXISTS_PATH(meta_fields, '%s') OR JSON_EXTRACT_STRING(meta_fields, '%s') IS NOT NULL)", path, path)
+}
+
+func containsPredicate(key string, value interface{}, flt map[string]interface{}) (string, error) {
 	if isEmptyValue(value) && !isNumericZero(value) {
 		return "", fmt.Errorf("contains value is empty: %v", flt)
 	}
-	coerced := coerceRangeValue(value, flt)
-	if num, ok := coerceToFloat(coerced); ok {
-		return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %v)", key, num), nil
+	needle := strings.ToLower(coerceString(value, flt))
+	if hasJSONQuoting(needle) {
+		return "", fmt.Errorf("contains value %q cannot be pushed down: it needs JSON quoting the dump does not carry", needle)
 	}
-	escaped := escapeSQLString(fmt.Sprintf("%v", value))
-	return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped), nil
+	if hasMemberDelimiter(needle) {
+		return "", fmt.Errorf("contains value %q cannot be pushed down: it spans array members in the JSON dump", needle)
+	}
+	raw := jsonRawExpr(key)
+	dump := jsonDumpExpr(key)
+	escaped := likeEscape(needle)
+	scalar := fmt.Sprintf("(%s NOT LIKE '[%%' AND %s LIKE '%%%s%%')", raw, dump, escaped)
+	array := fmt.Sprintf("(%s LIKE '[%%' AND %s LIKE '%%%s%%')", raw, dump, escaped)
+
+	branches := []string{scalar}
+	// A numeric needle on a list field matches whole elements, not substrings.
+	if metaFieldTypeFromFilter(flt) == common.MetadataTypeList && isFiniteNumberText(needle) {
+		branches = append(branches, fmt.Sprintf("(%s LIKE '[%%' AND (%s OR %s))",
+			raw, arrayMemberEqualsPredicate(key, needle), arrayMemberNumberPredicate(key, needle)))
+	} else {
+		branches = append(branches, array)
+	}
+	return "(" + strings.Join(branches, " OR ") + ")", nil
 }
 
-func (t *MetaFilterTranslator) translateNotContains(key string, value interface{}, flt map[string]interface{}) string {
-	text := coerceString(value, flt)
-	escaped := escapeSQLString(text)
-	return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped)
+func (t *MetaFilterTranslator) translateContains(key string, value interface{}, flt map[string]interface{}) (string, error) {
+	return containsPredicate(key, value, flt)
 }
 
-func (t *MetaFilterTranslator) translateStartWith(key string, value interface{}, flt map[string]interface{}) string {
-	text := coerceString(value, flt)
-	escaped := escapeSQLString(escapeLikeWildcards(text))
-	return fmt.Sprintf("JSON_EXTRACT_STRING(meta_fields, '$.%s') LIKE '%s%%'", key, escaped)
+func (t *MetaFilterTranslator) translateNotContains(key string, value interface{}, flt map[string]interface{}) (string, error) {
+	inner, err := containsPredicate(key, value, flt)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("(%s AND NOT %s)", fieldExistsPredicate("$."+key), inner), nil
 }
 
-func (t *MetaFilterTranslator) translateEndWith(key string, value interface{}, flt map[string]interface{}) string {
-	text := coerceString(value, flt)
-	escaped := escapeSQLString(escapeLikeWildcards(text))
-	return fmt.Sprintf("JSON_EXTRACT_STRING(meta_fields, '$.%s') LIKE '%%%s'", key, escaped)
+// Prefix/suffix matching is case-insensitive. The array branch anchors on the
+// member quotes so the JSON dump's brackets cannot defeat the match.
+func (t *MetaFilterTranslator) translateStartWith(key string, value interface{}, flt map[string]interface{}) (string, error) {
+	needle := strings.ToLower(coerceString(value, flt))
+	if hasJSONQuoting(needle) {
+		return "", fmt.Errorf("start with value %q cannot be pushed down: it needs JSON quoting the dump does not carry", needle)
+	}
+	raw := jsonRawExpr(key)
+	dump := jsonDumpExpr(key)
+	escaped := likeEscape(needle)
+	scalar := fmt.Sprintf("(%s NOT LIKE '[%%' AND %s LIKE '%s%%')", raw, dump, escaped)
+	array := fmt.Sprintf("(%s LIKE '[%%' AND %s LIKE '%%\"%s%%')", raw, dump, escaped)
+	return fmt.Sprintf("(%s AND (%s OR %s))", fieldExistsPredicate("$."+key), scalar, array), nil
+}
+
+func (t *MetaFilterTranslator) translateEndWith(key string, value interface{}, flt map[string]interface{}) (string, error) {
+	needle := strings.ToLower(coerceString(value, flt))
+	if hasJSONQuoting(needle) {
+		return "", fmt.Errorf("end with value %q cannot be pushed down: it needs JSON quoting the dump does not carry", needle)
+	}
+	raw := jsonRawExpr(key)
+	dump := jsonDumpExpr(key)
+	escaped := likeEscape(needle)
+	scalar := fmt.Sprintf("(%s NOT LIKE '[%%' AND %s LIKE '%%%s')", raw, dump, escaped)
+	array := fmt.Sprintf("(%s LIKE '[%%' AND %s LIKE '%%%s\"%%')", raw, dump, escaped)
+	return fmt.Sprintf("(%s AND (%s OR %s))", fieldExistsPredicate("$."+key), scalar, array), nil
+}
+
+// unpairedParenOperand returns the first string operand whose parentheses do
+// not pair up. The Infinity Go SDK counts every '(' and ')' in the filter,
+// including those inside string literals, when it decides how to group the
+// expression. An unpaired one in a metadata value regroups the dataset-scoped
+// filter: `kb_id IN ('kb1') AND (... = 'draft (v2')` parses as `kb_id IN ()`
+// with the metadata predicate dropped, so the push-down returns an empty
+// result that callers treat as definitive. Paired parentheses leave the
+// grouping intact, so only unpaired ones decline the push-down.
+func unpairedParenOperand(op string, value interface{}, flt map[string]interface{}) (string, bool) {
+	var operands []interface{}
+	switch {
+	case op == "in" || op == "not in":
+		operands = csvOrList(value, flt)
+	default:
+		if list, ok := value.([]interface{}); ok {
+			operands = list
+		} else {
+			operands = []interface{}{value}
+		}
+	}
+	for _, operand := range operands {
+		text := fmt.Sprintf("%v", operand)
+		if !parenthesesPaired(text) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// parenthesesPaired reports whether every ')' in s closes an earlier '(' and
+// every '(' is closed.
+func parenthesesPaired(s string) bool {
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
 }
 
 // PlanPushdown translates every filter
@@ -345,16 +539,27 @@ func ExtractDocIDs(result interface{}) []string {
 	return docIDs
 }
 
-// coerceScalar handles scalar comparison values.
-// Mirrors Python's ast.literal_eval: tries int first, then float, then string.
+func metaFieldTypeFromFilter(flt map[string]interface{}) string {
+	fieldType, _ := flt["field_type"].(string)
+	return strings.ToLower(strings.TrimSpace(fieldType))
+}
+
+// coerceScalar handles scalar comparison values. A declared string field
+// stays a string: "01" and "1" are different values.
 func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
 	}
 
 	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	switch metaFieldTypeFromFilter(flt) {
+	case common.MetadataTypeString:
+		return strings.ToLower(s)
+	case common.MetadataTypeTime:
+		return s
+	}
 
-	// Try to parse as int first (Python ast.literal_eval preserves int vs float)
+	// Try to parse as int first to preserve int vs float distinction
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}
@@ -366,14 +571,20 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	return s
 }
 
-// coerceRangeValue handles range comparison values.
-// Mirrors Python: tries int first, then float, then string.
+// coerceRangeValue handles range comparison values by trying int first, then
+// float, then falling back to string.
 func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
 	}
 
 	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	switch metaFieldTypeFromFilter(flt) {
+	case common.MetadataTypeString:
+		return strings.ToLower(s)
+	case common.MetadataTypeTime:
+		return s
+	}
 
 	// Try to parse as int first
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
@@ -385,6 +596,27 @@ func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{}
 	}
 
 	return s
+}
+
+// setMemberNumber returns the numeric value an in/not in member compares with:
+// a declared number field parses strings ("01" == "1"), while a JSON number
+// stays numeric for every field type.
+func setMemberNumber(value interface{}, flt map[string]interface{}) (float64, bool) {
+	switch value.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		num, ok := common.ToFloat(value)
+		return num, ok
+	}
+	if metaFieldTypeFromFilter(flt) != common.MetadataTypeNumber {
+		return 0, false
+	}
+	return coerceToFloat(strings.TrimSpace(fmt.Sprintf("%v", value)))
+}
+
+// setMemberString is the string side of setMemberNumber, lower-cased and
+// trimmed the same way the in-memory comparison key normalises values.
+func setMemberString(value interface{}) string {
+	return strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", value)))
 }
 
 // coerceString ensures value is a non-empty string
@@ -480,11 +712,9 @@ func isNumericZero(value interface{}) bool {
 	}
 }
 
-// isEmptyValue mirrors Python's `not value` truthiness for the small
-// set of types we receive in filter dicts. nil, empty strings, and
-// zero-length slices/maps are all considered "empty" — calling
-// fmt.Sprintf("%v", ...) on an empty slice or map produces "[]" or
-// "map[]", neither of which is the empty string, so a stringly-typed
+// isEmptyValue treats nil, empty strings, and zero-length slices/maps as
+// empty — calling fmt.Sprintf("%v", ...) on an empty slice or map produces
+// "[]" or "map[]", neither of which is the empty string, so a stringly-typed
 // guard would miss them.
 func isEmptyValue(value interface{}) bool {
 	if value == nil {
@@ -519,7 +749,18 @@ func parseJSONArray(s string) []interface{} {
 			continue
 		}
 		if len(p) >= 2 {
-			if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			if p[0] == '"' && p[len(p)-1] == '"' {
+				// Decode JSON escapes like the ES translator does, so
+				// "\u7814", \" and \\ reach the filter as the same text on
+				// both engines. An unknown escape (e.g. \D) fails the decode
+				// and keeps the text between the quotes.
+				var decoded string
+				if err := json.Unmarshal([]byte(p), &decoded); err == nil {
+					result = append(result, decoded)
+					continue
+				}
+				p = p[1 : len(p)-1]
+			} else if p[0] == '\'' && p[len(p)-1] == '\'' {
 				p = p[1 : len(p)-1]
 			}
 		}

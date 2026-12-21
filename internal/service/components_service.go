@@ -14,16 +14,15 @@
 //  limitations under the License.
 //
 
-// ComponentsService — Phase 4 of plan port-rag-flow-pipeline-to-go.md.
-// Reads from runtime.DefaultRegistry (the single source of truth) and
-// projects each registered component into a JSON-friendly descriptor
+//go:build !desktop
+
+// ComponentsService reads from runtime.DefaultRegistry (the single source of
+// truth) and projects each registered component into a JSON-friendly descriptor
 // for the GET /api/v1/components endpoint.
 //
-// Per plan §4 Phase 0 task 1, the runtime registry now REJECTS empty
-// metadata at registration time (Version + Inputs + Outputs all
-// unset). Every component the catalog can list therefore carries
-// real metadata; the legacy fallback (empty inputs/outputs maps
-// from the pre-Phase-0 adapter) is no longer reachable. The
+// runtime.DefaultRegistry rejects empty metadata at registration time
+// (Version + Inputs + Outputs all unset), so every component in the catalog
+// carries real metadata. The
 // descriptor projection below normalises nil maps to empty maps
 // purely for the JSON shape — the underlying component always
 // has real metadata.
@@ -58,10 +57,8 @@ func NewComponentsService() *ComponentsService {
 }
 
 // List returns the registered components, optionally filtered by one
-// or more runtime.Category values. An empty/nil categories slice means
-// "all categories"; this matches the plan §4 task 1 contract
-// (GET /api/v1/components with no filter returns every registered
-// component). Duplicate category values in the input are silently
+// or more runtime.Category values. An empty/nil categories slice returns every
+// registered component. Duplicate category values in the input are silently
 // de-duplicated (e.g. ?category=agent,agent returns each agent
 // component exactly once). Output is sorted by Name for stable UI
 // rendering.

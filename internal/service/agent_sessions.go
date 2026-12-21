@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -21,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"ragflow/internal/utility"
 	"sort"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 		return nil, nil
 	}
 
-	// Try flexible ISO 8601 / RFC3339 parsing first (PR #16483).
+	// Try flexible ISO 8601 / RFC3339 parsing first.
 	if strings.Contains(value, "T") {
 		parsed, err := common.ParseISO8601(value)
 		if err != nil {
@@ -202,7 +203,7 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 		if !ok {
 			continue
 		}
-		result = append(result, map[string]interface{}{
+		formatted := map[string]interface{}{
 			"id":            firstNonNil(chunk["chunk_id"], chunk["id"]),
 			"content":       firstNonNil(chunk["content_with_weight"], chunk["content"]),
 			"document_id":   firstNonNil(chunk["doc_id"], chunk["document_id"]),
@@ -210,7 +211,11 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 			"dataset_id":    firstNonNil(chunk["kb_id"], chunk["dataset_id"]),
 			"image_id":      firstNonNil(chunk["image_id"], chunk["img_id"]),
 			"positions":     firstNonNil(chunk["positions"], chunk["position_int"]),
-		})
+		}
+		if refs := entity.DecodeChunkImageRefs(chunk); len(refs) > 0 {
+			formatted[entity.ChunkImageRefsKey] = refs
+		}
+		result = append(result, formatted)
 	}
 	return result
 }
@@ -267,15 +272,15 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 	if !ok {
 		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 	}
-	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResourcePermission(ctx, permission.ResourceRef{
 		Kind: permission.ResourceKindCanvas,
 		ID:   agentID,
-	})
-	if err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("failed to resolve agent permission: %w", err)
-	}
-	if !access.Allows(permission.OperationUpdate) {
-		req.ExpUserID = permission.UserIDFromContext(ctx)
+	}, permission.ResourcePermissionWrite); err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			req.ExpUserID = permission.UserIDFromContext(ctx)
+		} else {
+			return nil, common.CodeServerError, fmt.Errorf("failed to check access to other users' agent sessions: %w", err)
+		}
 	}
 
 	sessionDAO := dao.NewChatSessionDAO()
@@ -580,7 +585,7 @@ func normalizeAgentTags(rawTags interface{}) (string, error) {
 	normalized := make([]string, 0, len(cleaned))
 	used := 0
 	for _, tag := range cleaned {
-		tag = utility.TruncateRunes(tag, agentTagMaxLen)
+		tag = common.TruncateRunes(tag, agentTagMaxLen)
 		key := strings.ToLower(tag)
 		if _, ok := seen[key]; ok {
 			continue

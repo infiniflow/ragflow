@@ -15,55 +15,69 @@
  */
 
 import { ExternalToast, toast } from 'sonner';
+import { ReactNode } from 'react';
 
 const defaultConfig: ExternalToast = { duration: 4000, position: 'top-right' };
 
 type NotificationOptions = {
   message: string;
-  description?: string;
+  // A string keeps the established two-line notice; a node (a list of reasons,
+  // say) is handed to sonner as the description so it keeps its shape.
+  description?: ReactNode;
   duration?: number;
+};
+
+// noticeBody splits an options object into the toast's text and its description.
+// An empty string is "no description", the reading the callers that pass an
+// optional one rely on: handing sonner '' would draw an empty second line.
+const noticeBody = (options: NotificationOptions) => {
+  if (typeof options.description === 'string') {
+    return options.description
+      ? {
+          message: `${options.message}\n${options.description}`,
+          description: undefined,
+        }
+      : { message: options.message, description: undefined };
+  }
+  return { message: options.message, description: options.description };
 };
 
 const notification = {
   success: (options: NotificationOptions) => {
-    const messageText = options.description
-      ? `${options.message}\n${options.description}`
-      : options.message;
-    toast.success(messageText, {
+    const { message, description } = noticeBody(options);
+    toast.success(message, {
       ...defaultConfig,
+      description,
       duration: options.duration
         ? options.duration * 1000
         : defaultConfig.duration,
     });
   },
   error: (options: NotificationOptions) => {
-    const messageText = options.description
-      ? `${options.message}\n${options.description}`
-      : options.message;
-    toast.error(messageText, {
+    const { message, description } = noticeBody(options);
+    toast.error(message, {
       ...defaultConfig,
+      description,
       duration: options.duration
         ? options.duration * 1000
         : defaultConfig.duration,
     });
   },
   warning: (options: NotificationOptions) => {
-    const messageText = options.description
-      ? `${options.message}\n${options.description}`
-      : options.message;
-    toast.warning(messageText, {
+    const { message, description } = noticeBody(options);
+    toast.warning(message, {
       ...defaultConfig,
+      description,
       duration: options.duration
         ? options.duration * 1000
         : defaultConfig.duration,
     });
   },
   info: (options: NotificationOptions) => {
-    const messageText = options.description
-      ? `${options.message}\n${options.description}`
-      : options.message;
-    toast.info(messageText, {
+    const { message, description } = noticeBody(options);
+    toast.info(message, {
       ...defaultConfig,
+      description,
       duration: options.duration
         ? options.duration * 1000
         : defaultConfig.duration,

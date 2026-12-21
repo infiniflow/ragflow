@@ -29,8 +29,8 @@ func TestEmbedChunkTextAppliesTokenizerRules(t *testing.T) {
 		dim:       3,
 		maxTokens: 4096,
 		resultsByCall: []embeddingCallResult{
-			{vectors: [][]float64{{1, 0, 0}}}, // content
 			{vectors: [][]float64{{0, 1, 0}}}, // title
+			{vectors: [][]float64{{1, 0, 0}}}, // content
 		},
 	}
 
@@ -42,13 +42,13 @@ func TestEmbedChunkTextAppliesTokenizerRules(t *testing.T) {
 		t.Fatalf("field = %q, want q_3_vec", field)
 	}
 	if len(embedder.callInputs) != 2 {
-		t.Fatalf("encode calls = %d, want 2 (content then title)", len(embedder.callInputs))
+		t.Fatalf("encode calls = %d, want 2 (title then content)", len(embedder.callInputs))
 	}
-	if strings.Contains(embedder.callInputs[0][0], "<table>") || strings.Contains(embedder.callInputs[0][0], "<td>") {
-		t.Fatalf("embedded content = %q, want the table tags stripped", embedder.callInputs[0][0])
+	if len(embedder.callInputs[0]) != 1 || embedder.callInputs[0][0] != "Doc Title" {
+		t.Fatalf("title input = %#v, want the raw document name", embedder.callInputs[0])
 	}
-	if len(embedder.callInputs[1]) != 1 || embedder.callInputs[1][0] != "Doc Title" {
-		t.Fatalf("title input = %#v, want the raw document name", embedder.callInputs[1])
+	if strings.Contains(embedder.callInputs[1][0], "<table>") || strings.Contains(embedder.callInputs[1][0], "<td>") {
+		t.Fatalf("embedded content = %q, want the table tags stripped", embedder.callInputs[1][0])
 	}
 	// 0.25*title + 0.75*content.
 	if len(vector) != 3 || vector[0] != 0.75 || vector[1] != 0.25 || vector[2] != 0 {

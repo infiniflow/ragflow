@@ -17,6 +17,7 @@
 package metafilter
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -33,6 +34,18 @@ const metaFieldsPrefix = "meta_fields"
 
 // Date pattern for YYYY-MM-DD
 var dateRegex = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
+var dateTimeRegex = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$`)
+
+// isDateShaped reports whether s is a date or ISO timestamp Elasticsearch's
+// dynamic mapping would index as a date rather than text+keyword.
+func isDateShaped(s string) bool {
+	return dateRegex.MatchString(s) || dateTimeRegex.MatchString(s)
+}
+
+// Same key contract as Infinity: an unidentifiable key cannot be pushed down
+// safely on either engine, so both fall back to the in-memory filter.
+var keyPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // Supported operators
 var supportedOperators = map[string]bool{
@@ -60,11 +73,9 @@ var rangeOps = map[string]string{
 	"≤": "lte",
 }
 
-// Negative operators unsafe for multi-valued fields
-var multivalueUnsafeNegativeOps = map[string]bool{
-	"≠":      true,
-	"not in": true,
-}
+// Negative operators are rendered here. Whether a field is multi-valued is a
+// MySQL type contract, not something the engine knows: the service layer gates
+// negative conditions for list/unknown fields before calling us.
 
 // UnsupportedMetaFilterError is raised when a filter cannot be expressed as ES DSL
 type UnsupportedMetaFilterError struct {
@@ -175,6 +186,9 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 	if key == "" {
 		return nil, &UnsupportedMetaFilterError{Reason: "filter is missing a string key", FilterClause: flt}
 	}
+	if !keyPattern.MatchString(key) {
+		return nil, &UnsupportedMetaFilterError{Reason: "invalid key format (must be identifier-like)", FilterClause: flt}
+	}
 	if !supportedOperators[op] {
 		return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("unknown operator %q", op), FilterClause: flt}
 	}
@@ -223,6 +237,12 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 	return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("no handler for operator %q", op), FilterClause: flt}
 }
 
+// translateEmpty matches the rows that lack the field or store it blank. It is
+// complete only for the rows the index holds: a document with no metadata row
+// at all is empty for every key, yet has no row to match. The service layer adds
+// those documents on top of the push-down result (see
+// service.MetadataService.rowlessDocumentIDs), so the answer it reports covers
+// the whole dataset.
 func (t *MetaFilterTranslator) translateEmpty(fieldPath string) *TranslatedFilter {
 	keywordPath := keywordPath(fieldPath)
 	return &TranslatedFilter{
@@ -249,18 +269,30 @@ func (t *MetaFilterTranslator) translateNotEmpty(fieldPath string) *TranslatedFi
 }
 
 func (t *MetaFilterTranslator) translateEqual(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
-	coerced := coerceScalar(value, flt)
 	return &TranslatedFilter{
-		Must: []map[string]interface{}{termOrMatch(fieldPath, coerced)},
+		Must: []map[string]interface{}{equalClause(fieldPath, value, flt)},
 	}
 }
 
 func (t *MetaFilterTranslator) translateNotEqual(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
-	coerced := coerceScalar(value, flt)
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{termOrMatch(fieldPath, coerced)},
+		MustNot: []map[string]interface{}{equalClause(fieldPath, value, flt)},
 	}
+}
+
+// equalClause builds the exact-match clause. Booleans and date-shaped values
+// (declared time fields, or strings Elasticsearch maps as dates dynamically)
+// are matched on the field itself: their mapping has no keyword sub-field.
+func equalClause(fieldPath string, value interface{}, flt map[string]interface{}) map[string]interface{} {
+	if _, ok := value.(bool); ok {
+		return map[string]interface{}{"term": map[string]interface{}{fieldPath: value}}
+	}
+	coerced := coerceScalar(value, flt)
+	if s, ok := coerced.(string); ok && (metaFieldTypeFromFilter(flt) == common.MetadataTypeTime || isDateShaped(s)) {
+		return map[string]interface{}{"term": map[string]interface{}{fieldPath: s}}
+	}
+	return termOrMatch(fieldPath, coerced)
 }
 
 func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
@@ -277,7 +309,7 @@ func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value
 func (t *MetaFilterTranslator) translateIn(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
 	members := csvOrList(value, flt)
 	return &TranslatedFilter{
-		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members)},
+		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, flt)},
 	}
 }
 
@@ -285,14 +317,14 @@ func (t *MetaFilterTranslator) translateNotIn(fieldPath string, value interface{
 	members := csvOrList(value, flt)
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{termsStringOrNumeric(fieldPath, members)},
+		MustNot: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, flt)},
 	}
 }
 
 func (t *MetaFilterTranslator) translateContains(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
 	text := coerceString(value, flt)
 	return &TranslatedFilter{
-		Must: []map[string]interface{}{wildcard(fieldPath, "*"+escapeWildcard(text)+"*")},
+		Must: []map[string]interface{}{containsClause(fieldPath, text, flt)},
 	}
 }
 
@@ -300,7 +332,7 @@ func (t *MetaFilterTranslator) translateNotContains(fieldPath string, value inte
 	text := coerceString(value, flt)
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{wildcard(fieldPath, "*"+escapeWildcard(text)+"*")},
+		MustNot: []map[string]interface{}{containsClause(fieldPath, text, flt)},
 	}
 }
 
@@ -356,31 +388,34 @@ func IsPushdownSupported(filters []map[string]interface{}) bool {
 		if !supportedOperators[op] {
 			return false
 		}
-		if multivalueUnsafeNegativeOps[op] {
-			return false
-		}
 		key, _ := flt["key"].(string)
-		if key == "" {
+		if key == "" || !keyPattern.MatchString(key) {
 			return false
 		}
 	}
 	return true
 }
 
-// ExtractDocIDs extracts doc IDs from ES search response
+// ExtractDocIDs extracts doc IDs from ES search response.
+//
+// A well-formed response with no hits returns a non-nil empty slice so
+// callers can distinguish a definitive zero-match result from nil, which
+// means the response shape was unusable.
 func ExtractDocIDs(esResponse map[string]interface{}) []string {
-	var docIDs []string
-
 	hitsRoot, ok := esResponse["hits"].(map[string]interface{})
 	if !ok {
-		return docIDs
+		return nil
 	}
 
 	rawHits, ok := hitsRoot["hits"].([]interface{})
 	if !ok {
-		return docIDs
+		return nil
 	}
 
+	if len(rawHits) == 0 {
+		return []string{}
+	}
+	var docIDs []string
 	for _, hit := range rawHits {
 		hitMap, ok := hit.(map[string]interface{})
 		if !ok {
@@ -407,18 +442,30 @@ func ExtractDocIDs(esResponse map[string]interface{}) []string {
 	return docIDs
 }
 
-// coerceScalar mirrors ast.literal_eval then str.lower() flow
+func metaFieldTypeFromFilter(flt map[string]interface{}) string {
+	fieldType, _ := flt["field_type"].(string)
+	return strings.ToLower(strings.TrimSpace(fieldType))
+}
+
+// coerceScalar mirrors ast.literal_eval then str.lower() flow. A declared
+// string field must not be coerced to a number: "01" != "1" for strings.
 func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
 	}
 
 	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	switch metaFieldTypeFromFilter(flt) {
+	case common.MetadataTypeString:
+		return strings.ToLower(s)
+	case common.MetadataTypeTime:
+		return s
+	}
 	if dateRegex.MatchString(s) {
 		return s
 	}
 
-	// Try to parse as int first (like Python's ast.literal_eval preserves int vs float)
+	// Try to parse as int first to preserve int vs float distinction
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}
@@ -437,6 +484,12 @@ func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{}
 	}
 
 	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	switch metaFieldTypeFromFilter(flt) {
+	case common.MetadataTypeString:
+		return strings.ToLower(s)
+	case common.MetadataTypeTime:
+		return s
+	}
 	if dateRegex.MatchString(s) {
 		return s
 	}
@@ -539,25 +592,94 @@ func termOrMatch(fieldPath string, value interface{}) map[string]interface{} {
 	}
 }
 
-// termsStringOrNumeric creates terms query for in/not in
-func termsStringOrNumeric(fieldPath string, members []interface{}) map[string]interface{} {
-	allNumeric := true
-	for _, m := range members {
-		if _, ok := m.(string); ok {
-			allNumeric = false
-			break
-		}
+// jsonNumber keeps a member that already is a JSON number as-is.
+func jsonNumber(value interface{}) (interface{}, bool) {
+	switch value.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return value, true
 	}
+	return nil, false
+}
 
-	if allNumeric {
-		return map[string]interface{}{
-			"terms": map[string]interface{}{fieldPath: members},
+// setMemberNumber returns the numeric value an in/not in member compares with:
+// a declared number field parses strings ("01" == "1"), while a JSON number
+// stays numeric for every field type.
+func setMemberNumber(value interface{}, flt map[string]interface{}) (interface{}, bool) {
+	if num, ok := jsonNumber(value); ok {
+		return num, true
+	}
+	if metaFieldTypeFromFilter(flt) != common.MetadataTypeNumber {
+		return nil, false
+	}
+	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return parsed, true
+	}
+	if parsed, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+		return parsed, true
+	}
+	return nil, false
+}
+
+// setMemberString is the string half of the membership comparison.
+func setMemberString(value interface{}) string {
+	return strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", value)))
+}
+
+// termsStringOrNumeric builds the in/not in query: numeric fields compare
+// numerically, everything else as a string (plus the numeric term when the
+// member already is a JSON number).
+func termsStringOrNumeric(fieldPath string, members []interface{}, flt map[string]interface{}) map[string]interface{} {
+	numberField := metaFieldTypeFromFilter(flt) == common.MetadataTypeNumber
+
+	if numberField {
+		numeric := make([]interface{}, 0, len(members))
+		allNumeric := true
+		for _, m := range members {
+			num, ok := setMemberNumber(m, flt)
+			if !ok {
+				allNumeric = false
+				break
+			}
+			numeric = append(numeric, num)
+		}
+		if allNumeric {
+			return map[string]interface{}{
+				"terms": map[string]interface{}{fieldPath: numeric},
+			}
 		}
 	}
 
 	var shouldClauses []map[string]interface{}
 	for _, m := range members {
-		shouldClauses = append(shouldClauses, termOrMatch(fieldPath, m))
+		if _, ok := m.(bool); ok {
+			shouldClauses = append(shouldClauses, map[string]interface{}{
+				"term": map[string]interface{}{fieldPath: m},
+			})
+			continue
+		}
+		num, numeric := setMemberNumber(m, flt)
+		if numeric && numberField {
+			// A numeric field stores numbers: its string form would not match
+			// different digits ("01" vs 1).
+			shouldClauses = append(shouldClauses, map[string]interface{}{
+				"term": map[string]interface{}{fieldPath: num},
+			})
+			continue
+		}
+		text := setMemberString(m)
+		if metaFieldTypeFromFilter(flt) == common.MetadataTypeTime || isDateShaped(text) {
+			shouldClauses = append(shouldClauses, map[string]interface{}{
+				"term": map[string]interface{}{fieldPath: strings.TrimSpace(fmt.Sprintf("%v", m))},
+			})
+			continue
+		}
+		shouldClauses = append(shouldClauses, termOrMatch(fieldPath, text))
+		if numeric {
+			shouldClauses = append(shouldClauses, map[string]interface{}{
+				"term": map[string]interface{}{fieldPath: num},
+			})
+		}
 	}
 
 	return map[string]interface{}{
@@ -568,7 +690,51 @@ func termsStringOrNumeric(fieldPath string, members []interface{}) map[string]in
 	}
 }
 
-// wildcard creates wildcard query
+// containsClause mirrors metaContainsValue: substring match, except a numeric
+// needle on a declared list field matches a whole element ("11" must not match
+// 111). Canonical numbers also match the numeric mapping of the array.
+func containsClause(fieldPath, text string, flt map[string]interface{}) map[string]interface{} {
+	if metaFieldTypeFromFilter(flt) == common.MetadataTypeList && isNumericNeedle(text) {
+		keyword := termOrMatch(fieldPath, strings.ToLower(text))
+		numeric, canonical := canonicalNumericTerm(text)
+		if !canonical {
+			return keyword
+		}
+		return map[string]interface{}{
+			"bool": map[string]interface{}{
+				"should": []map[string]interface{}{
+					keyword,
+					{"term": map[string]interface{}{fieldPath: numeric}},
+				},
+				"minimum_should_match": 1,
+			},
+		}
+	}
+	return wildcard(fieldPath, "*"+escapeWildcard(text)+"*")
+}
+
+// isNumericNeedle reports whether text looks like a finite number.
+func isNumericNeedle(text string) bool {
+	num, err := strconv.ParseFloat(text, 64)
+	return err == nil && !math.IsNaN(num) && !math.IsInf(num, 0)
+}
+
+// canonicalNumericTerm returns text as a number only when text already prints
+// that way, so "01" or "1.0" never match a numeric member through this path.
+func canonicalNumericTerm(text string) (interface{}, bool) {
+	if text == "" {
+		return nil, false
+	}
+	if intVal, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return intVal, strconv.FormatInt(intVal, 10) == text
+	}
+	floatVal, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(floatVal) || math.IsInf(floatVal, 0) {
+		return nil, false
+	}
+	return floatVal, strconv.FormatFloat(floatVal, 'f', -1, 64) == text
+}
+
 func wildcard(fieldPath string, pattern string) map[string]interface{} {
 	return map[string]interface{}{
 		"wildcard": map[string]interface{}{
@@ -604,9 +770,16 @@ func parseJSONArray(s string) []interface{} {
 		if p == "" {
 			continue
 		}
-		// Remove quotes if present
 		if len(p) >= 2 {
-			if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			if p[0] == '"' && p[len(p)-1] == '"' {
+				var decoded string
+				if err := json.Unmarshal([]byte(p), &decoded); err == nil {
+					result = append(result, decoded)
+					continue
+				}
+				// Not a valid JSON string (e.g. an unknown escape such as `\D`): use the text between the quotes.
+				p = p[1 : len(p)-1]
+			} else if p[0] == '\'' && p[len(p)-1] == '\'' {
 				p = p[1 : len(p)-1]
 			}
 		}

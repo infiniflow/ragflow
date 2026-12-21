@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -44,6 +44,12 @@ type discordFixture struct {
 	failArchivedThreads   bool
 	failActiveThreads     bool
 
+	// archivedPageSize caps how many archived threads a page returns, whatever
+	// limit the caller asked for, so paging can be exercised with a small set.
+	archivedPageSize int
+	// archivedBefores records the `before` of each archived-threads request.
+	archivedBefores []string
+
 	requests atomic.Int64
 }
 
@@ -73,7 +79,7 @@ func newDiscordFixture() *discordFixture {
 		},
 		archived: map[string][]map[string]any{
 			"ch-1": {
-				{"id": "thread-b", "name": "Archived Thread", "type": 11, "guild_id": "1001", "parent_id": "ch-1"},
+				fixtureArchivedThread("thread-b", "ch-1", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 			},
 		},
 		messages: map[string][]map[string]any{},
@@ -118,19 +124,30 @@ func (f *discordFixture) handler() http.Handler {
 				http.Error(w, "server error", http.StatusInternalServerError)
 				return
 			}
+			if len(f.archivedBefores) >= discordArchivedRequestCap {
+				// A listing that never advances would page forever; fail the
+				// request instead of hanging the test.
+				http.Error(w, "too many archived-thread requests", http.StatusInternalServerError)
+				return
+			}
+			before := query.Get("before")
+			f.archivedBefores = append(f.archivedBefores, before)
 			all := f.archived[channelID]
-			threads := all
 			start := 0
-			if before := query.Get("before"); before != "" {
+			if before != "" {
+				// Discord pages archived threads by archive time, not by id.
 				for i, thread := range all {
-					if thread["id"] == before {
+					if fixtureArchiveTimestamp(thread) == before {
 						start = i + 1
 						break
 					}
 				}
-				threads = threads[start:]
 			}
-			json.NewEncoder(w).Encode(map[string]any{"threads": threads, "has_more": len(all) > start+len(threads)})
+			end := len(all)
+			if f.archivedPageSize > 0 && start+f.archivedPageSize < end {
+				end = start + f.archivedPageSize
+			}
+			json.NewEncoder(w).Encode(map[string]any{"threads": all[start:end], "has_more": end < len(all)})
 			return
 		case strings.HasPrefix(path, "/channels/") && strings.HasSuffix(path, "/messages"):
 			if f.rateLimitOnce.CompareAndSwap(false, true) {
@@ -175,6 +192,129 @@ func fixtureMessage(id, content, author string, ts time.Time) map[string]any {
 		"timestamp":        ts.Format("2006-01-02T15:04:05.000000+00:00"),
 		"edited_timestamp": nil,
 		"author":           map[string]any{"id": "u-" + id, "username": author, "bot": false},
+	}
+}
+
+// discordArchivedRequestCap bounds the archived-threads requests a fixture
+// answers, so a listing that does not advance fails instead of paging forever.
+const discordArchivedRequestCap = 20
+
+// fixtureArchivedThread builds an archived thread of parentID with the archive
+// timestamp Discord orders and pages archived threads by.
+func fixtureArchivedThread(id, parentID string, archivedAt time.Time) map[string]any {
+	return map[string]any{
+		"id": id, "name": id, "type": 11, "guild_id": "1001", "parent_id": parentID,
+		"thread_metadata": map[string]any{"archive_timestamp": archivedAt.Format(time.RFC3339)},
+	}
+}
+
+// fixtureArchiveTimestamp returns a fixture thread's archive time, or "" when
+// it carries none.
+func fixtureArchiveTimestamp(thread map[string]any) string {
+	metadata, _ := thread["thread_metadata"].(map[string]any)
+	if metadata == nil {
+		return ""
+	}
+	timestamp, _ := metadata["archive_timestamp"].(string)
+	return timestamp
+}
+
+// TestDiscordArchivedThreadsPageByArchiveTimestamp lists a channel whose
+// archived threads span more than one page: the next request must carry the
+// archive timestamp of the last thread of the page just read, which is what
+// Discord's `before` takes, and every thread must come back exactly once.
+func TestDiscordArchivedThreadsPageByArchiveTimestamp(t *testing.T) {
+	fixture := newDiscordFixture()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fixture.archived["ch-1"] = []map[string]any{
+		fixtureArchivedThread("thread-c", "ch-1", base),
+		fixtureArchivedThread("thread-b", "ch-1", base.Add(-time.Minute)),
+		fixtureArchivedThread("thread-a", "ch-1", base.Add(-2*time.Minute)),
+	}
+	fixture.archivedPageSize = 2
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"server_ids":  []any{"1001"},
+		"credentials": map[string]any{"discord_bot_token": "Bot token-1"},
+	})
+	connector.baseURL = server.URL
+
+	threads, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public")
+	if err != nil {
+		t.Fatalf("listArchivedThreads: %v", err)
+	}
+	got := make([]string, 0, len(threads))
+	for _, thread := range threads {
+		got = append(got, thread.ID)
+	}
+	want := []string{"thread-c", "thread-b", "thread-a"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("threads = %v, want %v", got, want)
+	}
+	wantBefores := []string{"", base.Add(-time.Minute).Format(time.RFC3339)}
+	if strings.Join(fixture.archivedBefores, "|") != strings.Join(wantBefores, "|") {
+		t.Fatalf("before values = %v, want %v", fixture.archivedBefores, wantBefores)
+	}
+}
+
+// TestDiscordArchivedThreadsMissingArchiveTimestamp stops with an error when a
+// page that has more after it ends on a thread without archive_timestamp,
+// instead of requesting the first page again.
+func TestDiscordArchivedThreadsMissingArchiveTimestamp(t *testing.T) {
+	fixture := newDiscordFixture()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fixture.archived["ch-1"] = []map[string]any{
+		fixtureArchivedThread("thread-c", "ch-1", base),
+		{"id": "thread-b", "name": "thread-b", "type": 11, "guild_id": "1001", "parent_id": "ch-1"},
+		fixtureArchivedThread("thread-a", "ch-1", base.Add(-2*time.Minute)),
+	}
+	fixture.archivedPageSize = 1
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"server_ids":  []any{"1001"},
+		"credentials": map[string]any{"discord_bot_token": "Bot token-1"},
+	})
+	connector.baseURL = server.URL
+
+	_, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public")
+	if err == nil {
+		t.Fatal("want an error when a page with more after it ends on a thread without archive_timestamp")
+	}
+	// Name the failure: an error from the fixture's request cap would mean the
+	// listing paged again instead of stopping on the missing timestamp.
+	if !strings.Contains(err.Error(), "pagination did not advance") {
+		t.Fatalf("err = %v, want the pagination error", err)
+	}
+}
+
+// TestDiscordArchivedThreadsArchiveTimestampMustAdvance stops with an error when
+// a page ends on the archive_timestamp that was just sent as `before`, instead
+// of requesting that page again.
+func TestDiscordArchivedThreadsArchiveTimestampMustAdvance(t *testing.T) {
+	fixture := newDiscordFixture()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fixture.archived["ch-1"] = []map[string]any{
+		fixtureArchivedThread("thread-c", "ch-1", base),
+		fixtureArchivedThread("thread-b", "ch-1", base),
+		fixtureArchivedThread("thread-a", "ch-1", base.Add(-2*time.Minute)),
+	}
+	fixture.archivedPageSize = 1
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"server_ids":  []any{"1001"},
+		"credentials": map[string]any{"discord_bot_token": "Bot token-1"},
+	})
+	connector.baseURL = server.URL
+
+	_, _, err := connector.listArchivedThreads(context.Background(), "ch-1", "public")
+	if err == nil {
+		t.Fatal("want an error when the archive_timestamp does not advance the cursor")
+	}
+	if !strings.Contains(err.Error(), "pagination did not advance") {
+		t.Fatalf("err = %v, want the pagination error", err)
 	}
 }
 

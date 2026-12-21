@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -36,12 +38,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var pdfChapterDispatchSingle = func(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
-	if res, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
-		return res, true, err
-	}
-	return dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
-}
+var pdfChapterDispatchSingle = dispatchSinglePDF
 
 var errPDFChapterUnhandled = errors.New("parser: no backend handled pdf chapter")
 
@@ -221,6 +218,17 @@ ChapterLoop:
 		wg.Add(1)
 		go func(idx int, p splitter.ChapterPlan, cBytes []byte) {
 			defer func() {
+				if r := recover(); r != nil {
+					// The task-level recovery lives in the service package and
+					// cannot catch a panic raised in this goroutine. Convert it
+					// into the same error path as a backend failure so one bad
+					// chapter cannot take down the worker process.
+					cause := fmt.Errorf("chapter %d panicked: %v", idx, r)
+					common.Error("adaptive chapter split panicked", cause)
+					chapterResults[idx] = parser.ParseResult{Err: cause}
+					firstErrOnce.Do(func() { firstErr = cause })
+					cancel()
+				}
 				<-sem
 				wg.Done()
 			}()

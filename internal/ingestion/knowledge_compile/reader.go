@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -34,8 +35,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// Reader finds the compiled products needed for incremental dedup without
-// loading the whole KB into memory (§11.6 step 1, §11.7 incremental re-dedup).
+// Reader finds the compiled products needed for incremental dedup and re-dedup
+// without loading the whole KB into memory.
 //
 // The dedup between an incoming per-document product and the already-merged
 // rows lives in external storage (DocEngine): the consumer only keeps the
@@ -60,14 +61,6 @@ type Reader interface {
 	// (topn=1, similarity_threshold): find the dot product above the threshold
 	// and maximum, then decide duplication with the LLM.
 	SearchSimilar(ctx context.Context, tenant, kb string, variant kccommon.Variant, vector []float64, topN int, minScore float64) (kccommon.Product, float64, error)
-}
-
-// mergedProductReader is an optional extension used by entity-mode Wiki. It
-// loads one stable dataset-level page by id; keeping it separate from Reader
-// avoids forcing test/offline readers and non-Wiki variants to implement a
-// dataset-row lookup they do not need.
-type mergedProductReader interface {
-	LoadMergedProduct(ctx context.Context, tenant, kb, id string) (kccommon.Product, error)
 }
 
 type mergedWikiPageReader interface {
@@ -98,7 +91,7 @@ func enabledDocumentIDs(ctx context.Context, db *gorm.DB, datasetID string) ([]s
 }
 
 // engineReader loads the per-document compiled products through the injected
-// DocEngine (§11.6 step 1, §11.7 incremental re-dedup). The engine is wired by
+// DocEngine. The engine is wired by
 // the server assembly point (see WithDocEngine); the engine abstraction owns
 // the storage schema, so this reader is not backend-specific. A reader without
 // an engine fails fast instead of silently reporting "no products".
@@ -605,7 +598,7 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	// root/summary), and the dataset-nav dispatch (B2) keys off Meta["kind"] to
 	// pick the root/graph summary. Prefer these over the generic entity default.
 	// Use asString (not a bare type assertion): the engine may return a
-	// list-wrapped keyword column (review Major).
+	// list-wrapped keyword column.
 	if v := asString(c["type_kwd"]); v != "" {
 		meta["kind"] = v
 	} else if v := asString(c["knowledge_graph_kwd"]); v != "" {

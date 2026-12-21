@@ -52,7 +52,7 @@ import {
 } from '../next-searches/hooks';
 import { RerankFormFields } from '@/components/rerank';
 import { resolveInitialLlmSetting } from './llm-setting-defaults';
-import { canManageSearch } from '@/ee/pages/next-searches/search-dropdown-guard';
+import { useCanManageSearch } from '@/ee/pages/next-searches/search-dropdown-guard';
 import {
   SearchSettingFormData,
   useRevalidatePersistedModels,
@@ -65,7 +65,10 @@ interface SearchSettingProps {
 }
 
 function SearchSetting({ onClose, data }: SearchSettingProps) {
-  const canEdit = canManageSearch(data?.operator_permission ?? 0);
+  const canEdit = useCanManageSearch(
+    data?.operator_permission ?? 0,
+    data?.tenant_id,
+  );
   const { search_config } = data || {};
   const { llm_setting } = search_config || {};
   const { t } = useTranslation();
@@ -106,7 +109,6 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         web_search: search_config?.web_search || false,
         doc_ids: [],
         similarity_threshold: search_config?.similarity_threshold ?? 0.2,
-        use_kg: false,
         rerank_id: search_config?.rerank_id || '',
         use_rerank: search_config?.rerank_id ? true : false,
         rerank_candidates_count: search_config?.rerank_candidates_count ?? 100,

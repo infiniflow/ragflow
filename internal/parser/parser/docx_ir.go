@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Package parser: this file holds the pure-Go office_oxide IR data
@@ -492,10 +492,9 @@ func pushDOCXHeading(stack []docxHeading, level int, text string) []docxHeading 
 	return append(stack, docxHeading{level: level, text: text})
 }
 
-// docxHeadingLocationCaption renders the heading outline as a table
-// location caption, mirroring Python's Docx.__get_nearest_title, which
-// injected "<caption>Table Location: {hierarchy}</caption>" into the table
-// HTML. It returns "" when the table sits under no heading.
+// docxHeadingLocationCaption renders the heading outline as a
+// "Table Location: {hierarchy}" table caption. It returns "" when the
+// table sits under no heading.
 func docxHeadingLocationCaption(headings []docxHeading) string {
 	if len(headings) == 0 {
 		return ""
@@ -566,7 +565,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 					headings = pushDOCXHeading(headings, level, docxElementText(el, "\n"))
 				}
 				// A "Caption"-styled paragraph (office_oxide 0.1.16 exposes the
-				// Word style name via the IR "style" field, yfedoseev/office_oxide#455)
+				// Word style name via the IR "style" field)
 				// is attached to the next table as its caption and is not emitted as a
 				// standalone text section. It is consumed by the next top-level table.
 				if topLevel && strings.EqualFold(strings.TrimSpace(el.Style), "Caption") {
@@ -583,7 +582,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 				if len(el.Rows) == 0 {
 					continue
 				}
-				// A "Caption"-styled paragraph that preceded this table (office_oxide#455)
+				// A "Caption"-styled paragraph that preceded this table
 				// overrides the synthesized heading-location caption.
 				caption := docxHeadingLocationCaption(headings)
 				if topLevel && pendingCaption != "" {
