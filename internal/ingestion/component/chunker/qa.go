@@ -95,6 +95,12 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
+	// The CSV parser also accepts TSV. Keep the actual source format for
+	// continuation rows, including when the parser reported a generic CSV.
+	upstream.FileType = strings.TrimSpace(upstream.FileType)
+	if (upstream.FileType == "" || strings.EqualFold(upstream.FileType, "csv")) && inferGeneralFileType(upstream) == "tsv" {
+		upstream.FileType = "tsv"
+	}
 
 	qPrefix, aPrefix := "问题：", "回答："
 	// defaults to Chinese when no language is supplied; only
@@ -104,8 +110,11 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
 
-	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
-	qaPairs := extractQAJSON(items, qaTableDelimiter(upstream))
+	fileType := upstream.FileType
+	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
+		fileType = "csv"
+	}
+	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	lang, _ := inputs["lang"].(string)
@@ -179,21 +188,8 @@ func rmQAPrefix(txt string) string {
 	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
 }
 
-func qaTableDelimiter(upstream schema.ChunkerFromUpstream) string {
-	fileType := strings.ToLower(strings.TrimSpace(upstream.FileType))
-	// The parser registry classifies .tsv files as CSV.
-	ext := inferGeneralFileType(upstream)
-	if fileType == "" || (fileType == "csv" && ext == "tsv") {
-		fileType = ext
-	}
-	switch fileType {
-	case "csv":
-		return ","
-	case "tsv":
-		return "\t"
-	default:
-		return ""
-	}
+func isCSV(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".csv")
 }
 
 // ---------------------------------------------------------------------------
@@ -379,8 +375,9 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
-func extractQAJSON(items []schema.ChunkDoc, delimiter string) []qaPair {
+func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 	var pairs []qaPair
+	strictCSV := strings.EqualFold(fileType, "csv")
 	for _, item := range items {
 		var tmp []qaPair
 		td := tableDataOf(item)
@@ -409,6 +406,12 @@ func extractQAJSON(items []schema.ChunkDoc, delimiter string) []qaPair {
 			rows = tableutil.ResolveRows(td, tableutil.RowsQA)
 		}
 		if len(rows) > 0 {
+			delimiter := ""
+			if strictCSV {
+				delimiter = ","
+			} else if strings.EqualFold(fileType, "tsv") {
+				delimiter = "\t"
+			}
 			tmp = qaPairsFromRows(rows, delimiter, item.Positions, item.SheetIndex != nil || item.Sheet != "")
 		} else {
 			tmp = extractQAText(txt)
