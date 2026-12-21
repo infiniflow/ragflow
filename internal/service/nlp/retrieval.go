@@ -1450,13 +1450,21 @@ func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Cont
 	ids := make([]string, 0, len(valid))
 	chunks := make([]map[string]interface{}, 0, len(valid))
 	fields := make(map[string]map[string]interface{}, len(valid))
+	rawChunks := make(map[string]map[string]interface{}, len(result.IDs))
+	for i, id := range result.IDs {
+		if i < len(result.Chunks) {
+			rawChunks[id] = result.Chunks[i]
+		}
+	}
 	for i, id := range result.IDs {
 		if _, ok := keep[i]; !ok {
 			continue
 		}
 		ids = append(ids, id)
-		if chunk, ok := result.Field[id]; ok {
+		if chunk, ok := rawChunks[id]; ok {
 			chunks = append(chunks, chunk)
+		}
+		if chunk, ok := result.Field[id]; ok {
 			fields[id] = chunk
 		}
 	}

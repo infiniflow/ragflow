@@ -2242,8 +2242,11 @@ func TestImageDescriptionPagination(t *testing.T) {
 	owner := map[string]any{"id": "p", "doc_id": "doc-1", "kb_id": "kb", "available_int": 0}
 	entity.SetChunkImageRefs(owner, []entity.ChunkImageRef{{ImageID: "kb-A"}})
 	result := &RetrievalSearchResult{
-		IDs:    []string{"child", "text"},
-		Chunks: []map[string]interface{}{{"id": "child"}, {"id": "text"}},
+		IDs: []string{"child", "text"},
+		Chunks: []map[string]interface{}{
+			{"id": "child", "_id": "child", "_index": "ragflow_kb", "q_4_vec": []float64{0, 1, 0, 0}},
+			{"id": "text", "_id": "text", "_index": "ragflow_kb", "q_4_vec": []float64{1, 0, 0, 0}},
+		},
 		Field: map[string]map[string]interface{}{
 			"child": {"id": "child", "doc_id": "doc-1", "kb_id": "kb", "mom_id": "p", "extra": map[string]any{"source_image_id": "kb-A"}, "content_with_weight": "chart"},
 			"text":  {"id": "text", "doc_id": "doc-1", "kb_id": "kb", "content_with_weight": "chart"},
@@ -2256,6 +2259,9 @@ func TestImageDescriptionPagination(t *testing.T) {
 	}
 	if !slices.Equal(result.IDs, []string{"text"}) {
 		t.Fatalf("filtered ids = %v, want [text]", result.IDs)
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0]["_id"] != "text" || result.Chunks[0]["_index"] != "ragflow_kb" || !reflect.DeepEqual(result.Chunks[0]["q_4_vec"], []float64{1, 0, 0, 0}) {
+		t.Fatalf("raw chunk fields were lost: %#v", result.Chunks)
 	}
 }
 
