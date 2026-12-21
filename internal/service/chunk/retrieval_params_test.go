@@ -162,7 +162,7 @@ func testSearchAppCrossLanguages(t *testing.T, datasetTenantID, userID string) {
 		})
 	}
 	if err := db.Model(&entity.UserTenant{}).Where("user_id = ? AND tenant_id = ?", userID, "team").
-		Update("tenant_llm_id", "team-model").Error; err != nil {
+		Update("llm_id", "team-model").Error; err != nil {
 		t.Fatal(err)
 	}
 	if datasetTenantID == "team" {
