@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package doctype provides shared types, interfaces, and constants for the
 // deepdoc parser pipeline.  All format-specific parsers (pdf, docx, xlsx, etc.)
 // share these definitions.  The package has zero dependencies on sibling
@@ -29,6 +45,7 @@ type PipelineMetrics struct {
 
 // ParseResult encapsulates all outputs from a single Parse() call.
 type ParseResult struct {
+	Warnings []string
 	Sections []Section
 	Tables   []TableItem
 	// PageHeight and PageWidth record the PDF-point dimensions of
@@ -162,13 +179,14 @@ type Position struct {
 
 // Section represents a text segment with its spatial position on a PDF page.
 type Section struct {
-	Text        string
-	PositionTag string
-	LayoutType  string
-	DocTypeKwd  string // "text"/"table"/"image" — assigned during post-processing
-	Positions   []Position
-	TableItem   *TableItem
-	Image       string // base64-encoded cropped page image
+	Text          string
+	PositionTag   string
+	LayoutType    string
+	DocTypeKwd    string // "text"/"table"/"image" — assigned during post-processing
+	Positions     []Position
+	TableItem     *TableItem
+	Image         string // base64-encoded cropped page image
+	FigureCaption string
 }
 
 // CollectFigures returns all sections with LayoutType "figure".
@@ -229,8 +247,8 @@ type TableItem struct {
 	// table, records each source page's slice of the flat Cells and the crop
 	// transform for that page. The EE renderer uses it to overlay each page's
 	// boxes onto only that page's cells and to start a fresh <tr> per page,
-	// mirroring Python's per-(img, cells) construct_table. Empty for single
-	// page tables (which use the existing flat path).
+	// constructing each table per (img, cells) slice. Empty for single-page
+	// tables (which use the existing flat path).
 	VHPageSpans []VHPageSpan
 }
 
@@ -250,14 +268,13 @@ type TSRCell struct {
 	X0, Y0, X1, Y1 float64
 	Text           string
 	Label          string
-	// Score is the TSR detection confidence. Python's layouts_cleanup keeps
-	// the higher-score line when two structure lines overlap (recognizer.py:141),
-	// so the production table assembly needs it to de-duplicate rows/columns
-	// the same way Python does.
+	// Score is the TSR detection confidence. layouts_cleanup keeps the
+	// higher-score line when two structure lines overlap, so table assembly
+	// needs it to de-duplicate rows and columns consistently.
 	Score float64
 	// ColSpan / RowSpan record grid span from the v/h edge-clustering
-	// assembler (deepdoc/vision/tsr.py port). 0 means no span. They are set
-	// only by the EE V/H builder; the OSS pipeline leaves them at zero.
+	// assembler. 0 means no span. They are set only by the EE V/H builder;
+	// the OSS pipeline leaves them at zero.
 	ColSpan int
 	RowSpan int
 }
@@ -362,13 +379,11 @@ const (
 )
 
 // GarbageLayoutScoreThreshold is the minimum confidence a garbage-layout
-// region must reach to survive; below it the region is dropped. Mirrors
-// Python's garbage gate in LayoutRecognizer (deepdoc/vision/layout_recognizer.py:97).
+// region must reach to survive; below it the region is dropped.
 const GarbageLayoutScoreThreshold = 0.4
 
 // GarbageLayoutTypes are layout types dropped when their confidence is below
-// GarbageLayoutScoreThreshold. Mirrors Python's self.garbage_layouts
-// = ["footer", "header", "reference"].
+// GarbageLayoutScoreThreshold: footer, header, and reference.
 var GarbageLayoutTypes = map[string]bool{
 	LayoutTypeFooter:    true,
 	LayoutTypeHeader:    true,
@@ -405,11 +420,10 @@ func SetNativeDocAnalyzerFactory(f func() (DocAnalyzer, bool)) {
 // ── Outline ────────────────────────────────────────────────────────────
 
 // Outline represents one entry in a PDF's document outline (table of contents).
-// Python: extract_pdf_outlines() in deepdoc/parser/utils.py
 type Outline struct {
 	Title      string
 	Level      int
-	PageNumber int // 1-indexed, matching Python
+	PageNumber int // 1-indexed
 }
 
 // PDFEngine abstracts page extraction capabilities.

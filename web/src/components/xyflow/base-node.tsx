@@ -27,7 +27,7 @@ export const BaseNode = forwardRef<
     className={cn(
       'relative rounded bg-bg-card text-text-primary',
       className,
-      selected ? 'border-muted-foreground shadow-lg' : '',
+      selected ? 'border-text-secondary shadow-lg' : '',
     )}
     tabIndex={0}
     {...props}

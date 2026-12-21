@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,13 +199,14 @@ Create a concise and faithful summary of the provided text content.
 // RWMutex; tests swap it via SetExtractorChatInvoker.
 type ExtractorComponent struct {
 	Param schema.ExtractorParam
-	// resume holds the extraction mode attachResumeHook registered at
+	// exclusive holds the extraction mode attachExtractorHook registered at
 	// construction; nil when none is enabled.
-	resume resumeHook
+	exclusive extractorHook
+	disabled  bool
 }
 
 // A non-nil hook owns extraction for this component.
-type resumeHook interface {
+type extractorHook interface {
 	Run(ctx context.Context, db *gorm.DB, in extractorInputs, w progress.Window) error
 }
 
@@ -237,10 +239,12 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 			p.LLMID = v
 		}
 
-		attachResumeHook(c, params)
+		if err := attachExtractorHook(c, params); err != nil {
+			return nil, err
+		}
 	}
 
-	if params != nil && c.resume == nil {
+	if params != nil && c.exclusive == nil && !c.disabled {
 
 		// 1. Keywords
 		if kwRaw, ok := params["keywords"].(map[string]any); ok {
@@ -813,6 +817,9 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	// of being re-resolved in every callRaw / fitExtractorMessages.
 	ctx = withExtractorModelCache(ctx)
 	in := c.resolveInputs(inputs)
+	if c.disabled {
+		return map[string]any{"chunks": in.chunks}, ctx.Err()
+	}
 	if in.lang == "" {
 		in.lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
 	}
@@ -838,17 +845,25 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}, nil
 	}
 
-	resumeOn := c.resume != nil
+	// Enrich the original rows in place. Image children are already model
+	// output and only need tokenization and embedding.
+	rows := in.chunks
+	isDescription := func(row map[string]any) bool { return entity.SourceImageID(row) != "" }
+	if slices.ContainsFunc(rows, isDescription) {
+		in.chunks = slices.DeleteFunc(slices.Clone(rows), isDescription)
+	}
+
+	exclusiveOn := c.exclusive != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled
-	phaseWindows := progress.NewSplit(resumeOn, keywordsOn, tagsOn, remainingOn)
+	phaseWindows := progress.NewSplit(exclusiveOn, keywordsOn, tagsOn, remainingOn)
 
 	// The attached mode runs first so its keywords and metadata are
 	// available to downstream stages without triggering generic summary
 	// shadowing.
-	if resumeOn {
-		if err := c.resume.Run(ctx, db, in, phaseWindows.Take(true).WithPhase("chunk:resume")); err != nil {
+	if exclusiveOn {
+		if err := c.exclusive.Run(ctx, db, in, phaseWindows.Take(true)); err != nil {
 			return nil, fmt.Errorf("extractor: %w", err)
 		}
 	}
@@ -884,17 +899,17 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks": in.chunks,
+		"chunks": rows,
 	}, nil
 }
 
 // extractorLLMCacheKey builds the cache key for one textual extraction. The
-// chunk id — not the chunk text — carries the chunk's identity: it already
-// derives from the text (component.ChunkID) and is the same handle the persist
-// stage uses, so the two stages agree on what "the same chunk" is. Returns ""
+// chunk id identifies the engine row, but an edit keeps that id while changing
+// the body, so the body text also participates in the key: a re-extraction for
+// edited content must not serve the previous body's cached result. Returns ""
 // when the chunk has no id, which makes the cache a no-op for that chunk.
-func extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID string) string {
-	return chunkcache.Key("extractor:"+taskType, modelID, chunkID, systemPrompt)
+func extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID, chunkText string) string {
+	return chunkcache.Key("extractor:"+taskType, modelID, chunkID, systemPrompt, chunkText)
 }
 
 // extractorCacheModelID returns the model identity the per-chunk extraction
@@ -930,7 +945,7 @@ func (c *ExtractorComponent) callTextCached(ctx context.Context, db *gorm.DB, in
 	if modelID == "" {
 		modelID = extractorCacheModelID(ctx, db, in.llmID)
 	}
-	key := extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID)
+	key := extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID, chunkText)
 	if cached, hit := chunkcache.Get(ctx, in.cache, key); hit {
 		return cached, nil
 	}
@@ -1281,7 +1296,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 		modelID = extractorCacheModelID(ctx, db, in.llmID)
 	}
 	var parsed map[string]any
-	if cached, hit := getMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID); hit {
+	if cached, hit := getMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, chunkText); hit {
 		parsed = cached
 	} else {
 		metaTemp := extractorTemperature
@@ -1305,7 +1320,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 			// Every key fell outside the declared field set — nothing to keep.
 			return nil
 		}
-		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, parsed)
+		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, chunkText, parsed)
 	}
 	// The declared type is part of the field contract, so what the model returned
 	// is brought to it before the merge: one field name must not store a string
@@ -1455,15 +1470,17 @@ func chunkCacheID(ck map[string]any) string {
 
 // metadataLLMCacheKey builds the cache key for one metadata extraction. The
 // schema is part of the key so editing the field set invalidates results
-// extracted against the previous one.
-func metadataLLMCacheKey(llmID, schemaJSON, chunkID string) string {
-	return chunkcache.Key("meta", llmID, chunkID, schemaJSON)
+// extracted against the previous one. The body text is part of it too: an edit
+// keeps the chunk id while changing the body, so metadata extracted for an
+// earlier body must not be served for the edited one.
+func metadataLLMCacheKey(llmID, schemaJSON, chunkID, chunkText string) string {
+	return chunkcache.Key("meta", llmID, chunkID, schemaJSON, chunkText)
 }
 
 // getMetadataLLMCache returns a cached extraction for the given chunk, or
 // (nil, false) on miss / cache unavailable / decode error. Best-effort.
-func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID string) (map[string]any, bool) {
-	data, hit := chunkcache.Get(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID))
+func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID, chunkText string) (map[string]any, bool) {
+	data, hit := chunkcache.Get(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID, chunkText))
 	if !hit {
 		return nil, false
 	}
@@ -1476,12 +1493,12 @@ func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, s
 
 // setMetadataLLMCache stores an extraction result. Best-effort: an unavailable
 // cache or a marshal error is silently ignored.
-func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID string, parsed map[string]any) {
+func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID, chunkText string, parsed map[string]any) {
 	data, err := json.Marshal(parsed)
 	if err != nil {
 		return
 	}
-	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID), string(data))
+	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID, chunkText), string(data))
 }
 
 // extractorChatTarget is one resolved chat endpoint: the driver, the invoked
@@ -1987,9 +2004,9 @@ func extractorContextLengthUncached(ctx context.Context, db *gorm.DB, llmID stri
 	return modelcontext.ResolveModelContentLength(ctx, db, tid, llmID, "", "")
 }
 
-// defaultChatModelRef returns the tenant's default chat model reference —
-// the tenant_model UUID when one is pinned, otherwise the composite
-// "model@provider" id — or "" when the tenant has no default chat model.
+// defaultChatModelRef returns the tenant's default chat model reference from
+// the authoritative llm_id column (backfilled to a tenant_model UUID or gp-
+// group reference), or "" when the tenant has no default chat model.
 func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) string {
 	if db == nil {
 		// No database to read the tenant's default chat model from.
@@ -1998,9 +2015,6 @@ func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) stri
 	membership, err := resolveDefaultModelMembership(ctx, db, tenantID)
 	if err != nil || membership == nil {
 		return ""
-	}
-	if membership.TenantLLMID != nil && *membership.TenantLLMID != "" {
-		return *membership.TenantLLMID
 	}
 	return membership.LLMID
 }
@@ -2177,9 +2191,8 @@ func mapInt(v interface{}) int {
 	return n
 }
 
-// init registers Extractor under CategoryIngestion (per plan §4
-// Phase 2.5). Metadata is derived from the Inputs()/Outputs()
-// methods on ExtractorComponent so the API layer (Phase 4) can
+// init registers Extractor under CategoryIngestion. Metadata is derived from
+// the Inputs()/Outputs() methods on ExtractorComponent so the API layer can
 // enumerate the catalog without instantiating the component.
 func init() {
 	c := &ExtractorComponent{}

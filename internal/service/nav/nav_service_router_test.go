@@ -53,9 +53,8 @@ func (f *scopeRecordingNav) SummariesByDocIDs(context.Context, string, string, [
 // TestNavServiceRouter_ForwardsDocScopeAndRoutesLeavesOnly pins the two halves of
 // the nav-row routing contract:
 //
-//  1. The doc scope must reach the service (Python search_dataset_layers threads
-//     doc_scope into the "navigation_tree" mode, dataset_api_service.py:4107-4119,
-//     and _nav_search_titled ceilings it with the session scope on the way in).
+//  1. The doc scope must reach the service (the "navigation_tree" mode threads
+//     doc_scope and intersects it with the session scope on the way in).
 //  2. Only document leaves route: that strategy pins type_kwd="nav_doc", so a
 //     nav_cluster hit — whose doc_id is the kb_id, not a document — must never be
 //     emitted as a routed document.

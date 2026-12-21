@@ -167,6 +167,8 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListIngestors()
 	case TokenSyncers:
 		return p.parseAPIListSyncers()
+	case TokenDeepDocs:
+		return p.parseAPIListDeepDocs()
 	case TokenEnvs:
 		return p.parseAPIListEnvironments()
 	case TokenGroups:
@@ -597,7 +599,7 @@ func (p *Parser) parseAPIListAvailableProviders() (*Command, error) {
 func (p *Parser) parseAPIListAPIs() (*Command, error) {
 	p.nextToken() // consume APIS
 
-	cmd := NewCommand("api_list_api_servers")
+	cmd := NewCommand("api_list_api_clients")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -610,7 +612,7 @@ func (p *Parser) parseAPIListAPIs() (*Command, error) {
 func (p *Parser) parseAPIListIngestors() (*Command, error) {
 	p.nextToken() // consume Ingestors
 
-	cmd := NewCommand("api_list_ingestion_servers")
+	cmd := NewCommand("api_list_ingestor_clients")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -623,7 +625,20 @@ func (p *Parser) parseAPIListIngestors() (*Command, error) {
 func (p *Parser) parseAPIListSyncers() (*Command, error) {
 	p.nextToken() // consume Syncers
 
-	cmd := NewCommand("api_list_syncer_servers")
+	cmd := NewCommand("api_list_syncer_clients")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+func (p *Parser) parseAPIListDeepDocs() (*Command, error) {
+	p.nextToken() // consume DeepDocs
+
+	cmd := NewCommand("api_list_deepdoc_clients")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -667,6 +682,12 @@ func (p *Parser) parseAPIShowCommands() (*Command, error) {
 		return p.parseAPIShowAdmin()
 	case TokenAPI:
 		return p.parseAPIShowAPI()
+	case TokenDeepDoc:
+		return p.parseAPIShowDeepDoc()
+	case TokenIngestor:
+		return p.parseAPIShowIngestor()
+	case TokenSyncer:
+		return p.parseAPIShowSyncer()
 	case TokenLog:
 		return p.parseAPIShowLogCommands()
 	case TokenHardware:
@@ -879,25 +900,112 @@ func (p *Parser) parseAPIShowAdmin() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW API SERVER <server_name>
+// SHOW API CLIENT <client_name>
 func (p *Parser) parseAPIShowAPI() (*Command, error) {
 	p.nextToken() // consume API
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("api_show_api_server")
+		cmd = NewCommand("api_show_api_client")
 
 		serverName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected API server name: %w", err)
+			return nil, fmt.Errorf("expected API client name: %w", err)
 		}
 		cmd.Params["api_client_name"] = serverName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after API")
+		return nil, fmt.Errorf("expected CLIENT after API")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW INGESTOR CLIENT <client_name>
+func (p *Parser) parseAPIShowIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("api_show_ingestor_client")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected INGESTOR client name: %w", err)
+		}
+		cmd.Params["ingestor_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after INGESTOR")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW SYNCER CLIENT <server_name>
+func (p *Parser) parseAPIShowSyncer() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("api_show_syncer_client")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected SYNCER client name: %w", err)
+		}
+		cmd.Params["syncer_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after SYNCER")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW DEEPDOC CLIENT <client_name>
+func (p *Parser) parseAPIShowDeepDoc() (*Command, error) {
+	p.nextToken() // consume DEEPDOC
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("api_show_deepdoc_client")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected DEEPDOC client name: %w", err)
+		}
+		cmd.Params["deepdoc_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after DEEPDOC")
 	}
 
 	// Semicolon is optional
@@ -2786,9 +2894,7 @@ func (p *Parser) parseAPIRetrieve() (*Command, error) {
 					}
 					p.nextToken() // step past the closing quote
 				case TokenIdentifier:
-					// Bare identifiers are only meaningful for the
-					// boolean keys (keyword / use_kg = true|false);
-					// everything else rejects them.
+					// Only the keyword option accepts bare true or false.
 					paramValue = p.curToken.Value
 					p.nextToken()
 				case TokenLBracket:
@@ -2817,7 +2923,7 @@ func (p *Parser) parseAPIRetrieve() (*Command, error) {
 					default:
 						return nil, fmt.Errorf("WITH option %q must be a number, got %s", paramName, tokenTypeDescription(valueToken, p.curToken))
 					}
-				case "keyword", "use_kg":
+				case "keyword":
 					s, ok := paramValue.(string)
 					if !ok {
 						return nil, fmt.Errorf("WITH option %q must be true or false, got %s", paramName, tokenTypeDescription(valueToken, p.curToken))
@@ -4022,9 +4128,15 @@ func (p *Parser) parseAPIUseCommands() (*Command, error) {
 	case TokenModel:
 		return p.parseAPIUseModel()
 	case TokenAPI:
-		return p.parseAPIUseAPIServer()
+		return p.parseAPIUseAPI()
+	case TokenIngestor:
+		return p.parseAPIUseIngestor()
+	case TokenSyncer:
+		return p.parseAPIUseSyncer()
+	case TokenDeepDoc:
+		return p.parseAPIUseDeepDoc()
 	case TokenAdmin:
-		return p.parseAPIUseAdminServer()
+		return p.parseAPIUseAdmin()
 	default:
 		return nil, fmt.Errorf("expected MODEL or SKILL after USE")
 	}
@@ -4057,7 +4169,7 @@ func (p *Parser) parseAPIUseModel() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAPIUseAPIServer() (*Command, error) {
+func (p *Parser) parseAPIUseAPI() (*Command, error) {
 	p.nextToken() // consume API
 
 	serverName, err := p.parseQuotedString()
@@ -4075,7 +4187,61 @@ func (p *Parser) parseAPIUseAPIServer() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseAPIUseAdminServer() (*Command, error) {
+func (p *Parser) parseAPIUseIngestor() (*Command, error) {
+	p.nextToken() // consume Ingestor
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("api_use_ingestor_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAPIUseSyncer() (*Command, error) {
+	p.nextToken() // consume Syncer
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("api_use_syncer_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAPIUseDeepDoc() (*Command, error) {
+	p.nextToken() // consume DeepDoc
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("api_use_deepdoc_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAPIUseAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	cmd := NewCommand("api_use_admin_server")

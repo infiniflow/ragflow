@@ -17,6 +17,7 @@
 package config
 
 import (
+	"strings"
 	"time"
 
 	"github.com/spf13/viper"
@@ -24,15 +25,16 @@ import (
 
 // GeneralConfig general configuration
 type GeneralConfig struct {
-	HeartbeatInterval time.Duration `mapstructure:"heartbeat_interval"`
-	Mode              string        `mapstructure:"mode"` // debug, release
-	Database          string        `mapstructure:"database"`
-	DocEngine         string        `mapstructure:"doc_engine"`      // Infinity, Elasticsearch
-	StorageEngine     string        `mapstructure:"storage_engine"`  // Minio, S3
-	CacheEngine       string        `mapstructure:"cache_engine"`    // Redis
-	QueueEngine       string        `mapstructure:"queue_engine"`    // NATS
-	AnalyticEngine    string        `mapstructure:"analytic_engine"` // Clickhouse
-	Language          string        `mapstructure:"language"`
+	HeartbeatInterval   time.Duration `mapstructure:"heartbeat_interval"`
+	Mode                string        `mapstructure:"mode"` // debug, release
+	Database            string        `mapstructure:"database"`
+	DocEngine           string        `mapstructure:"doc_engine"`      // Infinity, Elasticsearch
+	StorageEngine       string        `mapstructure:"storage_engine"`  // Minio, S3
+	CacheEngine         string        `mapstructure:"cache_engine"`    // Redis
+	QueueEngine         string        `mapstructure:"queue_engine"`    // NATS
+	AnalyticEngine      string        `mapstructure:"analytic_engine"` // Clickhouse
+	Language            string        `mapstructure:"language"`
+	DefaultInferenceURL string        `mapstructure:"default_inference_url"`
 }
 
 func (c *Config) ParseGeneralConfig(v *viper.Viper) error {
@@ -84,6 +86,11 @@ func (c *Config) ParseGeneralConfig(v *viper.Viper) error {
 	if sub.IsSet("language") {
 		c.general.Language = sub.GetString("language")
 	}
+
+	if sub.IsSet("default_inference_url") {
+		c.general.DefaultInferenceURL = strings.TrimSpace(sub.GetString("default_inference_url"))
+	}
+
 	return nil
 }
 
@@ -133,4 +140,8 @@ func (c *Config) Language() string {
 		return c.environments.Language
 	}
 	return c.general.Language
+}
+
+func (c *Config) GetDefaultInferenceURL() string {
+	return c.general.DefaultInferenceURL
 }

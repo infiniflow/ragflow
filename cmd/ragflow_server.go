@@ -33,7 +33,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"ragflow/internal/admin"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -45,7 +44,6 @@ import (
 	"ragflow/internal/server"
 	apipkg "ragflow/internal/server/api"
 	"ragflow/internal/server/bootstrap"
-	chatterpkg "ragflow/internal/server/chatter"
 	"ragflow/internal/server/config"
 	"ragflow/internal/server/deepdoc"
 	deepdocpkg "ragflow/internal/server/deepdoc"
@@ -60,7 +58,7 @@ import (
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
-	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
@@ -75,7 +73,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	args.DataDir = app.Flag("data-dir", "Data directory for the in-process backends (desktop build only)").String()
 	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
 	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
-	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
+	desktop.RegisterSettingsFlag(app, args)
 	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
@@ -174,6 +172,7 @@ func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintln(os.Stderr, "  --data-dir string  \tData directory for in-process backends (desktop build only)")
 	fmt.Fprintln(os.Stderr, "  --ui               \tServe the bundled web UI on a loopback port (desktop build only)")
 	fmt.Fprintln(os.Stderr, "  --ui-ready-file string\tPublish the UI URL to this file for the window shell")
+	desktop.PrintSettingsFlagHelp()
 	fmt.Fprintln(os.Stderr, "  -v, --version      \tPrint version information and exit")
 	fmt.Fprintln(os.Stderr, "  --log-level string \tLog level: debug, info, warn, error (default: warn)")
 	fmt.Fprintln(os.Stderr, "  --port int         \tHTTP port: API by default, admin with --admin (1-65535)")
@@ -276,6 +275,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	globalConfig.SetLogLevel(resolvedLogLevel)
 
 	var port int
+	if arguments.Port != nil {
+		port = *arguments.Port
+	}
 	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI {
 		if arguments.Port != nil {
 			err = globalConfig.SetAPIServerHTTPPort(port)
@@ -285,7 +287,10 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}
 
-	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAdmin {
+	// --port names the admin port only when the process serves the admin API
+	// alone. A standalone process runs both listeners, so applying the same
+	// value to each would make one of them fail to bind.
+	if serverType == common.ServerTypeAdmin {
 		if arguments.Port != nil {
 			err = globalConfig.SetAdminHTTPPort(port)
 			if err != nil {
@@ -472,7 +477,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeStandalone:
 		return standaloneRun(ctx, cancel, arguments, services)
 	case common.ServerTypeAdmin:
-		return admin.Run(ctx, serverType, serverName, arguments)
+		return runAdminServer(ctx, serverType, serverName, arguments)
 	case common.ServerTypeAPI:
 		return apipkg.Run(ctx, serverName, arguments, services)
 	case common.ServerTypeIngestion:
@@ -480,7 +485,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeFileSyncer:
 		return syncer.Run(ctx, serverType, serverName, cancel, arguments)
 	case common.ServerTypeChatter:
-		return chatterpkg.Run(ctx, serverType, arguments)
+		return runChatterServer(ctx, serverType, arguments)
 	default:
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
 	}
@@ -489,14 +494,17 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	runCtx, failCause := context.WithCancelCause(ctx)
 	fail := func(err error) {
-		cancel()
+		// Record the cause before cancelling the parent: cancelling the parent
+		// first would propagate context.Canceled into runCtx and swallow the
+		// real startup error, making the sidecar exit 0 silently.
 		failCause(err)
+		cancel()
 	}
 	defer fail(nil)
 
 	var wg sync.WaitGroup
 
-	for _, mode := range []string{"admin", "api", "ingestor", "syncer", "chatter"} {
+	for _, mode := range standaloneModes() {
 		if runCtx.Err() != nil {
 			break
 		}
@@ -550,7 +558,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		var runErr error
 		switch mode {
 		case "admin":
-			runErr = admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", &serviceArgs)
+			runErr = runStandaloneAdmin(ctx, &serviceArgs)
 		case "api":
 			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
 		case "ingestor":
@@ -558,7 +566,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		case "syncer":
 			runErr = syncer.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
 		case "chatter":
-			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
+			runErr = runStandaloneChatter(ctx, &serviceArgs)
 		}
 		if runErr != nil {
 			if !(errors.Is(runErr, context.Canceled) && ctx.Err() != nil) {

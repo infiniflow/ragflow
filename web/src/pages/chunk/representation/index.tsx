@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { useFetchDocumentClaims } from '@/hooks/use-document-request';
@@ -55,8 +71,8 @@ function Representation({
   // that actually produce claim rows. Right now that's page_index (titles
   // + claim/fact/conclusion entities with gate-verified evidence) and tree
   // (RAPTOR leaf clusters with harvested claims). Other templates
-  // (knowledge_graph, mind_map, timeline, wiki, session_graph,
-  // session_essence, empty) emit no claim rows at all, so opening the
+  // (knowledge_graph, mind_map, timeline, wiki, memory_facts,
+  // memory_notes, empty) emit no claim rows at all, so opening the
   // panel for them would only ever show the empty state.
   const supportsClaims =
     selectedTemplate?.kind === CompilationTemplateKind.PageIndex ||

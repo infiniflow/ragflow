@@ -24,6 +24,11 @@ import axios from 'axios';
 import JSZip from 'jszip';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { parseXlsDrawingShapes, type XlsDrawingShape } from './xls-shapes';
+import {
+  mountXlsShapeOverlay,
+  type XlsShapeOverlayHandle,
+} from './xls-shapes-overlay';
 
 // ZIP file header bytes "PK"
 const ZIP_HEADER_0 = 0x50;
@@ -53,6 +58,33 @@ const isLegacyXlsData = (data: ArrayBuffer): boolean => {
   const head = new Uint8Array(data, 0, 2);
   return !(head[0] === ZIP_HEADER_0 && head[1] === ZIP_HEADER_1);
 };
+
+/**
+ * @js-preview/excel converts legacy .xls files through SheetJS without the
+ * `cellStyles` option, which drops the column width table so every column
+ * falls back to the 80px default and the layout of wide-column spreadsheets
+ * (flowcharts, tables) is squashed. Convert here with column widths copied
+ * from a styled read so the previewer receives a regular .xlsx stream that
+ * matches the original grid.
+ */
+function convertLegacyXlsWithColumnWidths(data: ArrayBuffer): ArrayBuffer {
+  const bytes = new Uint8Array(data);
+  const workbook = XLSX.read(bytes, { type: 'array' });
+  const styled = XLSX.read(bytes, { type: 'array', cellStyles: true });
+  for (const name of workbook.SheetNames) {
+    const cols = styled.Sheets[name]?.['!cols'];
+    if (cols) workbook.Sheets[name]['!cols'] = cols;
+  }
+  const out = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  if (out instanceof ArrayBuffer) return out;
+  if (ArrayBuffer.isView(out)) {
+    return out.buffer.slice(
+      out.byteOffset,
+      out.byteOffset + out.byteLength,
+    ) as ArrayBuffer;
+  }
+  return out as ArrayBuffer;
+}
 
 export const useDocumentResizeObserver = () => {
   const [containerWidth, setContainerWidth] = useState<number>();
@@ -363,6 +395,10 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
   );
   // Cache the fetched ArrayBuffer so we don't re-fetch on every resize.
   const dataRef = useRef<ArrayBuffer | null>(null);
+  // Drawing layer (flowchart shapes) decoded from the original BIFF8 stream;
+  // SheetJS drops it when the .xls file is converted for ExcelJS.
+  const shapesRef = useRef<XlsDrawingShape[]>([]);
+  const overlayRef = useRef<XlsShapeOverlayHandle | null>(null);
   const [dataReady, setDataReady] = useState(false);
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
@@ -378,6 +414,10 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
     if (locateTimerRef.current != null) {
       clearTimeout(locateTimerRef.current);
       locateTimerRef.current = null;
+    }
+    if (overlayRef.current) {
+      overlayRef.current.destroy();
+      overlayRef.current = null;
     }
     if (previewerRef.current) {
       previewerRef.current.destroy();
@@ -401,6 +441,16 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
 
     try {
       await previewer.preview(dataRef.current);
+      if (previewerRef.current === previewer && containerEl) {
+        const xs = (previewer as { xs?: unknown }).xs;
+        if (shapesRef.current.length) {
+          overlayRef.current = mountXlsShapeOverlay(
+            containerEl,
+            xs,
+            shapesRef.current,
+          );
+        }
+      }
       const currentPositions = positionsRef.current;
       if (currentPositions?.length) {
         // bottombar tabs are created during loadData; apply after paint.
@@ -445,20 +495,30 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
 
     setDataReady(false);
     setStatus(true);
+    if (overlayRef.current) {
+      overlayRef.current.destroy();
+      overlayRef.current = null;
+    }
     if (previewerRef.current) {
       previewerRef.current.destroy();
       previewerRef.current = null;
     }
     dataRef.current = null;
+    shapesRef.current = [];
 
     let cancelled = false;
     (async () => {
       try {
         const jsonFile = await fetchDocument(filePath);
         if (cancelled) return;
+        shapesRef.current = parseXlsDrawingShapes(jsonFile.data);
         try {
           let data = jsonFile.data;
-          data = await normalizeXlsxForExcelJS(data);
+          if (isLegacyXlsData(data)) {
+            data = convertLegacyXlsWithColumnWidths(data);
+          } else {
+            data = await normalizeXlsxForExcelJS(data);
+          }
           data = await stripWpsDispImg(data);
           data = await sanitizeSheetNames(data);
           dataRef.current = data;
@@ -499,6 +559,10 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
       if (locateTimerRef.current != null) {
         clearTimeout(locateTimerRef.current);
         locateTimerRef.current = null;
+      }
+      if (overlayRef.current) {
+        overlayRef.current.destroy();
+        overlayRef.current = null;
       }
       if (previewerRef.current) {
         previewerRef.current.destroy();

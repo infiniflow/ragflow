@@ -3,6 +3,15 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package datasetartifact
@@ -53,7 +62,7 @@ type DocumentStructureGraphTemplate struct {
 	Relations    []StructureGraphRelation `json:"relations"`
 }
 
-// DocumentStructureGraphResponse mirrors Python's {"templates": [...]}.
+// DocumentStructureGraphResponse holds a document's structure graph grouped by template.
 type DocumentStructureGraphResponse struct {
 	TotalEntities    int                              `json:"total_entities"`
 	ReturnedEntities int                              `json:"returned_entities"`
@@ -557,7 +566,7 @@ func (s *DatasetArtifactService) buildBucket(ctx context.Context, tenantID, data
 	// Initialize as empty (non-nil) slices so a bucket with entities but no
 	// relations serializes "relations": [] instead of null — the frontend
 	// adapters (adaptKnowledgeGraphToForceGraph et al.) call .filter() on
-	// relations without a null guard (mirror Python, which always returns []).
+	// relations without a null guard.
 	entities := make([]StructureGraphNode, 0, len(rows))
 	relations := make([]StructureGraphRelation, 0, len(rows))
 	for _, row := range rows {
@@ -644,8 +653,7 @@ func excludedDocIDsOrEmpty(in map[string]bool) map[string]bool {
 	return in
 }
 
-// compilationTemplateKind normalizes a template kind (mirror Python
-// _compilation_template_kind).
+// compilationTemplateKind normalizes a compilation template kind string.
 func compilationTemplateKind(kind string) string {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	switch k {
@@ -709,10 +717,10 @@ func resolveDatasetStructureKind(kind string) string {
 		// user-facing "mindmap" to the canonical compilation kind
 		// "mind_map" (the template kind, which is what read/delete paths match on).
 		return "mind_map"
-	case "session_essence":
-		return "session_essence"
-	case "session_graph":
-		return "session_graph"
+	case "memory_notes":
+		return "memory_notes"
+	case "memory_facts":
+		return "memory_facts"
 	}
 	return additionalDatasetStructureKinds[k]
 }
@@ -927,8 +935,7 @@ func (s *DatasetArtifactService) discoverDocumentGraphTemplateMeta(ctx context.C
 
 // DatasetStructureGraphInput is the parsed request for the dataset-scope
 // structure graph endpoint (GET /datasets/:id/artifacts/structure).
-// Kind is REQUIRED (mirrors Python dataset_api.py:715): missing or invalid →
-// 400 ARGUMENT_ERROR.
+// Kind is REQUIRED: missing or invalid returns 400 ARGUMENT_ERROR.
 type DatasetStructureGraphInput struct {
 	TenantID  string
 	DatasetID string
@@ -937,8 +944,8 @@ type DatasetStructureGraphInput struct {
 	Keywords string
 }
 
-// DatasetStructureGraphResponse mirrors Python get_dataset_structure's
-// {"kind": ..., "templates": [...]}.
+// DatasetStructureGraphResponse is the response payload for
+// GetDatasetStructure ({"kind": ..., "templates": [...]}).
 type DatasetStructureGraphResponse struct {
 	Kind              string                           `json:"kind"`
 	TotalEntities     int                              `json:"total_entities"`
@@ -1067,7 +1074,7 @@ func (s *DatasetArtifactService) GetDatasetStructure(ctx context.Context, in Dat
 	return resp, nil
 }
 
-// resolveGraphBucket mirrors Python _resolve_bucket.
+// resolveGraphBucket maps a structure graph row to its target template bucket and metadata.
 func resolveGraphBucket(row map[string]interface{}, templateMeta map[string]map[string]interface{}, documentID string) (map[string]interface{}, map[string]interface{}) {
 	compileKwd := common.FirstEngineString(row["compile_kwd"])
 	kindVal := types.CompilationKind(row)
@@ -1079,8 +1086,8 @@ func resolveGraphBucket(row map[string]interface{}, templateMeta map[string]map[
 		kindNorm := compilationTemplateKind(kindVal)
 		meta := templateMeta[tid]
 		// Only a unique kind match can substitute a missing template meta; an
-		// empty kindNorm must never match (review Major — the previous nil
-		// round-trip stored a nil entry that the kind-only loop then matched).
+		// empty kindNorm must never match (otherwise a nil entry could match
+		// the kind-only loop).
 		if meta == nil && kindNorm != "" {
 			kindMatches := []map[string]interface{}{}
 			for _, m := range templateMeta {

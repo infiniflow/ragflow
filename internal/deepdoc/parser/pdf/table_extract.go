@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -11,13 +27,12 @@ import (
 	util "ragflow/internal/deepdoc/parser/pdf/util"
 )
 
-// pageNumCtxKey / tableIdxCtxKey let a DocAnalyzer that replays
-// pre-computed Python intermediates (the pipeline-parity harness) recover
-// which page, and which per-page table, a DLA/TSR call refers to. The
-// production DeepDoc analyzer ignores them; they matter only for replay
-// tests, where the DocAnalyzer interface cannot otherwise carry page
-// context (pages are processed concurrently and TSR receives a cropped
-// image with no page identifier).
+// pageNumCtxKey / tableIdxCtxKey let a replay DocAnalyzer recover which page
+// and which per-page table a DLA/TSR call refers to. The production DeepDoc
+// analyzer ignores them; they matter only for replay tests, where the
+// DocAnalyzer interface cannot otherwise carry page context (pages are
+// processed concurrently and TSR receives a cropped image with no page
+// identifier).
 type replayCtxKey int
 
 const (
@@ -25,14 +40,14 @@ const (
 	tableIdxCtxKey
 	// cropOffXKey / cropOffYKey carry the crop origin (image pixels) of the
 	// table region that processOneTable hands to TSR. A replay TableBuilder
-	// reads them to map Python's page-space TSR cells into the exact crop
-	// space Go uses, so cells and boxInCrop share one coordinate frame.
+	// reads them to map page-space TSR cells into the exact crop space Go
+	// uses, so cells and boxInCrop share one coordinate frame.
 	cropOffXKey
 	cropOffYKey
 	// ocrBoxIdxCtxKey carries the index of the OCR detect box that a
 	// per-crop OCRRecognize call belongs to (stamped by ocrDetectAndRecognize
 	// before recognition). The Phase 3 replay analyzer reads it to return the
-	// Python-dumped recognized text for that box instead of running OCR.
+	// pre-dumped recognized text for that box instead of running OCR.
 	ocrBoxIdxCtxKey
 )
 
@@ -74,7 +89,7 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 		return pageBoxes, nil, nil
 	}
 	// Stamp the page number before DLA so a replay analyzer can map the call
-	// back to the correct Python DLA page. The production analyzer ignores it.
+	// back to the correct DLA page. The production analyzer ignores it.
 	ctx = context.WithValue(ctx, pageNumCtxKey, pg)
 	regions, err := p.inferDLA(ctx, docAnalyzer, pageImg)
 	if err != nil {
@@ -97,7 +112,7 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 	var items []pdf.TableItem
 	for i, tm := range tableMatches {
 		// Stamp the per-page table index so a replay analyzer can map a
-		// TSR call back to the correct Python intermediate table.
+		// TSR call back to the correct intermediate table.
 		tctx := context.WithValue(ctx, tableIdxCtxKey, i)
 		item := p.processOneTable(tctx, pageImg, annotated, pg, docAnalyzer, tb, tm, scale)
 		if len(item.Cells) > 0 || len(item.Positions) > 0 {
@@ -126,8 +141,8 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		bestAngle = angle
 		tsrImg = rotated
 	}
-	// Hand the crop origin to TSR so a replay TableBuilder can map Python
-	// page-space TSR cells into this exact crop frame. Production callers
+	// Hand the crop origin to TSR so a replay TableBuilder can map page-space
+	// TSR cells into this exact crop frame. Production callers
 	// (DeepDocTableBuilder) ignore the value and use the cropped image pixels.
 	tsrCtx := context.WithValue(ctx, cropOffXKey, cropOffX)
 	tsrCtx = context.WithValue(tsrCtx, cropOffYKey, cropOffY)
@@ -191,8 +206,8 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		renderOwn = vh.RendersOwnHTML()
 	}
 	if len(cells) > 0 && len(boxInCrop) > 0 && !renderOwn {
-		// Cross-product grid (structure lines, de-duplicated like Python's
-		// gather) is used ONLY to derive per-box R/C annotations.
+		// Cross-product grid (de-duplicated structure lines) is used ONLY to
+		// derive per-box R/C annotations.
 		annotGrid := tb.GroupCells(cells)
 		if len(annotGrid) > 0 {
 			// Derive R/C/H/SP in crop space. R uses the raw TSR row bands,
@@ -200,10 +215,9 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			// pull the next physical row into its origin row.
 			tbl.AnnotateBoxesWithGridAndRows(boxInCrop, annotGrid, tbl.AnnotationRowBands(cells))
 			boxInCrop = dedupSameCellOCRBoxes(boxInCrop)
-			// Rebuild the grid from the derived per-char R/C, exactly like
-			// Python's construct_table groups boxes by their R/C labels —
-			// rows are produced only for R values that carry boxes. Fall back
-			// to the cross-product grid when no box carries annotations.
+			// Rebuild the grid from the derived per-char R/C labels — rows
+			// are produced only for R values that carry boxes. Fall back to
+			// the cross-product grid when no box carries annotations.
 			if bestAngle != 0 {
 				cropped = nil // Rotated text has a different reading direction.
 			}
