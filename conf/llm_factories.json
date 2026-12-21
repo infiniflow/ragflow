@@ -8237,6 +8237,21 @@
             ]
         },
         {
+            "name": "OXR",
+            "logo": "",
+            "tags": "OCR",
+            "status": "1",
+            "rank": "930",
+            "llm": [
+                {
+                    "llm_name": "OXR-1.0",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "model_type": "ocr"
+                }
+            ]
+        },
+        {
             "name": "SoMark",
             "logo": "",
             "tags": "OCR",

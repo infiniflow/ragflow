@@ -153,6 +153,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewPaddleOCRModel(baseURL, urlSuffix), nil
 	case "somark":
 		return NewSoMarkModel(baseURL, urlSuffix), nil
+	case "oxr":
+		return NewOXRModel(baseURL, urlSuffix), nil
 	case "xunfei spark":
 		return NewXunFeiModel(baseURL, urlSuffix), nil
 	case "deepinfra":

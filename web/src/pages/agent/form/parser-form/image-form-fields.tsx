@@ -51,6 +51,7 @@ const ImageOcrProviders = [
   'Mistral',
   'Mistral OCR',
   'SoMark',
+  'OXR',
   'Unlimited-OCR-2',
   '302.AI',
   'BaiduYiyan',

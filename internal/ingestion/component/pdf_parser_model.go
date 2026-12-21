@@ -34,13 +34,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// tenantPDFParserEngine identifies parser backends, not generic ModelDrivers.
-// Their tenant records are resolved directly through the existing DAOs because
-// SoMark and OpenDataLoader do not have a chat/OCR driver in conf/models.
+// tenantPDFParserEngine identifies dedicated PDF parser backends whose tenant
+// records are resolved directly rather than through the generic VLM path.
 func tenantPDFParserEngine(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "somark":
 		return "somark"
+	case "oxr":
+		return "oxr"
 	case "opendataloader":
 		return "opendataloader"
 	}
@@ -79,9 +80,12 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		if err != nil || strings.TrimSpace(modelName) == "" || strings.TrimSpace(instanceName) == "" {
 			return parser.ParseResult{}, true, fmt.Errorf("parser: invalid %s model reference", engine)
 		}
-		if engine == "somark" {
+		switch engine {
+		case "somark":
 			providerName = "SoMark"
-		} else {
+		case "oxr":
+			providerName = "OXR"
+		default:
 			providerName = "OpenDataLoader"
 		}
 	}
@@ -152,19 +156,23 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		return parser.ParseResult{}, true, err
 	}
 	options := maps.Clone(setup)
-	if engine == "somark" && strings.TrimSpace(model.Extra) != "" {
+	if (engine == "somark" || engine == "oxr") && strings.TrimSpace(model.Extra) != "" {
 		var extra map[string]any
 		if err := json.Unmarshal([]byte(model.Extra), &extra); err != nil {
 			return parser.ParseResult{}, true, fmt.Errorf("parser: invalid selected PDF model options")
 		}
 		// Only non-secret parser options belong here. Explicit pipeline options
 		// win; credentials and endpoint always come from the selected instance.
-		for _, key := range []string{
+		keys := []string{
 			"somark_image_format", "somark_formula_format", "somark_table_format", "somark_cs_format",
 			"somark_enable_text_cross_page", "somark_enable_table_cross_page",
 			"somark_enable_title_level_recognition", "somark_enable_inline_image",
 			"somark_enable_table_image", "somark_enable_image_understanding", "somark_keep_header_footer",
-		} {
+		}
+		if engine == "oxr" {
+			keys = []string{"oxr_keep_header_footer"}
+		}
+		for _, key := range keys {
 			if value, ok := extra[key]; ok {
 				if _, explicit := options[key]; !explicit {
 					_, valid := value.(bool)
@@ -183,9 +191,12 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 	pdf.ConfigureFromSetup(options)
 	pdf.ParseMethod = engine
 	pdf.UseTenantModelConfig = true
-	if engine == "somark" {
+	switch engine {
+	case "somark":
 		pdf.SoMarkBaseURL, pdf.SoMarkAPIKey = baseURL, apiKey
-	} else {
+	case "oxr":
+		pdf.OXRBaseURL, pdf.OXRAPIKey = baseURL, apiKey
+	default:
 		pdf.OpenDataLoaderAPIServer, pdf.OpenDataLoaderAPIKey = baseURL, apiKey
 	}
 	result := pdf.ParseWithResult(ctx, filename, binary)

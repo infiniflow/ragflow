@@ -91,6 +91,7 @@ export enum LLMFactory {
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
   SoMark = 'SoMark',
+  Oxr = 'OXR',
   N1n = 'n1n',
   Avian = 'Avian',
   RAGcon = 'RAGcon',
@@ -236,6 +237,7 @@ export const IconMap = {
   [LLMFactory.TokenHub]: 'tokenhub',
   [LLMFactory.UnlimitedOCR]: 'unlimited-ocr',
   [LLMFactory.SoMark]: 'somark',
+  [LLMFactory.Oxr]: 'somark',
   [LLMFactory.NewAPI]: 'new-api',
   [LLMFactory.DaoXE]: 'daoxe',
   [LLMFactory.FunASR]: 'funasr',
@@ -408,6 +410,7 @@ export const APIMapUrl = {
   [LLMFactory.PaddleOCR]: 'https://aistudio.baidu.com/paddleocr',
   [LLMFactory.MiniCPMOCR]: 'https://platform.modelbest.cn/console/keys',
   [LLMFactory.SoMark]: 'https://somark.cn/workbench/apikey',
+  [LLMFactory.Oxr]: 'https://github.com/SoMarkAI/OXR',
   [LLMFactory.N1n]: 'https://docs.n1n.ai',
   [LLMFactory.Avian]: 'https://avian.io',
   [LLMFactory.Perplexity]:

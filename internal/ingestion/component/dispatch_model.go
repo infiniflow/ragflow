@@ -184,6 +184,8 @@ func ocrProviderAliases(providerName string) []string {
 		return []string{"MinerU", "MinerU.Net"}
 	case "Unlimited-OCR-2", "Unlimited-OCR", "unlimited_ocr":
 		return []string{"Unlimited-OCR-2", "Unlimited-OCR", "unlimited_ocr"}
+	case "OXR", "oxr":
+		return []string{"OXR", "oxr"}
 	default:
 		return []string{providerName}
 	}

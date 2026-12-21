@@ -48,6 +48,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.NewAPI,
   LLMFactory.RAGcon,
   LLMFactory.SoMark,
+  LLMFactory.Oxr,
   LLMFactory.HostingerRouter,
   LLMFactory.Synap,
   LLMFactory.Wiro,
