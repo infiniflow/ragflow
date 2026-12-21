@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-
-	"ragflow/internal/dao"
 )
 
 func init() {
@@ -79,15 +77,14 @@ func (memoryConsolidationTable) TableName() string { return "memory_consolidatio
 
 // addMemoryPipelineSchema upgrades databases initialized before the memory
 // knowledge-compilation pipeline added its columns and consolidation table.
-// Fresh databases get the same shape from the baseline AutoMigrate; every
+// Those columns were introduced with the memory pipeline itself, but the
+// versioned migration that shipped with it only backfilled memory_type and
+// forgot to add the new schema. Existing databases therefore never received
+// them; fresh databases get the same shape from the baseline AutoMigrate. Every
 // operation here checks first so a partially applied migration can be retried.
 func addMemoryPipelineSchema(ctx context.Context, db *gorm.DB) error {
 	db = db.WithContext(ctx)
 	migrator := db.Migrator()
-
-	if err := dao.MigrateMemoryDecisionColumns(ctx, db); err != nil {
-		return fmt.Errorf("rename the memory decision columns: %w", err)
-	}
 
 	columnSpecs := []struct {
 		model   any

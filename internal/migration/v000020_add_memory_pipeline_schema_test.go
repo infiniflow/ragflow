@@ -48,11 +48,9 @@ func TestAddMemoryPipelineSchemaUpgradesExistingStore(t *testing.T) {
 	for _, stmt := range []string{
 		`CREATE TABLE memory (
 			id char(32) PRIMARY KEY,
-			name varchar(128) NOT NULL,
-			decision_llm_id varchar(128),
-			tenant_decision_llm_id char(35)
+			name varchar(128) NOT NULL
 		)`,
-		`INSERT INTO memory (id, name, decision_llm_id, tenant_decision_llm_id) VALUES ('m1', 'Mine', 'model-x', 'tenant-model-x')`,
+		`INSERT INTO memory (id, name) VALUES ('m1', 'Mine')`,
 		`CREATE TABLE memory_task (
 			task_id char(32) PRIMARY KEY,
 			memory_id char(32) NOT NULL,
@@ -67,7 +65,7 @@ func TestAddMemoryPipelineSchemaUpgradesExistingStore(t *testing.T) {
 		`INSERT INTO knowledgebase (id, name) VALUES ('kb1', 'KB')`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
-			t.Fatalf("prepare legacy schema: %v", err)
+			t.Fatalf("prepare pre-pipeline schema: %v", err)
 		}
 	}
 
@@ -121,14 +119,8 @@ func TestAddMemoryPipelineSchemaUpgradesExistingStore(t *testing.T) {
 	if err := db.Raw(`SELECT decision_id, tenant_decision_id, rerank_id, tenant_rerank_id FROM memory WHERE id = 'm1'`).Scan(&memory).Error; err != nil {
 		t.Fatalf("query upgraded memory row: %v", err)
 	}
-	if memory.DecisionID == nil || *memory.DecisionID != "model-x" {
-		t.Fatalf("memory.decision_id = %v, want the renamed legacy value", memory.DecisionID)
-	}
-	if memory.TenantDecisionID == nil || *memory.TenantDecisionID != "tenant-model-x" {
-		t.Fatalf("memory.tenant_decision_id = %v, want the renamed legacy value", memory.TenantDecisionID)
-	}
-	if memory.RerankID != nil || memory.TenantRerankID != nil {
-		t.Fatalf("new nullable columns = %v/%v, want NULL on existing rows", memory.RerankID, memory.TenantRerankID)
+	if memory.DecisionID != nil || memory.TenantDecisionID != nil || memory.RerankID != nil || memory.TenantRerankID != nil {
+		t.Fatalf("new nullable columns = %v/%v/%v/%v, want NULL on existing rows", memory.DecisionID, memory.TenantDecisionID, memory.RerankID, memory.TenantRerankID)
 	}
 
 	var kind string
