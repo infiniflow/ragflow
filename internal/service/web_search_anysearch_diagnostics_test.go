@@ -225,13 +225,13 @@ func TestWebSearchRequestDiagnosticsFailureBody(t *testing.T) {
 					body = &diagnosticUnreadBody{}
 				}
 				client := &http.Client{Transport: anySearchTestTransport(func(*http.Request) (*http.Response, error) {
-					return &http.Response{StatusCode: status, Header: make(http.Header), Body: body}, nil
+					return &http.Response{StatusCode: status, Header: http.Header{"X-Request-Id": {"rid-read-failure"}}, Body: body}, nil
 				})}
 				observed := 0
-				_, err := webSearchRequest(t.Context(), client, http.MethodGet, "https://example.com", nil, nil, func(got int, raw []byte) {
+				_, err := webSearchRequest(t.Context(), client, http.MethodGet, "https://example.com", nil, nil, func(got int, headers http.Header, raw []byte) {
 					observed++
-					if got != status || raw != nil {
-						t.Error("failed body exposed bytes or lost status")
+					if got != status || headers.Get("X-Request-ID") != "rid-read-failure" || raw != nil {
+						t.Error("failed body exposed bytes or lost response diagnostics")
 					}
 				})
 				var httpErr webSearchHTTPStatusError
