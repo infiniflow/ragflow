@@ -272,6 +272,60 @@ func TestMinerULocalCheckConnectionCustomPathPrefix(t *testing.T) {
 	}
 }
 
+// TestMinerULocalCheckConnectionCustomPathPrefixLegacyFallback verifies the
+// fallback /health probe keeps the proxy prefix when /v1/health is absent.
+func TestMinerULocalCheckConnectionCustomPathPrefixLegacyFallback(t *testing.T) {
+	var gotPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		if r.URL.Path == "/model/proxy/55/health" {
+			writeMinerUHealth(w)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	baseURL := server.URL + "/model/proxy/55/"
+	driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
+	if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("CheckConnection with custom path prefix fallback: %v (paths: %v)", err, gotPaths)
+	}
+	want := []string{"/model/proxy/55/v1/health", "/model/proxy/55/health"}
+	if len(gotPaths) != len(want) {
+		t.Fatalf("probe paths = %v, want %v", gotPaths, want)
+	}
+	for i := range want {
+		if gotPaths[i] != want[i] {
+			t.Fatalf("probe paths = %v, want %v", gotPaths, want)
+		}
+	}
+}
+
+// TestMinerULocalCheckConnectionPreservesQueryTrailingSlash verifies that a
+// configured query value ending in "/" reaches the probe unchanged.
+func TestMinerULocalCheckConnectionPreservesQueryTrailingSlash(t *testing.T) {
+	var gotQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/prefix/v1/health" {
+			http.NotFound(w, r)
+			return
+		}
+		gotQuery = r.URL.RawQuery
+		writeMinerUHealth(w)
+	}))
+	defer server.Close()
+
+	baseURL := server.URL + "/prefix?token=a/b/"
+	driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
+	if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("CheckConnection with query: %v", err)
+	}
+	if gotQuery != "token=a/b/" {
+		t.Fatalf("probe query = %q, want token=a/b/", gotQuery)
+	}
+}
+
 // TestHealthURLPreservesPrefixAndQuery verifies the helper independently:
 // trailing slashes don't double up and query parameters survive.
 func TestHealthURLPreservesPrefixAndQuery(t *testing.T) {

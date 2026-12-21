@@ -191,17 +191,30 @@ func ResolveMinerUServerURL(setupServerURL, apiKey string) string {
 // then MINERU_APISERVER.
 func ResolveMinerUAPIServer(apiConfig *APIConfig) string {
 	if apiConfig != nil && apiConfig.BaseURL != nil {
-		if u := strings.TrimRight(strings.TrimSpace(*apiConfig.BaseURL), "/"); u != "" {
+		if u := trimTrailingPathSlashes(*apiConfig.BaseURL); u != "" {
 			return u
 		}
 	}
 	if apiConfig != nil && apiConfig.ApiKey != nil {
-		if u := MinerUProviderConfigFromAPIKey(*apiConfig.ApiKey).APIServer; u != "" {
-			return strings.TrimRight(u, "/")
+		if u := trimTrailingPathSlashes(MinerUProviderConfigFromAPIKey(*apiConfig.ApiKey).APIServer); u != "" {
+			return u
 		}
 	}
-	if u := strings.TrimSpace(common.GetEnv(common.EnvMineruAPIServer)); u != "" {
-		return strings.TrimRight(u, "/")
+	return trimTrailingPathSlashes(common.GetEnv(common.EnvMineruAPIServer))
+}
+
+// trimTrailingPathSlashes trims whitespace and trailing slashes from the path
+// portion of a configured URL without touching its query or fragment. A query
+// value may legitimately end in "/", and trimming the whole string would alter
+// it before the health probe or parse request is built.
+func trimTrailingPathSlashes(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
 	}
-	return ""
+	suffix := ""
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw, suffix = raw[:i], raw[i:]
+	}
+	return strings.TrimRight(raw, "/") + suffix
 }
