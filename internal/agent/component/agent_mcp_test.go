@@ -435,9 +435,12 @@ func TestAgentMCPRetrievalDiscovery(t *testing.T) {
 		t.Fatalf("unexpected header protection: %v", err)
 	}
 
+	// The discovery server below is loopback, so the stub reports the address
+	// the connection is made to, and the guard is told to accept a private host.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup := common.LookupHost
 	t.Cleanup(func() { common.LookupHost = lookup })
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string
