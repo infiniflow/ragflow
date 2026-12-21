@@ -927,8 +927,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -959,8 +957,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -990,8 +986,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -1021,8 +1015,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -1053,8 +1045,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
