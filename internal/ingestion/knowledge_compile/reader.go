@@ -31,7 +31,6 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ontology/contract"
 
 	"gorm.io/gorm"
 )
@@ -569,7 +568,7 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	// The contract survives the doc→dataset round-trip for the same reason the
 	// attributes do: the folded dataset row is the instance, and a reader at
 	// dataset scope must see the same six fields as the doc row.
-	if action := contract.ParseActionContract(c["contract"]); !action.IsEmpty() {
+	if action := common.ParseActionContract(c["contract"]); !action.IsEmpty() {
 		meta["contract"] = action
 	}
 	if v, ok := c["from_entity_kwd"].(string); ok && v != "" {

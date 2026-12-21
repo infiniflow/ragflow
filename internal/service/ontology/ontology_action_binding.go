@@ -32,7 +32,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
-	"ragflow/internal/ontology/contract"
 	"ragflow/internal/server"
 
 	"gorm.io/gorm"
@@ -360,8 +359,8 @@ func resolveMCPTarget(ctx context.Context, db *gorm.DB, tenantID, ref string) (*
 	return &mcpTarget{
 		URL:        row.URL,
 		ServerType: row.ServerType,
-		Headers:    jsonMapStringValues(row.Headers),
-		Variables:  jsonMapStringValues(row.Variables),
+		Headers:    common.JSONMapStringValues(row.Headers),
+		Variables:  common.JSONMapStringValues(row.Variables),
 		Registered: true,
 	}, nil
 }
@@ -436,11 +435,11 @@ func (s *ActionBindingService) describeBinding(ctx context.Context, db *gorm.DB,
 func bindingVerdict(enabled, toolAvailable bool) (string, []string) {
 	switch {
 	case !enabled:
-		return string(contract.ContractVerdictRefuse), []string{"binding_disabled"}
+		return string(common.ContractVerdictRefuse), []string{"binding_disabled"}
 	case !toolAvailable:
-		return string(contract.ContractVerdictRefuse), []string{"tool_unavailable"}
+		return string(common.ContractVerdictRefuse), []string{"tool_unavailable"}
 	default:
-		return string(contract.ContractVerdictAllow), []string{"allowed"}
+		return string(common.ContractVerdictAllow), []string{"allowed"}
 	}
 }
 
@@ -596,7 +595,7 @@ func validateArgExpression(expression string) error {
 	switch {
 	case strings.HasPrefix(expression, ArgExpressionContract):
 		field := strings.TrimPrefix(expression, ArgExpressionContract)
-		for _, name := range contract.ActionContractFields() {
+		for _, name := range common.ActionContractFields() {
 			if name == field {
 				return nil
 			}

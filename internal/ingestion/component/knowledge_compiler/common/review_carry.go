@@ -14,8 +14,8 @@
 //  limitations under the License.
 //
 
-// Package reviewcarry keeps a review verdict attached to the row it was made
-// about when a compiler rewrites that row.
+// Review carry keeps a review verdict attached to the row it was made about when
+// a compiler rewrites that row.
 //
 // A compiled row is written whole: the engine replaces the document, so every
 // column a compiler does not restate is gone. The review columns are written by
@@ -30,7 +30,8 @@
 // about: only a renamed or reclassed row gets a new id, and that row is a
 // different claim. The template check stops one model's verdict from being
 // inherited by the same knowledge compiled under another model.
-package reviewcarry
+
+package common
 
 import (
 	"context"

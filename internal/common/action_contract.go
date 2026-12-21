@@ -14,15 +14,14 @@
 //  limitations under the License.
 //
 
-// Package contract is the R3 action-contract layer: the six fixed fields an
-// action must state, their three-state judgement, and the execution verdict.
+// The R3 action-contract layer: the six fixed fields an action must state,
+// their three-state judgement, and the execution verdict.
 //
-// It lives in its own leaf package because both the compiler
-// (internal/ingestion/...) and the service/handler/agent layers judge contracts,
-// while the compiler cannot import internal/service. A pure, dependency-free
-// layer is the only shape that keeps one definition of the rule instead of two
-// that drift.
-package contract
+// It lives in internal/common because both the compiler (internal/ingestion/...)
+// and the service/handler/agent layers judge contracts, while the compiler
+// cannot import internal/service. A pure, dependency-free shared layer is the
+// only shape that keeps one definition of the rule instead of two that drift.
+package common
 
 import (
 	"encoding/json"

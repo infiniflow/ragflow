@@ -19,10 +19,10 @@ package structure
 import (
 	"fmt"
 	"log"
+	appcommon "ragflow/internal/common"
 	"strings"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ontology/contract"
 )
 
 // Action contract assembly: from the extractor's JSON payload to the two columns
@@ -41,7 +41,7 @@ import (
 // quote to locate the sentence).
 
 // actionContractFieldNames mirrors the fixed six, for prompt rendering.
-var actionContractFieldNames = contract.ActionContractFields()
+var actionContractFieldNames = appcommon.ActionContractFields()
 
 // withActionContractFields appends the two contract output fields to the entity
 // stage when (and only when) the template declares an action entity.
@@ -90,7 +90,7 @@ func actionEntityContractFields(entityFields []any) ([]string, bool) {
 			continue
 		}
 		typ, _ := field["type"].(string)
-		if !strings.EqualFold(strings.TrimSpace(typ), contract.ActionEntityType) {
+		if !strings.EqualFold(strings.TrimSpace(typ), appcommon.ActionEntityType) {
 			continue
 		}
 		return declaredContractFields(field["contract"]), true
@@ -117,7 +117,7 @@ func declaredContractFields(raw any) []string {
 	case []string:
 		candidates = append(candidates, value...)
 	}
-	return contract.NormalizeDeclared(candidates)
+	return appcommon.NormalizeDeclared(candidates)
 }
 
 // actionDeclaredFields returns the contract fields a template's action entity asks
@@ -189,8 +189,8 @@ func quoteShape(declared []string) string {
 // output is not schema-validated: an explicit `contract` object, the six keys at
 // the top level, and the `contract_quotes` companion in either place. The second
 // shape matters for templates that also declare the fields as attributes.
-func ActionContractFromPayload(payload map[string]any) (contract.ActionContract, bool) {
-	out := contract.NewActionContract()
+func ActionContractFromPayload(payload map[string]any) (appcommon.ActionContract, bool) {
+	out := appcommon.NewActionContract()
 	if len(payload) == 0 {
 		return out, false
 	}
@@ -207,13 +207,13 @@ func ActionContractFromPayload(payload map[string]any) (contract.ActionContract,
 				}
 				out.Set(name, value, quotes[name])
 			}
-		} else if typed, ok := raw.(contract.ActionContract); ok {
+		} else if typed, ok := raw.(appcommon.ActionContract); ok {
 			out = typed.Clone()
 			found = true
 		}
 	}
 	for _, name := range actionContractFieldNames {
-		if out.Status(name) != contract.ContractStatusMissing {
+		if out.Status(name) != appcommon.ContractStatusMissing {
 			continue
 		}
 		value, ok := payload[name]
@@ -225,7 +225,7 @@ func ActionContractFromPayload(payload map[string]any) (contract.ActionContract,
 	}
 	// A value that came from the top level still deserves its quote.
 	for name, quote := range quotes {
-		if strings.TrimSpace(quote) == "" || out.Status(name) == contract.ContractStatusMissing {
+		if strings.TrimSpace(quote) == "" || out.Status(name) == appcommon.ContractStatusMissing {
 			continue
 		}
 		if out.Quote(name) == "" {
@@ -269,11 +269,11 @@ func ClearPerformerAuthorizations(payloads []map[string]any, textByID map[string
 		if !ok {
 			continue
 		}
-		quote := action.Quote(contract.AuthorizationField)
+		quote := action.Quote(appcommon.AuthorizationField)
 		if quote == "" {
 			continue
 		}
-		corrected, changed := contract.ClearPerformerAsAuthorization(action, contractSourceText(payload, textByID, quote))
+		corrected, changed := appcommon.ClearPerformerAsAuthorization(action, contractSourceText(payload, textByID, quote))
 		if !changed {
 			continue
 		}
@@ -281,10 +281,10 @@ func ClearPerformerAuthorizations(payloads []map[string]any, textByID map[string
 		// The value is gone, so its quote must go too: a leftover quote would be
 		// re-attached to the next value the extractor writes.
 		if quotes, ok := payload["contract_quotes"].(map[string]any); ok {
-			delete(quotes, contract.AuthorizationField)
+			delete(quotes, appcommon.AuthorizationField)
 		}
 		log.Printf("[d15] cleared action=%s field=%s reason=no_permission_wording",
-			firstStringOf(payload["name"]), contract.AuthorizationField)
+			firstStringOf(payload["name"]), appcommon.AuthorizationField)
 		cleared++
 	}
 	return cleared

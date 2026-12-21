@@ -33,7 +33,6 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ontology/contract"
 
 	"ragflow/internal/service/nav"
 
@@ -1999,7 +1998,7 @@ func appendBucket(b *StructureBucket, p kccommon.Product) {
 	// Each contributing doc proposes values, and the same quote-only rule decides
 	// which proposal wins.
 	if raw, ok := p.Meta["contract"]; ok {
-		if action, isContract := raw.(contract.ActionContract); isContract {
+		if action, isContract := raw.(common.ActionContract); isContract {
 			b.Contract = b.Contract.MergeExtracted(action)
 		}
 	}

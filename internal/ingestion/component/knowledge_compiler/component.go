@@ -39,7 +39,6 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/wiki"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ontology/contract"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -738,7 +737,7 @@ func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind str
 	// A dropped assertion carries the same endpoint columns as the relation it
 	// would have been: the quality panel lists what was rejected exactly the way
 	// it lists what survived, and the reason is in the row's content rather than
-	// in a column of its own (ontology.md §2.7 (1)).
+	// in a column of its own (clog.md §2.7 (1)).
 	if kind == "relation" || kind == "dropped_relation" {
 		if v := common.MetaString(p.Meta, "from"); v != "" {
 			if err := doc.SetExtraValue("from_entity_kwd", v); err != nil {
@@ -779,7 +778,7 @@ func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind str
 		}
 		// attr carries the entity's declared datatype attributes as one JSON
 		// object, so a property's value is filterable by name, by value and by
-		// range without a column per property (ontology.md §4.6). It is read
+		// range without a column per property (clog.md §4.6). It is read
 		// from Product.Meta rather than derived here because this layer has no
 		// template config; buildRows already resolved the declared attribute set
 		// for the entity's class, inheritance included.
@@ -799,11 +798,11 @@ func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind str
 		// authorization" is a filter instead of a scan. They are written together
 		// or not at all — the two are the same data seen twice.
 		if raw, ok := p.Meta["contract"]; ok {
-			if action, isContract := raw.(contract.ActionContract); isContract && !action.IsEmpty() {
+			if action, isContract := raw.(clog.ActionContract); isContract && !action.IsEmpty() {
 				if err := doc.SetExtraValue("contract", action); err != nil {
 					return err
 				}
-				if err := doc.SetExtraValue("contract_missing_kwd", contract.ContractMissingFields(action)); err != nil {
+				if err := doc.SetExtraValue("contract_missing_kwd", clog.ContractMissingFields(action)); err != nil {
 					return err
 				}
 			}
@@ -814,7 +813,7 @@ func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind str
 		// carry its ROOT and are written lowercased, matching the entity rows'
 		// name_kwd (see the entity branch above) — that shared spelling is the
 		// only join between the hypergraph layer and the typed graph, and the two
-		// sides disagreeing would silently break it (ontology.md §4.7).
+		// sides disagreeing would silently break it (clog.md §4.7).
 		if v := common.MetaString(p.Meta, "name"); v != "" {
 			if err := doc.SetExtraValue("name_kwd", strings.ToLower(v)); err != nil {
 				return err
@@ -833,7 +832,7 @@ func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind str
 		//
 		// Deliberately NO name_kwd / entity_type_kwd here: a hypernode is keyed
 		// on (path, value) alone and can belong to several roots, so a single
-		// root name would be wrong rather than merely redundant (ontology.md
+		// root name would be wrong rather than merely redundant (clog.md
 		// §4.2).
 		if v := common.MetaString(p.Meta, "node_role"); v != "" {
 			if err := doc.SetExtraValue("node_role_kwd", v); err != nil {

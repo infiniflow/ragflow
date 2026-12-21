@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	serviceontology "ragflow/internal/service/ontology"
 	"ragflow/internal/tokenizer"
 )
 
@@ -116,7 +117,7 @@ func (s *ChatPipelineService) agenticRag(
 	// The knowledge layer's binding for this turn, resolved once from the three
 	// layers that may declare it (request → assistant → template). Nil means the
 	// turn runs exactly as it would without the feature.
-	ontology := OntologyBindingFor(kwargs, chat.PromptConfig, mode)
+	ontology := serviceontology.OntologyBindingFor(kwargs, chat.PromptConfig, mode)
 	// The datasets this answer's citations are looked up in. It starts as the
 	// conversation's own datasets. Only when the dialog has none — an
 	// ontology-only turn, which answers from a knowledge library — does the
@@ -446,8 +447,8 @@ func (s *ChatPipelineService) agenticRag(
 		// answer can be rendered from a stored message that never had one, and
 		// a receipt that appeared only sometimes would be read as "nothing to
 		// report" the rest of the time.
-		if receipt := OntologyDigestReceipt(digest); receipt != nil {
-			receipt["assertions"] = OntologyAssertionsReceipt(digest)
+		if receipt := serviceontology.OntologyDigestReceipt(digest); receipt != nil {
+			receipt["assertions"] = serviceontology.OntologyAssertionsReceipt(digest)
 			reference["ontology"] = receipt
 		}
 		answer := draft.content()

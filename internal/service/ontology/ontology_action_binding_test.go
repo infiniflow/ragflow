@@ -36,7 +36,7 @@ import (
 // so the test that matters is the one where the caller tries to leave that side
 // without saying so.
 func TestSaveActionBindingRequiresRiskAck(t *testing.T) {
-	db := setupServiceTestDB(t)
+	db := setupOntologyTestDB(t)
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatalf("failed to access sqlite handle: %v", err)
@@ -104,7 +104,7 @@ func TestSaveActionBindingRequiresRiskAck(t *testing.T) {
 // for "not callable, read-only" would train operators to tick the box without
 // reading it.
 func TestSaveActionBindingSafeCombinationSkipsRiskAck(t *testing.T) {
-	db := setupServiceTestDB(t)
+	db := setupOntologyTestDB(t)
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatalf("failed to access sqlite handle: %v", err)
@@ -247,4 +247,18 @@ func TestMCPFetchRejectionSeparatesPrivateHostBlockFromUnavailable(t *testing.T)
 	if unreachable.Code != "MCP_SERVER_UNAVAILABLE" {
 		t.Fatalf("plain transport failure code = %q, want MCP_SERVER_UNAVAILABLE", unreachable.Code)
 	}
+}
+
+func setupOntologyTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("access sqlite handle: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	return db
 }

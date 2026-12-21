@@ -25,8 +25,8 @@ import (
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/permission"
-	"ragflow/internal/service"
 	"ragflow/internal/service/datasetartifact"
+	"ragflow/internal/service/ontology"
 
 	"github.com/gin-gonic/gin"
 )

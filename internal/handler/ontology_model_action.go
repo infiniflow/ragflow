@@ -25,7 +25,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/service"
+	"ragflow/internal/service/ontology"
 
 	"github.com/gin-gonic/gin"
 )

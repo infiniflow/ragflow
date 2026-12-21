@@ -31,7 +31,6 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
-	"ragflow/internal/ontology/contract"
 	"ragflow/internal/server"
 
 	"gorm.io/gorm"
@@ -51,7 +50,7 @@ type compiledAction struct {
 	Description    string
 	Type           string
 	DatasetID      string
-	Contract       contract.ActionContract
+	Contract       common.ActionContract
 	Attributes     map[string]any
 	SourceChunkIDs []string
 }
@@ -72,7 +71,7 @@ func LoadCompiledAction(ctx context.Context, db *gorm.DB, tenantID, templateID s
 			"name_kwd":                 []string{actionName},
 			"compilation_template_ids": []string{templateID},
 			"knowledge_graph_kwd":      []string{"entity"},
-			"entity_type_kwd":          []string{contract.ActionEntityType},
+			"entity_type_kwd":          []string{common.ActionEntityType},
 		}, nil, 0, 1)
 	if err != nil {
 		return nil, err
@@ -85,9 +84,9 @@ func LoadCompiledAction(ctx context.Context, db *gorm.DB, tenantID, templateID s
 	action := &compiledAction{
 		ID:             common.FirstEngineString(row["id"]),
 		Name:           common.FirstEngineString(row["name_kwd"]),
-		Type:           contract.ActionEntityType,
+		Type:           common.ActionEntityType,
 		DatasetID:      common.FirstEngineString(row["kb_id"]),
-		Contract:       contract.ParseActionContract(row["contract"]),
+		Contract:       common.ParseActionContract(row["contract"]),
 		Attributes:     ontologyAttributesOf(row["attr"]),
 		SourceChunkIDs: datasetartifact.StringSliceValue(row["source_chunk_ids"]),
 	}
@@ -122,9 +121,9 @@ type ModelActionView struct {
 	// Scope says whether this row states the action once for a document ("doc")
 	// or once for the whole dataset ("dataset"). One action normally has both,
 	// so a caller that lists them without this reads two entries as two actions.
-	Scope       string                      `json:"scope,omitempty"`
-	Description string                      `json:"description,omitempty"`
-	Contract    contract.ActionContractView `json:"contract"`
+	Scope       string                    `json:"scope,omitempty"`
+	Description string                    `json:"description,omitempty"`
+	Contract    common.ActionContractView `json:"contract"`
 	// Verdict is computed with the binding's state, so the list answers "what can
 	// run now" without a second call per row.
 	Verdict        string             `json:"verdict"`
@@ -154,7 +153,7 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 		map[string]interface{}{
 			"compilation_template_ids": []string{templateID},
 			"knowledge_graph_kwd":      []string{"entity"},
-			"entity_type_kwd":          []string{contract.ActionEntityType},
+			"entity_type_kwd":          []string{common.ActionEntityType},
 		}, nil, 0, 500)
 	if err != nil {
 		return nil, err
@@ -165,7 +164,7 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 			ID:        common.FirstEngineString(row["id"]),
 			Name:      common.FirstEngineString(row["name_kwd"]),
 			DatasetID: common.FirstEngineString(row["kb_id"]),
-			Contract:  contract.ParseActionContract(row["contract"]),
+			Contract:  common.ParseActionContract(row["contract"]),
 		}
 		if payload := datasetartifact.GraphLoadPayload(row); payload != nil {
 			action.Description = strings.TrimSpace(common.FirstEngineString(payload["description"]))
@@ -193,7 +192,7 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 				}
 			}
 		}
-		gate := contract.ActionGateInput{
+		gate := common.ActionGateInput{
 			ActionExists:      true,
 			TemplatePublished: template.Version > 0,
 			Bound:             binding != nil,
@@ -204,7 +203,7 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 			ExecEnabled:       ActionExecEnabled(),
 			Contract:          action.Contract,
 		}
-		result := contract.EvaluateActionGates(gate)
+		result := common.EvaluateActionGates(gate)
 		view.Verdict = string(result.Verdict)
 		view.VerdictReasons = result.Reasons
 		if binding != nil {
@@ -276,7 +275,7 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 		mode = entity.ActionExecutionModeQuery
 	}
 
-	result := &ActionCallResult{ActionName: in.ActionName, Verdict: string(contract.ContractVerdictRefuse)}
+	result := &ActionCallResult{ActionName: in.ActionName, Verdict: string(common.ContractVerdictRefuse)}
 	audit := &entity.OntologyActionExecution{
 		ID:          datasetartifact.NewOntologyUUID(),
 		TenantID:    in.TenantID,
@@ -330,7 +329,7 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 			tool = found
 		}
 	}
-	gate := contract.ActionGateInput{
+	gate := common.ActionGateInput{
 		ActionExists:      action != nil,
 		TemplatePublished: template.Version > 0,
 		Bound:             binding != nil,
@@ -343,7 +342,7 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 	if action != nil {
 		gate.Contract = action.Contract
 	}
-	verdict := contract.EvaluateActionGates(gate)
+	verdict := common.EvaluateActionGates(gate)
 	result.Verdict = string(verdict.Verdict)
 	result.Reasons = verdict.Reasons
 	audit.Verdict = result.Verdict
@@ -353,11 +352,11 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 		audit.MCPTool = binding.MCPTool
 	}
 
-	callable := verdict.Verdict == contract.ContractVerdictAllow
+	callable := verdict.Verdict == common.ContractVerdictAllow
 	if mode == entity.ActionExecutionModeQuery {
 		// A query turn has nobody to confirm with; a manual run does, and the
 		// confirmation has to arrive as data (ConfirmedBy) rather than as a claim.
-		callable = contract.ActionCallableFromQA(verdict)
+		callable = common.ActionCallableFromQA(verdict)
 	} else {
 		// A manual run has a person behind it: opening the run test and supplying
 		// the reason is that person's decision. `manual` is the verdict that says
@@ -366,9 +365,9 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 		// action still has to be testable by its owner. Only `refuse` is final.
 		confirmed := strings.TrimSpace(in.ConfirmedBy) != ""
 		switch verdict.Verdict {
-		case contract.ContractVerdictAllow:
+		case common.ContractVerdictAllow:
 			callable = true
-		case contract.ContractVerdictConfirm, contract.ContractVerdictManual:
+		case common.ContractVerdictConfirm, common.ContractVerdictManual:
 			callable = confirmed
 		}
 		// The process-wide switch is not a judgement about this action, so it is
@@ -598,7 +597,7 @@ func (s *ActionBindingService) BackfillActionContracts(ctx context.Context, db *
 		map[string]interface{}{
 			"compilation_template_ids": []string{templateID},
 			"knowledge_graph_kwd":      []string{"entity"},
-			"entity_type_kwd":          []string{contract.ActionEntityType},
+			"entity_type_kwd":          []string{common.ActionEntityType},
 		}, nil, 0, 1000)
 	if err != nil {
 		return 0, err
@@ -615,8 +614,8 @@ func (s *ActionBindingService) BackfillActionContracts(ctx context.Context, db *
 			// still costs a write per row.
 			continue
 		}
-		action := contract.ParseActionContract(row["contract"])
-		missing := contract.ContractMissingFields(action)
+		action := common.ParseActionContract(row["contract"])
+		missing := common.ContractMissingFields(action)
 		if len(missing) == 0 {
 			// A contract with all six fields needs no missing list.
 			continue

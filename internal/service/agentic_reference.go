@@ -216,11 +216,7 @@ type datasetAccessCheck func(ctx context.Context, userID, datasetID string, oper
 // active tenant is preserved as-is because CheckResource derives the effective
 // tenant from the dataset itself.
 func checkDatasetAccess(ctx context.Context, userID, datasetID string, operation permission.Operation) error {
-	ctx = permission.WithIdentity(ctx, userID, permission.TenantIDFromContext(ctx))
-	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
-		Kind: permission.ResourceKindDataset,
-		ID:   datasetID,
-	}, operation)
+	return permission.CheckDatasetAccess(ctx, dao.DB, userID, datasetID, operation)
 }
 
 // filterAuthorizedDatasetIDs keeps the ids the caller may use as a citation
@@ -251,6 +247,11 @@ func filterAuthorizedDatasetIDs(ctx context.Context, check datasetAccessCheck, u
 }
 
 var citationDocEngine = engine.Get
+
+// FetchChunksByIDs exposes the citation chunk loader to the ontology service.
+func FetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[string]interface{} {
+	return fetchChunksByIDs(ctx, datasetIDs, ids)
+}
 
 // fetchChunksByIDs loads the cited chunks from the indexes holding the given
 // datasets, keeping the engine row shape (chunk_id / content_with_weight /

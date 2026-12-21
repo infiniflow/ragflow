@@ -29,6 +29,8 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+
+	"gorm.io/gorm"
 	"ragflow/internal/service/nlp"
 )
 
@@ -231,14 +233,24 @@ type OntologyABoxRetrievalService struct {
 // records for scope and embedding model, the model table for the declared
 // hierarchy, the ordinary retrieval engine for the search itself, and the
 // tenant index for the coverage scan.
-func NewOntologyABoxRetrievalService(docEngine engine.DocEngine, documentDAO *dao.DocumentDAO) *OntologyABoxRetrievalService {
+func NewOntologyABoxRetrievalService(
+	docEngine engine.DocEngine,
+	documentDAO *dao.DocumentDAO,
+	fetchChunks func(ctx context.Context, datasetIDs, ids []string) []map[string]interface{},
+	validateEmbeddingModels func(ctx context.Context, db *gorm.DB, kbs []*entity.Knowledgebase) error,
+	newEmbeddingModel func(ctx context.Context, modelRef string) (*modelModule.EmbeddingModel, error),
+) *OntologyABoxRetrievalService {
 	return &OntologyABoxRetrievalService{
-		scopeResolver:   &kbScopeResolver{kbDAO: dao.NewKnowledgebaseDAO()},
+		scopeResolver: &kbScopeResolver{
+			kbDAO:                   dao.NewKnowledgebaseDAO(),
+			validateEmbeddingModels: validateEmbeddingModels,
+			newEmbeddingModel:       newEmbeddingModel,
+		},
 		searcher:        nlp.NewRetrievalService(docEngine, documentDAO),
 		structureLoader: loadOntologyTemplate,
 		coverageScanner: scanOntologyCoverage,
 		rowReader:       readOntologyRows,
-		chunkReader:     fetchChunksByIDs,
+		chunkReader:     fetchChunks,
 	}
 }
 
@@ -838,7 +850,9 @@ func applyOntologyABoxPage(out *OntologyABoxRetrievalResult, page *nlp.Retrieval
 // mirrors the main pipeline's resolution so both paths search the same rows the
 // same way.
 type kbScopeResolver struct {
-	kbDAO *dao.KnowledgebaseDAO
+	kbDAO                   *dao.KnowledgebaseDAO
+	validateEmbeddingModels func(ctx context.Context, db *gorm.DB, kbs []*entity.Knowledgebase) error
+	newEmbeddingModel       func(ctx context.Context, modelRef string) (*modelModule.EmbeddingModel, error)
 }
 
 func (r *kbScopeResolver) Resolve(ctx context.Context, userID string, datasetIDs []string) (ontologyABoxScope, error) {
@@ -849,7 +863,7 @@ func (r *kbScopeResolver) Resolve(ctx context.Context, userID string, datasetIDs
 	seen := map[string]bool{}
 	records := make([]*entity.Knowledgebase, 0, len(datasetIDs))
 	for _, datasetID := range datasetIDs {
-		if err := checkDatasetAccess(ctx, userID, datasetID, permission.OperationUse); err != nil {
+		if err := permission.CheckDatasetAccess(ctx, dao.DB, userID, datasetID, permission.OperationUse); err != nil {
 			return scope, fmt.Errorf("only the owner of dataset %s is authorized for this operation", datasetID)
 		}
 		kb, err := r.kbDAO.GetByID(ctx, dao.DB, datasetID)
@@ -865,7 +879,7 @@ func (r *kbScopeResolver) Resolve(ctx context.Context, userID string, datasetIDs
 	if len(records) == 0 {
 		return scope, nil
 	}
-	if err := ValidateDatasetEmbeddingModels(ctx, dao.DB, records); err != nil {
+	if err := r.validateEmbeddingModels(ctx, dao.DB, records); err != nil {
 		return scope, err
 	}
 	if embdID := records[0].EmbdID; embdID != "" {
@@ -875,7 +889,7 @@ func (r *kbScopeResolver) Resolve(ctx context.Context, userID string, datasetIDs
 		if len(scope.TenantIDs) > 0 && scope.TenantIDs[0] != "" {
 			modelCtx = permission.WithTenantID(ctx, scope.TenantIDs[0])
 		}
-		model, err := NewModelFactory().NewEmbeddingModel(modelCtx, embdID)
+		model, err := r.newEmbeddingModel(modelCtx, embdID)
 		if err != nil {
 			return scope, fmt.Errorf("failed to resolve the embedding model for the ontology search: %w", err)
 		}

@@ -18,12 +18,12 @@ package service
 
 import (
 	"context"
+	"ragflow/internal/common"
 	"ragflow/internal/service/datasetartifact"
 
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/ontology/contract"
 )
 
 // OntologyActionAdapter exposes the action layer to the agent.
@@ -87,7 +87,7 @@ func (a *OntologyActionAdapter) ActionContract(ctx context.Context, req agentic_
 			_, toolAvailable = tools[binding.MCPTool]
 		}
 	}
-	gate := contract.ActionGateInput{
+	gate := common.ActionGateInput{
 		ActionExists:      true,
 		TemplatePublished: template.Version > 0,
 		Bound:             binding != nil,
@@ -98,7 +98,7 @@ func (a *OntologyActionAdapter) ActionContract(ctx context.Context, req agentic_
 		ExecEnabled:       ActionExecEnabled(),
 		Contract:          action.Contract,
 	}
-	verdict := contract.EvaluateActionGates(gate)
+	verdict := common.EvaluateActionGates(gate)
 	view := action.Contract.View()
 	fields := make(map[string]agentic_rag.ActionContractField, len(view.Fields))
 	for name, field := range view.Fields {

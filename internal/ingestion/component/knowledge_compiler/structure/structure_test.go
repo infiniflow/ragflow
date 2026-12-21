@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	appcommon "ragflow/internal/common"
 	"strings"
 	"testing"
 
@@ -30,7 +31,6 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/progress"
-	"ragflow/internal/ontology/contract"
 )
 
 // ---- mocks ----
@@ -1036,7 +1036,7 @@ func TestFilterOutOfOntologyRelations(t *testing.T) {
 // declared as a child of agent, so an assertion typed (person, place) must
 // survive a property whose domain is agent. The model graph expands inheritance
 // the same way (ancestorChain), and a writer that did not would drop rows the
-// view then claims exist — ontology.md §8 (20).
+// view then claims exist — appcommon.md §8 (20).
 func TestFilterOutOfOntologyRelationsKeepsSubclassEndpoints(t *testing.T) {
 	cfg := ontologyParserConfig()
 	rel := cfg["relation"].(map[string]any)
@@ -1060,7 +1060,7 @@ func TestFilterOutOfOntologyRelationsKeepsSubclassEndpoints(t *testing.T) {
 // A rejected assertion is handed back as a row instead of vanishing: it keeps
 // the property and both endpoint classes so the quality panel can list it, and
 // the reason rides in the content (no column of its own). A rejection nobody
-// wrote down cannot drive the feedback loop — ontology.md §2.7 (1).
+// wrote down cannot drive the feedback loop — appcommon.md §2.7 (1).
 func TestFilterOutOfOntologyRelationsReportsRejected(t *testing.T) {
 	rows := []common.Product{relationRow("born_in", "place", "person")} // reversed => domain rejects
 	kept, rejected := filterOutOfOntologyRelations(rows, ontologyParserConfig())
@@ -2005,7 +2005,7 @@ func TestBuildRowsRecordsTheContractDeclaration(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(rows))
 	}
-	action, ok := rows[0].Meta["contract"].(contract.ActionContract)
+	action, ok := rows[0].Meta["contract"].(appcommon.ActionContract)
 	if !ok {
 		t.Fatalf("contract not recorded: %v", rows[0].Meta["contract"])
 	}
@@ -2013,7 +2013,7 @@ func TestBuildRowsRecordsTheContractDeclaration(t *testing.T) {
 		t.Fatalf("required = %q, want the declared pair", got)
 	}
 	// Only the declared field can be missing: the other four were never asked for.
-	if missing := contract.ContractMissingFields(action); len(missing) != 1 || missing[0] != "audit_required" {
+	if missing := appcommon.ContractMissingFields(action); len(missing) != 1 || missing[0] != "audit_required" {
 		t.Fatalf("missing = %v, want [audit_required]", missing)
 	}
 

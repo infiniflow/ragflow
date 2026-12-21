@@ -33,7 +33,6 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ontology/contract"
 )
 
 // Structure-graph query constants.
@@ -42,7 +41,7 @@ const (
 	graphExpansionCap      = 4096 // hub-node expansion cap
 )
 
-// `attr` is the ontology's datatype attributes (ontology.md §4.6). It is
+// `attr` is the ontology's datatype attributes (common.md §4.6). It is
 // requested here because this projection is the only place an entity's VALUES
 // can leave the engine — the canvas draws classes, the class panel lists
 // attribute names, and without the column the ontology's data itself would be
@@ -258,7 +257,7 @@ func projectEntity(row map[string]interface{}) StructureGraphNode {
 	// the honest answer: nobody extracted one. It stays a typed value here so the
 	// review queue and the instance panel judge it through contract.Status rather
 	// than each re-implementing "what counts as filled".
-	if action := contract.ParseActionContract(row["contract"]); !action.IsEmpty() {
+	if action := common.ParseActionContract(row["contract"]); !action.IsEmpty() {
 		node["contract"] = action
 	}
 	return node

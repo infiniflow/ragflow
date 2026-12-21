@@ -28,7 +28,6 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
-	"ragflow/internal/ontology/contract"
 
 	"gorm.io/gorm"
 )
@@ -482,7 +481,7 @@ func (s *CompilationTemplateGovernanceService) DecideAssertions(ctx context.Cont
 			// out" is the judgement only a human can make, and it is exactly the
 			// judgement a batch skips. Single-row accepts still go through, which
 			// is the whole point — the reviewer has to look at that one row.
-			if action := contract.ParseActionContract(row["contract"]); action.Provenance(contract.AuthorizationField) == contract.ContractProvenanceDocument {
+			if action := common.ParseActionContract(row["contract"]); action.Provenance(common.AuthorizationField) == common.ContractProvenanceDocument {
 				needsIndividualReview[rowID] = true
 			}
 		}
@@ -607,7 +606,7 @@ func reviewCounts(ctx context.Context, tenantID, templateID string, datasetIDs [
 	// therefore not counted here. They also cannot be executed (an empty contract
 	// reads as all-missing), so the error only understates how much backfill is
 	// owed — it never overstates coverage.
-	missingAuthorization, err := reviewActionCount(ctx, tenantID, templateID, datasetIDs, scope, AssertionReviewAll, contract.AuthorizationField)
+	missingAuthorization, err := reviewActionCount(ctx, tenantID, templateID, datasetIDs, scope, AssertionReviewAll, common.AuthorizationField)
 	if err != nil {
 		return counts, err
 	}
@@ -619,7 +618,7 @@ func reviewCounts(ctx context.Context, tenantID, templateID string, datasetIDs [
 	if err != nil {
 		return counts, err
 	}
-	unreviewedMissingAuthorization, err := reviewActionCount(ctx, tenantID, templateID, datasetIDs, scope, AssertionReviewUnreviewed, contract.AuthorizationField)
+	unreviewedMissingAuthorization, err := reviewActionCount(ctx, tenantID, templateID, datasetIDs, scope, AssertionReviewUnreviewed, common.AuthorizationField)
 	if err != nil {
 		return counts, err
 	}
@@ -645,7 +644,7 @@ func reviewCounts(ctx context.Context, tenantID, templateID string, datasetIDs [
 // two contradicting terms on one field and could only be relied on to be empty.
 func reviewActionCount(ctx context.Context, tenantID, templateID string, datasetIDs []string, scope map[string]interface{}, status AssertionReviewStatus, field string) (int, error) {
 	if class, ok := scope["entity_type_kwd"].([]string); ok && len(class) > 0 {
-		if !strings.EqualFold(class[0], contract.ActionEntityType) {
+		if !strings.EqualFold(class[0], common.ActionEntityType) {
 			return 0, nil
 		}
 	}
@@ -657,7 +656,7 @@ func reviewActionCount(ctx context.Context, tenantID, templateID string, dataset
 	filter := cloneFilter(scope)
 	filter["compilation_template_ids"] = []string{templateID}
 	filter["knowledge_graph_kwd"] = []string{"entity"}
-	filter["entity_type_kwd"] = []string{contract.ActionEntityType}
+	filter["entity_type_kwd"] = []string{common.ActionEntityType}
 	applyReviewStatusFilter(filter, status)
 	if field != "" {
 		filter["contract_missing_kwd"] = []string{field}
@@ -832,7 +831,7 @@ func reviewItemFromEntity(node StructureGraphNode) ModelAssertionReviewItem {
 // where a contract exists, so an ordinary entity is not buried under six
 // "document does not specify it" lines that do not apply to it.
 func reviewContractView(node map[string]interface{}) (map[string]ModelAssertionContractField, []string, []string) {
-	action, ok := node["contract"].(contract.ActionContract)
+	action, ok := node["contract"].(common.ActionContract)
 	if !ok || action.IsEmpty() {
 		return nil, nil, nil
 	}
@@ -914,10 +913,10 @@ func reviewContractRank(item ModelAssertionReviewItem) int {
 	if item.ContractFields == nil {
 		return 2
 	}
-	if field, ok := item.ContractFields[contract.AuthorizationField]; ok && field.Status == string(contract.ContractStatusMissing) {
+	if field, ok := item.ContractFields[common.AuthorizationField]; ok && field.Status == string(common.ContractStatusMissing) {
 		return 0
 	}
-	if field, ok := item.ContractFields["preconditions"]; ok && field.Status == string(contract.ContractStatusMissing) {
+	if field, ok := item.ContractFields["preconditions"]; ok && field.Status == string(common.ContractStatusMissing) {
 		return 1
 	}
 	return 2

@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package contract
+package common
 
 import (
 	"encoding/json"

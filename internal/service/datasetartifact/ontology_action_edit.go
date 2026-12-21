@@ -29,7 +29,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
-	"ragflow/internal/ontology/contract"
 
 	"gorm.io/gorm"
 )
@@ -72,11 +71,11 @@ type ActionContractEditInput struct {
 
 // ActionContractEditResult is the row after the edit.
 type ActionContractEditResult struct {
-	ID           string                      `json:"id"`
-	DatasetID    string                      `json:"dataset_id"`
-	Contract     contract.ActionContractView `json:"contract"`
-	ReviewStatus string                      `json:"review_status"`
-	ReviewBy     string                      `json:"review_by"`
+	ID           string                    `json:"id"`
+	DatasetID    string                    `json:"dataset_id"`
+	Contract     common.ActionContractView `json:"contract"`
+	ReviewStatus string                    `json:"review_status"`
+	ReviewBy     string                    `json:"review_by"`
 }
 
 // ActionEditRejectedError is a caller error (bad field, missing reason, row not
@@ -123,7 +122,7 @@ func (s *CompilationTemplateGovernanceService) EditActionContract(ctx context.Co
 	// Reject unknown fields instead of ignoring them: a silently dropped key looks
 	// like a successful edit and leaves the operator believing a rule was changed.
 	allowed := map[string]bool{}
-	for _, name := range contract.ActionContractFields() {
+	for _, name := range common.ActionContractFields() {
 		allowed[name] = true
 	}
 	unknown := make([]string, 0, len(in.Values))
@@ -177,7 +176,7 @@ func (s *CompilationTemplateGovernanceService) EditActionContract(ctx context.Co
 	if rowDataset == "" {
 		rowDataset = datasetID
 	}
-	current := contract.ParseActionContract(row["contract"])
+	current := common.ParseActionContract(row["contract"])
 	updated := current.Clone()
 	for name, value := range in.Values {
 		// SetManual is the whole rule: the value goes in, the quote goes out.
@@ -187,7 +186,7 @@ func (s *CompilationTemplateGovernanceService) EditActionContract(ctx context.Co
 		// An all-empty contract must remove the columns rather than write an empty
 		// object plus a full missing list: a row with no contract is the honest
 		// "nothing has been extracted or entered here".
-		updated = contract.NewActionContract()
+		updated = common.NewActionContract()
 	}
 
 	// Snapshot only what this call changed. The history is read to answer "who
@@ -208,7 +207,7 @@ func (s *CompilationTemplateGovernanceService) EditActionContract(ctx context.Co
 
 	update := map[string]interface{}{
 		"contract":             updated,
-		"contract_missing_kwd": contract.ContractMissingFields(updated),
+		"contract_missing_kwd": common.ContractMissingFields(updated),
 		// A human just signed this row. Marking it accepted is what keeps it out of
 		// the unreviewed queue and out of a bulk decision someone else makes later.
 		"review_status_kwd": string(AssertionReviewAccepted),
@@ -277,7 +276,7 @@ func (s *CompilationTemplateGovernanceService) EditActionContract(ctx context.Co
 // the history is evidence: it must store the bytes that were in force, including
 // a field that was cleared (absent here, recorded as null) — a view would
 // convert "nobody stated it" back into a status and lose what actually changed.
-func contractFieldSnapshot(c contract.ActionContract, names []string) entity.JSONMap {
+func contractFieldSnapshot(c common.ActionContract, names []string) entity.JSONMap {
 	out := entity.JSONMap{}
 	if len(names) == 0 {
 		return out

@@ -34,7 +34,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ontology/contract"
 	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 
@@ -205,7 +204,7 @@ const (
 //
 // A dangling reference is not a cosmetic problem: the projection flips edges
 // whose endpoints do not match the declaration, so a typo in `range` silently
-// kills every edge of that property (see ontology.md §8).
+// kills every edge of that property (see common.md §8).
 func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 	fieldsOf := func(section string) []map[string]interface{} {
 		sec, _ := configMap[section].(map[string]interface{})
@@ -368,24 +367,24 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 // entity may declare one, because the contract is read off that entity alone.
 func validateEntityContractDeclaration(entityName string, raw interface{}) error {
 	declared := splitTemplateValues(raw)
-	if !strings.EqualFold(entityName, contract.ActionEntityType) {
+	if !strings.EqualFold(entityName, common.ActionEntityType) {
 		if len(declared) > 0 {
 			return fmt.Errorf("entity %q declares contract fields, which only the %q entity may declare",
-				entityName, contract.ActionEntityType)
+				entityName, common.ActionEntityType)
 		}
 		return nil
 	}
 	allowed := map[string]bool{}
-	for _, name := range contract.ActionContractFields() {
+	for _, name := range common.ActionContractFields() {
 		allowed[name] = true
 	}
 	hasAuthorization := false
 	for _, name := range declared {
 		if !allowed[name] {
 			return fmt.Errorf("entity %q declares unknown contract field %q (want one of %s)",
-				entityName, name, strings.Join(contract.ActionContractFields(), ", "))
+				entityName, name, strings.Join(common.ActionContractFields(), ", "))
 		}
-		if name == contract.AuthorizationField {
+		if name == common.AuthorizationField {
 			hasAuthorization = true
 		}
 	}
@@ -395,7 +394,7 @@ func validateEntityContractDeclaration(entityName string, raw interface{}) error
 	// model at `manual` instead of letting the document say "no approval required".
 	if len(declared) > 0 && !hasAuthorization {
 		return fmt.Errorf("entity %q declares contract fields without %q, which is always asked: it decides whether the action may run",
-			entityName, contract.AuthorizationField)
+			entityName, common.AuthorizationField)
 	}
 	return nil
 }

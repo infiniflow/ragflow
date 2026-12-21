@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
+	serviceontology "ragflow/internal/service/ontology"
 	"strconv"
 	"strings"
 	"time"
@@ -111,12 +112,18 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	// REST endpoint and the agent loop's knowledge-layer prefetch. Sharing the
 	// instance is what keeps the preview a person reads and the rows a turn
 	// searches narrowed by the same structure under the same model version.
-	ontologyABoxRetrieval := service.NewOntologyABoxRetrievalService(docEngine, documentDAO)
-	agentic_rag.SetOntologyService(service.NewOntologyAdapter(ontologyABoxRetrieval))
+	ontologyABoxRetrieval := serviceontology.NewOntologyABoxRetrievalService(
+		docEngine,
+		documentDAO,
+		service.FetchChunksByIDs,
+		service.ValidateDatasetEmbeddingModels,
+		service.NewModelFactory().NewEmbeddingModel,
+	)
+	agentic_rag.SetOntologyService(serviceontology.NewOntologyAdapter(ontologyABoxRetrieval))
 	// The action layer's boundary. The agent reads a contract and asks for
 	// execution; every judgement (contract state, binding switches, the process
 	// switch) happens behind this interface, never in the prompt.
-	agentic_rag.SetActionService(service.NewOntologyActionAdapter(nil))
+	agentic_rag.SetActionService(serviceontology.NewOntologyActionAdapter(nil))
 	ontologyABoxRetrievalHandler := handler.NewOntologyABoxRetrievalHandler(ontologyABoxRetrieval)
 	systemHandler := handler.NewSystemHandler(systemService)
 	statsHandler := handler.NewStatsHandler(statsService)

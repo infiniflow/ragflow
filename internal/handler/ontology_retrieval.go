@@ -18,7 +18,7 @@ package handler
 
 import (
 	"ragflow/internal/common"
-	"ragflow/internal/service"
+	"ragflow/internal/service/ontology"
 
 	"github.com/gin-gonic/gin"
 )

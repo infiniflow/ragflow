@@ -34,8 +34,6 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ingestion/reviewcarry"
-	"ragflow/internal/ontology/contract"
 
 	"ragflow/internal/tokenizer"
 )
@@ -116,7 +114,7 @@ type StructureBucket struct {
 	// own rather than an attribute because the two need opposite merge rules:
 	// attributes let the newest extraction win, while a contract value is only
 	// overwritten when the new extraction brought a quote for it.
-	Contract   contract.ActionContract
+	Contract   common.ActionContract
 	FromEntity string // relation only
 	ToEntity   string // relation only
 	// FromType / ToType are the endpoint classes of a relation (from_type_kwd /
@@ -664,7 +662,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 			// compiled before the column existed have an empty array too.
 			if !b.Contract.IsEmpty() {
 				row["contract"] = b.Contract
-				row["contract_missing_kwd"] = contract.ContractMissingFields(b.Contract)
+				row["contract_missing_kwd"] = common.ContractMissingFields(b.Contract)
 			}
 		}
 		if len(b.Vector) > 0 {
@@ -708,7 +706,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	// A rebuilt fold replaces the whole row, so the verdict it carried has to be
 	// handed back first. Every row here is template-stamped, and the stale
 	// deletions below run after the inserts, so the old rows are still readable.
-	reviewcarry.CarryOver(ctx, eng, baseName, kb, rows)
+	kccommon.CarryOver(ctx, eng, baseName, kb, rows)
 	// Insert in bounded batches, matching writeMergedBatchSize.
 	jobs := make([]CompilerJob, 0, (len(rows)+writeMergedBatchSize-1)/writeMergedBatchSize)
 	for start := 0; start < len(rows); start += writeMergedBatchSize {
@@ -822,7 +820,7 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			// and this batch may only overwrite the fields it quotes. That is the
 			// whole protection an operator's edit needs — no origin column, no
 			// manual-fields mask, no override table.
-			bucket.Contract = contract.ParseActionContract(row["contract"]).MergeExtracted(bucket.Contract)
+			bucket.Contract = common.ParseActionContract(row["contract"]).MergeExtracted(bucket.Contract)
 			payload := structureRowPayload(row)
 			if bucket.FromEntity == "" && bucket.ToEntity == "" {
 				existingType := structureString(row["entity_type_kwd"])

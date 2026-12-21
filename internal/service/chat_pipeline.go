@@ -49,6 +49,7 @@ import (
 	"ragflow/internal/dao"
 
 	"go.uber.org/zap"
+	serviceontology "ragflow/internal/service/ontology"
 )
 
 // bindToolSession validates the same binding on the initial model and on failover.
@@ -424,7 +425,7 @@ func (s *ChatPipelineService) AsyncChat(
 	// reference lookup starts from the conversation's datasets and falls back to
 	// the binding's when there are none, so an ontology-only turn still resolves
 	// against the chunks its assertions were compiled from.
-	ontology := OntologyBindingFor(kwargs, chat.PromptConfig, agenticTemplateIDFor(kwargs))
+	ontology := serviceontology.OntologyBindingFor(kwargs, chat.PromptConfig, agenticTemplateIDFor(kwargs))
 	level := resolveReasoningLevel(kwargs, map[string]interface{}(chat.PromptConfig))
 	selectedEngine := selectAgenticEngine(level, hasKBs, ontology != nil)
 	// The engine dispatch hands the caller's identity to the engine runs below;

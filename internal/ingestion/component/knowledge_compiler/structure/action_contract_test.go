@@ -17,16 +17,15 @@
 package structure
 
 import (
+	appcommon "ragflow/internal/common"
 	"strings"
 	"testing"
-
-	"ragflow/internal/ontology/contract"
 )
 
 // actionClassFields builds the entity field list of a template that declares an
 // action entity, with the contract narrowed to `declared` (nil = no narrowing).
 func actionClassFields(declared any) []any {
-	action := map[string]any{"type": contract.ActionEntityType}
+	action := map[string]any{"type": appcommon.ActionEntityType}
 	if declared != nil {
 		action["contract"] = declared
 	}
@@ -49,8 +48,8 @@ func TestDeclaredContractFieldsNarrowing(t *testing.T) {
 		{"trimmed", " authorization | follow_ups ", []string{"authorization", "follow_ups"}},
 		{"repeated name is one declaration", "authorization|authorization", []string{"authorization"}},
 		{"unknown names dropped", "authorization|parameters|definition", []string{"authorization"}},
-		{"nothing declared", nil, contract.ActionContractFields()},
-		{"nothing recognisable", "parameters|definition", contract.ActionContractFields()},
+		{"nothing declared", nil, appcommon.ActionContractFields()},
+		{"nothing recognisable", "parameters|definition", appcommon.ActionContractFields()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := declaredContractFields(tc.raw)
@@ -99,7 +98,7 @@ func TestContractShapeRendersOnlyDeclared(t *testing.T) {
 }
 
 func TestContractShapePlaceholdersFollowFieldType(t *testing.T) {
-	shape := contractShape(contract.ActionContractFields())
+	shape := contractShape(appcommon.ActionContractFields())
 	for _, want := range []string{
 		`"atomic_effects": ["<string>"]`,
 		`"follow_ups": ["<string>"]`,
