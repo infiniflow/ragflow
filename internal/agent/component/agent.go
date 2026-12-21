@@ -855,7 +855,7 @@ func citationGroundingHasSubstantiveText(s string) bool {
 // emitting anything. Marker-only grounding responses fall back to the
 // original answer; if invalid deltas were already streamed, an error is
 // returned so the caller does not append the first-pass text afterward.
-func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, content string, chunks []prompts.CitationSource) (string, error) {
+func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, content, thinking string, chunks []prompts.CitationSource) (string, error) {
 	if !p.Cite {
 		return content, nil
 	}
@@ -897,6 +897,10 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 				return false, nil
 			}
 			text = leadingWhitespace.String()
+			// Citation grounding replaces the answer stream, not the Agent's reasoning.
+			if thinking != "" {
+				runtime.EmitAgentMessage(ctx, "", thinking)
+			}
 			emitting = true
 		}
 		emitted := runtime.EmitAgentMessage(ctx, text, "")
@@ -1517,7 +1521,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		if len(chunks) == 0 {
 			groundingStatus = "no_chunks"
 		} else {
-			grounded, gErr := applyCitationGrounding(ctx, db, p, content, chunks)
+			grounded, gErr := applyCitationGrounding(ctx, db, p, content, thinking, chunks)
 			if gErr == nil && grounded != content {
 				content = grounded
 				groundingStatus = "applied"
@@ -1561,11 +1565,11 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	}
 	streamed := runtime.AgentMessageEventsEmitted(ctx)
 	switch {
-	case structuredHeld:
+	case structuredHeld && !p.Cite:
 		// Content deltas were held above; emit the normalized body once so the
 		// live stream matches outputs["content"] (no fenced/raw mismatch).
 		runtime.EmitAgentMessage(ctx, content+artifactMD, "")
-	case !streamed:
+	case structuredHeld || !streamed:
 		runtime.EmitAgentMessage(ctx, content+artifactMD, thinking)
 	case artifactMD != "":
 		// Yield the tool-artifact markdown as a trailing delta after the LLM
