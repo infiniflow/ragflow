@@ -543,6 +543,61 @@ describe('collectCanvasIssues: missing required fields', () => {
     );
   });
 
+  describe('Invoke URL', () => {
+    const invokeNode = (url: unknown) =>
+      makeNode('Invoke:i1', 'Invoke', { url });
+
+    it('flags an Invoke node without a URL', () => {
+      for (const url of [undefined, '', '   ']) {
+        const issues = collect({ nodes: [invokeNode(url)] });
+
+        expect(issues).toContainEqual(
+          expect.objectContaining({
+            nodeId: 'Invoke:i1',
+            type: CanvasIssueType.MissingRequired,
+            messageKey: 'flow.invokeUrlMissing',
+            blocksRun: true,
+          }),
+        );
+      }
+    });
+
+    it('flags an Invoke node whose URL is not an http(s) URL', () => {
+      for (const url of [
+        'api.example.com/posts',
+        'ftp://example.com/posts',
+        '/api/posts',
+        'https://api.example.com/{user id}/posts',
+        'https://api.example.com/{user_id',
+      ]) {
+        const issues = collect({ nodes: [invokeNode(url)] });
+
+        expect(issues).toContainEqual(
+          expect.objectContaining({
+            nodeId: 'Invoke:i1',
+            messageKey: 'flow.invokeUrlInvalid',
+            blocksRun: true,
+          }),
+        );
+      }
+    });
+
+    it('accepts http(s) URLs and URLs with variable placeholders', () => {
+      for (const url of [
+        ' https://api.example.com/posts ',
+        'https://api.example.com/{user_id}/posts',
+        'http://{host}/api',
+        '{begin@url}',
+      ]) {
+        const issues = collect({ nodes: [invokeNode(url)] });
+
+        expect(
+          issues.some((x) => x.messageKey.startsWith('flow.invokeUrl')),
+        ).toBe(false);
+      }
+    });
+  });
+
   it('flags a Retrieval node without dataset or memory binding', () => {
     const datasetIssues = collect({
       nodes: [

@@ -25,6 +25,9 @@ import {
 } from '@/services/chat-completion-stream';
 
 const mockHydrateFromServer = jest.fn();
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 jest.mock('../../chat-stream/turn-view', () => ({ ChatTurnView: () => null }));
 jest.mock('../../chat-stream/queue', () => ({ ChatQueue: () => null }));
 jest.mock('@/services/chat-completion-stream', () => ({
