@@ -54,12 +54,21 @@ var errStalePDFLayout = errors.New("parser: deleted layout model for plain text"
 // reference never falls back to another instance, environment settings or VLM.
 func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
 	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
-	if strings.EqualFold(method, "xiaomiocr") {
+	for _, engine := range []struct {
+		method   string
+		provider string
+	}{
+		{"xiaomiocr", "XiaomiOCR"},
+		{"ovisocr3", "OvisOCR3"},
+	} {
+		if !strings.EqualFold(method, engine.method) {
+			continue
+		}
 		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
 		if selector == "" {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: XiaomiOCR requires layout_recognizer")
+			return parser.ParseResult{}, true, fmt.Errorf("parser: %s requires layout_recognizer", engine.provider)
 		}
-		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "XiaomiOCR", setup)
+		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, engine.provider, setup)
 		return res, true, err
 	}
 	selector, selected := resolvePDFVisionModelID(setup)
