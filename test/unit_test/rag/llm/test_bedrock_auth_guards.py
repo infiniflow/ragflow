@@ -105,7 +105,8 @@ def test_embed_iam_role_uses_the_configured_region_for_sts_and_runtime():
     sts.assume_role.return_value = {"Credentials": {"AccessKeyId": "ASIA_TEST", "SecretAccessKey": "s", "SessionToken": "t"}}
 
     def _client(*args, **kwargs):
-        return sts if kwargs.get("service_name") == "sts" else runtime
+        service = kwargs.get("service_name") or (args[0] if args else None)
+        return sts if service == "sts" else runtime
 
     with patch("boto3.client", side_effect=_client) as client_factory:
         BedrockEmbed(_key(auth_mode="iam_role", aws_role_arn="arn:aws:iam::1:role/r"), EMBED_MODEL)
