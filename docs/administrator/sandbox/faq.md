@@ -13,7 +13,7 @@ slug: /sandbox_faq
 
 - Choose **Self-Managed** to run Docker-managed Runners in infrastructure you control.
 - Choose **SSH** to reuse a dedicated Linux execution host with a custom runtime.
-- Choose **Aliyun Code Interpreter**, **E2B**, **Tenki**, **UCloud Agent Sandbox**, or **kosa8** when a managed cloud execution environment fits your region, security, and operational requirements.
+- Choose **Aliyun Code Interpreter**, **E2B**, **Luxor**, **UCloud Agent Sandbox**, or **kosa8** when a managed cloud execution environment fits your region, security, and operational requirements.
 
 See [Choose a sandbox provider](./overview.md#choose-a-sandbox-provider) for a comparison and links to each setup guide.
 
@@ -59,23 +59,23 @@ If Docker reports `permission denied` for `/var/run/docker.sock`, verify access 
 
 ### Which endpoint should Docker and source deployments use?
 
-| RAGFlow location | Executor Manager location | Endpoint |
-| --- | --- | --- |
-| RAGFlow container in the supplied Compose project | Same Compose project | `http://sandbox-executor-manager:9385` |
-| RAGFlow source process on the Docker host | Manager container on the same host | `http://127.0.0.1:9385` |
-| RAGFlow and Manager on different hosts | Protected remote endpoint | A private or protected HTTPS address reachable from RAGFlow |
+| RAGFlow location                                  | Executor Manager location          | Endpoint                                                    |
+| ------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------- |
+| RAGFlow container in the supplied Compose project | Same Compose project               | `http://sandbox-executor-manager:9385`                      |
+| RAGFlow source process on the Docker host         | Manager container on the same host | `http://127.0.0.1:9385`                                     |
+| RAGFlow and Manager on different hosts            | Protected remote endpoint          | A private or protected HTTPS address reachable from RAGFlow |
 
 An endpoint is resolved from the RAGFlow process or container. Inside a container, `127.0.0.1` refers to that container and cannot reach another container.
 
 ### Why does the connection return an error?
 
-| Error | Likely cause | What to check |
-| --- | --- | --- |
-| `Connection refused` | Nothing is listening at the address and port. | Manager state, published port, and endpoint. |
-| DNS or `no such host` | The service name cannot be resolved from the RAGFlow network. | Compose project and network membership; do not use the Compose service name from an unrelated host. |
-| Timeout | A firewall, route, proxy, or overloaded service prevented a timely response. | Connectivity from the RAGFlow container or process, Manager logs, and request timeout. |
-| `401 Unauthorized` | The Admin token does not match the Manager token. | `SANDBOX_EXECUTOR_MANAGER_API_TOKEN` on the Manager and **Executor Manager API Token** in Admin. |
-| `503 Service Unavailable` | Executor Manager may not have an API token configured. | Set `SANDBOX_EXECUTOR_MANAGER_API_TOKEN`, restart the Manager, and enter the same token in Admin. |
+| Error                     | Likely cause                                                                 | What to check                                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `Connection refused`      | Nothing is listening at the address and port.                                | Manager state, published port, and endpoint.                                                        |
+| DNS or `no such host`     | The service name cannot be resolved from the RAGFlow network.                | Compose project and network membership; do not use the Compose service name from an unrelated host. |
+| Timeout                   | A firewall, route, proxy, or overloaded service prevented a timely response. | Connectivity from the RAGFlow container or process, Manager logs, and request timeout.              |
+| `401 Unauthorized`        | The Admin token does not match the Manager token.                            | `SANDBOX_EXECUTOR_MANAGER_API_TOKEN` on the Manager and **Executor Manager API Token** in Admin.    |
+| `503 Service Unavailable` | Executor Manager may not have an API token configured.                       | Set `SANDBOX_EXECUTOR_MANAGER_API_TOKEN`, restart the Manager, and enter the same token in Admin.   |
 
 When testing connectivity, run the check from the same host or container network where RAGFlow runs.
 
@@ -156,7 +156,7 @@ The configured binary must be available in the non-interactive SSH session. Shel
 
 ## Cloud providers
 
-Return to the detailed configuration for [Aliyun Code Interpreter](./configure_ssh_and_cloud_providers.md#configure-aliyun-code-interpreter), [E2B](./configure_ssh_and_cloud_providers.md#configure-e2b), [Tenki](./configure_ssh_and_cloud_providers.md#configure-tenki), [UCloud Agent Sandbox](./configure_ssh_and_cloud_providers.md#configure-ucloud-agent-sandbox), or [kosa8](./configure_ssh_and_cloud_providers.md#configure-kosa8) when checking credentials, regions, endpoints, resource settings, or network access.
+Return to the detailed configuration for [Aliyun Code Interpreter](./configure_ssh_and_cloud_providers.md#configure-aliyun-code-interpreter), [E2B](./configure_ssh_and_cloud_providers.md#configure-e2b), [Luxor](./configure_ssh_and_cloud_providers.md#configure-luxor), [UCloud Agent Sandbox](./configure_ssh_and_cloud_providers.md#configure-ucloud-agent-sandbox), or [kosa8](./configure_ssh_and_cloud_providers.md#configure-kosa8) when checking credentials, regions, endpoints, resource settings, or network access.
 
 ### Why is the API credential rejected?
 
@@ -186,7 +186,7 @@ Use a path under `artifacts/` relative to the execution workspace. Files written
 
 ### What size, count, type, and retention limits apply?
 
-SSH, Tenki, UCloud, and kosa8 expose **Max Artifacts** and **Max Artifact Bytes** settings. Other providers or Executor Manager versions may enforce their own limits. Supported returned extensions are `.csv`, `.html`, `.jpeg`, `.jpg`, `.json`, `.pdf`, `.png`, and `.svg`.
+SSH, Luxor, UCloud, and kosa8 expose **Max Artifacts** and **Max Artifact Bytes** settings. Other providers or Executor Manager versions may enforce their own limits. Supported returned extensions are `.csv`, `.html`, `.jpeg`, `.jpg`, `.json`, `.pdf`, `.png`, and `.svg`.
 
 RAGFlow stores returned files in the bucket selected by `SANDBOX_ARTIFACT_BUCKET`, which defaults to `sandbox-artifacts`. Configure retention and deletion through the object-storage service; RAGFlow does not define a separate Sandbox artifact retention setting here.
 

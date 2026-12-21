@@ -49,9 +49,8 @@ const (
 	// ProviderSSH runs the user's code on a remote host via SSH.
 	ProviderSSH ProviderType = "ssh"
 
-	// ProviderTenki runs each execution in a disposable Tenki
-	// microVM (TenkiCloud Go SDK).
-	ProviderTenki ProviderType = "tenki"
+	// ProviderLuxor preserves the stored provider ID for Luxor microVMs.
+	ProviderLuxor ProviderType = "tenki"
 
 	// ProviderUCloudAgentSandbox runs each execution in a disposable
 	// UCloud Agent Sandbox using UCloud's native Go SDK.
