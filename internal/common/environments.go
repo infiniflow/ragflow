@@ -104,6 +104,11 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 	return v
 }
 
+// GetRemoteFileDownloadTimeout returns the default HTTP timeout for remote file downloads.
+func GetRemoteFileDownloadTimeout() time.Duration {
+	return getEnvDuration(EnvRemoteFileDownloadTimeout, 60*time.Second)
+}
+
 // SandboxArtifactBucket is the object-storage bucket that holds
 // code-exec sandbox artifacts, served back through
 // /api/v1/documents/artifact/<name>.
@@ -148,6 +153,7 @@ const (
 	EnvMaxJSONContentLength              = "MAX_JSON_CONTENT_LENGTH"
 	EnvMaxMultipartContentLength         = "MAX_MULTIPART_CONTENT_LENGTH"
 	EnvMaxDocumentUploadSize             = "MAX_DOCUMENT_UPLOAD_SIZE"
+	EnvRemoteFileDownloadTimeout         = "REMOTE_FILE_DOWNLOAD_TIMEOUT"
 	EnvRAGFlowDictPath                   = "RAGFLOW_DICT_PATH"
 	EnvDefaultSuperuserEmail             = "DEFAULT_SUPERUSER_EMAIL"
 	EnvDefaultSuperuserNickname          = "DEFAULT_SUPERUSER_NICKNAME"
@@ -496,7 +502,7 @@ const (
 	// SAME question shape (noul) and measured on the same 68 labelled passages:
 	// relevance@0.15 gives precision 0.80 / recall 0.71 against the head's
 	// 0.62 / 0.36, and unlike the head it reacts to a passage that says what is
-	// missing (0.01 vs 0.94). See plans/20261016-decision-model-judge-task.md §9.
+	// missing (0.01 vs 0.94).
 	//
 	// EnvDecisionBackend selects the judge: "decision-api" replaces the head
 	// everywhere the filter asks for a verdict. Empty keeps the default wording.
@@ -622,6 +628,11 @@ const (
 	EnvChapterMinPages            = "PARSER_CHAPTER_MIN_PAGES"
 	EnvChapterMaxPages            = "PARSER_CHAPTER_MAX_PAGES"
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
+
+	// EnvMemoryConsolidationMergeBatchSize overrides how many source rows one
+	// consolidation merge exchange carries. Unset or non-positive keeps the
+	// default (12); values above the pass load size (200) are clamped to it.
+	EnvMemoryConsolidationMergeBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE"
 )
 
 // EnvLLMHTTPResponseHeaderTimeout bounds how long an outbound provider call may

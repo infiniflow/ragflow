@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — VariableAggregator (T3, plan §2.11.3 row 19).
+// Package component — VariableAggregator.
 //
 // For each "group" in its param, VariableAggregator walks a list of
 // variable selectors and picks the first one whose resolved value is

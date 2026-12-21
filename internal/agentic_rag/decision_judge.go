@@ -63,7 +63,7 @@ var decisionRelevanceTemplates = []string{
 // multi-hop run: a passage can be a necessary link — on Sarah Polk's mother,
 // useless for "what is my future wife's name" — and a judge asked only the
 // final question drops it. That is the measured failure of the previous arm: it
-// lost 30% of the labelled evidence with no change in accuracy (§13), i.e. it
+// lost 30% of the labelled evidence with no change in accuracy, i.e. it
 // was discarding links it could not recognise.
 //
 // Both are in the text on purpose. The intent alone would let a narrow or

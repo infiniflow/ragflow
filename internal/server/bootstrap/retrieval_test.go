@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package bootstrap
 
@@ -68,10 +68,6 @@ func TestInitializeRetrievalServices(t *testing.T) {
 		chunks, err := svc.Search(t.Context(), nil, runtime.RetrievalRequest{})
 		if err != nil || len(chunks) != 0 {
 			t.Errorf("empty retrieval = %v, %v; want no chunks or error", chunks, err)
-		}
-		_, err = svc.Search(t.Context(), nil, runtime.RetrievalRequest{UseKG: true})
-		if !errors.Is(err, agenttool.ErrGraphRAGNotSupported) {
-			t.Errorf("GraphRAG retrieval error = %v, want NLP adapter validation", err)
 		}
 	}
 

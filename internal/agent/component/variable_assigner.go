@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — VariableAssigner (T3, plan §2.11.3 row 20).
+// Package component — VariableAssigner.
 //
 // VariableAssigner applies an ordered list of (variable, operator,
 // parameter) tuples to the shared *CanvasState. Each tuple's operator

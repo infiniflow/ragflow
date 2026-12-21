@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -343,10 +359,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 		}
 
-		// Design §5 fallback chains (v5.1/v5.2): when the request omits a field,
-		// fall back to the persisted (locked) binding rather than resetting to
-		// latest/nil. This is what makes the sticky snapshot (B4), the pinned-DSL
-		// parser_config rebuild (B1), and single-field PATCH (B2) correct.
+		// Fallback chain: when the request omits a field, fall back to the
+		// persisted (locked) binding rather than resetting to latest/nil. This
+		// preserves sticky version pins, pinned-DSL parser_config rebuilds, and
+		// single-field PATCH semantics.
 		canvasCtx := pipelineID
 		if canvasCtx == nil {
 			canvasCtx = lockedKB.PipelineID
@@ -392,11 +408,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return resolveErr
 			}
 			isPipeline, effParserID, effPipelineID := eff.Effective()
-			// Thread the effective pipeline version (design §5): use the §5 fallback
-			// requestedVersion (explicit pin when supplied, else the persisted
-			// pinned version) so a parser_config-only PATCH (B1) rebuilds from the
-			// pinned DSL rather than the canvas latest. The binding block below
-			// re-resolves the same value (and surfaces any ownership error); a load
+			// Thread the effective pipeline version (explicit pin when supplied,
+			// else the persisted pinned version) so a parser_config-only PATCH
+			// rebuilds from the pinned DSL rather than the canvas latest. The
+			// binding block below re-resolves the same value (and surfaces any
+			// ownership error); a load
 			// failure here is best-effort for parser_config rebuild only.
 			effVersionID, _ := resolvePipelineVersionID(ctx, tx, effPipelineID, requestedVersion)
 			dslJSON, dslErr := service.LoadPipelineDSL(ctx, isPipeline, effParserID, effPipelineID, effVersionID)
@@ -750,8 +766,8 @@ func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update
 		err = d.docEngine.UpdateChunks(newCtx, map[string]interface{}{"exists": common.PAGERANK_FLD}, map[string]interface{}{"remove": common.PAGERANK_FLD}, update.index, update.datasetID)
 	}
 	if errors.Is(err, types.ErrIndexNotFound) {
-		// Python's docStoreConn.update logs and returns False on a missing
-		// index; the dataset-level pagerank update tolerates it.
+		// Tolerate a missing index on dataset-level pagerank updates (e.g., before
+		// any document has been indexed for this dataset).
 		return nil
 	}
 	return err
