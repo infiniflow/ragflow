@@ -31,8 +31,7 @@ func registerEEFlags(_ *kingpin.Application, _ *bootstrap.ServerArgs) func() err
 	return func() error { return nil }
 }
 
-func editionServerModes() []string                                 { return nil }
-func editionResolveServerName(string, *string, int) (string, bool) { return "", false }
+func editionServerModes() []string { return nil }
 func runEditionMode(context.Context, context.CancelFunc, string, common.ServerType, *bootstrap.ServerArgs) (bool, error) {
 	return false, nil
 }

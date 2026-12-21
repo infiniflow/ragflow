@@ -303,13 +303,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 
 	if serverType != common.ServerTypeStandalone {
 		arguments.Name = globalConfig.GetServerName(*arguments.Mode)
-		if editionName, ok := editionResolveServerName(*arguments.Mode, arguments.Name, port); ok {
-			serverName = editionName
-		} else {
-			serverName, err = bootstrap.ResolveServerName(*arguments.Mode, arguments.Name, port)
-			if err != nil {
-				return err
-			}
+		serverName, err = bootstrap.ResolveServerName(*arguments.Mode, arguments.Name, port)
+		if err != nil {
+			return err
 		}
 		arguments.Name = &serverName
 	}
@@ -387,9 +383,6 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	}
 	if serverType == common.ServerTypeMigrate {
 		return nil
-	}
-	if handled, err := runEditionMode(ctx, cancel, serverName, serverType, arguments); handled {
-		return err
 	}
 	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
 		return fmt.Errorf("load model providers: %w", err)
@@ -496,6 +489,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeChatter:
 		return runChatterServer(ctx, serverType, arguments)
 	default:
+		if handled, err := runEditionMode(ctx, cancel, serverName, serverType, arguments); handled {
+			return err
+		}
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
 	}
 }
