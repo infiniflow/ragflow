@@ -395,8 +395,9 @@ func TestRuntimeStopWaitsForAdapterCleanup(t *testing.T) {
 	adapter := &shutdownChannel{stopping: make(chan struct{}), release: make(chan struct{})}
 	runtime.running["account"] = runningChannel{channel: adapter}
 	ctx, cancel := context.WithCancel(t.Context())
-	go runtime.Run(ctx)
+	// Enter shutdown without racing normal reconciliation of the unconfigured adapter.
 	cancel()
+	go runtime.Run(ctx)
 	stopped := make(chan struct{})
 	go func() { runtime.Stop(); close(stopped) }()
 	select {
