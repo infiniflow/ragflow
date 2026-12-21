@@ -12,12 +12,18 @@ sidebar_custom_props: {
 
 Use this page to identify the correct path, prepare a recoverable backup, and then open the procedure for your task.
 
+:::warning Database migration is mandatory
+Database migration prepares existing data for the target release. It is required even when startup runs it automatically; skipping it can prevent the new version from using existing data correctly.
+
+Do not skip, disable, or interrupt migration. At each required checkpoint, start the target release and confirm successful migration in the application logs before proceeding to the next version or resuming data-writing tasks. Changing image tags or copying persistent volumes alone does not perform this work.
+:::
+
 :::danger Mandatory and irreversible v0.x to v1.x upgrade
-Every `v0.x` deployment must successfully start and pass verification on `v0.27.2`, and must then be upgraded to `v1.0.0-rc1`. Do not skip either version or upgrade directly from `v0.x` to a later `v1.x` release.
+First start and verify `v0.27.2`, then upgrade to `v1.0.0-rc1` or `v1.0.0`. You can choose the stable release directly; rc1 is not a separate required checkpoint.
 
-The `v0.27.2` to `v1.0.0-rc1` migration is irreversible. Before starting it, stop all data-writing tasks and create a complete, verified `v0.27.2` recovery point. If migration fails, do not retry against the partially migrated data; restore the complete recovery point before trying again.
+The `v0.27.2` to v1 migration is irreversible. Before starting it, stop all data-writing tasks and create a complete, verified `v0.27.2` recovery point. If migration fails, do not retry against the partially migrated data; restore the complete recovery point before trying again.
 
-The Go backend no longer binds tag files to dedicated datasets. Tag datasets created by the Python backend are not valid after this migration; plan to reconfigure their tag files after the upgrade. See [Upgrade from v0.x to v1.x](./upgrade_from_v0_to_v1.md#3-upgrade-from-v0272-to-v100-rc1) for details.
+The Go backend no longer binds tag files to dedicated datasets. Tag datasets created by the Python backend are not valid after this migration; plan to reconfigure their tag files after the upgrade. See [Upgrade from v0.x to v1.x](./upgrade_from_v0_to_v1.md#3-upgrade-from-v0272-to-v10) for details.
 :::
 
 :::note Command assumptions
@@ -38,7 +44,7 @@ The commands run from the repository root, use the `docker` Compose project, and
 Use this route for all v0.x upgrades:
 
 ```text
-v0.20.0 -> v0.22.1 -> v0.25.6 -> v0.26.4 -> v0.27.2 -> v1.0.0-rc1 -> latest v1.x release
+v0.20.0 -> v0.22.1 -> v0.25.6 -> v0.26.4 -> v0.27.2 -> (v1.0.0-rc1 or v1.0.0) -> later v1.x release, if needed
 ```
 
 The key checkpoints are:
@@ -49,7 +55,7 @@ The key checkpoints are:
 | [`v0.25.6`](./upgrade_from_v0_to_v1.md#22-v0256) | Required compatibility checkpoint before the model-provider migration. |
 | [`v0.26.4`](./upgrade_from_v0_to_v1.md#23-v0264) | Runs and verifies the base model-provider migration. |
 | [`v0.27.2`](./upgrade_from_v0_to_v1.md#24-v0272) | Completes the required v0.x migration work. |
-| [`v1.0.0-rc1`](./upgrade_from_v0_to_v1.md#3-upgrade-from-v0272-to-v100-rc1) | Mandatory, irreversible boundary between v0.x and v1.x. |
+| [`v1.0.0-rc1` or `v1.0.0`](./upgrade_from_v0_to_v1.md#3-upgrade-from-v0272-to-v10) | Choose one target for the irreversible v0.x-to-v1 migration. |
 
 Start with the first checkpoint that is newer than your current version. Never downgrade to an earlier checkpoint or start an older RAGFlow version against data already used by a newer version.
 
@@ -67,8 +73,8 @@ Use a separate test host so the test deployment cannot connect to production vol
 
 ## 4. Complete the migration safely
 
-For a version upgrade, start and verify every checkpoint in the route. Merely changing image tags or copying volumes does not run the checkpoint's data migration.
+For a version upgrade, start every required checkpoint in the route and check the application logs to confirm that its database migration has completed successfully. Keep data-writing tasks stopped until migration succeeds.
 
-At each checkpoint, verify sign-in, existing files, retrieval, a new document upload and parse, model configuration, and a representative Agent run. Continue only after the current checkpoint passes these checks.
+After migration succeeds at each checkpoint, verify sign-in, existing files, retrieval, a new document upload and parse, model configuration, and a representative Agent run. Continue to the next version or resume normal data-writing tasks only after the current checkpoint passes these checks.
 
-The `v0.27.2` to `v1.0.0-rc1` migration is irreversible. If it fails, stop `v1.0.0-rc1` and restore the application version, configuration, and all persistent data from the same `v0.27.2` recovery point. Do not retry against partially migrated data.
+The `v0.27.2` to v1 migration is irreversible. If it fails, stop the target v1 release and restore the application version, configuration, and all persistent data from the same `v0.27.2` recovery point. Do not retry against partially migrated data.

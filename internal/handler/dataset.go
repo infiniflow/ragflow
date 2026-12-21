@@ -142,6 +142,12 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		}
 	}
 
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
 	// Mirror pydantic: a present-but-empty id fails UUID validation.
 	if rawID, exists := c.GetQuery("id"); exists {
 		if _, err := dataset.NormalizeDatasetID(strings.TrimSpace(rawID)); err != nil {
@@ -196,6 +202,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		accessUserID,
 		parserID,
 		ids,
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -255,8 +262,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 		tenantID = user.ID
 	}
 
-	// Application quota: every new dataset counts as one app, matching
-	// Python's check_dynamic_resources(apps=1).
+	// Application quota: every new dataset counts as one app.
 	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
 		if quotaErr := billingService.CheckResources(ctx, tenantID, billing.ResourceDelta{Apps: 1}); quotaErr != nil {
 			var insufficient *billing.InsufficientResourceError
@@ -323,9 +329,8 @@ func parsePythonBool(s string) (bool, bool) {
 	return false, false
 }
 
-// parseJSONRequestObject mirrors Python's validate_and_parse_json_request:
-// content-type check first, then JSON syntax, then object shape. On failure, it
-// writes the error response and returns ok=false.
+// parseJSONRequestObject validates content-type first, then JSON syntax, then
+// object shape. On failure, it writes the error response and returns an error.
 func parseJSONRequestObject(c *gin.Context) ([]byte, map[string]interface{}, error) {
 	if c.ContentType() != "application/json" {
 		common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("Unsupported content type: Expected application/json, got %s", c.GetHeader("Content-Type")))
@@ -387,13 +392,13 @@ func pythonJSONTypeName(v interface{}) string {
 	}
 }
 
-// listDatasetsAllowedParams mirrors the query field set of Python's
-// ListDatasetReq (BaseListReq + dataset filters; `type` is handled
-// before validation in the Python endpoint).
+// listDatasetsAllowedParams is the allowed query parameter set for listing
+// datasets (pagination/sorting, dataset filters, and type).
 var listDatasetsAllowedParams = map[string]bool{
 	"id": true, "ids": true, "name": true, "page": true, "page_size": true,
 	"orderby": true, "desc": true, "sort": true, "include_parsing_status": true,
 	"keywords": true, "owner_ids": true, "access_user_id": true, "parser_id": true, "type": true,
+	"permissions": true,
 }
 
 var createDatasetAllowedFields = map[string]bool{
@@ -402,9 +407,8 @@ var createDatasetAllowedFields = map[string]bool{
 	"pipeline_id": true, "pipeline_version_id": true, "parse_type": true,
 }
 
-// updateDatasetAllowedFields mirrors the field set of Python's UpdateDatasetReq
-// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors). The
-// enterprise build adds parser_config_defaults - the settings panel's starting
+// updateDatasetAllowedFields is the allowed JSON field set for dataset updates.
+// The enterprise build adds parser_config_defaults - the settings panel's starting
 // values, which its version diff reads while the version is written.
 var updateDatasetAllowedFields = map[string]bool{
 	"name": true, "avatar": true, "description": true, "embedding_model": true,
@@ -453,11 +457,11 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 	}
 
 	// Detect an explicitly provided parser_config key (even {} or null) so it is not
-	// rejected as "no properties were modified", mirroring the Python contract.
+	// rejected as "no properties were modified".
 	var providedFields map[string]json.RawMessage
 	if err = json.Unmarshal(bodyBytes, &providedFields); err == nil {
 		_, req.ParserConfigProvided = providedFields["parser_config"]
-		// Mirror pydantic's extra="forbid" on UpdateDatasetReq.
+		// Reject unknown fields on dataset update requests.
 		for field := range providedFields {
 			if !updateDatasetAllowedFields[field] {
 				common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("Extra inputs are not permitted: %s", field))
@@ -592,8 +596,7 @@ func (h *DatasetsHandler) ListIngestionLogs(c *gin.Context) {
 	createDateTo := c.Query("create_date_to")
 	logType := c.DefaultQuery("log_type", "dataset")
 	keywords := c.Query("keywords")
-	// Exact per-document filter for the file-log list. Python's endpoint has no
-	// equivalent; the frontend only sends it on the Go backend.
+	// Exact per-document filter for the file-log list.
 	documentID := c.Query("document_id")
 
 	result, code, err := h.datasetsService.ListIngestionLogs(ctx, datasetID, page, pageSize, terms, operationStatus, createDateFrom, createDateTo, logType, keywords, documentID)
@@ -938,7 +941,10 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 	ctx := c.Request.Context()
 	data, code, err := h.datasetsService.CheckEmbedding(ctx, datasetID, &req)
 	if err != nil {
-		common.RespondError(c, code, err.Error())
+		if data != nil {
+			data.Results = nil
+		}
+		common.Respond(c, 0, code, data, err.Error(), common.ResponseOptions{})
 		return
 	}
 	common.RespondSuccess(c, data, "success")
@@ -1064,14 +1070,57 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 		respondPermissionError(c, err, false)
 		return
 	}
+	documentIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, datasetIDs, nil)
+	if err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
 
-	flattenedMeta, err := h.metadataService.GetFlattedMetaByKBs(ctx, datasetIDs)
+	flattenedMeta, err := h.metadataService.GetFlattedMetaByKBsForDocuments(ctx, datasetIDs, documentIDs)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, "Failed to get metadata: "+err.Error())
 		return
 	}
 
 	common.RespondSuccess(c, flattenedMeta, "success")
+}
+
+// ListMetadataFieldTypes handles GET /api/v1/datasets/metadata/field-types.
+// @Summary List metadata field types for datasets
+// @Description Get each metadata field's value type so the filter UI can offer only the operators the type supports
+// @Tags datasets
+// @Produce json
+// @Security ApiKeyAuth
+// @Param dataset_ids query string true "Comma-separated dataset IDs"
+// @Success 200 {object} map[string]service.MetadataFieldType
+// @Router /api/v1/datasets/metadata/field-types [get]
+func (h *DatasetsHandler) ListMetadataFieldTypes(c *gin.Context) {
+
+	rawIDs := strings.Split(c.Query("dataset_ids"), ",")
+	datasetIDs := make([]string, 0, len(rawIDs))
+	for _, id := range rawIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			datasetIDs = append(datasetIDs, id)
+		}
+	}
+	if len(datasetIDs) == 0 {
+		common.RespondError(c, common.CodeDataError, "dataset_ids is required")
+		return
+	}
+
+	ctx := c.Request.Context()
+	if err := checkDatasetsReadable(ctx, dao.DB, datasetIDs); err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+
+	fieldTypes, err := h.metadataService.GetMetadataFieldTypes(ctx, datasetIDs)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "Failed to get metadata field types: "+err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, fieldTypes, "success")
 }
 
 func (h *DatasetsHandler) UpdateDocumentMetadataConfig(c *gin.Context) {
@@ -1153,10 +1202,6 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		defaultNumCandidates := 2048
 		req.KNNNumCandidates = &defaultNumCandidates
 	}
-	if req.UseKG == nil {
-		defaultUseKG := false
-		req.UseKG = &defaultUseKG
-	}
 
 	req.Question = strings.TrimSpace(req.Question)
 	if req.Question == "" {
@@ -1201,10 +1246,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		return
 	}
 
-	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
-		return
-	}
-	common.RespondSuccess(c, resp, "success")
+	respondDatasetSearch(c, resp)
 }
 
 // SearchDataset searches chunks within a single dataset based on a question.
@@ -1275,8 +1317,16 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		return
 	}
 
+	respondDatasetSearch(c, resp)
+}
+
+func respondDatasetSearch(c *gin.Context, resp *service.SearchDatasetsResponse) {
 	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
 		return
+	}
+	for _, chunk := range resp.Chunks {
+		delete(chunk, "content_ltks")
+		delete(chunk, "content_sm_ltks")
 	}
 	common.RespondSuccess(c, resp, "success")
 }

@@ -20,13 +20,12 @@
 // The canvas builder (internal/agent/canvas) consumes the factory via
 // runtime.DefaultFactory() so it can resolve real component bodies at
 // BuildWorkflow time without importing the component package. The
-// orchestrator (cmd/server_main, cmd/ragflow-cli, ...) blank-imports
+// orchestrator (cmd/ragflow_server.go, cmd/ragflow-cli.go, ...) blank-imports
 // internal/agent/component to trigger this init, which is the same
 // trigger that drives each component's Register(...) call.
 //
-// As of plan §4 Phase 0, this wires the factory via
-// runtime.InstallDefaultRegistryFactory rather than calling
-// runtime.SetDefaultFactory directly. The install helper installs a
+// This wires the factory via runtime.InstallDefaultRegistryFactory rather than
+// calling runtime.SetDefaultFactory directly. The install helper installs a
 // closure that performs a runtime.DefaultRegistry.Lookup on every
 // invocation, so the same single source of truth serves both the
 // canvas builder and any other consumer that resolves a component by

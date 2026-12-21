@@ -1,7 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Collapse } from '@/components/collapse';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
 import { BlockButton, Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,7 +93,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
   }, [onRemove, index]);
 
   return (
-    <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
+    <>
       {/* The file format has no visible input; keep it registered so it is
           still submitted with the form. */}
       <input type="hidden" {...form.register(`setups.${index}.fileFormat`)} />
@@ -89,7 +104,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
           canRemove ? (
             <Button
               type="button"
-              variant="ghost"
+              variant="delete"
               size="icon-xs"
               onClick={handleRemove}
             >
@@ -104,7 +119,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
           </div>
         )}
       </Collapse>
-    </Card>
+    </>
   );
 }
 

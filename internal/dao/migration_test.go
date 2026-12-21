@@ -34,6 +34,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // tenantModelIDWidth is the width every tenant model-id column converges on.
@@ -69,7 +70,7 @@ func TestKnowledgeCompileQueuesHaveNoPrimaryKey(t *testing.T) {
 // hex model ids.
 func setupOrphanColumnTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -82,6 +83,44 @@ func setupOrphanColumnTestDB(t *testing.T) *gorm.DB {
 // TestTenantModelIDColumnSpecsMirrorsBackfillFields guards the shared inventory:
 // the type repair and the backfill must cover exactly the same columns, and the
 // order must be stable so consecutive startups log identically.
+// TestApplyColumnSpecsBatchesAdjacentTableColumns pins the one-ALTER-per-table
+// behavior. Each MODIFY on MySQL rebuilds the table, so two tenant columns that
+// both need widening must share a single ALTER instead of triggering two table
+// copies.
+func TestApplyColumnSpecsBatchesAdjacentTableColumns(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []columnSpec{
+		{table: "tenant", column: "tenant_llm_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+		{table: "tenant", column: "tenant_embd_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+	}
+
+	expectSchemaLookups(mock, "tenant", "tenant_llm_id", "int", "NO")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("tenant", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("int", "NO"))
+	mock.ExpectExec(`ALTER TABLE tenant MODIFY COLUMN tenant_llm_id varchar\(35\), MODIFY COLUMN tenant_embd_id varchar\(35\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on narrow columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+
+	// Converged shape: no ALTER at all.
+	expectSchemaLookups(mock, "tenant", "tenant_llm_id", "varchar(35)", "YES")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("tenant", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("varchar(35)", "YES"))
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on converged columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("the converged columns must trigger no further DDL: %v", err)
+	}
+}
+
 func TestTenantModelIDColumnSpecsMirrorsBackfillFields(t *testing.T) {
 	want := 0
 	for _, fields := range tenantModelIDFields {
@@ -181,7 +220,7 @@ func TestModifyColumnTypesSkipsVastbase(t *testing.T) {
 		t.Fatalf("sqlmock: %v", err)
 	}
 	defer mockDB.Close()
-	db, err := gorm.Open(vastbaseDialector{Dialector: &postgres.Dialector{Config: &postgres.Config{Conn: mockDB}}}, &gorm.Config{})
+	db, err := gorm.Open(vastbaseDialector{Dialector: &postgres.Dialector{Config: &postgres.Config{Conn: mockDB}}}, &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -299,5 +338,104 @@ func TestRenameLegacyProcessDurationPreservesValue(t *testing.T) {
 	}
 	if duration != 1.5 {
 		t.Fatalf("migrated duration = %v, want 1.5", duration)
+	}
+}
+
+func TestRestoreLegacyUserRoleIDDefault(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("user", "role_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("int", nil))
+	mock.ExpectExec(`ALTER TABLE user ALTER COLUMN role_id SET DEFAULT 1`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := restoreLegacyUserRoleIDDefault(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreLegacyUserRoleIDDefaultSkipsConvergedAndFreshInstalls(t *testing.T) {
+	cases := []struct {
+		name string
+		rows *sqlmock.Rows
+	}{
+		{
+			name: "default already present",
+			rows: sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("int", "1"),
+		},
+		{
+			name: "column missing on fresh install",
+			rows: sqlmock.NewRows([]string{"column_type", "column_default"}),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := openMySQLSpecMock(t)
+			mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+				WithArgs("user", "role_id").WillReturnRows(tc.rows)
+			if err := restoreLegacyUserRoleIDDefault(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRestoreLegacyColumnDefaults(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []legacyColumnDefault{
+		{"file", "source_type", "''"},
+		{"user_canvas", "release", "0"},
+	}
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("file", "source_type").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("varchar(128)", nil))
+	mock.ExpectExec(`ALTER TABLE \x60file\x60 ALTER COLUMN \x60source_type\x60 SET DEFAULT ''`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("user_canvas", "release").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("tinyint(1)", nil))
+	mock.ExpectExec(`ALTER TABLE \x60user_canvas\x60 ALTER COLUMN \x60release\x60 SET DEFAULT 0`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := restoreLegacyColumnDefaults(t.Context(), db, specs); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreLegacyColumnDefaultsSkipsConvergedAndMissingColumns(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []legacyColumnDefault{
+		{"tenant", "credit", "512"},
+		{"billing_point_account", "held_points", "0"},
+	}
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("tenant", "credit").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("bigint", "512"))
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("billing_point_account", "held_points").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}))
+	if err := restoreLegacyColumnDefaults(t.Context(), db, specs); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyColumnDefaultsMatchCompatibilityPolicies(t *testing.T) {
+	for _, spec := range append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...) {
+		_, expected := mysqlColumnPolicy(spec.table, spec.column)
+		restored := strings.Trim(spec.literal, "'")
+		if restored != expected {
+			t.Errorf("%s.%s restores DEFAULT %s but its policy expects %q",
+				spec.table, spec.column, spec.literal, expected)
+		}
 	}
 }

@@ -163,14 +163,17 @@ func readContainerXML(r *zip.Reader) (string, error) {
 
 // --- OPF parsing ---
 
+type opfManifestItem struct {
+	ID         string `xml:"id,attr"`
+	Href       string `xml:"href,attr"`
+	Type       string `xml:"media-type,attr"`
+	Fallback   string `xml:"fallback,attr"`
+	Properties string `xml:"properties,attr"`
+}
+
 type opfPackage struct {
 	Manifest struct {
-		Items []struct {
-			ID         string `xml:"id,attr"`
-			Href       string `xml:"href,attr"`
-			Type       string `xml:"media-type,attr"`
-			Properties string `xml:"properties,attr"`
-		} `xml:"item"`
+		Items []opfManifestItem `xml:"item"`
 	} `xml:"manifest"`
 	Spine struct {
 		TOCID    string `xml:"toc,attr"`
@@ -191,8 +194,8 @@ type opfManifest struct {
 	// Dir is the ZIP directory that contains the package document. Spine and
 	// manifest hrefs resolve against it.
 	Dir string
-	// SpineHrefs lists content-document hrefs in reading order.
-	SpineHrefs []string
+	// Spine lists candidate documents for each spine position in reading order.
+	Spine [][]opfManifestItem
 	// Images maps a resolved ZIP entry path to the media type the package
 	// declares for it.
 	Images map[string]string
@@ -217,21 +220,20 @@ func readOPFManifest(r *zip.Reader, opfPath string) (*opfManifest, error) {
 		return nil, fmt.Errorf("parse opf: %w", err)
 	}
 
-	// Build id → href lookup.
-	byID := make(map[string]string, len(pkg.Manifest.Items))
+	byID := make(map[string]opfManifestItem, len(pkg.Manifest.Items))
 	images := make(map[string]string)
 	navHref := ""
 	for _, it := range pkg.Manifest.Items {
-		byID[it.ID] = it.Href
+		it.Type = strings.ToLower(strings.TrimSpace(it.Type))
+		byID[it.ID] = it
 		if navHref == "" && hasPropertyToken(it.Properties, "nav") {
 			navHref = it.Href
 		}
-		mime := strings.ToLower(strings.TrimSpace(it.Type))
-		if !strings.HasPrefix(mime, "image/") {
+		if !strings.HasPrefix(it.Type, "image/") {
 			continue
 		}
 		if entry, ok := resolveEPUBEntry(dir, it.Href); ok {
-			images[entry] = mime
+			images[entry] = it.Type
 		}
 	}
 
@@ -243,14 +245,43 @@ func readOPFManifest(r *zip.Reader, opfPath string) (*opfManifest, error) {
 		}
 	}
 
-	// Build spine item list (ordered hrefs).
-	var hrefs []string
+	var spine [][]opfManifestItem
 	for _, ref := range pkg.Spine.ItemRefs {
-		if href, ok := byID[ref.IDRef]; ok {
-			hrefs = append(hrefs, href)
+		if item, ok := byID[ref.IDRef]; ok {
+			spine = append(spine, epubSpineCandidates(item, byID))
 		}
 	}
-	return &opfManifest{Dir: dir, SpineHrefs: hrefs, Images: images, NavHref: navHref, GuideTOCHref: guideTOCHref, NCXHref: byID[pkg.Spine.TOCID]}, nil
+	return &opfManifest{
+		Dir: dir, Spine: spine, Images: images,
+		NavHref: navHref, GuideTOCHref: guideTOCHref, NCXHref: byID[pkg.Spine.TOCID].Href,
+	}, nil
+}
+
+// An SVG can contain text or only drawing commands. Keep looking past SVGs
+// so the walker can try the next document if a drawing produces no items.
+func epubSpineCandidates(item opfManifestItem, byID map[string]opfManifestItem) []opfManifestItem {
+	if item.Fallback == "" {
+		return []opfManifestItem{item}
+	}
+	var candidates []opfManifestItem
+	seen := make(map[string]bool)
+	for id := item.ID; id != "" && !seen[id]; {
+		candidate, ok := byID[id]
+		if !ok {
+			break
+		}
+		switch candidate.Type {
+		case "application/xhtml+xml", "text/html", "image/svg+xml":
+			candidates = append(candidates, candidate)
+		}
+		seen[id] = true
+		id = candidate.Fallback
+	}
+	// Without a usable alternative, try the original item as usual.
+	if len(candidates) == 0 || candidates[0].ID != item.ID {
+		candidates = append(candidates, item)
+	}
+	return candidates
 }
 
 // readOPFBytes reads the package document and returns its ZIP directory. Some
@@ -371,48 +402,56 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 		}
 	}
 	detectedEncoding := "utf-8"
-	for _, href := range opf.SpineHrefs {
+	for _, candidates := range opf.Spine {
 		if state.err != nil {
 			break
 		}
-		raw, chapterEntry, err := readEPUBContentFile(r, opf.Dir, href)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", href, err))
-			continue
+		var lastFailure string
+		var readChapter bool
+		for i, candidate := range candidates {
+			doc, chapterEntry, enc, err := readEPUBChapter(r, opf.Dir, candidate.Href)
+			if err != nil {
+				lastFailure = fmt.Sprintf("%s: %v", candidate.Href, err)
+				continue
+			}
+			if doc == nil {
+				continue
+			}
+			if removeTOC && chapterEntry != toc.navEntry && toc.pages[chapterEntry] {
+				// Dropping the TOC consumes this spine position, including its fallbacks.
+				lastFailure = ""
+				break
+			}
+			if removeTOC && chapterEntry == toc.navEntry {
+				stripEPUBNavTOC(doc)
+			}
+			readChapter = true
+			if candidate.Type == "image/svg+xml" && i+1 < len(candidates) && !epubSVGHasChapterText(doc, chapterEntry) {
+				continue
+			}
+			// Image sources are relative to the chapter, not to the OPF.
+			state.resolveMedia = epubMediaResolver(entries, state, chapterEntry, opf.Images)
+			before := len(items)
+			items = appendEPUBChapter(items, doc, state)
+			if candidate.Type != "image/svg+xml" || len(items) != before || i == len(candidates)-1 || state.err != nil {
+				if detectedEncoding == "utf-8" && enc != "" && enc != "utf-8" {
+					detectedEncoding = enc
+				}
+				break
+			}
 		}
-		if len(raw) == 0 {
-			continue
+		if readChapter {
+			read++
+		} else if lastFailure != "" {
+			failures = append(failures, lastFailure)
 		}
-		if removeTOC && chapterEntry != toc.navEntry && toc.pages[chapterEntry] {
-			continue
-		}
-		read++
-		decoded, enc := charset.DecodeToUTF8(raw, "application/xhtml+xml")
-		if detectedEncoding == "utf-8" && enc != "" && enc != "utf-8" {
-			detectedEncoding = enc
-		}
-		// Retain chapter text normalization for named quotes and spaces.
-		source := epubSpaceEntity.ReplaceAllString(string(decoded), " ")
-		source = strings.NewReplacer("&lsquo;", "'", "&rsquo;", "'", "&ldquo;", "\"", "&rdquo;", "\"").Replace(source)
-		source = normalizeEPUBSelfClosing(source)
-		doc, err := html.Parse(strings.NewReader(source))
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", href, err))
-			continue
-		}
-		if removeTOC && chapterEntry == toc.navEntry {
-			stripEPUBNavTOC(doc)
-		}
-		// Image sources are relative to the chapter, not to the OPF.
-		state.resolveMedia = epubMediaResolver(entries, state, chapterEntry, opf.Images)
-		items = appendEPUBChapter(items, doc, state)
 	}
 	warnings := append(state.warnings(), extraWarnings...)
 	if state.err != nil {
 		return nil, detectedEncoding, warnings, state.err
 	}
 	if len(failures) > 0 && read == 0 {
-		return nil, detectedEncoding, warnings, fmt.Errorf("no readable content: %d of %d content items could not be read (%s)", len(failures), len(opf.SpineHrefs), failures[0])
+		return nil, detectedEncoding, warnings, fmt.Errorf("no readable content: %d of %d content items could not be read (%s)", len(failures), len(opf.Spine), failures[0])
 	}
 	return items, detectedEncoding, warnings, nil
 }
@@ -619,6 +658,18 @@ func hasPropertyToken(properties, token string) bool {
 	return false
 }
 
+func readEPUBChapter(r *zip.Reader, dir, href string) (*html.Node, string, string, error) {
+	raw, entry, err := readEPUBContentFile(r, dir, href)
+	if err != nil || len(raw) == 0 {
+		return nil, entry, "", err
+	}
+	decoded, enc := charset.DecodeToUTF8(raw, "application/xhtml+xml")
+	source := epubSpaceEntity.ReplaceAllString(string(decoded), " ")
+	source = strings.NewReplacer("&lsquo;", "'", "&rsquo;", "'", "&ldquo;", "\"", "&rdquo;", "\"").Replace(source)
+	doc, err := html.Parse(strings.NewReader(normalizeEPUBSelfClosing(source)))
+	return doc, entry, enc, err
+}
+
 // epubMediaResolver returns the image resolver for one chapter. src is an image
 // reference relative to the chapter's ZIP entry. The entry bytes are stored in
 // the run media cache and the caller receives only the reference.
@@ -696,6 +747,105 @@ func (s *htmlWalkState) loadEPUBMedia(name, mime string, entry *zip.File) (*enti
 	})
 	s.err = err
 	return ref, ref != nil
+}
+
+// A title or description can label a drawing without supplying chapter text.
+// Prefer a fallback unless the SVG itself has a text run or foreignObject prose.
+func epubSVGHasChapterText(doc *html.Node, chapterEntry string) bool {
+	type visit struct {
+		node     *html.Node
+		inText   bool
+		instance bool // a symbol is rendered only when instantiated by use
+	}
+	pending := []visit{{node: doc}}
+	seen := make(map[visit]bool)
+	var targets map[string]*html.Node
+	for len(pending) > 0 {
+		v := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		n := v.node
+		switch n.Type {
+		case html.TextNode:
+			if v.inText && strings.TrimSpace(n.Data) != "" {
+				return true
+			}
+		case html.ElementNode:
+			switch n.Data {
+			case "title", "desc", "metadata", "defs", "script", "style", "noscript", "template":
+				continue
+			case "symbol":
+				if !v.instance {
+					continue
+				}
+			case "text", "foreignObject":
+				v.inText = true
+			case "use":
+				id := epubSVGUseID(n, chapterEntry)
+				if id == "" {
+					continue
+				}
+				if targets == nil {
+					targets = epubSVGTargets(doc)
+				}
+				if target := targets[id]; target != nil {
+					pending = append(pending, visit{node: target, inText: v.inText, instance: true})
+				}
+				continue
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			pending = append(pending, visit{node: child, inText: v.inText})
+		}
+	}
+	return false
+}
+
+// SVG 2 href takes precedence over the older xlink:href, even if it is empty.
+// A fragment in another ZIP entry belongs to a different SVG document.
+func epubSVGUseID(n *html.Node, chapterEntry string) string {
+	var href string
+	for _, a := range n.Attr {
+		if a.Key != "href" {
+			continue
+		}
+		if a.Namespace == "" {
+			href = a.Val
+			break
+		}
+		if a.Namespace == "xlink" {
+			href = a.Val
+		}
+	}
+	ref, fragment, ok := strings.Cut(strings.TrimSpace(href), "#")
+	if !ok || fragment == "" {
+		return ""
+	}
+	if ref != "" {
+		if entry, ok := resolveEPUBEntry(path.Dir(chapterEntry), ref); !ok || entry != chapterEntry {
+			return ""
+		}
+	}
+	id, err := url.PathUnescape(fragment)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+func epubSVGTargets(doc *html.Node) map[string]*html.Node {
+	targets := make(map[string]*html.Node)
+	for n := range doc.Descendants() {
+		if n.Type == html.ElementNode && n.Namespace == "svg" {
+			if id, ok := epubAttr(n, "id"); ok && id != "" && targets[id] == nil {
+				targets[id] = n
+			}
+		}
+	}
+	return targets
 }
 
 // appendEPUBChapter keeps continuous chapter prose together, splitting only

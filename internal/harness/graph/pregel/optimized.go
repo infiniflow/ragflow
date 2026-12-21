@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package pregel provides Pregel algorithm optimizations for graph execution.
 package pregel
 
@@ -18,7 +34,7 @@ type OptimizedEngineConfig struct {
 	TaskPriority       bool
 }
 
-// PregelOptimizedEngine extends Engine with Python-style Pregel algorithm optimizations.
+// PregelOptimizedEngine extends Engine with bump-step scheduling, finish notifications, and priority-ordered task execution.
 type PregelOptimizedEngine struct {
 	*Engine
 	config            *OptimizedEngineConfig
@@ -63,9 +79,8 @@ func NewPregelOptimizedEngine(baseEngine *Engine, config *OptimizedEngineConfig)
 	}
 }
 
-// BumpStep implements Python-style bump_step optimization.
-// When a task finishes, bump step for all dependent tasks
-// that haven't seen the latest channel values.
+// BumpStep advances dependent tasks into the next superstep once they have
+// observed all updated channels from a completed task.
 func (e *PregelOptimizedEngine) BumpStep(
 	ctx context.Context,
 	taskName string,
@@ -115,8 +130,7 @@ func (e *PregelOptimizedEngine) BumpStep(
 	return nil
 }
 
-// FinishNotification sends Python-style finish notifications.
-// When a task completes, notify all waiting tasks and streams.
+// FinishNotification emits a completion notification for a finished task when finish notifications are enabled.
 func (e *PregelOptimizedEngine) FinishNotification(
 	ctx context.Context,
 	taskName string,
@@ -176,8 +190,7 @@ func (e *PregelOptimizedEngine) compareTaskPriority(t1, t2 *Task) int {
 	return 0
 }
 
-// OptimizedApplyWrites implements optimized apply_writes with bump_step and finish notification.
-// This corresponds to Python's apply_writes function in _algo.py
+// OptimizedApplyWrites deterministically sorts task results by path, applies channel writes, advances channel versions, and notifies channels when all triggers complete.
 func (e *PregelOptimizedEngine) OptimizedApplyWrites(
 	ctx context.Context,
 	registry *channels.Registry,
@@ -187,8 +200,8 @@ func (e *PregelOptimizedEngine) OptimizedApplyWrites(
 ) (map[string]struct{}, error) {
 	updatedChannels := make(map[string]struct{})
 
-	// Sort results by task path for deterministic execution (like Python's task sorting)
-	// This ensures consistent ordering across distributed executions
+	// Sort results by task path length, path components, and name for deterministic
+	// write ordering across executions.
 	sort.Slice(results, func(i, j int) bool {
 		// First compare by path length (shorter first)
 		if len(results[i].Path) != len(results[j].Path) {
@@ -259,8 +272,7 @@ func (e *PregelOptimizedEngine) OptimizedApplyWrites(
 		}
 	}
 
-	// Finish notification - notify all channels that this superstep is finishing
-	// This corresponds to Python's finish notification in apply_writes
+	// Notify all channels when every trigger has been processed in this superstep.
 	if e.config.FinishNotification && len(updatedChannels) > 0 {
 		// Check if this might be the last superstep
 		// (all triggers have been processed)

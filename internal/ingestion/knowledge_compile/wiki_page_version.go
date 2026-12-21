@@ -69,3 +69,43 @@ var artifactRegenVersionRecorder func(ctx context.Context, datasetID string, cha
 func SetArtifactRegenVersionRecorder(recorder func(context.Context, string, []entity.DatasetVersionChange) (int64, error)) {
 	artifactRegenVersionRecorder = recorder
 }
+
+// wikiStagingVersionRecorder writes the document-level wiki pages and sections a
+// regeneration rewrote, under the version its batch closes.
+//
+// The rows used to take the version of the edit that scheduled the compile - which
+// put them on the timeline before the pages existed - while the compile pointer
+// took whatever the head was when the worker finished, which could be a version
+// later still. A restore to a version between the two found the pages but not the
+// pointer, and a compile without a pointer treats every page of the document as
+// affected. One batch, one version, for all three kinds of state.
+//
+// Nil means nothing is installed: the community build keeps no chunk history.
+var wikiStagingVersionRecorder func(ctx context.Context, datasetID string, datasetVersion int64, embeddingID, language string, rows []map[string]interface{}) error
+
+// SetWikiStagingVersionRecorder installs the writer of the document-level wiki
+// rows. It is called once from the composition root; a nil writer is ignored.
+func SetWikiStagingVersionRecorder(recorder func(context.Context, string, int64, string, string, []map[string]interface{}) error) {
+	wikiStagingVersionRecorder = recorder
+}
+
+// wikiStagingRemovalRecorder writes the document-level pages a regeneration
+// retracted, under the same version as the rows it rewrote - a retraction and the
+// pages around it are one act.
+var wikiStagingRemovalRecorder func(ctx context.Context, datasetID, documentID string, datasetVersion int64, ids []string) error
+
+// SetWikiStagingRemovalRecorder installs the writer of the retracted pages. It is
+// called once from the composition root; a nil writer is ignored.
+func SetWikiStagingRemovalRecorder(recorder func(context.Context, string, string, int64, []string) error) {
+	wikiStagingRemovalRecorder = recorder
+}
+
+// wikiActiveVersionRecorder keeps the compile pointers a regeneration produced,
+// under the version its batch closes.
+var wikiActiveVersionRecorder func(ctx context.Context, datasetVersion int64, states []kccommon.WikiMapActiveState) error
+
+// SetWikiActiveVersionRecorder installs the writer of the compile pointers. It is
+// called once from the composition root; a nil writer is ignored.
+func SetWikiActiveVersionRecorder(recorder func(context.Context, int64, []kccommon.WikiMapActiveState) error) {
+	wikiActiveVersionRecorder = recorder
+}

@@ -52,6 +52,11 @@ func RespondSuccess(c *gin.Context, data any, message string, options ...Respons
 	Respond(c, http.StatusOK, CodeSuccess, data, message, options...)
 }
 
+// RespondWarning writes a warning code and message without data.
+func RespondWarning(c *gin.Context, message string, options ...ResponseOptions) {
+	Respond(c, http.StatusOK, CodeWarning, nil, message, options...)
+}
+
 // RespondError writes an error code and message without data.
 func RespondError(c *gin.Context, code ErrorCode, message string, options ...ResponseOptions) {
 	Respond(c, http.StatusOK, code, nil, message, options...)

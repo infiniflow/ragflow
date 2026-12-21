@@ -18,11 +18,9 @@ package entity
 
 import "strings"
 
-// ModelType represents the type of model as a bitmask, matching Python's
-// ModelTypeBinary enum (common/constants.py).
+// ModelType represents the type of model as a bitmask.
 // Bit flags (LSB->MSB): 1=chat, 2=embedding, 4=asr, 8=vision, 16=rerank, 32=tts, 64=ocr,
-// 128=decision, 256=scoring. The first seven mirror Python's ModelTypeBinary.
-// decision and scoring exist only in this Go implementation.
+// 128=decision, 256=scoring.
 // A model can belong to multiple types simultaneously.
 type ModelType int
 
@@ -76,7 +74,7 @@ func (mt ModelType) String() string {
 		parts = append(parts, "speech2text")
 	}
 	if mt.Has(ModelTypeImage2Text) {
-		parts = append(parts, "image2text")
+		parts = append(parts, "vlm")
 	}
 	if mt.Has(ModelTypeRerank) {
 		parts = append(parts, "rerank")
@@ -158,8 +156,23 @@ func ModelTypeFromString(s string) ModelType {
 	}
 }
 
-// ModelTypeFromStrings converts multiple strings to a combined bitmask ModelType.
-// This matches Python's calculate_model_type() which ORs together multiple type values.
+// CanonicalModelTypeName maps a model type name to the single spelling this
+// build emits and compares against. Catalog entries and pre-Go rows still
+// carry "vision" and "image2text" for the same capability as "vlm"; converting
+// at the load boundary keeps runtime comparisons in one vocabulary while
+// ModelTypeFromString keeps accepting the legacy spellings.
+func CanonicalModelTypeName(name string) string {
+	name = strings.TrimSpace(name)
+	switch name {
+	case "vision", "image2text":
+		return "vlm"
+	default:
+		return name
+	}
+}
+
+// ModelTypeFromStrings converts multiple strings to a combined bitmask ModelType
+// by ORing together the individual type flags.
 func ModelTypeFromStrings(types []string) ModelType {
 	var result ModelType
 	for _, t := range types {
@@ -168,8 +181,7 @@ func ModelTypeFromStrings(types []string) ModelType {
 	return result
 }
 
-// ModelVerifyStatus mirrors Python's ModelVerifyStatusEnum
-// (common/constants.py).
+// ModelVerifyStatus represents the verification status of a model configuration.
 const (
 	ModelVerifySuccess = "success"
 	ModelVerifyFail    = "fail"

@@ -49,6 +49,7 @@ const orderMap: Record<ModelType, number> = {
   speech2text: 5,
   image2text: 6,
   vision: 6,
+  vlm: 6,
   ocr: 7,
   decision: 8,
   scoring: 9,
@@ -63,6 +64,7 @@ type ModelType =
   | 'speech2text'
   | 'image2text'
   | 'vision'
+  | 'vlm'
   | 'ocr'
   | 'decision'
   | 'scoring';

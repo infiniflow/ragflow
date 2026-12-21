@@ -25,7 +25,7 @@ import kbService from '@/services/knowledge-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import isEqual from 'lodash/isEqual';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   useGetPaginationWithRouter,
@@ -83,16 +83,13 @@ export const useDeleteChunk = () => {
   return { data, loading, deleteChunk: mutateAsync };
 };
 
-export type CreateChunkAction = 'noop' | 'failed' | 'completed' | 'processing';
+export type CreateChunkAction = 'noop' | 'failed' | 'submitted';
 
 export interface CreateChunkResult {
   code: number;
   action: CreateChunkAction;
   chunkId?: string;
 }
-
-const CHUNK_POLL_INTERVAL = 500;
-const CHUNK_POLL_ATTEMPTS = 10;
 
 // The editable fields, expressed in the shape GET returns. Comparing this
 // projection keeps an edit from being submitted when the user changed nothing,
@@ -106,82 +103,90 @@ const EDITABLE_FIELDS = [
   'tag_feas',
 ] as const;
 
+// Normalize one editable field to a comparable value on EITHER side (the GET
+// original chunk or the submitted form payload). Absent values map to the
+// field's empty shape so, e.g., an untagged chunk with no tag_feas key compares
+// equal to the form's submitted {}. This is the single source of truth for
+// field defaults, shared by isNoopEdit and changedEditableKeys.
+const normalizedEditableValue = (
+  field: string,
+  source: Record<string, any>,
+): unknown => {
+  switch (field) {
+    case 'content_with_weight':
+      return source.content_with_weight ?? source.content ?? '';
+    case 'important_kwd':
+      return source.important_kwd ?? source.important_keywords ?? [];
+    case 'question_kwd':
+      return source.question_kwd ?? source.questions ?? [];
+    case 'tag_kwd':
+      return source.tag_kwd ?? [];
+    case 'tag_feas':
+      return source.tag_feas ?? {};
+    case 'available_int':
+      return (
+        source.available_int ??
+        (source.available === undefined ? undefined : source.available ? 1 : 0)
+      );
+    default:
+      return source[field];
+  }
+};
+
 const isNoopEdit = (payload: any): boolean => {
   const original = payload.originalChunk;
   if (!original || payload.image_base64) {
     return false;
   }
-  const submitted = {
-    content_with_weight: payload.content ?? payload.content_with_weight ?? '',
-    important_kwd: payload.important_kwd ?? payload.important_keywords ?? [],
-    question_kwd: payload.question_kwd ?? payload.questions ?? [],
-    available_int:
-      payload.available_int ??
-      (payload.available === undefined ? undefined : payload.available ? 1 : 0),
-    tag_kwd: payload.tag_kwd ?? [],
-    tag_feas: payload.tag_feas ?? {},
-  };
-  return EDITABLE_FIELDS.every((field) =>
-    isEqual(original[field], submitted[field]),
-  );
+  return EDITABLE_FIELDS.every((field) => {
+    const a = normalizedEditableValue(field, original);
+    const b = normalizedEditableValue(field, payload);
+    return isEqual(a, b);
+  });
 };
 
-// Poll through the service directly: useFetchChunk is a React Query query whose
-// observer stays mounted while the editor is open, so reading it here would
-// keep returning the baseline and never observe the background write.
-const waitForChunkChange = async (
-  chunkId: string,
-  datasetId: string,
-  documentId: string,
-  isMounted: () => boolean,
-  baseline?: any,
-): Promise<boolean> => {
-  for (let attempt = 0; attempt < CHUNK_POLL_ATTEMPTS; attempt++) {
-    if (!isMounted()) {
-      return false;
-    }
-    await new Promise<void>((resolve) =>
-      setTimeout(resolve, CHUNK_POLL_INTERVAL),
-    );
-    if (!isMounted()) {
-      return false;
-    }
-    try {
-      const { data } = await kbService.getChunk({
-        kb_id: datasetId,
-        doc_id: documentId,
-        chunk_id: chunkId,
-      });
-      if (data?.code !== 0) {
-        continue;
-      }
-      const current = data.data;
-      if (!baseline) {
-        if (current && (current.id || current.chunk_id)) {
-          return true;
-        }
-      } else if (current && !isEqual(current, baseline)) {
-        return true;
-      }
-    } catch {
-      continue;
+// Each editable field may arrive under its form field name or its GET-response
+// field name. Map both spellings to the originalChunk field name so the same
+// normalized value can be compared on both sides.
+const EDITABLE_FIELD_VARIANTS: Array<{
+  baseline: string;
+  keys: string[];
+}> = [
+  { baseline: 'content_with_weight', keys: ['content', 'content_with_weight'] },
+  { baseline: 'important_kwd', keys: ['important_keywords', 'important_kwd'] },
+  { baseline: 'question_kwd', keys: ['questions', 'question_kwd'] },
+  { baseline: 'available_int', keys: ['available', 'available_int'] },
+  { baseline: 'tag_kwd', keys: ['tag_kwd'] },
+  { baseline: 'tag_feas', keys: ['tag_feas'] },
+];
+
+// Return the payload keys that actually differ from originalChunk. A caller
+// that omits an unchanged field lets the backend preserve its stored value
+// (nil -> Keep) instead of freezing a stale value into the edit. Both sides
+// are normalized first, so an absent baseline (e.g. an untagged chunk has no
+// tag_feas key) compares equal to the form's empty value and is not mistaken
+// for a clear. Explicit clears still differ from a non-empty baseline.
+const changedEditableKeys = (
+  payload: Record<string, unknown>,
+  original: Record<string, unknown>,
+): Set<string> => {
+  const changed = new Set<string>();
+  for (const v of EDITABLE_FIELD_VARIANTS) {
+    // Only fields the caller actually submitted participate; an untouched
+    // field is omitted from the PATCH regardless of stored state.
+    if (!v.keys.some((k) => k in payload)) continue;
+    const before = normalizedEditableValue(v.baseline, original);
+    const after = normalizedEditableValue(v.baseline, payload);
+    if (!isEqual(before, after)) {
+      for (const k of v.keys) changed.add(k);
     }
   }
-  return false;
+  return changed;
 };
 
 export const useCreateChunk = () => {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const { invalidateAfterEdit } = useChunkHistoryCache();
   const { knowledgeId } = useGetKnowledgeSearchParams();
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const {
     data,
@@ -197,8 +202,22 @@ export const useCreateChunk = () => {
       }
 
       const datasetId = payload.kb_id || knowledgeId;
-      const documentId = payload.doc_id || payload.document_id;
-      const { originalChunk, ...rest } = payload;
+      // originalChunk was the baseline for the removed poll; never forward it
+      // to the API, which only accepts editable fields.
+      const rest: Record<string, unknown> = { ...payload };
+      delete rest.originalChunk;
+      if (isEdit && payload.originalChunk) {
+        // Send only fields the user actually changed. Unchanged derived fields
+        // (keywords/questions/tags) must be omitted so the backend re-derives
+        // them from the new body instead of treating stale values as edits.
+        // Explicit clears stay (isEqual distinguishes [] from the old list).
+        const changed = changedEditableKeys(payload, payload.originalChunk);
+        for (const v of EDITABLE_FIELD_VARIANTS) {
+          for (const key of v.keys) {
+            if (!changed.has(key)) delete rest[key];
+          }
+        }
+      }
       const { data: resp } = await (
         isEdit ? kbService.setChunk : kbService.createChunk
       )({ ...rest, kb_id: datasetId });
@@ -213,29 +232,20 @@ export const useCreateChunk = () => {
       const chunkId = isEdit
         ? payload.chunk_id
         : (resp?.data?.chunk?.id ?? payload.id);
+      // The write is asynchronous and fire-and-forget: acknowledge it and let
+      // the user reload to see the result. Polling the chunk back would guess
+      // at when the background write became visible — the race that produced
+      // a "chunk not found" error toast for a just-added chunk.
+      if (payload.image_base64 && chunkId && datasetId) {
+        // An edited image replaces the stored one; its cached URL is now stale
+        // even though the write is still in flight.
+        evictDocumentImage(
+          `${datasetId}-${chunkId}`,
+          payload.doc_id || payload.document_id,
+        );
+      }
       message.info(t('chunk.processingTip'));
-      const changed = await waitForChunkChange(
-        chunkId,
-        datasetId,
-        documentId,
-        () => mountedRef.current,
-        isEdit ? originalChunk : undefined,
-      );
-      if (!mountedRef.current) {
-        return { code: resp.code, action: 'processing', chunkId };
-      }
-
-      queryClient.invalidateQueries({ queryKey: ['fetchChunkList'] });
-      if (changed) {
-        message.success(t('chunk.updated'));
-        if (payload.image_base64 && chunkId && datasetId) {
-          evictDocumentImage(`${datasetId}-${chunkId}`, documentId);
-        }
-        invalidateAfterEdit();
-        return { code: resp.code, action: 'completed', chunkId };
-      }
-      message.info(t('chunk.processingLater'));
-      return { code: resp.code, action: 'processing', chunkId };
+      return { code: resp.code, action: 'submitted', chunkId };
     },
   });
 

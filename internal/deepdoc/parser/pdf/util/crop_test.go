@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -358,8 +374,8 @@ func TestCropMediaSectionPositionsLimitedRejectsOversizedStitchBeforeCopy(t *tes
 	page := &accessCountingImage{bounds: image.Rect(0, 0, 400, 400)}
 	positions := []pdf.Position{{PageNumbers: []int{0}, Left: 0, Right: 200, Top: 0, Bottom: 100}}
 	got := cropMediaSectionPositionsLimited(positions, map[int]image.Image{0: page}, 1, 5_000)
-	if got != "" {
-		t.Fatalf("limited media crop = %q, want empty string when stitched pixels exceed limit", got)
+	if got != nil {
+		t.Fatalf("limited media crop = %v, want nil when stitched pixels exceed limit", got)
 	}
 	if page.reads != 0 {
 		t.Fatalf("source pixel reads = %d, want 0 before rejecting oversized media stitch", page.reads)

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useFetchDatasetPipelineConfiguration } from '@/hooks/use-knowledge-request';
 import {
   ModelResourceAccessUserIdContext,
@@ -31,10 +47,18 @@ import { useParserConfigDefaults } from '@/ee/hooks/use-parser-config-defaults';
 import { buildParserConfigFromNodes } from '@/utils/pipeline-operator';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { isEqual } from 'lodash';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DSLComponents } from '@/interfaces/database/agent';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { FieldErrors, useForm, useFormState, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import ChunkMethodLearnMore from './chunk-method-learn-more';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import LinkDataSource, {
   IDataSourceNodeProps,
 } from './components/link-data-source';
@@ -69,17 +93,14 @@ export default function DatasetSetting() {
 function DatasetSettingForm() {
   const { t } = useTranslation();
 
-  // The missing verdict lives behind a ref because the schema must exist
-  // before useForm runs, while the verdict derives from the form's watched
-  // values — see buildFormSchema.
-  const parserOptionMissingRef = useRef(false);
-  const formSchema = useMemo(
-    () => buildFormSchema(() => parserOptionMissingRef.current),
-    [],
-  );
-
+  const validation = useRef<{ missing: boolean; components?: DSLComponents }>({
+    missing: false,
+  });
   const form = useForm<DatasetSettingFormValues>({
-    resolver: zodResolver(formSchema),
+    resolver: (...args) => {
+      const { missing, components } = validation.current;
+      return zodResolver(buildFormSchema(missing, components))(...args);
+    },
     defaultValues: {
       parse_type: ParseType.BuiltIn,
       pipeline_id: '',
@@ -103,7 +124,6 @@ function DatasetSettingForm() {
     loading: datasetSettingLoading,
     sourceData,
   } = useFetchDatasetSettingOnMount(form);
-  const { handleSave, loading: saveLoading } = useSaveDatasetSetting();
   const [applyParserConfigOpen, setApplyParserConfigOpen] = useState(false);
   // What the form held before the save that opens the apply dialog. It has to be
   // taken then, not when the dialog renders: resetting the form moves the
@@ -157,37 +177,6 @@ function DatasetSettingForm() {
   // or pinned pipeline version that has since been deleted.
   const { selectedLeafExists, loading: parserOptionsLoading } =
     useParserTreeData({ value: parserSelectValue });
-  const parserOptionMissing =
-    !!parserSelectValue && !parserOptionsLoading && !selectedLeafExists;
-
-  // Keep the schema's missing verdict current; declared before the
-  // revalidation effect below so trigger() reads the fresh value.
-  useEffect(() => {
-    parserOptionMissingRef.current = parserOptionMissing;
-  }, [parserOptionMissing]);
-
-  // A persisted value never fires onChange validation, so once the parser
-  // options have loaded, revalidate explicitly — the saved parser or pinned
-  // version may have been deleted, and the error should be visible before
-  // submit. Re-running on selection changes clears the error as soon as a
-  // valid option is picked. parserOptionMissing is a dep too: the verdict can
-  // flip without a loading/selection transition (e.g. version data arriving
-  // for an already-idle tree), and the RHF error is sticky until revalidated.
-  // (Same pattern as ModelTreeSelectFormField.)
-  const trigger = form.trigger;
-  const parserFieldName =
-    parseType === ParseType.Pipeline ? 'pipeline_id' : 'parser_id';
-  useEffect(() => {
-    if (parserOptionsLoading || !parserSelectValue) return;
-    trigger(parserFieldName);
-  }, [
-    trigger,
-    parserOptionsLoading,
-    parserSelectValue,
-    parserFieldName,
-    parserOptionMissing,
-  ]);
-
   const pipelineParserConfig = knowledgeDetails?.parser_config as
     | Record<string, any>
     | undefined;
@@ -212,9 +201,11 @@ function DatasetSettingForm() {
 
   // Reuse the select's catalog cache to prefill the latest saved version for
   // unpinned datasets.
-  const { data: canvasVersions } = useFetchPipelineVersionList(
-    parseType === ParseType.Pipeline && pipelineId ? pipelineId : undefined,
-  );
+  const { data: canvasVersions, loading: versionsLoading } =
+    useFetchPipelineVersionList(
+      parseType === ParseType.Pipeline && pipelineId ? pipelineId : undefined,
+    );
+  const latestVersionId = canvasVersions?.[0]?.id;
   // Show the outdated bang only while the form still holds the SAVED pin:
   // once the user picks a different (unsaved) version the bang would be
   // misleading (design D3: hint only, never auto-upgrade).
@@ -227,7 +218,7 @@ function DatasetSettingForm() {
   usePrefillLatestPipelineVersion(
     form,
     knowledgeDetails?.pipeline_version_id,
-    canvasVersions?.[0]?.id,
+    latestVersionId,
   );
 
   // The saved parser_config overrides the DSL defaults only while the
@@ -237,17 +228,62 @@ function DatasetSettingForm() {
   const isSavedBindingSelected =
     !!selectedPipelineId &&
     selectedPipelineId === savedPipelineId &&
-    (pipelineVersionId ?? '') === savedVersionId;
+    (!isPipelineMode ||
+      (pipelineVersionId ?? '') === (savedVersionId || latestVersionId || ''));
 
-  const { operatorNodes, loading: operatorNodesLoading } =
-    usePipelineOperatorNodes({
-      pipelineId: selectedPipelineId,
-      versionId: isPipelineMode ? pipelineVersionId : undefined,
-      savedParserConfig: isSavedBindingSelected
-        ? pipelineParserConfig
-        : undefined,
-      isBuiltin: !isPipelineMode,
-    });
+  const {
+    operatorNodes,
+    loading: operatorNodesLoading,
+    components,
+    definitionUnavailable,
+  } = usePipelineOperatorNodes({
+    pipelineId: selectedPipelineId,
+    versionId: isPipelineMode ? pipelineVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected
+      ? pipelineParserConfig
+      : undefined,
+    isBuiltin: !isPipelineMode,
+    versionPending: versionsLoading || (!!latestVersionId && !savedVersionId),
+  });
+
+  const { handleSave, loading: saveLoading } =
+    useSaveDatasetSetting(components);
+
+  const parserOptionMissing =
+    definitionUnavailable ||
+    (!!parserSelectValue && !parserOptionsLoading && !selectedLeafExists);
+
+  useLayoutEffect(() => {
+    validation.current = { missing: parserOptionMissing, components };
+  }, [parserOptionMissing, components]);
+
+  // A persisted value never fires onChange validation, so once the parser
+  // options have loaded, revalidate explicitly — the saved parser or pinned
+  // version may have been deleted, and the error should be visible before
+  // submit. Re-running on selection changes clears the error as soon as a
+  // valid option is picked. parserOptionMissing is a dep too: the verdict can
+  // flip without a loading/selection transition (e.g. version data arriving
+  // for an already-idle tree), and the RHF error is sticky until revalidated.
+  // (Same pattern as ModelTreeSelectFormField.)
+  const trigger = form.trigger;
+  const parserFieldName =
+    parseType === ParseType.Pipeline ? 'pipeline_id' : 'parser_id';
+  useEffect(() => {
+    if (
+      parserOptionsLoading ||
+      operatorNodesLoading ||
+      (!parserSelectValue && !parserOptionMissing)
+    )
+      return;
+    trigger(parserFieldName);
+  }, [
+    trigger,
+    operatorNodesLoading,
+    parserOptionsLoading,
+    parserSelectValue,
+    parserFieldName,
+    parserOptionMissing,
+  ]);
 
   useResetParserConfigOnPipelineChange({
     form,
@@ -255,6 +291,10 @@ function DatasetSettingForm() {
     versionId: isPipelineMode ? pipelineVersionId : undefined,
     savedPipelineId,
     savedVersionId: isPipelineMode ? savedVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected
+      ? pipelineParserConfig
+      : undefined,
+    components,
     operatorNodes,
   });
 
@@ -263,7 +303,7 @@ function DatasetSettingForm() {
   // The tabs' starting values, in the shape the server stores. The enterprise
   // seam supplies them for the version diff it writes; the open-source build
   // gets undefined and the save carries no defaults at all.
-  const panelDefaults = useParserConfigDefaults(operatorNodes);
+  const panelDefaults = useParserConfigDefaults(operatorNodes, components);
 
   const { scrollContainerRef, handleInvalidSubmit } =
     useRevealSubmitErrors(setActiveTab);
@@ -275,16 +315,23 @@ function DatasetSettingForm() {
       const operatorDefaults = buildParserConfigFromNodes(operatorNodes);
       const [savedParserConfig, parserConfig] = [
         savedValues?.parser_config,
-        data.parser_config,
+        form.getValues('parser_config'),
       ].map((config) =>
-        normalizeParserConfigForComparison(config, operatorDefaults, t),
+        normalizeParserConfigForComparison(
+          config,
+          operatorDefaults,
+          t,
+          components,
+        ),
       );
       const parserSettingsChanged =
         data.parse_type !== savedValues?.parse_type ||
         (data.parser_id || '') !== (savedValues?.parser_id || '') ||
         (data.pipeline_id || '') !== (savedValues?.pipeline_id || '') ||
         (data.pipeline_version_id || '') !==
-          (savedValues?.pipeline_version_id || '') ||
+          (savedValues?.pipeline_version_id ||
+            (isPipelineMode && latestVersionId) ||
+            '') ||
         !isEqual(parserConfig, savedParserConfig);
 
       // The tabs' starting values travel with the save: the version diff is
@@ -301,10 +348,13 @@ function DatasetSettingForm() {
     },
     [
       form,
+      isPipelineMode,
+      latestVersionId,
       handleSave,
       knowledgeDetails.document_count,
       operatorNodes,
       panelDefaults,
+      components,
       readOnly,
       t,
     ],
@@ -359,6 +409,7 @@ function DatasetSettingForm() {
 
       <ButtonLoading
         type="submit"
+        disabled={parserOptionMissing}
         loading={
           datasetSettingLoading ||
           saveLoading ||
@@ -389,10 +440,7 @@ function DatasetSettingForm() {
               scrollContainerRef={scrollContainerRef}
               actions={settingsActions}
             >
-              <fieldset
-                disabled={readOnly}
-                className="m-0 w-full min-w-0 space-y-5 border-0 p-0 text-text-secondary"
-              >
+              <fieldset className="m-0 w-full min-w-0 space-y-5 border-0 p-0 text-text-secondary">
                 <fieldset
                   disabled={readOnly}
                   className="m-0 w-full min-w-0 space-y-5 border-0 p-0"
@@ -402,13 +450,17 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
-                  <Divider />
-                  <LinkDataSource
-                    data={pipelineDataList}
-                    handleLinkOrEditSubmit={handleLinkOrEditSubmit}
-                    unbindFunc={unbindFunc}
-                    handleAutoParse={handleAutoParse}
-                  />
+                  {!IS_DESKTOP_BUILD && (
+                    <>
+                      <Divider />
+                      <LinkDataSource
+                        data={pipelineDataList}
+                        handleLinkOrEditSubmit={handleLinkOrEditSubmit}
+                        unbindFunc={unbindFunc}
+                        handleAutoParse={handleAutoParse}
+                      />
+                    </>
+                  )}
                 </fieldset>
 
                 <Divider />
@@ -425,7 +477,7 @@ function DatasetSettingForm() {
                     <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
                       {t('knowledgeConfiguration.parsingMode')}
                     </FormLabel>
-                    <div className="text-muted-foreground w-3/4">
+                    <div className="text-text-secondary w-3/4">
                       <FormField
                         control={form.control}
                         name={
@@ -452,6 +504,7 @@ function DatasetSettingForm() {
                 </FormItem>
                 {showOperatorTabs && (
                   <PipelineOperatorTabs
+                    key={parserSelectValue}
                     nodes={operatorNodes}
                     activeTab={activeTab}
                     onTabChange={setActiveTab}

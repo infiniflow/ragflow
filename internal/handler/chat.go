@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"strconv"
 	"strings"
 
@@ -73,8 +74,7 @@ type ChatMindMapRequest struct {
 func (h *ChatHandler) ListChats(c *gin.Context) {
 	// Parse query parameters
 	keywords := c.Query("keywords")
-	// Exact id and name filters take precedence over the fuzzy keyword
-	// search, as in the Python route and the API reference.
+	// Exact id and name filters take precedence over fuzzy keyword search.
 	id := c.Query("id")
 	name := c.Query("name")
 	if id != "" || name != "" {
@@ -84,6 +84,19 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
+	if c.Query("type") == "filter" {
+		result, err := h.chatService.ListChatFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
 		return
 	}
 
@@ -107,10 +120,15 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	terms := orderTerms(sortTerms, orderBy, desc)
 
 	ownerIDs := getOwnerIDs(c)
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
-	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
-	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs)
+	// List chats - default to valid status "1"
+	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs, permissionFilter)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return
@@ -124,7 +142,7 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 
 // Create creates a chat.
 // @Summary Create Chat
-// @Description Create a chat, aligned with Python POST /api/v1/chats.
+// @Description Create a chat.
 // @Tags chat
 // @Param request body service.CreateChatRequest true "chat configuration"
 // @Success 200 {object} map[string]interface{}
@@ -217,6 +235,14 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		return
 	}
 
+	var finishCompletion func(any, error)
+	if req.SearchID != "" {
+		logCtx := ctx
+		if modelTenantID != "" {
+			logCtx = permission.WithTenantID(ctx, modelTenantID)
+		}
+		finishCompletion = service.StartSearchCompletionLog(logCtx, req.SearchID, req.Question)
+	}
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         kbIDs,
@@ -227,6 +253,9 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	if finishCompletion != nil {
+		finishCompletion(mindMap, err)
+	}
 	if err != nil {
 		common.Warn("mindmap failed", zap.String("error", err.Error()))
 		common.RespondError(c, common.CodeOperatingError, err.Error())
@@ -319,11 +348,8 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 // @Param chat_id path string true "chat ID"
 // @Success 200 {object} service.GetChatResponse
 // @Router /api/v1/chats/{chat_id} [get]
-// Reference: api/apps/restful_apis/chat_api.py::get_chat
-// Python implementation details:
-// - Route: @manager.route("/chats/<chat_id>", methods=["GET"])
 func (h *ChatHandler) GetChat(c *gin.Context) {
-	// Get chat_id from path parameter (same as Python <chat_id>)
+	// Get chat_id from path parameter
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "chat_id is required")
@@ -342,9 +368,10 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 		return
 	}
 
-	// Build response (same as Python _build_chat_response)
+	// Build response
 	// The service already returns GetChatResponse with DatasetIDs and KBNames
 	result := map[string]interface{}{
+		"config_version":             chat.ConfigVersion,
 		"id":                         chat.ID,
 		"user_id":                    chat.UserID,
 		"tenant_id":                  chat.TenantID,

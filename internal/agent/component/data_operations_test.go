@@ -237,6 +237,34 @@ func TestDataOperations_FilterValues(t *testing.T) {
 	}
 }
 
+// TestDataOperations_FilterValuesTemplateRefKeepsFormatting: a filter value
+// written as a {{ref}} is compared with the item value formatted the same way,
+// so a whole-number float64 reference still matches the same item number after
+// ResolveTemplate started writing non-string values as JSON.
+func TestDataOperations_FilterValuesTemplateRefKeepsFormatting(t *testing.T) {
+	c, _ := NewDataOperationsComponent(map[string]any{
+		"query":         []string{"cpn_0@items"},
+		"operations":    "filter_values",
+		"filter_values": []map[string]any{{"key": "id", "operator": "=", "value": "{{begin_0@id}}"}},
+	})
+	state := canvas.NewCanvasState("run-5b", "task-5b")
+	state.SetVar("begin_0", "id", float64(1234567))
+	state.Outputs["cpn_0"] = map[string]any{"items": []any{
+		map[string]any{"id": float64(1234567)},
+		map[string]any{"id": float64(7654321)},
+	}}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].([]any)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 kept dict, got %d: %v", len(got), got)
+	}
+}
+
 // TestDataOperations_AppendOrUpdate: applies updates and resolves
 // {{ref}} placeholders against state.
 func TestDataOperations_AppendOrUpdate(t *testing.T) {

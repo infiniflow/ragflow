@@ -16,7 +16,9 @@
 
 package config
 
-import "github.com/spf13/viper"
+import (
+	"github.com/spf13/viper"
+)
 
 type DeepDocConfig struct {
 	Name string `mapstructure:"name"`

@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — Parser component (Phase 2.2 of
-// port-rag-flow-pipeline-to-go.md §4).
+// Package component — Parser ingestion component.
 //
 // SCOPE (honest):
 //
@@ -96,6 +95,23 @@ import (
 	"ragflow/internal/utility"
 )
 
+// attachDeepDocResolverHook lets a deployment install a tenant-scoped
+// DeepDoc instance resolver on the PDF parser before dispatch. The default
+// no-op keeps instance references ignored and parsing in-memory-only. It is a
+// function variable (not a direct call) to keep routing behind one seam.
+var attachDeepDocResolverHook = func(ctx context.Context, p parser.ParseResultProducer, db *gorm.DB, tenantID, instanceID string) {}
+
+// deepdocInstanceRefFromSetup derives the DeepDoc instance reference for the
+// resolver hook. The hook runs before ConfigureFromSetup, so it reads the PDF
+// setup directly. Under the unified contract a deepdoc engine names its
+// instance in layout_recognizer; the retired deepdoc_instance_id key is ignored.
+func deepdocInstanceRefFromSetup(setup schema.ParserSetup) string {
+	if !strings.EqualFold(strings.TrimSpace(getStringOr(setup, "parse_method", "")), "deepdoc") {
+		return ""
+	}
+	return strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+}
+
 // ComponentNameParser is the canonical Parser component name; the value lives
 // in common and is re-exported by the schema package so both layers reference
 // the same identity.
@@ -158,6 +174,22 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 	// Canvases saved by the -era frontend nest the per-family setups
 	// under a "setups" key; lift them so every family lands at the top level.
 	params = schema.FlattenLegacyParserSetups(params)
+	// Normalize the image setup BEFORE the default overlay below. The image
+	// default carries ocr_enabled:true (new contract); if a legacy VLM-ref
+	// canvas were merged first, that default switch would flip OCR on and
+	// silently discard the VLM reference. Normalizing here makes the caller's
+	// config authoritative: its ocr_enabled is derived from its own shape.
+	if rawImage, exists := params["image"]; exists {
+		imageSetup, ok := rawImage.(map[string]any)
+		if !ok {
+			return nil, errors.New("parser: image setup must be an object")
+		}
+		normalized, err := common.NormalizeImageSetup(imageSetup)
+		if err != nil {
+			return nil, fmt.Errorf("parser: %w", err)
+		}
+		params["image"] = normalized
+	}
 	var enableVisionEnhancement bool
 	if raw, exists := params["enable_vision_enhancement"]; exists {
 		var ok bool
@@ -288,12 +320,24 @@ func (c *ParserComponent) Check() error {
 				return errors.New("parser: image ocr_model_id must be a string")
 			}
 		}
+		// An explicit paddleocr engine needs a model reference. NewParserComponent
+		// already rejects this via normalization; this guard keeps directly-built
+		// components from silently falling back to an empty model id at run time.
+		if strings.EqualFold(strings.TrimSpace(getStringOr(img, "parse_method", "")), "paddleocr") &&
+			strings.TrimSpace(getStringOr(img, "layout_recognizer", "")) == "" {
+			return errors.New("parser: image paddleocr engine requires layout_recognizer")
+		}
 		// An image needs at least one text source: local OCR or the global
 		// vision enhancement. With neither, the item carries no text and the
 		// Tokenizer drops it, so reject the configuration at build time
 		// instead of indexing nothing silently.
 		if !c.enableVisionEnhancement && !imageSetupRunsOCR(img) {
 			return errors.New("parser: image has no text source: OCR is off and vision enhancement is disabled")
+		}
+	}
+	if ss, ok := c.setups["spreadsheet"]; ok {
+		if err := validateSpreadsheetExtensionSetup(ss); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -339,13 +383,14 @@ func defaultSetups() map[string]schema.ParserSetup {
 			"parse_method": "deepdoc",
 		},
 		"image": {
-			// Default stays on the legacy parse_method shape. ocr_enabled is
-			// deliberately NOT set here: NewParserComponent overlays params on
-			// top of these defaults, so the mere presence of ocr_enabled in the
-			// merged setup proves the caller chose the switch shape. A default
-			// value would leak the flag onto legacy (parse_method-only) canvases.
-			"parse_method":  "ocr",
-			"system_prompt": "",
+			// Unified contract. NewParserComponent normalizes any caller setup
+			// before this default is overlaid, so a legacy canvas can no longer
+			// be mistaken for the switch shape by a missing ocr_enabled key.
+			"ocr_enabled":           true,
+			"parse_method":          "deepdoc",
+			"layout_recognizer":     "",
+			"image_vision_model_id": "",
+			"system_prompt":         "",
 		},
 		"email": {
 			"fields": []string{
@@ -483,9 +528,11 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		reportParserWarnings(ctx, []string{warning})
 	}
 	parsePagesOn := pdfPageProgressSupported(fileTypeExt, setups)
+	headerEnhanceOn := spreadsheetHeaderEnhancementEnabled(fileTypeExt, setups)
 	enhanceOn := c.enableVisionEnhancement && !parser.HasParseMethod(fileTypeExt, configuredParserMethod(setups, fileTypeExt))
-	split := progress.NewSplit(parsePagesOn, enhanceOn)
+	split := progress.NewSplit(parsePagesOn, headerEnhanceOn, enhanceOn)
 	pageWin := split.Take(parsePagesOn)
+	headerWin := split.Take(headerEnhanceOn)
 	visionWin := split.Take(enhanceOn)
 
 	dispatched, handledVision, visionErr := maybeDispatchPDFVision(ctx, db, fileTypeExt, filename, binary, inputs, setups)
@@ -525,6 +572,9 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		}
 		langHint, _ := getString(inputs, "lang")
 		configureParserLanguage(fileParser, langHint)
+		tenantIDForResolver, _ := getString(inputs, "tenant_id")
+		instanceIDForResolver := deepdocInstanceRefFromSetup(setups["pdf"])
+		attachDeepDocResolverHook(ctx, fileParser, db, tenantIDForResolver, instanceIDForResolver)
 		dispatched = dispatchParse(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin)
 		if dispatched.Err == nil && ctx.Err() == nil {
 			pageWin.Report(ctx, 1.0)
@@ -535,6 +585,18 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if dispatched.Err != nil && fileTypeExt != utility.FileTypeOTHER {
 		return nil, dispatched.Err
 	}
+	if fileTypeExt == utility.FileTypePDF && len(dispatched.JSON) > 0 {
+		if err := cachePDFFigures(ctx, binary, &dispatched); err != nil {
+			return nil, err
+		}
+	}
+	if headerEnhanceOn && !handledVision && !handledMedia && !handledImage && !handledAudio && dispatched.Err == nil && ctx.Err() == nil {
+		var headerErr error
+		dispatched, headerErr = maybeEnhanceSpreadsheetHeaders(ctx, db, dispatched, inputs, setups, headerWin)
+		if headerErr != nil {
+			return nil, headerErr
+		}
+	}
 	if enhanceOn && !handledMedia && !handledImage && !handledAudio && dispatched.Err == nil && ctx.Err() == nil {
 		// PDF dispatch and ordinary parsers share enhancement after normalization.
 		var enhanceErr error
@@ -542,11 +604,6 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		if enhanceErr != nil {
 			return nil, enhanceErr
 		}
-	} else {
-		// Enhancement skipped entirely (disabled or non-PDF media handled):
-		// still strip the transient backend-description marker so it never
-		// reaches the chunker.
-		dispatched = stripBackendDescribedResult(dispatched)
 	}
 	reportParserWarnings(ctx, dispatched.Warnings)
 
@@ -665,7 +722,7 @@ func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) (
 		if err != nil {
 			return ctx, nil, fmt.Errorf("parser: resolve doc_id %q: %w", docID, err)
 		}
-		data, err := FetchBinary(ctx, ref.Bucket, ref.Path)
+		data, err := FetchRef(ctx, ref)
 		return bindDocumentPreview(ctx, docID, ref.documentLocation), data, err
 	}
 	return ctx, nil, nil
@@ -705,9 +762,8 @@ func containsFormFeed(b []byte) bool {
 	return false
 }
 
-// init registers Parser under CategoryIngestion per plan §4
-// Phase 2.2. The factory is a thin closure that decodes the
-// DSL param map; the static Metadata is derived from
+// init registers Parser under CategoryIngestion. The factory is a thin closure
+// that decodes the DSL param map; the static Metadata is derived from
 // Inputs()/Outputs() on a zero-value instance.
 func init() {
 	pc := &ParserComponent{}

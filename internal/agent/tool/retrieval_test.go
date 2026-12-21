@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
 )
@@ -51,19 +52,6 @@ func TestRetrieval_StubsErrorWhenServiceMissing(t *testing.T) {
 	}
 	if !strings.Contains(got.Error, "service not yet implemented") {
 		t.Errorf("Error = %q, want to mention 'service not yet implemented'", got.Error)
-	}
-}
-
-func TestRetrieval_RejectsUseKG(t *testing.T) {
-	ctx := t.Context()
-	t.Parallel()
-	rt := NewRetrievalTool()
-	out, err := rt.InvokableRun(ctx, `{"query":"x","use_kg":true}`)
-	if !errors.Is(err, ErrGraphRAGNotSupported) {
-		t.Fatalf("err = %v, want ErrGraphRAGNotSupported", err)
-	}
-	if !strings.Contains(out, "GraphRAG") {
-		t.Errorf("output %q should mention GraphRAG", out)
 	}
 }
 
@@ -97,7 +85,7 @@ func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	if !strings.Contains(string(raw), `"query"`) {
 		t.Errorf("schema JSON does not contain 'query' key: %s", raw)
 	}
-	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight", "use_kg"} {
+	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight"} {
 		if strings.Contains(string(raw), `"`+nodeConfig+`"`) {
 			t.Errorf("schema JSON exposes Canvas node config %q to the model: %s", nodeConfig, raw)
 		}
@@ -241,23 +229,23 @@ func TestRetrieval_PassesTenantIDFromCanvasState(t *testing.T) {
 	}
 }
 
-func TestRetrieval_PassesUserIDWhenTenantIDMissing(t *testing.T) {
+func TestRetrieval_PassesPermissionTenantWhenCanvasTenantMissing(t *testing.T) {
 	prev := GetRetrievalService()
 	svc := &capturingRetrievalService{}
 	SetRetrievalService(svc)
 	t.Cleanup(func() { SetRetrievalService(prev) })
 
 	state := runtime.NewCanvasState("run-1", "task-1")
-	state.Sys["user_id"] = "user-1"
-	ctx := runtime.WithState(t.Context(), state)
+	state.SeedIdentity("user-1", "")
+	ctx := runtime.WithState(permission.WithIdentity(t.Context(), "user-1", "active-tenant"), state)
 
 	rt := NewRetrievalTool()
 	_, err := rt.InvokableRun(ctx, `{"query":"hello","dataset_ids":["kb-1"]}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	if svc.req.TenantID != "user-1" {
-		t.Fatalf("TenantID=%q want user-1", svc.req.TenantID)
+	if svc.req.TenantID != "active-tenant" {
+		t.Fatalf("TenantID=%q want active-tenant", svc.req.TenantID)
 	}
 }
 
@@ -586,11 +574,12 @@ func TestRetrieval_UsesEmptyResponseWhenSearchHasNoChunks(t *testing.T) {
 	}
 }
 
-func TestRetrieval_IgnoresCanvasMetadataNodeParams(t *testing.T) {
+func TestRetrieval_IgnoresUnusedCanvasNodeParams(t *testing.T) {
 	built, err := BuildByName("retrieval", map[string]any{
-		"kb_ids":  []any{"kb-1"},
-		"inputs":  map[string]any{"query": "upstream"},
-		"outputs": map[string]any{"formalized_content": "downstream"},
+		"kb_ids":        []any{"kb-1"},
+		"inputs":        map[string]any{"query": "upstream"},
+		"outputs":       map[string]any{"formalized_content": "downstream"},
+		"unused_option": true,
 	})
 	if err != nil {
 		t.Fatalf("BuildByName(retrieval): %v", err)

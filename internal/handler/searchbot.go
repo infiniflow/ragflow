@@ -60,7 +60,6 @@ type SearchBotRetrievalTestRequest struct {
 	Size                     *int                   `json:"size,omitempty"`
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"`
 	CrossLanguages           []string               `json:"cross_languages,omitempty"`
 	SearchID                 *string                `json:"search_id,omitempty"`
@@ -74,7 +73,7 @@ type SearchBotRetrievalTestRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 }
 
-// UnmarshalJSON accepts both kb_id (Python API) and kb_ids (Go compatibility).
+// UnmarshalJSON accepts both kb_id and kb_ids.
 func (r *SearchBotRetrievalTestRequest) UnmarshalJSON(data []byte) error {
 	type Alias SearchBotRetrievalTestRequest
 	aux := struct {
@@ -230,6 +229,9 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 
 	if !filterSearchResponse(c, &result.Chunks, &result.DocAggs) {
 		return
+	}
+	for _, chunk := range result.Chunks {
+		delete(chunk, "vector")
 	}
 	common.RespondSuccess(c, result, "success")
 }
@@ -440,6 +442,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	finishCompletion := service.StartSearchCompletionLog(permission.WithTenantID(ctx, modelTenantID), req.SearchID, req.Question)
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         filtered,
@@ -450,6 +453,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	finishCompletion(mindMap, err)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
@@ -463,7 +467,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 
 // SearchBotDetail returns the public share-page bootstrap payload for a
 // search app. The route is mounted under apiNoAuth but still requires a beta
-// token, matching Python's AUTH_BETA flow.
+// API token.
 func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 	ctx := c.Request.Context()
 	searchID := strings.TrimSpace(c.Query("search_id"))
@@ -505,7 +509,7 @@ type ssePayload struct {
 	Data    interface{} `json:"data"`
 }
 
-// askSSEData is the inner data object for SSE events, matching Python bot_api.py.
+// askSSEData is the inner data object for SSE events.
 // The Reference field is always present (non-nil) so the frontend can safely
 // access .chunks or .reduce without a null guard.
 type askSSEData struct {
@@ -532,7 +536,7 @@ func sseAnswer(answer string, refs interface{}, final bool, message string) stri
 	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
-// sseError matches Python bot_api.py error format:
+// sseError emits the standard SSE error payload:
 //
 //	{"code": 500, "message": "...", "data": {"answer": "**ERROR**: ...", "reference": []}}
 func sseError(message string) string {
@@ -547,7 +551,7 @@ func sseError(message string) string {
 	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
-// sseMarker matches Python dialog_service.py think-tag marker format:
+// sseMarker formats a think-tag SSE marker event:
 //
 //	{"answer": "", "reference": {}, "final": false, "start_to_think": true}
 func sseMarker(marker string) string {
@@ -583,9 +587,8 @@ func (w *ginSSEWriter) Write(c *gin.Context, data string) bool {
 	return !clientGone && writeErr == nil && c.Request.Context().Err() == nil
 }
 
-// toRetrievalServiceRequest maps the handler DTO to the service DTO.
-// The two structs differ in KbIDs (StringSlice → []string) and
-// MetaDataFilter (→ Filter) to maintain Python API compatibility.
+// toRetrievalServiceRequest maps the handler DTO to the service DTO,
+// converting KbIDs (StringSlice → []string) and MetaDataFilter (→ Filter).
 func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.RetrievalTestRequest {
 	return &service.RetrievalTestRequest{
 		Datasets:               common.StringSlice(h.KbIDs),
@@ -594,7 +597,6 @@ func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.Retrie
 		Size:                   h.Size,
 		RerankCandidatesCount:  h.RerankCandidatesCount,
 		DocIDs:                 h.DocIDs,
-		UseKG:                  h.UseKG,
 		TopK:                   h.TopK,
 		CrossLanguages:         h.CrossLanguages,
 		SearchID:               h.SearchID,
@@ -608,8 +610,8 @@ func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.Retrie
 	}
 }
 
-// applyRetrievalDefaults fills in default values for optional fields,
-// matching the Python bot_api.py retrieval_test endpoint.
+// applyRetrievalDefaults fills in default values for optional fields
+// on the retrieval_test endpoint.
 //
 // similarity_threshold, vector_similarity_weight and top_k are left nil:
 // ChunkService.RetrievalTest resolves them against the search app's saved
@@ -622,10 +624,6 @@ func applyRetrievalDefaults(req *SearchBotRetrievalTestRequest) {
 	if req.Size == nil {
 		v := common.DefaultPageSize
 		req.Size = &v
-	}
-	if req.UseKG == nil {
-		v := false
-		req.UseKG = &v
 	}
 	if req.Keyword == nil {
 		v := false

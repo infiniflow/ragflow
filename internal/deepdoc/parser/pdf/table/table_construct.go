@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -110,8 +126,6 @@ func ConstructTable(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string, it
 // constructTableCore produces an HTML table string from TSR cells and text
 // boxes. Both cells and boxes must be in the same coordinate space (crop pixel
 // space). Fills item.Rows so downstream consumers don't need to re-group cells.
-//
-// Python equivalent: TableStructureRecognizer.construct_table()
 func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string, item *pdf.TableItem) string {
 	// Strip caption-like text from cells (defense-in-depth: fillCellTextFromBoxes
 	// may include caption text that doesn't match isCaptionBox patterns).
@@ -171,8 +185,7 @@ func BoxHeaderSet(rows [][]pdf.TSRCell, boxes []pdf.TextBox) map[int]bool {
 	return hdrs
 }
 
-// fillCellTextFromAnnotations fills cell text from text boxes using R/C labels.
-// This matches Python's construct_table which assigns boxes to cells by their
+// FillCellTextFromAnnotations fills cell text from text boxes using their
 // R (row) and C (col) annotations rather than spatial overlap.
 func FillCellTextFromAnnotations(rows [][]pdf.TSRCell, boxes []pdf.TextBox) {
 	// Build R→(C→text) map: row index → (col index → text).
@@ -214,22 +227,17 @@ func FillCellTextFromAnnotations(rows [][]pdf.TSRCell, boxes []pdf.TextBox) {
 
 // dataSourceRe matches table/figure boxes that should be discarded as
 // data-source attribution lines rather than extracted content.
-//
-// Python: pdf_parser.py:1040-1042, 1050-1052
-//
-//	re.match(r"(数据|资料|图表)*来源[:： ]", self.boxes[i]["text"])
 var dataSourceRe = regexp.MustCompile(`^(数据|资料|图表)*来源[:： ]`)
 
 // isDataSourceBox returns true if the box text matches the data-source
-// discard pattern (Python's _extract_table_figure data-source filter).
+// discard pattern.
 func isDataSourceBox(text string) bool {
 	return dataSourceRe.MatchString(text)
 }
 
-// tableRegionBox returns a pdf.TextBox for a table replacement, using DLA region
-// boundaries when available (Region* set), falling back to anchor box coordinates.
-// Python's insert_table_figures uses DLA layout region boundaries; the fallback
-// handles test TableItems or bare engines without DLA.
+// tableRegionBox returns a pdf.TextBox for a table replacement, using DLA
+// layout region boundaries when available (Region* set), falling back to
+// anchor box coordinates for test TableItems or bare engines without DLA.
 func tableRegionBox(tbl *pdf.TableItem, ref *pdf.TextBox, html string) pdf.TextBox {
 	pg := 0
 	hasPageNumber := len(tbl.Positions) > 0 && len(tbl.Positions[0].PageNumbers) > 0
@@ -299,8 +307,7 @@ func mergedTablePages(tbl *pdf.TableItem) []int {
 }
 
 // minRectangleDistance computes the Euclidean distance between two rectangles.
-// Returns 0 when rectangles overlap.  Matches Python's min_rectangle_distance
-// in insert_table_figures (pdf_parser.py:1609-1626).
+// Returns 0 when rectangles overlap.
 func minRectangleDistance(left1, right1, top1, bottom1, left2, right2, top2, bottom2 float64) float64 {
 	if right1 >= left2 && right2 >= left1 && bottom1 >= top2 && bottom2 >= top1 {
 		return 0
@@ -319,13 +326,11 @@ func minRectangleDistance(left1, right1, top1, bottom1, left2, right2, top2, bot
 	return math.Sqrt(dx*dx + dy*dy)
 }
 
-// Orphan column/row cleanup (Python: construct_table:221-277 columns, :279-333 rows)
+// Orphan column/row cleanup
 
-// CleanupOrphanColumns removes columns that have only a single non-empty cell.
-// Matches Python's construct_table column cleanup (table_structure_recognizer.py:224-277),
-// which is gated on the ROW count: `if len(rows) >= 4` (construct_table:221).
-// The original Go gate (len(rows) < 4) matched Python and is preserved here —
-// removing it would make Go drop orphan columns that Python keeps for <4-row tables.
+// CleanupOrphanColumns removes columns that have only a single non-empty cell
+// when the table has at least 4 rows (`len(rows) >= 4`). Removing or relaxing
+// that row-count gate would drop single-cell columns in small (<4-row) tables.
 func CleanupOrphanColumns(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 	if len(rows) < 4 {
 		return rows
@@ -351,12 +356,10 @@ func CleanupOrphanColumns(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 		// Step 3: Calculate merge distance
 		leftDist, rightDist := calculateMergeDistance(rows, j, ii, nCols, hasLeftText, hasRightText)
 
-		// Python asserts at least one side is mergeable (left < 100000 or
-		// right < 100000). If both neighbors are empty there is nothing to
-		// merge the orphan into, so skip the column rather than dropping its
-		// only cell (Python would assert/crash here). This guards the >=4-row
-		// degenerate case where a column has a single cell but no mergeable
-		// neighbor column.
+		// If both neighbors are empty there is nothing to merge the orphan into,
+		// so skip the column rather than dropping its only cell. This guards the
+		// >=4-row degenerate case where a column has a single cell but no
+		// mergeable neighbor column.
 		if leftDist >= 1e9 && rightDist >= 1e9 {
 			j++
 			continue
@@ -379,19 +382,17 @@ func CleanupOrphanColumns(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 
 // CleanupOrphanRows removes rows that hold exactly one non-empty cell when the
 // table has >=4 columns, merging that lone cell into its nearest vertical
-// neighbor. Mirrors Python's construct_table row cleanup
-// (table_structure_recognizer.py:279-333).
+// neighbor.
 //
 // A "sandwiched" orphan row — both the row above and the row below have text in
 // the same column as the lone cell — is kept, because merging would destroy a
 // real data row. Otherwise the orphan cell is merged UP if the vertical gap to
 // the row above is smaller than to the row below, else DOWN. The neighbor cell
-// keeps its own coordinates and only its text is extended (Python extends the
-// box list); CalSpans recomputes spans from geometry, so no row-number
-// bookkeeping (Python's "rn") is needed here.
+// keeps its own coordinates and only its text is extended; CalSpans recomputes
+// spans from geometry, so no separate row-number bookkeeping is needed here.
 //
-// The >=4 threshold is the COLUMN count (Python's len(cols) >= 4), evaluated
-// after column cleanup, not the row count.
+// The >=4 threshold is the COLUMN count, evaluated after column cleanup, not
+// the row count.
 func CleanupOrphanRows(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 	if len(rows) == 0 || len(rows[0]) < 4 {
 		return rows
@@ -446,11 +447,10 @@ func CleanupOrphanRows(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 				}
 			}
 		}
-		// Python asserts up < 100000 or down < 100000 (at least one side is
-		// mergeable) because hasAbove/hasBelow are not both true. If BOTH
-		// adjacent rows are entirely empty there is nowhere to merge into —
-		// keep the orphan rather than relocating it (Python would assert/crash
-		// here). Mirrors the orphan-column guard in CleanupOrphanColumns.
+		// At least one side is normally mergeable because hasAbove/hasBelow are
+		// not both true. If BOTH adjacent rows are entirely empty there is
+		// nowhere to merge into — keep the orphan rather than relocating it,
+		// matching the orphan-column guard in CleanupOrphanColumns.
 		if up >= inf && down >= inf {
 			i++
 			continue
@@ -468,13 +468,11 @@ func CleanupOrphanRows(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 	return rows
 }
 
-// DropAllEmptyRows removes rows whose cells are all whitespace/empty.
-// Python's construct_table never emits a row that has no boxes assigned
-// to any (R,C), so the parity target is to keep only rows that contribute
-// at least one non-empty cell. Runs BEFORE CleanupOrphanRows so the
-// downstream "exactly one populated cell" check is not silently masking
-// a TSR false positive (e.g. a duplicate row component detected on top
-// of a "table projected row header").
+// DropAllEmptyRows removes rows whose cells are all whitespace/empty, keeping
+// only rows that contribute at least one non-empty cell. Runs BEFORE
+// CleanupOrphanRows so the downstream "exactly one populated cell" check does
+// not silently mask a TSR false positive (e.g. a duplicate row component
+// detected on top of a "table projected row header").
 func DropAllEmptyRows(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 	out := make([][]pdf.TSRCell, 0, len(rows))
 	for _, r := range rows {
@@ -493,9 +491,8 @@ func DropAllEmptyRows(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 }
 
 // mergeOrphanCell appends the lone cell at (from, col) into the target cell at
-// (to, col). Matches Python's tbl[to][col].extend(tbl[from][col]): when the
-// target already has text, the orphan text is appended after it. The target
-// keeps its own coordinates; only the text is merged.
+// (to, col). When the target already has text, the orphan text is appended
+// after it. The target keeps its own coordinates; only the text is merged.
 func mergeOrphanCell(rows [][]pdf.TSRCell, from, to, col int) {
 	target := &rows[to][col]
 	orphan := strings.TrimSpace(rows[from][col].Text)

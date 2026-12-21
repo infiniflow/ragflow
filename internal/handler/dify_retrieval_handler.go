@@ -21,22 +21,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-
-	"ragflow/internal/dao"
-	"ragflow/internal/permission"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/gin-gonic/gin"
@@ -52,14 +49,21 @@ type KBServiceIface interface {
 // ModelCreator supplies typed model instances to Dify retrieval.
 type ModelCreator interface {
 	NewEmbeddingModel(ctx context.Context, modelRef string) (*modelModule.EmbeddingModel, error)
-	NewDefaultChatModel(ctx context.Context) (*modelModule.ChatModel, error)
 }
 
 // MetadataServiceIface abstracts MetadataService for the Dify handler.
 type MetadataServiceIface interface {
+	// GetFlattedMetaByKBs is the bounded sample read (one request, no universe).
+	// Filtering uses metadataDocUniverseProvider below, whose read is complete.
 	GetFlattedMetaByKBs(ctx context.Context, kbIDs []string) (common.MetaData, error)
 	SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*service.SearchMetadataResponse, error)
 	LabelQuestion(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64
+}
+
+// metadataDocUniverseProvider is implemented by the real MetadataService;
+// test doubles that only implement MetadataServiceIface keep working.
+type metadataDocUniverseProvider interface {
+	GetFlattedMetaForFilter(ctx context.Context, kbIDs []string, needDocUniverse bool) (common.MetaData, []string, error)
 }
 
 // RetrievalServiceIface abstracts RetrievalService for the Dify handler.
@@ -78,7 +82,6 @@ type DocumentDAOIface interface {
 type difyRetrievalRequest struct {
 	KnowledgeID       string                 `json:"knowledge_id" form:"knowledge_id"`
 	Query             string                 `json:"query" form:"query"`
-	UseKG             bool                   `json:"use_kg" form:"use_kg"`
 	RetrievalSetting  *difyRetrievalSetting  `json:"retrieval_setting"`
 	MetadataCondition *difyMetadataCondition `json:"metadata_condition"`
 }
@@ -99,18 +102,6 @@ type difyCondition struct {
 type difyMetadataCondition struct {
 	Conditions []difyCondition `json:"conditions"`
 	Logic      string          `json:"logic"`
-}
-
-func canIncludeDifyKnowledgeGraph(readableDocumentIDs []string, totalDocuments int64, hasMetadataFilter bool) bool {
-	if hasMetadataFilter || totalDocuments <= 0 || int64(len(readableDocumentIDs)) != totalDocuments {
-		return false
-	}
-	for _, documentID := range readableDocumentIDs {
-		if documentID == service.NoMatchDocIDSentinel {
-			return false
-		}
-	}
-	return true
 }
 
 // toMetaFilterConditions converts Dify-format conditions to internal MetaFilterConditions.
@@ -159,8 +150,6 @@ type DifyRetrievalHandler struct {
 }
 
 // NewDifyRetrievalHandler creates a new DifyRetrievalHandler.
-// The KG pipeline is created inline when use_kg=true to avoid injecting
-// a pipeline that depends on per-request model configuration.
 func NewDifyRetrievalHandler(
 	kbSvc KBServiceIface,
 	modelFactory ModelCreator,
@@ -181,7 +170,6 @@ func NewDifyRetrievalHandler(
 }
 
 // Retrieval handles POST/GET /api/v1/dify/retrieval.
-// Matches Python: api/apps/restful_apis/dify_retrieval_api.py::retrieval()
 func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	_, errCode, errMsg := GetUser(c)
 	if errCode != common.CodeSuccess {
@@ -274,14 +262,47 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	// the same as the dataset retrieval path. Only conditions that were
 	// actually supplied, and matched nothing, narrow the search to the
 	// no-match sentinel.
-	metas, metaErr := h.metadataSvc.GetFlattedMetaByKBs(ctx, []string{req.KnowledgeID})
+	hasConditions := req.MetadataCondition != nil && len(req.MetadataCondition.Conditions) > 0
+	var metas common.MetaData
+	var universe []string
+	var conditions []service.MetaFilterCondition
+	if hasConditions {
+		// Validate and normalize before reading the store: an invalid condition
+		// is answered with a 400 and needs no metadata read at all.
+		normalized, normErr := service.NormalizeMetaFilterConditions(ctx, []string{req.KnowledgeID}, req.MetadataCondition.toMetaFilterConditions())
+		if normErr != nil {
+			common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, "invalid metadata_condition: "+normErr.Error())
+			return
+		}
+		conditions = normalized
+		// Only `empty` / `not empty` are evaluated against the document
+		// universe (the documents that have no metadata row at all); every
+		// other operator is answered from the metadata buckets, so the
+		// document-table read is skipped when no such condition is present.
+		needUniverse := service.MetaFilterConditionsNeedDocUniverse(conditions)
+		var metaErr error
+		if provider, ok := h.metadataSvc.(metadataDocUniverseProvider); ok {
+			metas, universe, metaErr = provider.GetFlattedMetaForFilter(ctx, []string{req.KnowledgeID}, needUniverse)
+		} else {
+			metas, metaErr = h.metadataSvc.GetFlattedMetaByKBs(ctx, []string{req.KnowledgeID})
+			universe = metas.DocIDs()
+		}
+		// Supplied conditions cannot be skipped when the store is unreadable:
+		// answering unfiltered would return the documents the caller asked to
+		// exclude. Fail the request instead (Python raises here too).
+		if metaErr != nil {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil,
+				fmt.Sprintf("failed to load document metadata: %v", metaErr))
+			return
+		}
+	}
 	var docIDs []string
-	if metaErr == nil && req.MetadataCondition != nil && len(req.MetadataCondition.Conditions) > 0 {
+	if hasConditions {
 		logic := req.MetadataCondition.Logic
 		if logic == "" {
 			logic = "and"
 		}
-		filteredIDs := service.ApplyMetaFilter(metas, req.MetadataCondition.toMetaFilterConditions(), logic)
+		filteredIDs := service.ApplyMetaFilterWithDocUniverse(metas, conditions, logic, universe)
 		docIDs = append(docIDs, filteredIDs...)
 		if len(docIDs) == 0 {
 			docIDs = []string{service.NoMatchDocIDSentinel}
@@ -292,7 +313,6 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, fmt.Sprintf("failed to resolve readable documents: %v", err))
 		return
 	}
-	readableDocumentIDs := append([]string(nil), docIDs...)
 	if len(docIDs) == 0 {
 		docIDs = []string{service.NoMatchDocIDSentinel}
 	}
@@ -335,39 +355,6 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 
 	// Enrich with child chunks
 	chunks := nlp.RetrievalByChildren(result.Chunks, []string{kb.TenantID}, h.docEngine, c.Request.Context())
-
-	// KG retrieval (optional)
-	hasMetadataFilter := req.MetadataCondition != nil && len(req.MetadataCondition.Conditions) > 0
-	canReadWholeDataset := false
-	if req.UseKG && !hasMetadataFilter && len(readableDocumentIDs) > 0 {
-		var totalDocuments int64
-		if err := dao.DB.WithContext(ctx).Model(&entity.Document{}).
-			Where("kb_id = ?", req.KnowledgeID).Count(&totalDocuments).Error; err != nil {
-			common.Warn("KG retrieval: failed to check readable document coverage", zap.String("kbID", req.KnowledgeID), zap.Error(err))
-		} else {
-			canReadWholeDataset = canIncludeDifyKnowledgeGraph(readableDocumentIDs, totalDocuments, hasMetadataFilter)
-		}
-	}
-	if req.UseKG && canReadWholeDataset {
-		chatModel, kgErr := h.modelFactory.NewDefaultChatModel(ctx)
-		if kgErr != nil {
-			common.Warn("KG retrieval: failed to get chat model", zap.String("kbID", req.KnowledgeID), zap.Error(kgErr))
-		} else if chatModel != nil {
-			kgPipeline := graph.NewPipeline(
-				h.docEngine,
-				[]string{req.KnowledgeID},
-				[]string{kb.TenantID},
-				req.Query,
-			)
-			kgPipeline.SetChatModel(chatModel)
-			kgPipeline.SetEmbModel(embModel)
-			if kgResult, kgErr := kgPipeline.Retrieval(c.Request.Context()); kgErr == nil {
-				if content, ok := kgResult["content_with_weight"].(string); ok && content != "" {
-					chunks = append([]map[string]interface{}{kgResult}, chunks...)
-				}
-			}
-		}
-	}
 
 	// Collect doc IDs and fetch documents
 	docIDSet := make(map[string]struct{})
@@ -436,7 +423,7 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		content, _ := ch["content_with_weight"].(string)
 
 		records = append(records, difyRecord{
-			Content:  content,
+			Content:  content + nlp.ImageEvidence(ch),
 			Score:    score,
 			Title:    title,
 			Metadata: meta,

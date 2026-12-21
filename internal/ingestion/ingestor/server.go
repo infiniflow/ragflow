@@ -91,7 +91,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	globalConfig := server.GetConfig()
 	logTokenizerCounters()
 
-	// The dataset-level post-processing consumer cluster (§11) is owned and run by
+	// The dataset-level post-processing consumer cluster is owned and run by
 	// the Ingestor: it is started inside ingestor.Start() and joined inside
 	// ingestor.Stop(), so its lifecycle matches the ingestor. The configured
 	// default LLM/embedding ids are passed so the LLM deduper is used (instead
@@ -205,11 +205,18 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	// Print RAGFlow version
 	common.Info(fmt.Sprintf("RAGFlow ingestion service version: %s", common.GetRAGFlowVersion()))
 
+	// Allocate a unique instance name for the admin heartbeat. A failed
+	// allocation must stop startup instead of falling back to a random name.
+	name, err := nextIngestorName(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Start heartbeat reporter to admin server
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeIngestion,
-		fmt.Sprintf("ingestor-%s", ingestor.ID()[:8]),
-		0,
+		name,
+		ingestorPort,
 		globalConfig.GetHeartbeatInterval(),
 	); hb != nil {
 		defer func() {

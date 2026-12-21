@@ -20,11 +20,153 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agentic_rag"
+	"ragflow/internal/common"
+	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 )
+
+type fakeCitationEngine struct {
+	engine.DocEngine
+	requests []*enginetypes.SearchRequest
+	chunks   []map[string]interface{}
+}
+
+func (e *fakeCitationEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	docIDs, _ := req.Filter["doc_id"].([]string)
+	result := &enginetypes.SearchResult{}
+	for _, chunk := range e.chunks {
+		if ids, ok := req.Filter["id"].([]string); ok && !slices.Contains(ids, chunk["id"].(string)) {
+			continue
+		}
+		docID, _ := chunk["doc_id"].(string)
+		if docIDs == nil || slices.Contains(docIDs, docID) {
+			result.Chunks = append(result.Chunks, chunk)
+		}
+	}
+	return result, nil
+}
+
+func useCitationTestEngine(t *testing.T, de *fakeCitationEngine) {
+	t.Helper()
+	previous := citationDocEngine
+	citationDocEngine = func() engine.DocEngine { return de }
+	t.Cleanup(func() { citationDocEngine = previous })
+}
+
+func TestFetchChunksByIDsAppliesDocumentScope(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bindScope  bool
+		docIDs     []string
+		wantSearch bool
+	}{
+		{name: "unbound", wantSearch: true},
+		{name: "nil scope", bindScope: true, wantSearch: true},
+		{name: "empty scope", bindScope: true, docIDs: []string{}},
+		{name: "matching document", bindScope: true, docIDs: []string{"allowed-doc"}, wantSearch: true},
+		{name: "manual no match", bindScope: true, docIDs: []string{NoMatchDocIDSentinel}, wantSearch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			de := &fakeCitationEngine{}
+			useCitationTestEngine(t, de)
+			ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+			if tc.bindScope {
+				ctx = agentic_rag.WithDocumentScope(ctx, tc.docIDs)
+			}
+			datasetIDs, chunkIDs := []string{"kb1"}, []string{"c-pdf", "c-txt"}
+			got := fetchChunksByIDs(ctx, datasetIDs, chunkIDs)
+			if !tc.wantSearch {
+				if got != nil || len(de.requests) != 0 {
+					t.Fatalf("empty scope returned %v and made %d searches", got, len(de.requests))
+				}
+				return
+			}
+			if len(de.requests) != 1 {
+				t.Fatalf("made %d searches, want 1", len(de.requests))
+			}
+			req := de.requests[0]
+			wantFilter := map[string]interface{}{"id": chunkIDs}
+			if tc.docIDs != nil {
+				wantFilter["doc_id"] = tc.docIDs
+			}
+			if !slices.Equal(req.KbIDs, datasetIDs) || !reflect.DeepEqual(req.Filter, wantFilter) {
+				t.Fatalf("search datasets and filter = %v, %v, want %v, %v", req.KbIDs, req.Filter, datasetIDs, wantFilter)
+			}
+		})
+	}
+}
+
+func TestBuildCodexReferenceAppliesDocumentScope(t *testing.T) {
+	useCitationTestEngine(t, &fakeCitationEngine{chunks: []map[string]interface{}{
+		{"id": "c-pdf", "doc_id": "allowed-doc", "docnm_kwd": "allowed.pdf"},
+		{"id": "c-txt", "doc_id": "excluded-doc", "docnm_kwd": "excluded.txt"},
+	}})
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+	ctx = agentic_rag.WithDocumentScope(ctx, []string{"allowed-doc"})
+	answer := "PDF evidence. (doc: allowed.pdf, doc_id: allowed-doc, chunk_id: c-pdf, snippet: \"PDF evidence\")\n" +
+		"TXT evidence. (doc: excluded.txt, doc_id: excluded-doc, chunk_id: c-txt, snippet: \"TXT evidence\")"
+
+	ref, marked := (&ChatPipelineService{}).buildCodexReference(ctx, "tenant-1", []string{"kb1"}, answer)
+	chunks, ok := ref["chunks"].([]map[string]interface{})
+	if !ok || len(chunks) != 1 || chunks[0]["id"] != "c-pdf" || chunks[0]["document_name"] != "allowed.pdf" {
+		t.Fatalf("citation chunks = %v, want only the allowed PDF chunk", ref["chunks"])
+	}
+	wantAggs := []interface{}{map[string]interface{}{"doc_id": "allowed-doc", "doc_name": "allowed.pdf", "count": 1}}
+	if !reflect.DeepEqual(ref["doc_aggs"], wantAggs) {
+		t.Fatalf("citation documents = %v, want %v", ref["doc_aggs"], wantAggs)
+	}
+	if !strings.HasPrefix(marked, "PDF evidence. [ID:0]\n") || strings.Count(marked, "[ID:") != 1 {
+		t.Fatalf("citation markers do not match the PDF reference at index 0: %q", marked)
+	}
+}
+
+func TestBuildAgenticReferenceAppliesDocumentScope(t *testing.T) {
+	de := &fakeCitationEngine{chunks: []map[string]interface{}{
+		{"id": "c-pdf", "doc_id": "allowed-doc", "docnm_kwd": "allowed.pdf"},
+	}}
+	useCitationTestEngine(t, de)
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
+	docIDs := []string{"allowed-doc"}
+	answer := `PDF evidence. (doc: allowed.pdf, doc_id: allowed-doc, chunk_id: c-pdf, snippet: "PDF evidence")`
+	draft := agenticDraft{answer: answer}
+	ref := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb1"}, docIDs, &draft, agentic_rag.NewEvidenceRegistry())
+	marked := draft.answer
+	if len(de.requests) != 1 || !reflect.DeepEqual(de.requests[0].Filter["doc_id"], docIDs) {
+		t.Fatalf("citation lookup did not apply document scope %v: %v", docIDs, de.requests)
+	}
+	chunks, ok := ref["chunks"].([]map[string]interface{})
+	if !ok || len(chunks) != 1 || chunks[0]["id"] != "c-pdf" || marked != "PDF evidence. [ID:0]" {
+		t.Fatalf("expected the allowed chunk at citation index 0, got reference %v and answer %q", ref, marked)
+	}
+}
+
+func TestNativeChatAgenticCitationOrder(t *testing.T) {
+	engine := &fakeCitationEngine{chunks: []map[string]any{{"id": "c1", "doc_id": "d1"}, {"id": "c3", "doc_id": "d3"}}}
+	useCitationTestEngine(t, engine)
+	registry := agentic_rag.NewEvidenceRegistry()
+	for _, id := range []string{"c1", "c2", "c3"} {
+		registry.Stamp(id)
+	}
+	draft := agenticDraft{blocks: []turnBlock{{BlockID: "r1", Kind: "reasoning", Text: "A [ID:2]"}}, answer: "B [ID:0] C [ID:1]"}
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb": "tenant"})
+	reference := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb"}, nil, &draft, registry)
+	chunks, ok := reference["chunks"].([]map[string]any)
+	if !ok || len(chunks) != 2 || chunks[0]["id"] != "c3" || chunks[1]["id"] != "c1" {
+		t.Fatalf("unexpected citation order: %v", reference)
+	}
+	if draft.blocks[0].Text != "A [ID:0]" || draft.answer != "B [ID:1] C " || len(engine.requests) != 1 {
+		t.Fatalf("draft=%+v, refs=%v", draft, reference)
+	}
+}
 
 func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 	for _, answer := range []string{
@@ -38,7 +180,9 @@ func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 			registry.StampWebResult(web)
 			registry.StampWebResult(agentic_rag.WebResult{URL: "https://example.com/uncited", Content: "Other facts."})
 			s := &ChatPipelineService{}
-			reference, marked := s.buildAgenticReference(t.Context(), []string{"kb"}, answer, registry)
+			draft := agenticDraft{answer: answer}
+			reference := s.buildAgenticReference(t.Context(), []string{"kb"}, nil, &draft, registry)
+			marked := draft.answer
 			if !strings.Contains(marked, "[ID:0]") || strings.Contains(marked, "[ID:1]") {
 				t.Errorf("citation was not compacted to its reference position: %q", marked)
 			}
@@ -404,6 +548,256 @@ func TestCitationStreamFilter(t *testing.T) {
 	}
 }
 
+// TestStripCitations pins that the answer path removes every citation shape it
+// accepts, the bare "ref12" shape included.
+func TestStripCitations(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"Answer ref12 here [ID:2].", "Answer  here ."},
+		{"a (ID: 1) b 【ID: 2】 c (**ID:3**) d [ID:Slot 0] e ##4$$", "a  b  c  d  e "},
+		{"[2024][guide](https://example.com)", "[2024][guide](https://example.com)"},
+	}
+	for _, c := range cases {
+		if got := stripCitations(c.in); got != c.want {
+			t.Errorf("stripCitations(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestHistoryMessageContent pins what a history message keeps on its way back
+// to the model: a previous answer loses its [ID:n] markers in every delimited
+// spelling, so the model cannot reuse that turn's numbering in a new answer,
+// but keeps a bare "ref123", which may be ordinary text, while user
+// messages keep their text and only lose the ##n$$ markers.
+func TestHistoryMessageContent(t *testing.T) {
+	cases := []struct {
+		name, role, in, want string
+	}{
+		{"answer markers", "assistant", "Delibera n. 815 sugli elicotteri [ID:20] e [ID: 21].", "Delibera n. 815 sugli elicotteri  e ."},
+		{"answer legacy markers", "assistant", "testo ##3$$ fine", "testo  fine"},
+		{"answer without markers", "assistant", "nessuna citazione", "nessuna citazione"},
+		{"answer keeps ref text", "assistant", "The filing is ref123 [ID:2].", "The filing is ref123 ."},
+		{"answer delimited bad markers", "assistant", "a (ID: 1) b 【ID: 2】 c (**ID:3**) d [ID:4-5]", "a  b  c  d "},
+		{"user keeps brackets", "user", "cosa dice [ID:3]?", "cosa dice [ID:3]?"},
+		{"user legacy markers", "user", "testo ##3$$ fine", "testo  fine"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent(c.role, c.in); got != c.want {
+				t.Fatalf("historyMessageContent(%q, %q) = %q, want %q", c.role, c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentStripsBareMarkers pins that a previous answer also
+// loses the bare "[n]" markers, which ExtractCitationMarkers reads as
+// citations, while the brackets of code and of a subscript survive and a user
+// message is left alone. Every answer here cites the index its bare marker
+// repeats: that is what makes the marker a citation rather than content.
+func TestHistoryMessageContentStripsBareMarkers(t *testing.T) {
+	cases := []struct {
+		name, role, in, want string
+	}{
+		{"bare marker", "assistant", "La giunta ha approvato la delibera [3]. Fonte [ID:3].", "La giunta ha approvato la delibera . Fonte ."},
+		{"bare and canonical", "assistant", "testo [3] e [ID:3] fine", "testo  e  fine"},
+		{"arabic digits", "assistant", "testo [\u0663] fine [ID:\u0663]", "testo  fine "},
+		{"arabic bare with ascii citation", "assistant", "testo [\u0663] fine [ID:3]", "testo  fine "},
+		{"subscript", "assistant", "Leggi arr[0] e poi x[12] [4]. [ID:0][ID:12][ID:4]", "Leggi arr[0] e poi x[12] . "},
+		{"code span", "assistant", "Usa `a[1]` cosi\u0300 [2]. [ID:1][ID:2]", "Usa `a[1]` cosi\u0300 . "},
+		{"code block", "assistant", "prima [1]\n```go\nv := arr[2]\nw := m[3]\n```\ndopo [4] [ID:1][ID:2][ID:3][ID:4]", "prima \n```go\nv := arr[2]\nw := m[3]\n```\ndopo  "},
+		{"unterminated code block", "assistant", "prima [1] [ID:1]\n```go\nv := m[2]\n", "prima  \n```go\nv := m[2]\n"},
+		{"range covers the bare marker", "assistant", "primo [2] poi [ID:1-3]", "primo  poi "},
+		{"slot citation covers the bare marker", "assistant", "primo [0] poi [ID:Slot 0]", "primo  poi "},
+		{"legacy marker covers the bare marker", "assistant", "primo [7] poi ##7$$", "primo  poi "},
+		{"user keeps bare marker", "user", "cosa dice [3]?", "cosa dice [3]?"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent(c.role, c.in); got != c.want {
+				t.Fatalf("historyMessageContent(%q, %q) = %q, want %q", c.role, c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentKeepsUncitedNumbers pins that a number an answer
+// did not cite stays, so a follow-up that depends on it still has it. The
+// bracketed year of "the allowed years are [2024]" is the shape that made the
+// blind strip destructive: it reads as a citation and is content.
+func TestHistoryMessageContentKeepsUncitedNumbers(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"no citation in the turn", "The allowed years are [2024].", "The allowed years are [2024]."},
+		{"cited turn, uncited number", "Il bilancio [ID:2] copre gli anni [2024].", "Il bilancio  copre gli anni [2024]."},
+		{"cited turn, uncited small number", "Vedi il capitolo [3] della relazione [ID:1].", "Vedi il capitolo [3] della relazione ."},
+		{"json array of one element", "La risposta e\u0300 [1] quando il campo manca.", "La risposta e\u0300 [1] quando il campo manca."},
+		// A bare "ref123" survives as text, so it cannot prove index 123 was
+		// cited: reading it as evidence would cost the number its own answer
+		// carries.
+		{"bare ref text is not evidence", "The filing is ref123 and the allowed years are [123].", "The filing is ref123 and the allowed years are [123]."},
+		{"ref= is evidence, it is removed too", "Fonte ref=123, anno [123].", "Fonte , anno ."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentKeepsTildeFencedCode pins that the other fence
+// CommonMark defines protects its content as the backtick one does: inside it
+// a bare marker is source text, whatever the turn cited.
+func TestHistoryMessageContentKeepsTildeFencedCode(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"tilde fence", "prima [1]\n~~~json\n{\"years\": [1]}\n~~~\ndopo [1] [ID:1]", "prima \n~~~json\n{\"years\": [1]}\n~~~\ndopo  "},
+		{"unterminated tilde fence", "prima [1] [ID:1]\n~~~json\n{\"years\": [1]}\n", "prima  \n~~~json\n{\"years\": [1]}\n"},
+		{"strikethrough is not a fence", "il testo ~~vecchio~~ [1] [ID:1]", "il testo ~~vecchio~~  "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentStripsMarkersAfterLetters pins that a marker goes
+// even where the character before it is a letter, which happens wherever a
+// script writes no space before its punctuation. The answer path reads such a
+// marker as a citation of the new turn's passages, so leaving it in is the
+// defect, and an indexed expression is told apart by the turn's citations
+// rather than by that character.
+func TestHistoryMessageContentStripsMarkersAfterLetters(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"chinese prose", "\u6839\u636e\u6587\u4ef6[ID:3]\uff0c\u51b3\u8bae\u5df2\u901a\u8fc7[3]\u3002", "\u6839\u636e\u6587\u4ef6\uff0c\u51b3\u8bae\u5df2\u901a\u8fc7\u3002"},
+		{"japanese prose", "\u6c7a\u8b70\u306f\u901a\u904e\u3057\u305f[2]\u3002[ID:2]", "\u6c7a\u8b70\u306f\u901a\u904e\u3057\u305f\u3002"},
+		{"chinese prose, uncited index", "\u51b3\u8bae\u5df2\u901a\u8fc7[3]\u3002", "\u51b3\u8bae\u5df2\u901a\u8fc7[3]\u3002"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentKeepsIndexedExpressions pins that an indexed
+// expression keeps its brackets whether or not the turn cited that index: the
+// identifier before it is evidence of its own, and an answer about code cites
+// passages whose numbers its arrays also use.
+func TestHistoryMessageContentKeepsIndexedExpressions(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"cited index", "Il valore e\u0300 arr[3] come nel brano [ID:3].", "Il valore e\u0300 arr[3] come nel brano ."},
+		{"uncited index", "Il valore e\u0300 arr[3].", "Il valore e\u0300 arr[3]."},
+		{"underscore identifier", "Il valore e\u0300 my_arr[3] [ID:3]", "Il valore e\u0300 my_arr[3] "},
+		{"digit before the bracket", "Il valore e\u0300 x2[3] [ID:3]", "Il valore e\u0300 x2[3] "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// The answer path must keep reading a bare "[n]" as a citation: the history
+// strip exists because it does.
+func TestExtractCitationMarkersReadsBareMarker(t *testing.T) {
+	if got := ExtractCitationMarkers("approvata [3].", 8); len(got) != 1 || got[0] != 3 {
+		t.Fatalf("ExtractCitationMarkers(\"approvata [3].\") = %v, want [3]", got)
+	}
+}
+
+// promptRecordingDriver records the system prompt FullQuestion sends.
+type promptRecordingDriver struct {
+	*modelModule.DummyModel
+	system string
+}
+
+func (d *promptRecordingDriver) ChatWithMessages(
+	ctx context.Context,
+	modelName string,
+	messages []modelModule.Message,
+	apiConfig *modelModule.APIConfig,
+	chatModelConfig *modelModule.ChatConfig,
+	modelUsage *common.ModelUsage,
+) (*modelModule.ChatResponse, error) {
+	if len(messages) > 0 {
+		d.system, _ = messages[0].Content.(string)
+	}
+	answer := "refined question"
+	return &modelModule.ChatResponse{Answer: &answer}, nil
+}
+
+// TestFullQuestionStripsCitationMarkersFromHistory pins that the multi-turn
+// refinement prompt carries prior answers without their [ID:n] or ##n$$
+// citation markers, which would otherwise leak into the rewritten question.
+func TestFullQuestionStripsCitationMarkersFromHistory(t *testing.T) {
+	driver := &promptRecordingDriver{DummyModel: modelModule.NewDummyModel(nil, modelModule.URLSuffix{})}
+	modelName := "dummy"
+	chatModel := &modelModule.ChatModel{ModelDriver: driver, ModelName: &modelName, APIConfig: &modelModule.APIConfig{}}
+	messages := []map[string]interface{}{
+		{"role": "user", "content": "Which acts were approved?"},
+		{"role": "assistant", "content": "Act 12 [ID:0] and act 14 [ID:3] ##1$$ were approved."},
+		{"role": "user", "content": "And who signed them?"},
+	}
+	if _, err := FullQuestion(t.Context(), chatModel, messages, ""); err != nil {
+		t.Fatalf("FullQuestion: %v", err)
+	}
+	for _, marker := range []string{"[ID:0]", "[ID:3]", "##1$$"} {
+		if strings.Contains(driver.system, marker) {
+			t.Errorf("refinement prompt still contains %q:\n%s", marker, driver.system)
+		}
+	}
+	if !strings.Contains(driver.system, "Act 12") || !strings.Contains(driver.system, "act 14") {
+		t.Errorf("refinement prompt lost the answer text:\n%s", driver.system)
+	}
+}
+
+// TestConvertMessagesToEinoStripsCitationMarkers pins that the agentic path
+// receives prior answers without their [ID:n] markers, which would otherwise
+// resolve against the new run's evidence numbering, and user turns without
+// ##n$$ markers.
+func TestConvertMessagesToEinoStripsCitationMarkers(t *testing.T) {
+	s := &ChatPipelineService{}
+	out, err := s.convertMessagesToEino(t.Context(), "chat", []map[string]interface{}{
+		{"role": "user", "content": "Which acts were approved? ##2$$"},
+		{"role": "assistant", "content": "Act 12 [ID:0] and act 14 [ID:3] were approved."},
+		{"role": "user", "content": "And who signed them?"},
+	})
+	if err != nil {
+		t.Fatalf("convertMessagesToEino: %v", err)
+	}
+	if len(out) != 3 {
+		t.Fatalf("converted %d messages, want 3", len(out))
+	}
+	for i, msg := range out {
+		for _, marker := range []string{"[ID:0]", "[ID:3]", "##2$$"} {
+			if strings.Contains(msg.Content, marker) {
+				t.Errorf("message %d (%s) still contains %q: %q", i, msg.Role, marker, msg.Content)
+			}
+		}
+	}
+	if !strings.Contains(out[1].Content, "Act 12") || !strings.Contains(out[1].Content, "act 14") {
+		t.Errorf("assistant message lost its text: %q", out[1].Content)
+	}
+	if !strings.Contains(out[0].Content, "Which acts were approved?") {
+		t.Errorf("user message lost its text: %q", out[0].Content)
+	}
+}
+
 func TestCitationStreamFilterHoldsRefMarkersAcrossDeltas(t *testing.T) {
 	var filter citationStreamFilter
 	if got := filter.write("Answer [ref="); got != "Answer " {
@@ -411,5 +805,22 @@ func TestCitationStreamFilterHoldsRefMarkersAcrossDeltas(t *testing.T) {
 	}
 	if got := filter.write("14] continues."); got != " continues." {
 		t.Fatalf("completed ref marker leaked into stream: %q", got)
+	}
+}
+
+func TestAgenticCitationResolvesParentImages(t *testing.T) {
+	parent := map[string]any{"id": "mom", "doc_id": "doc", "kb_id": []any{"kb"}, "content_with_weight": "full"}
+	entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-img"}})
+	de := &fakeCitationEngine{chunks: []map[string]any{{"id": "child", "doc_id": "doc", "kb_id": "kb", "mom_id": "mom"}, parent}}
+	useCitationTestEngine(t, de)
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb": "tenant"})
+	rows := fetchChunksByIDs(ctx, []string{"kb"}, []string{"child"})
+	if len(rows) != 1 || rows[0]["id"] != "child" || rows[0]["chunk_id"] != "mom" || len(entity.StoredChunkImageRefs(rows[0])) != 1 || len(de.requests) != 2 || !de.requests[1].IncludeUnavailable {
+		t.Fatalf("missing parent citation: %v", rows)
+	}
+	parent["doc_id"] = "different"
+	rows = fetchChunksByIDs(ctx, []string{"kb"}, []string{"child"})
+	if len(rows) != 1 || len(entity.StoredChunkImageRefs(rows[0])) != 0 {
+		t.Fatal("parent crossed document boundary")
 	}
 }
