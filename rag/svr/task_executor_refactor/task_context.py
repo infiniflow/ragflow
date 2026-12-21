@@ -279,14 +279,26 @@ class TaskContext:
         self._write_interceptor = write_interceptor
         self._recording_context = recording_context
 
-        # Prepare progress callback and set it on the context
-        progress_cb = partial(
+        # Prepare progress callback and set it on the context.
+        #
+        # The callback also records whether this run reported a hard failure
+        # (``progress_cb(-1, ...)``), so the worker can tell "the parser failed"
+        # apart from "the document parsed cleanly but produced no chunks"
+        # without reading the task row back (infiniflow/ragflow#18013).
+        bound_progress = partial(
             callbacks.progress,
             self.id,
             self.from_page,
             self.to_page,
         )
-        self._progress_cb = progress_cb
+        self._failure_signaled = False
+
+        def _progress_cb(prog=None, msg="Processing..."):
+            if prog is not None and prog < 0:
+                self._failure_signaled = True
+            return bound_progress(prog=prog, msg=msg)
+
+        self._progress_cb = _progress_cb
 
     # =========================================================================
     # Core task identity properties
@@ -536,3 +548,13 @@ class TaskContext:
         Falls back to progress_callback if progress_cb is not set.
         """
         return self._progress_cb
+
+    @property
+    def failure_signaled(self) -> bool:
+        """Whether this run reported a hard failure through the progress callback.
+
+        Set once a callback reports negative progress, and never cleared, so a
+        later completion callback cannot turn a failed run into a done one
+        (infiniflow/ragflow#18013).
+        """
+        return self._failure_signaled

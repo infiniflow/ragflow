@@ -2218,8 +2218,12 @@ class VisionParser(RAGFlowPdfParser):
         # (qwen-VL returning empty for page batches 2+ while the first batch
         # succeeded).
         if not all_docs and self.page_images:
+            # No terminal progress value: a batch whose pages all reported -1
+            # must keep that failure state, and a batch that simply returned no
+            # text is decided by the worker from the chunk result and the
+            # recorded failure signal (infiniflow/ragflow#18013).
             callback(
-                1.0,
+                None,
                 f"VisionParser processed {len(self.page_images)} page(s) "
                 f"(pages {from_page + 1}-{min(to_page, total_pdf_pages)}) but the vision model returned no text. "
                 f"Check the configured layout_recognizer model configuration.",
