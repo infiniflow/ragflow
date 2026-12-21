@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package syncer
@@ -21,7 +21,6 @@ import (
 	"errors"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/utility"
 	"sync"
 	"time"
 
@@ -130,6 +129,11 @@ func (s *Scheduler) publishStartupTasks(ctx context.Context) error {
 	if _, err := s.taskDAO.RecoverRunning(ctx); err != nil {
 		return err
 	}
+
+	// Desktop builds catch up on changes that happened while the process was
+	// not running, and keep a watcher for the ones that happen now. The server
+	// build registers nothing here.
+	startLocalSourceWatcher(ctx, s.taskDAO)
 
 	var cursor *dao.ScheduledSyncTaskCursor
 	for {
@@ -267,7 +271,7 @@ func (s *Scheduler) taskDelay(task dao.ScheduledSyncTask, now time.Time) (time.D
 	case dao.TaskTypeSync:
 		freq = task.ConnectorRefreshFreq
 	case dao.TaskTypePrune:
-		if !utility.ConfigBool(task.ConnectorConfig, "sync_deleted_files") {
+		if !dao.SyncDeletedFilesEnabled(task.ConnectorSource, task.ConnectorConfig) {
 			return 0, false
 		}
 		freq = task.ConnectorPruneFreq

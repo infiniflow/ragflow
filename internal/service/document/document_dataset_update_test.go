@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -9,9 +25,85 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 )
+
+func TestGeneralParserSettingsSupportRuntimeFileFamilies(t *testing.T) {
+	for _, file := range []struct{ name, parserID string }{
+		{"report.json", "general"},
+		{"handbook.epub", "naive"},
+		{"notes.txt", "general"},
+	} {
+		t.Run(file.name, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			ctx := documentTestContext(t.Context())
+			dsl, err := service.LoadPipelineDSL(ctx, false, "general", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaults, err := pipelinepkg.BuildParserConfig(dsl, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+			if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Updates(map[string]any{
+				"parser_id": "general", "parser_config": defaults, "permission": "me",
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			insertNamedTestDoc(t, "doc-1", "kb-1", file.name, 0, 0)
+			docConfig := defaults
+			if file.parserID == "naive" {
+				docConfig = entity.JSONMap{"chunk_token_num": 512}
+			}
+			if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(map[string]any{
+				"parser_id": file.parserID, "parser_config": docConfig, "progress": 0,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			svc := testDocumentService(t)
+			const chunker = "GeneralChunker:SixApplesFall"
+			assertChunkSize := func(t *testing.T, want any) {
+				t.Helper()
+				stored, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := stored.ParserConfig[chunker].(map[string]any)["chunk_token_size"]; got != want {
+					t.Fatalf("stored chunk_token_size = %v, want %v", got, want)
+				}
+			}
+			t.Run("patch", func(t *testing.T) {
+				_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
+					ParserConfig: map[string]any{chunker: map[string]any{"chunk_token_size": float64(256)}},
+				}, map[string]bool{"parser_config": true})
+				if err != nil || code != common.CodeSuccess {
+					t.Fatalf("patch: code=%d err=%v", code, err)
+				}
+				assertChunkSize(t, float64(256))
+			})
+			t.Run("apply", func(t *testing.T) {
+				_, code, err := svc.ApplyDatasetParserConfig(ctx, "kb-1", nil)
+				if err != nil || code != common.CodeSuccess {
+					t.Fatalf("apply: code=%d err=%v", code, err)
+				}
+				assertChunkSize(t, defaults[chunker].(map[string]any)["chunk_token_size"])
+			})
+			t.Run("unsupported switch", func(t *testing.T) {
+				_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
+					ParseType: new(1),
+					ParserID:  new("manual"),
+				}, map[string]bool{"parse_type": true, "parser_id": true})
+				if code != common.CodeDataError || err == nil || !strings.Contains(err.Error(), "does not support file type") {
+					t.Fatalf("switch to Manual: code=%d err=%v", code, err)
+				}
+			})
+		})
+	}
+}
 
 func TestUpdateDatasetDocumentParentChildPatchUsesRequestedFields(t *testing.T) {
 	for _, tc := range []struct {

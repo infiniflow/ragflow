@@ -110,8 +110,8 @@ func setupUserDeletionDB(t *testing.T) *gorm.DB {
 	models := []interface{}{
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{},
 		&entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.File{}, &entity.File2Document{},
-		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{},
-		&entity.API4Conversation{}, &entity.API4ConversationMessage{}, &entity.API4ConversationReference{},
+		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{},
+		&entity.API4Conversation{}, &entity.API4ConversationMessage{},
 		&entity.ChatChannel{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{},
 		&entity.Search{}, &entity.Memory{}, &entity.MemoryTask{}, &entity.MCPServer{},
 		&entity.SkillSearchConfig{},
@@ -163,11 +163,16 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 	insert("INSERT INTO conversation (id, dialog_id, user_id) VALUES (?, ?, ?)", "own-conversation", "own-chat", "user-1")
 	insert("INSERT INTO conversation (id, dialog_id, user_id) VALUES (?, ?, ?)", "joined-conversation", "team-chat", "user-1")
 	insert("INSERT INTO conversation (id, dialog_id, user_id) VALUES (?, ?, ?)", "other-conversation", "team-chat", "user-2")
-	insert("INSERT INTO conversation_message (conversation_id, position, metadata) VALUES (?, ?, ?)", "own-conversation", 0, "{}")
-	insert("INSERT INTO conversation_reference (conversation_id, position, reference) VALUES (?, ?, ?)", "own-conversation", 0, "{}")
+	turn := newChatTurn("own-conversation", "user-1", "user-1", "question")
+	if err := dao.DB.Create(turn).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Create(&entity.ChatTurnOperation{TurnID: turn.ID, OperationID: "op", Replay: "private"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	insert("INSERT INTO conversation_message (conversation_id, position, metadata, reference) VALUES (?, ?, ?, ?)", "own-conversation", 0, "{}", "{}")
 	insert("INSERT INTO api_4_conversation (id, dialog_id, user_id) VALUES (?, ?, ?)", "own-api-conversation", "own-chat", "user-1")
-	insert("INSERT INTO api_4_conversation_message (conversation_id, position, metadata) VALUES (?, ?, ?)", "own-api-conversation", 0, "{}")
-	insert("INSERT INTO api_4_conversation_reference (conversation_id, position, reference) VALUES (?, ?, ?)", "own-api-conversation", 0, "{}")
+	insert("INSERT INTO api_4_conversation_message (conversation_id, position, metadata, reference) VALUES (?, ?, ?, ?)", "own-api-conversation", 0, "{}", "{}")
 	insert("INSERT INTO user_canvas (id, user_id, tags, canvas_category) VALUES (?, ?, ?, ?)", "agent", "user-1", "", "agent_canvas")
 	insert("INSERT INTO user_canvas_version (id, user_canvas_id) VALUES (?, ?)", "agent-version", "agent")
 	insert("INSERT INTO api_4_conversation (id, dialog_id, user_id) VALUES (?, ?, ?)", "agent-conversation", "agent", "external-user")
@@ -197,6 +202,12 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 	}
 	if warnings := service.CleanupUserExternal(t.Context(), snapshot); len(warnings) != 0 {
 		t.Fatalf("CleanupUserExternal warnings: %v", warnings)
+	}
+	for _, table := range []any{&entity.ChatTurn{}, &entity.ChatTurnOperation{}} {
+		var count int64
+		if err := dao.DB.Model(table).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("remaining %T rows: %d, %v", table, count, err)
+		}
 	}
 	for _, table := range []string{"evaluation_datasets", "evaluation_cases", "evaluation_runs", "evaluation_results"} {
 		var count int64
@@ -228,7 +239,7 @@ func TestDeleteUserRemovesOwnedDataAndJoinedDocuments(t *testing.T) {
 			t.Fatalf("%s retained deleted resource %s", item[0], item[1])
 		}
 	}
-	for _, table := range []string{"conversation_message", "conversation_reference", "api_4_conversation_message", "api_4_conversation_reference", "file2document"} {
+	for _, table := range []string{"conversation_message", "api_4_conversation_message", "file2document"} {
 		var count int64
 		want := int64(0)
 		if table == "file2document" {

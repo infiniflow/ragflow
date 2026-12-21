@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -29,11 +29,10 @@ import (
 
 // EnvImageRasterMaxBytes names the environment variable that sets the
 // decoded-raster byte ceiling for image parsing (media dispatch and inline
-// vision images). It mirrors Python's picture.py, which imposes no image size
-// guard at all: length/width are unbounded and the raster-byte ceiling is opt
-// in. A value of 0 (the default when unset, empty, or invalid/negative) means
-// unlimited. When set to N > 0 (bytes), a decoded raster larger than N bytes
-// (modelled as width * height * 4 for an 8-bit RGBA raster) is rejected.
+// vision images). Length/width are unbounded and the raster-byte ceiling is
+// opt-in: a value of 0 (the default when unset, empty, or invalid/negative)
+// means unlimited. When set to N > 0 (bytes), a decoded raster larger than N
+// bytes (modelled as width * height * 4 for an 8-bit RGBA raster) is rejected.
 //
 // Operator guidance: with the default (unlimited) ceiling, a highly
 // compressible image can still exhaust the ingestion worker's heap during
@@ -73,8 +72,8 @@ func resolveImageRasterMaxBytes() int64 {
 
 // CheckImageRasterLimit returns an error if a w-by-h image's decoded RGBA
 // raster would exceed the opt-in byte ceiling (ImageRasterMaxBytes). Edge
-// (length/width) limits are intentionally absent to match Python's picture.py.
-// A zero ceiling means unlimited and always passes.
+// (length/width) limits are intentionally absent. A zero ceiling means
+// unlimited and always passes.
 //
 // The raster is modelled as 4 bytes/pixel (8-bit RGBA); see EnvImageRasterMaxBytes
 // for the 16-bit headroom note. The product is computed in uint64 so extreme

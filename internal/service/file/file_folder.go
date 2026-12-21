@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -65,7 +81,7 @@ func (s *FileService) ListFilesForTenant(ctx context.Context, tenantID, accessUs
 			return nil, err
 		}
 	}
-	if err := validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+	if err := s.validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
 		return nil, err
 	}
 	return s.listFiles(ctx, tenantID, accessUserID, pfID, page, pageSize, terms, keywords)
@@ -171,8 +187,7 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 	}, nil
 }
 
-// initDatasetDocs initializes dataset documents for tenant
-// This matches Python's FileService.init_dataset_docs method
+// initDatasetDocs initializes dataset documents for tenant.
 func (s *FileService) initDatasetDocs(ctx context.Context, rootID, tenantID string) error {
 	return s.fileDAO.InitDatasetDocs(ctx, dao.DB, rootID, tenantID, s.file2DocumentDAO)
 }
@@ -330,7 +345,7 @@ func (s *FileService) GetAllParentFoldersForTenant(ctx context.Context, tenantID
 			return nil, err
 		}
 	}
-	if err := validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+	if err := s.validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
 		return nil, err
 	}
 	return s.getAllParentFolders(ctx, tenantID, accessUserID, fileID)
@@ -383,33 +398,27 @@ func (s *FileService) checkFilePathAccessForOwner(ctx context.Context, tenantID,
 		if folder.TenantID != tenantID {
 			return permission.ErrResourceNotFound
 		}
-		if err := checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
+		if err = checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateFileAccessOwner(ctx context.Context, tenantID, userID, accessUserID string) error {
+func (s *FileService) validateFileAccessOwner(ctx context.Context, tenantID, userID, accessUserID string) error {
 	if accessUserID == userID {
 		return nil
 	}
 	if tenantID == userID {
 		return permission.ErrResourceNotFound
 	}
-	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+	if _, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return permission.ErrResourceNotFound
 		}
 		return err
 	}
 	return nil
-}
-
-// GetDocCount gets document count for a tenant
-func (s *FileService) GetDocCount(ctx context.Context, tenantID string) (int64, error) {
-	documentDAO := dao.NewDocumentDAO()
-	return documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
 }
 
 func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *entity.File, names []string, count int, tenantID string) (*entity.File, error) {

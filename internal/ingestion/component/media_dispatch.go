@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Media dispatch runs image OCR, table structure recognition, optional vision
@@ -432,9 +432,8 @@ func describeImage(
 	// --- Optional VLM description ---
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
-	// setup's lang is not consulted here: it is an OCR engine input (see
-	// pdf_vision_dispatch.go) and its old implicit default was the subject of
-	// issue #20727.
+	// setup's lang is not consulted here because it is an OCR engine input
+	// (see pdf_vision_dispatch.go).
 	lang := resolveVisionLanguage(inputs, vision.language)
 	if tenantID == "" {
 		return "", []string{"image VLM enhancement skipped: tenant ID is missing"}
@@ -655,38 +654,4 @@ func writeTempAudioFile(filename string, binary []byte) (string, error) {
 		return "", err
 	}
 	return tmp.Name(), nil
-}
-
-// videoMIME maps common video filename extensions to MIME types
-// for constructing base64 data URIs. Retained as a reference for the
-// future real video-parsing implementation (provider-specific frame
-// extraction / inline_data / file://); not currently used because
-// maybeDispatchVideo returns an explicit unsupported error.
-func videoMIME(filename string) string {
-	dot := strings.LastIndex(filename, ".")
-	if dot == -1 {
-		return "video/mp4"
-	}
-	switch strings.ToLower(filename[dot+1:]) {
-	case "mp4":
-		return "video/mp4"
-	case "avi":
-		return "video/x-msvideo"
-	case "mkv":
-		return "video/x-matroska"
-	case "mov":
-		return "video/quicktime"
-	case "wmv":
-		return "video/x-ms-wmv"
-	case "flv":
-		return "video/x-flv"
-	case "webm":
-		return "video/webm"
-	case "mpeg", "mpg":
-		return "video/mpeg"
-	case "3gp":
-		return "video/3gpp"
-	default:
-		return "video/mp4"
-	}
 }

@@ -243,3 +243,48 @@ func TestGetMetadataFieldTypesReadsTheRegistry(t *testing.T) {
 		t.Fatalf("note = %#v, want the recorded string", note)
 	}
 }
+
+func TestCanPushDownMetaFiltersUsesFieldTypes(t *testing.T) {
+	pushServiceDB(t, setupServiceTestDB(t))
+	insertTestKB(t, "kb-1", "tenant-a", 2, 0, 0)
+	rows := []*entity.DatasetMetadataField{
+		{TenantID: "tenant-a", KBID: "kb-1", Key: "author", Type: common.MetadataTypeString},
+		{TenantID: "tenant-a", KBID: "kb-1", Key: "tags", Type: common.MetadataTypeList},
+	}
+	if err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
+		t.Fatalf("InsertIfAbsent: %v", err)
+	}
+	svc := NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), nil)
+	svc.metadataFieldDAO = dao.NewDatasetMetadataFieldDAO()
+	fieldTypes, err := svc.GetMetadataFieldTypeNames(t.Context(), []string{"kb-1"})
+	if err != nil {
+		t.Fatalf("GetMetadataFieldTypeNames: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		filter map[string]interface{}
+		want   bool
+	}{
+		{"positive on list", map[string]interface{}{"key": "tags", "op": "in", "value": []any{"a"}}, true},
+		{"not equal on scalar", map[string]interface{}{"key": "author", "op": "≠", "value": "Alice"}, true},
+		{"not equal alias on scalar", map[string]interface{}{"key": "author", "op": "!=", "value": "Alice"}, true},
+		{"not in on scalar", map[string]interface{}{"key": "author", "op": "not in", "value": []any{"Alice"}}, true},
+		{"not contains on scalar", map[string]interface{}{"key": "author", "op": "not contains", "value": "Li"}, true},
+		{"not equal on list", map[string]interface{}{"key": "tags", "op": "≠", "value": "a"}, false},
+		{"not in on list", map[string]interface{}{"key": "tags", "op": "not in", "value": []any{"a"}}, true},
+		{"not contains on list", map[string]interface{}{"key": "tags", "op": "not contains", "value": "a"}, true},
+		{"not in on unknown", map[string]interface{}{"key": "labels", "op": "not in", "value": []any{"a"}}, false},
+		{"not contains on unknown", map[string]interface{}{"key": "labels", "op": "not contains", "value": "a"}, false},
+		{"empty on scalar", map[string]interface{}{"key": "author", "op": "empty"}, true},
+		{"empty on unknown", map[string]interface{}{"key": "labels", "op": "empty"}, true},
+		{"not empty on scalar", map[string]interface{}{"key": "author", "op": "not empty"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := canPushDownMetaFiltersWithTypes([]map[string]interface{}{tt.filter}, fieldTypes); got != tt.want {
+				t.Fatalf("canPushDownMetaFiltersWithTypes = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

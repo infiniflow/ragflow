@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -66,7 +82,7 @@ func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) ([][]pdf.TSRCell,
 	return grid, cells
 }
 
-// sortRFirstly mirrors Python's Recognizer.sort_R_firstly: sort by Y first
+// sortRFirstly sorts by Y first
 // (with a fuzzy row-height threshold), then bubble boxes that carry an R label
 // into R order. Boxes without an R remain at their Y position and act as
 // barriers, so a missing-R row stays between the rows that surround it.
@@ -128,12 +144,11 @@ func (s tableBoxOrder) Less(i, j int) bool {
 	return diff < 0
 }
 
-// assignRows mirrors Python's construct_table row loop: a new row starts when
-// the R label changes. When R is missing, a box whose top has advanced past
-// the current row's running bottom also starts a new row (Python's -1/-2
-// sentinel comparison); same-R lines stay together so a multi-line cell is not
-// split. The running bottom is averaged across the row's boxes, matching
-// Python's `btm = (btm + b["bottom"]) / 2`.
+// assignRows starts a new row when the page or R label changes. When R is
+// missing (< 0), a box whose top has advanced past the current row's running
+// bottom (within a 3pt tolerance) also starts a new row; same-R lines stay
+// together so a multi-line cell is not split. The running bottom is averaged
+// across the row's boxes (`(btm + b.Bottom) / 2`).
 func assignRows(boxes []pdf.TextBox) []int {
 	rowOf := make([]int, len(boxes))
 	if len(boxes) == 0 {
@@ -154,15 +169,13 @@ func assignRows(boxes []pdf.TextBox) []int {
 	return rowOf
 }
 
-// GroupBoxesByYX groups boxes into a cell grid by Y/X coordinates,
-// matching Python's construct_table which uses sort_R_firstly and
-// sort_C_firstly when R/C annotations are absent. Falls back from
-// GroupBoxesByRC when boxes lack R/C annotations.
+// GroupBoxesByYX groups boxes into a cell grid by Y/X coordinates. Falls
+// back from GroupBoxesByRC when boxes lack R/C annotations.
 func GroupBoxesByYX(boxes []pdf.TextBox) [][]pdf.TSRCell {
 	if len(boxes) == 0 {
 		return nil
 	}
-	// Sort by (page, top, x0) — same as Python sort_R_firstly with R=-1.
+	// Sort by (page, top, x0).
 	sort.Slice(boxes, func(i, j int) bool {
 		if boxes[i].PageNumber != boxes[j].PageNumber {
 			return boxes[i].PageNumber < boxes[j].PageNumber
@@ -173,7 +186,7 @@ func GroupBoxesByYX(boxes []pdf.TextBox) [][]pdf.TSRCell {
 		return boxes[i].X0 < boxes[j].X0
 	})
 
-	// Group into rows by Y proximity (Python's row grouping).
+	// Group into rows by Y proximity.
 	type rowGroup struct {
 		boxes    []pdf.TextBox
 		top, btm float64
@@ -186,7 +199,7 @@ func GroupBoxesByYX(boxes []pdf.TextBox) [][]pdf.TSRCell {
 	})
 	for i := 1; i < len(boxes); i++ {
 		prev := &rowGroups[len(rowGroups)-1]
-		// Python: same row if top < prev.btm (Y overlaps) and same page.
+		// Same row if top < prev.btm (Y overlaps) and same page.
 		if boxes[i].PageNumber == prev.boxes[0].PageNumber && boxes[i].Top < prev.btm {
 			prev.boxes = append(prev.boxes, boxes[i])
 			if boxes[i].Top < prev.top {

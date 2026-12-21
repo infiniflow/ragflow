@@ -32,6 +32,53 @@ import (
 	"gorm.io/gorm"
 )
 
+// migrateMemoryDecisionColumns renames the memory table's decision model columns.
+//
+// They were introduced as decision_llm_id / tenant_decision_llm_id while the
+// field was treated as a chat model, which it is not: a decision model is its own
+// model type, and chat, tenant and the agentic judge all name it decision_id. The
+// rename keeps an operator's configuration instead of letting AutoMigrate add the
+// correctly named columns empty.
+//
+// It runs before AutoMigrate and is idempotent: a fresh table has no old column
+// to rename, and a table that already carries the new name is left alone.
+func migrateMemoryDecisionColumns(ctx context.Context, db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Memory{}) {
+		return nil
+	}
+	table := entity.Memory{}.TableName()
+	renames := [][2]string{
+		{"decision_llm_id", "decision_id"},
+		{"tenant_decision_llm_id", "tenant_decision_id"},
+	}
+	for _, rename := range renames {
+		oldColumn, newColumn := rename[0], rename[1]
+		if !migrator.HasColumn(&entity.Memory{}, oldColumn) {
+			continue
+		}
+		if migrator.HasColumn(&entity.Memory{}, newColumn) {
+			// A startup that skipped this step created the new column first. Copy
+			// what the old one holds rather than dropping the operator's choice;
+			// the orphan column stays, which AutoMigrate does not touch.
+			copySQL := fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s IS NULL", table, newColumn, oldColumn, newColumn)
+			if err := db.WithContext(ctx).Exec(copySQL).Error; err != nil {
+				return fmt.Errorf("copy %s into %s: %w", oldColumn, newColumn, err)
+			}
+			common.Warn(fmt.Sprintf("memory: both %s and %s exist, copied the old values into %s and left %s in place", oldColumn, newColumn, newColumn, oldColumn))
+			continue
+		}
+		if err := migrator.RenameColumn(&entity.Memory{}, oldColumn, newColumn); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", oldColumn, newColumn, err)
+		}
+		common.Info(fmt.Sprintf("memory: renamed %s to %s", oldColumn, newColumn))
+	}
+	return nil
+}
+
 // RunMigrations runs all manual database migrations
 // These are migrations that cannot be handled by AutoMigrate alone
 func RunMigrations(ctx context.Context, db *gorm.DB) error {
@@ -51,6 +98,18 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 	// Add unique index on user.email
 	if err := migrateAddUniqueEmail(ctx, db); err != nil {
 		return fmt.Errorf("failed to add unique index on user.email: %w", err)
+	}
+
+	// Restore the SQL default on the legacy user.role_id column
+	if err := restoreLegacyUserRoleIDDefault(ctx, db); err != nil {
+		return fmt.Errorf("failed to restore default on user.role_id: %w", err)
+	}
+
+	// Restore other business defaults that older Go releases removed while
+	// preserving the stored column shape. SET DEFAULT is metadata-only on MySQL.
+	if err := restoreLegacyColumnDefaults(ctx, db,
+		append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...)); err != nil {
+		return fmt.Errorf("failed to restore legacy column defaults: %w", err)
 	}
 
 	// Add unique index on ingestion_task.document_id
@@ -797,7 +856,7 @@ func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
 		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
 			return batchDB.Transaction(func(tx *gorm.DB) error {
 				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
+					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok || !dropRemovedParserConfigKeys(config) {
 						continue
 					}
@@ -816,18 +875,25 @@ func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
 	return migrated, nil
 }
 
-// parseParserConfig decodes one stored parser config. It reports false for a
-// missing, empty or non-object payload, which no cleanup can apply to.
-func parseParserConfig(raw *string) (map[string]interface{}, bool) {
+// DecodeMigrationParserConfig accepts a JSON object or one string-wrapped
+// object. Preserve numbers in unrelated settings when rewriting the row.
+func DecodeMigrationParserConfig(raw *string) (entity.JSONMap, bool) {
 	if raw == nil {
 		return nil, false
 	}
 	trimmed := strings.TrimSpace(*raw)
-	if trimmed == "" {
+	if strings.HasPrefix(trimmed, `"`) {
+		if err := json.Unmarshal([]byte(trimmed), &trimmed); err != nil {
+			return nil, false
+		}
+	}
+	if !json.Valid([]byte(trimmed)) {
 		return nil, false
 	}
-	config := make(map[string]interface{})
-	if err := json.Unmarshal([]byte(trimmed), &config); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
+	var config entity.JSONMap
+	if err := decoder.Decode(&config); err != nil {
 		return nil, false
 	}
 	return config, true
@@ -870,21 +936,20 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 		// AutoMigrate therefore rewrote the column back to bigint immediately
 		// after this pass ran, and the two owners traded the column on every
 		// startup. AutoMigrate is the single owner now.
-		// tenant_llm.api_key mirrors Python's TextField(null=True).
+		// tenant_llm.api_key is a nullable text column.
 		{
 			table: "tenant_llm", column: "api_key",
 			columnType: "text", nullable: true,
 			definition: "text",
 		},
 		tenantModelInstanceAPIKeyColumnSpec,
-		// api_token.dialog_id mirrors Python's CharField(max_length=32, null=True).
+		// api_token.dialog_id is a nullable varchar(32) column.
 		{
 			table: "api_token", column: "dialog_id",
 			columnType: "varchar(32)", nullable: true,
 			definition: "varchar(32)",
 		},
-		// canvas_template.title/description mirror Python's JSONField, which is a
-		// nullable LONGTEXT.
+		// canvas_template.title/description are nullable LONGTEXT columns for JSON data.
 		{
 			table: "canvas_template", column: "title",
 			columnType: "longtext", nullable: true,
@@ -895,13 +960,13 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 			columnType: "longtext", nullable: true,
 			definition: "longtext NULL",
 		},
-		// system_settings.value mirrors Python's EmptyStringTextField(null=False).
+		// system_settings.value is a non-nullable text column.
 		{
 			table: "system_settings", column: "value",
 			columnType: "text", nullable: false,
 			definition: "text NOT NULL",
 		},
-		// knowledgebase task timestamps mirror Python's DateTimeField.
+		// knowledgebase task timestamps are nullable datetime columns.
 		{
 			table: "knowledgebase", column: "raptor_task_finish_at",
 			columnType: "datetime", nullable: true,
@@ -928,10 +993,10 @@ const tenantModelIDLength = 32
 // migrateTenantModelInstances, which copies tenant_llm keys into the column
 // with a raw INSERT — runs before AutoMigrate, so on an upgrade whose table
 // still holds the legacy varchar(512) a provider key longer than 512
-// characters (IONOS keys exceed 1,700, #22422) fails the INSERT in strict
-// mode and with it the whole startup, before AutoMigrate could converge the
-// entity's declaration; non-strict sessions truncate the key silently. The
-// target stays a bounded varchar(4096) (review of #22424) rather than TEXT,
+// characters (for example, IONOS keys exceeding 1,700 characters) fails the
+// INSERT in strict mode and with it the whole startup, before AutoMigrate
+// could converge the entity's declaration; non-strict sessions truncate the
+// key silently. The target stays a bounded varchar(4096) rather than TEXT,
 // so the column keeps a declared maximum; the legacy unique index that
 // would break the widening is dropped first (dropLegacyTenantModelInstanceAPIKeyIndex).
 // The spec is guarded like every other: it issues no DDL when the table or
@@ -1160,6 +1225,91 @@ func columnDefinition(ctx context.Context, db *gorm.DB, table, column string) (c
 		return "", false, false, err
 	}
 	return row.ColumnType, strings.EqualFold(row.IsNullable, "YES"), row.ColumnType != "", nil
+}
+
+// restoreLegacyUserRoleIDDefault restores DEFAULT 1 on the legacy, still NOT
+// NULL user.role_id column. Python created it with that default; Go releases
+// that declared the field without a default made GORM drop the stored default,
+// so inserts that omit the column failed with MySQL Error 1364. Fresh installs
+// have no role_id column and need no repair. SET DEFAULT is metadata-only on
+// MySQL and does not copy the table.
+func restoreLegacyUserRoleIDDefault(ctx context.Context, db *gorm.DB) error {
+	if db.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	var row struct {
+		ColumnType    string
+		ColumnDefault *string
+	}
+	if err := db.WithContext(ctx).Raw(`
+		SELECT COLUMN_TYPE AS column_type, COLUMN_DEFAULT AS column_default
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+	`, "user", "role_id").Scan(&row).Error; err != nil {
+		return err
+	}
+	if row.ColumnType == "" {
+		return nil
+	}
+	if row.ColumnDefault != nil && strings.TrimSpace(*row.ColumnDefault) != "" {
+		return nil
+	}
+	return db.WithContext(ctx).Exec("ALTER TABLE user ALTER COLUMN role_id SET DEFAULT 1").Error
+}
+
+// legacyColumnDefault describes a NOT NULL column whose SQL default must be
+// restored because the Go model declares one and older releases removed it.
+// literal is the exact SQL literal used by SET DEFAULT.
+type legacyColumnDefault struct {
+	table   string
+	column  string
+	literal string
+}
+
+// legacyColumnDefaults holds the shared schema's business defaults. The EE
+// billing defaults are supplied by legacyColumnDefaultsEE in database_ee.go.
+// Every entry is a compatibility repair for stored columns whose default was
+// removed by an earlier Go migration; fresh installs already have the default.
+var legacyColumnDefaults = []legacyColumnDefault{
+	{"tenant", "credit", "512"},
+	{"file", "source_type", "''"},
+	{"user_canvas", "tags", "''"},
+	{"user_canvas", "release", "0"},
+	{"user_canvas_version", "release", "0"},
+	{"compilation_template", "is_builtin", "0"},
+	{"user", "color_schema", "'Bright'"},
+}
+
+// restoreLegacyColumnDefaults restores missing SQL defaults in place. On MySQL,
+// ALTER COLUMN ... SET DEFAULT is a metadata-only operation and does not copy
+// the table. Columns that are missing (fresh installs or edition-specific
+// tables) and columns that already have a default are left untouched.
+func restoreLegacyColumnDefaults(ctx context.Context, db *gorm.DB, specs []legacyColumnDefault) error {
+	if db.Dialector.Name() != "mysql" {
+		return nil
+	}
+	for _, spec := range specs {
+		var row struct {
+			ColumnType    string
+			ColumnDefault *string
+		}
+		if err := db.WithContext(ctx).Raw(`
+			SELECT COLUMN_TYPE AS column_type, COLUMN_DEFAULT AS column_default
+			FROM INFORMATION_SCHEMA.COLUMNS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+		`, spec.table, spec.column).Scan(&row).Error; err != nil {
+			return fmt.Errorf("inspect %s.%s: %w", spec.table, spec.column, err)
+		}
+		if row.ColumnType == "" || row.ColumnDefault != nil {
+			continue
+		}
+		statement := fmt.Sprintf("ALTER TABLE `%s` ALTER COLUMN `%s` SET DEFAULT %s",
+			spec.table, spec.column, spec.literal)
+		if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
+			return fmt.Errorf("restore default on %s.%s: %w", spec.table, spec.column, err)
+		}
+	}
+	return nil
 }
 
 // isAutoIncrementColumn reports whether the column is declared AUTO_INCREMENT.

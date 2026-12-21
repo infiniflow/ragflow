@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -5,11 +21,8 @@ import { useForm, useWatch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { CrossLanguageFormField } from '@/components/cross-language-form-field';
-import { FormContainer } from '@/components/form-container';
-import {
-  RerankCandidatesCountFormField,
-  rerankCandidatesCountSchema,
-} from '@/components/rerank-candidates-count-item';
+import { NextMessageInput } from '@/components/message-input/next';
+import { RerankCandidatesCountFormField } from '@/components/rerank-candidates-count-item';
 import {
   MetadataFilter,
   MetadataFilterSchema,
@@ -23,21 +36,12 @@ import {
   keywordsSimilarityWeightSchema,
 } from '@/components/similarity-slider';
 import { TopSelectFormItem } from '@/components/top-select';
-import { ButtonLoading } from '@/components/ui/button';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormMessage,
-} from '@/components/ui/form';
-import { Textarea } from '@/components/ui/textarea';
+import { Form, FormField, FormItem, FormMessage } from '@/components/ui/form';
 
 import { useTestRetrieval } from '@/hooks/use-knowledge-request';
 import { ITestRetrievalRequestBody } from '@/interfaces/request/knowledge';
 import { trim } from 'lodash';
-import { Send } from 'lucide-react';
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { useResourceTenantId } from '../contexts/knowledge-base-context';
@@ -56,6 +60,7 @@ export default function TestingForm({
   const { id } = useParams();
   const resourceTenantId = useResourceTenantId();
   const knowledgeBaseId = id;
+  const integerValidationMessage = t('knowledgeDetails.testIntegerValidation');
 
   const formSchema = z
     .object({
@@ -66,8 +71,12 @@ export default function TestingForm({
       ...keywordsSimilarityWeightSchema,
       dataset_ids: z.array(z.string()).optional(),
       ...MetadataFilterSchema,
-      page_size: z.number().int().min(1).max(100),
-      ...rerankCandidatesCountSchema,
+      page_size: z.number().int(integerValidationMessage).min(1).max(100),
+      rerank_candidates_count: z
+        .number()
+        .int(integerValidationMessage)
+        .min(64)
+        .max(256),
     })
     .refine((values) => values.rerank_candidates_count >= values.page_size, {
       message: t('chat.rerankCandidatesCountValidation'),
@@ -93,18 +102,19 @@ export default function TestingForm({
     setValues(values as ITestRetrievalRequestBody);
   }, [setValues, values]);
 
-  function onSubmit() {
+  const onSubmit = useCallback(() => {
     refetch();
-  }
+  }, [refetch]);
+
+  const handlePressEnter = useCallback(() => {
+    form.handleSubmit(onSubmit)();
+  }, [form, onSubmit]);
 
   return (
     <Form {...form}>
-      <form
-        className="size-full flex flex-col"
-        onSubmit={form.handleSubmit(onSubmit)}
-      >
+      <div className="size-full flex flex-col">
         <div className="px-5 h-0 flex-1">
-          <FormContainer className="p-5 h-full overflow-auto">
+          <section className="h-full overflow-auto space-y-5">
             <SimilaritySliderFormField
               isTooltipShown={true}
             ></SimilaritySliderFormField>
@@ -117,7 +127,7 @@ export default function TestingForm({
             <MetadataFilter prefix=""></MetadataFilter>
             <RerankCandidatesCountFormField></RerankCandidatesCountFormField>
             <TopSelectFormItem></TopSelectFormItem>
-          </FormContainer>
+          </section>
         </div>
 
         <footer className="flex-0 p-5">
@@ -126,36 +136,23 @@ export default function TestingForm({
             name="question"
             render={({ field }) => (
               <FormItem>
-                <FormControl>
-                  <Textarea
-                    {...field}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        form.handleSubmit(onSubmit)();
-                      }
-                    }}
-                  ></Textarea>
-                </FormControl>
-
+                <NextMessageInput
+                  disabled={false}
+                  value={field.value ?? ''}
+                  sendDisabled={!trim(question)}
+                  sendLoading={loading}
+                  showFileUpload={false}
+                  showAudio={false}
+                  placeholder={t('knowledgeDetails.testTextPlaceholder')}
+                  onInputChange={field.onChange}
+                  onPressEnter={handlePressEnter}
+                />
                 <FormMessage />
               </FormItem>
             )}
           />
-
-          <div className="mt-2.5 text-end">
-            <ButtonLoading
-              type="submit"
-              disabled={!trim(question)}
-              loading={loading}
-            >
-              {/* {!loading && <CirclePlay />} */}
-              {t('knowledgeDetails.testingLabel')}
-              <Send />
-            </ButtonLoading>
-          </div>
         </footer>
-      </form>
+      </div>
     </Form>
   );
 }

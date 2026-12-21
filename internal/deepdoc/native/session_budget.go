@@ -33,7 +33,7 @@ type SessionBudget struct {
 	MaxConcurrentInference int
 }
 
-// sessionBudgetFile is the JSON written by tools/scripts/calibrate_session_budget.py:
+// sessionBudgetFile is the JSON schema for calibrated session budgets:
 // {"models": {"dla": {"saturation": N}, "tsr": {...},
 //
 //	"ocr_det": {...}, "ocr_rec": {...}}}

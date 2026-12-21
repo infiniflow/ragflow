@@ -54,3 +54,11 @@ type RowWalker interface {
 	// error aborts it and releases the engine's cursor.
 	Walk(ctx context.Context, req *SearchRequest, visit func(page []map[string]interface{}) error) error
 }
+
+// MetadataRowWalker is the metadata-store counterpart of RowWalker: it walks a
+// tenant's metadata rows with a cursor instead of offset paging, whose result
+// window would truncate full reads. Rows carry the shape SearchMetadata returns
+// ("id" and "meta_fields"); ErrStopWalk ends the walk successfully.
+type MetadataRowWalker interface {
+	WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error
+}

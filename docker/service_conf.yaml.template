@@ -44,6 +44,8 @@ minio:
   host: '${MINIO_HOST:-minio}:9000'
   bucket: '${MINIO_BUCKET:-}'
   prefix_path: '${MINIO_PREFIX_PATH:-}'
+  # Unauthenticated liveness route the storage health check probes.
+  health_path: '${MINIO_HEALTH_PATH:-/minio/health/live}'
   # optional: set to true for HTTPS (SSL/TLS). Used by MinIO client and health check.
   # secure: ${MINIO_SECURE:-false}
   # optional: set to false to allow self-signed certificates (e.g. in development).
