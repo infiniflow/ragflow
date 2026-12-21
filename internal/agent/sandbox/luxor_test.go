@@ -475,9 +475,64 @@ func TestLuxorProvider_ProviderType_StaysDistinct(t *testing.T) {
 	}
 }
 
+func TestLuxorProvider_APIKeySelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, previous, want string
+	}{
+		{"absent", "", "tk_fallback", "tk_fallback"},
+		{"blank", "", "tk_fallback", ""},
+		{"whitespace", "  ", "tk_fallback", ""},
+		{"Luxor sandbox key", "lx_current", "tk_fallback", "lx_current"},
+		{"trimmed sandbox key", " tk_current ", "tk_fallback", "tk_current"},
+		{"unrelated product", "pool-key", "tk_fallback", "tk_fallback"},
+		{"unrelated product only", "pool-key", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LUXOR_API_KEY", tc.current)
+			t.Setenv("TENKI_API_KEY", tc.previous)
+			if tc.name == "absent" {
+				if err := os.Unsetenv("LUXOR_API_KEY"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			endpoint, _ := newLuxorTestEndpoint(t)
+			t.Setenv("LUXOR_API_URL", endpoint)
+			p := newLuxorProviderFromEnv()
+			if p.apiKey != tc.want {
+				t.Fatal("unexpected sandbox key selection")
+			}
+			err := p.Initialize(t.Context())
+			if err == nil {
+				t.Cleanup(func() { _ = p.client.Close() })
+			}
+			if (err == nil) != (tc.want != "") {
+				t.Fatalf("unexpected initialization result: %v", err)
+			}
+		})
+	}
+}
+
+func TestLuxorProvider_AdminKeyOverridesEnvironment(t *testing.T) {
+	t.Setenv("LUXOR_API_KEY", "pool-key")
+	t.Setenv("TENKI_API_KEY", "")
+	endpoint, _ := newLuxorTestEndpoint(t)
+	admin := newLuxorProviderFromConfig(map[string]any{"api_key": "lx_admin", "base_url": endpoint})
+	if err := admin.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.client.Close() })
+
+	t.Setenv("LUXOR_API_KEY", "lx_env")
+	t.Setenv("TENKI_API_KEY", "tk_env")
+	p := newLuxorProviderFromConfig(map[string]any{"api_key": "invalid-admin-key", "base_url": endpoint})
+	if err := p.Initialize(t.Context()); !errors.Is(err, luxorsdk.ErrInvalidAuthToken) {
+		t.Fatalf("invalid Admin key should fail without falling back: %v", err)
+	}
+}
+
 func TestLuxorProvider_EnvironmentPrecedence(t *testing.T) {
 	for _, field := range []struct{ key, suffix string }{
-		{"api_key", "API_KEY"}, {"base_url", "API_URL"}, {"image", "IMAGE"},
+		{"base_url", "API_URL"}, {"image", "IMAGE"},
 		{"timeout", "TIMEOUT"}, {"allow_outbound", "ALLOW_OUTBOUND"},
 	} {
 		t.Run(field.key, func(t *testing.T) {

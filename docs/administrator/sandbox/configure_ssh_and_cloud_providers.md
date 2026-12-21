@@ -234,6 +234,8 @@ For environment-based setup, set `SANDBOX_PROVIDER_TYPE=luxor` and `LUXOR_API_KE
 
 `SANDBOX_PROVIDER_TYPE` accepts both `luxor` and `tenki`. Admin stores Luxor settings under `sandbox.tenki`. RAGFlow reads each `TENKI_*` setting when the corresponding `LUXOR_*` variable is absent.
 
+An API key configured in Admin takes precedence. If `LUXOR_API_KEY` contains a key for another product (without an `lx_` or `tk_` prefix), RAGFlow uses `TENKI_API_KEY`. Setting `LUXOR_API_KEY` to a blank value disables this fallback.
+
 Keep outbound networking disabled unless executed code requires it.
 
 ## Configure UCloud Agent Sandbox

@@ -83,9 +83,14 @@ func newLuxorProviderFromEnv() *LuxorProvider {
 
 // luxorConfigFromEnv maps environment settings to the admin configuration schema.
 func luxorConfigFromEnv() map[string]any {
-	cfg := make(map[string]any)
+	apiKey, set := os.LookupEnv(common.EnvLuxorAPIKey)
+	apiKey = strings.TrimSpace(apiKey)
+	// Other Luxor products also use LUXOR_API_KEY. An explicit blank disables fallback.
+	if !set || (apiKey != "" && !strings.HasPrefix(apiKey, "lx_") && !strings.HasPrefix(apiKey, "tk_")) {
+		apiKey = strings.TrimSpace(common.GetEnv(common.EnvTenkiAPIKey))
+	}
+	cfg := map[string]any{"api_key": apiKey}
 	for key, names := range map[string][2]string{
-		"api_key":        {common.EnvLuxorAPIKey, common.EnvTenkiAPIKey},
 		"base_url":       {common.EnvLuxorAPIURL, common.EnvTenkiAPIURL},
 		"image":          {common.EnvLuxorImage, common.EnvTenkiImage},
 		"timeout":        {common.EnvLuxorTimeout, common.EnvTenkiTimeout},
