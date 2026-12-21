@@ -131,29 +131,6 @@ func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string
 	// may include caption text that doesn't match isCaptionBox patterns).
 	StripCaptionFromCells(cells)
 
-	if item != nil && item.LogicalTable != nil {
-		// The canonical result is authoritative; the compatibility Grid is
-		// only projected for consumers that need source geometry.
-		td := *item.LogicalTable
-		td.Caption = caption
-		rows := make([][]pdf.TSRCell, len(td.Grid))
-		for r, row := range td.Grid {
-			rows[r] = make([]pdf.TSRCell, len(row))
-			if r < len(item.Grid) {
-				copy(rows[r], item.Grid[r])
-			}
-			for c, cell := range row {
-				rows[r][c].Text = cell.Text
-				if cell.Covered && !strings.Contains(rows[r][c].Label, "covered") {
-					rows[r][c].Label += " table covered"
-				}
-			}
-		}
-		item.Grid = rows
-		item.Rows = td.CellTexts()
-		return tableutil.RenderTableHTML(&td)
-	}
-
 	// Use the pre-computed grid from pdf.TableBuilder.GroupCells.
 	// Falls back to cell-level grouping only when called directly by tests
 	// without a pre-computed Grid (production always sets it).
@@ -167,15 +144,22 @@ func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string
 	if len(rows) > 0 && HasText(rows) {
 		// Cleanup may drop rows/columns, so recompute item.Grid and item.Rows
 		// after both passes.
-		rows = CleanupOrphanColumns(rows)
+		if item == nil || !item.PreserveGridLayout {
+			rows = CleanupOrphanColumns(rows)
+		}
+		// TSR can emit an empty row component; drop it before orphan cleanup.
 		rows = DropAllEmptyRows(rows)
-		rows = CleanupOrphanRows(rows)
+		if item == nil || !item.PreserveGridLayout {
+			rows = CleanupOrphanRows(rows)
+		}
 		hdrs := HeaderSetWithBlockType(rows, boxes)
+		var columnCenters []float64
 		if item != nil {
 			item.Grid = rows
 			item.Rows = RowsToStrings(rows)
+			columnCenters = item.GridColumnCenters
 		}
-		spanInfo, covered := CalSpans(rows)
+		spanInfo, covered := calSpans(rows, columnCenters, true)
 		if item != nil {
 			MarkCoveredCells(item.Grid, covered)
 		}
@@ -354,12 +338,6 @@ func minRectangleDistance(left1, right1, top1, bottom1, left2, right2, top2, bot
 // when the table has at least 4 rows (`len(rows) >= 4`). Removing or relaxing
 // that row-count gate would drop single-cell columns in small (<4-row) tables.
 func CleanupOrphanColumns(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
-	return cleanupOrphanColumns(rows, nil, nil)
-}
-
-// The same cleanup decisions can be applied while retaining verified logical
-// ownership through an optional merge guard and index update.
-func cleanupOrphanColumns(rows [][]pdf.TSRCell, allow func(src, dst int) bool, merged func(src, dst int)) [][]pdf.TSRCell {
 	if len(rows) < 4 {
 		return rows
 	}
@@ -394,21 +372,10 @@ func cleanupOrphanColumns(rows [][]pdf.TSRCell, allow func(src, dst int) bool, m
 		}
 
 		// Step 4: Merge the column
-		dst := j + 1
 		if leftDist < rightDist && j > 0 {
-			dst = j - 1
-		}
-		if allow != nil && !allow(j, dst) {
-			j++
-			continue
-		}
-		if dst < j {
 			mergeColumnIntoLeft(rows, j)
-		} else if dst < nCols {
+		} else if j+1 < nCols {
 			mergeColumnIntoRight(rows, j)
-		}
-		if merged != nil {
-			merged(j, dst)
 		}
 
 		// Step 5: Remove the column
@@ -433,10 +400,6 @@ func cleanupOrphanColumns(rows [][]pdf.TSRCell, allow func(src, dst int) bool, m
 // The >=4 threshold is the COLUMN count, evaluated after column cleanup, not
 // the row count.
 func CleanupOrphanRows(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
-	return cleanupOrphanRows(rows, nil, nil)
-}
-
-func cleanupOrphanRows(rows [][]pdf.TSRCell, allow func(src, dst, col int) bool, merged func(src, dst, col int)) [][]pdf.TSRCell {
 	if len(rows) == 0 || len(rows[0]) < 4 {
 		return rows
 	}
@@ -499,17 +462,10 @@ func cleanupOrphanRows(rows [][]pdf.TSRCell, allow func(src, dst, col int) bool,
 			continue
 		}
 
-		dst := i + 1
 		if up < down {
-			dst = i - 1
-		}
-		if allow != nil && !allow(i, dst, jj) {
-			i++
-			continue
-		}
-		mergeOrphanCell(rows, i, dst, jj)
-		if merged != nil {
-			merged(i, dst, jj)
+			mergeOrphanCell(rows, i, i-1, jj)
+		} else {
+			mergeOrphanCell(rows, i, i+1, jj)
 		}
 		// Drop the orphan row; the next row shifts into position i.
 		rows = append(rows[:i], rows[i+1:]...)

@@ -24,8 +24,6 @@ import (
 	"context"
 	"image"
 	"unicode"
-
-	"ragflow/internal/entity"
 )
 
 // ── Pipeline types ────────────────────────────────────────────────────────
@@ -223,11 +221,10 @@ type TableItem struct {
 	RegionPositions                                  []Position
 	RegionLeft, RegionRight, RegionTop, RegionBottom float64
 	Grid                                             [][]TSRCell
-	// LogicalTable is the authoritative logical structure after a cross-page join.
-	// Grid remains available to geometric callers and parity fixtures.
-	LogicalTable *entity.TableData
-	// GridColumnIndices maps compressed grid columns to original TSR column indices.
-	GridColumnIndices []int
+	// PreserveGridLayout keeps verified row and column boundaries through table rendering.
+	PreserveGridLayout bool
+	// GridColumnCenters stores verified TSR column centers in the merged Grid's crop frame.
+	GridColumnCenters []float64
 	// HeaderRows is the number of leading header rows detected when the table
 	// was assembled. It is used by the cross-page merge guard to compare
 	// table headers without re-deriving them from scratch.

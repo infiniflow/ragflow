@@ -42,15 +42,8 @@ func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
 // GroupCropBoxesByRC also uses the original crop to verify two-line cells
 // before preserving their incoming reading order.
 func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
-	grid, _ := GroupCropBoxesByRCWithColumns(boxes, crop)
-	return grid
-}
-
-// GroupCropBoxesByRCWithColumns also returns the original column labels for
-// each compressed grid column, allowing a continued table to restore its slots.
-func GroupCropBoxesByRCWithColumns(boxes []pdf.TextBox, crop image.Image) ([][]pdf.TSRCell, []int) {
 	if len(boxes) == 0 {
-		return nil, nil
+		return nil
 	}
 	// Distinguish an annotated table from raw boxes. R/C zero values are the
 	// Go default, so R=0 alone is not evidence of annotation.
@@ -62,7 +55,7 @@ func GroupCropBoxesByRCWithColumns(boxes []pdf.TextBox, crop image.Image) ([][]p
 		}
 	}
 	if !hasAnnotations {
-		return GroupBoxesByYX(boxes), nil
+		return GroupBoxesByYX(boxes)
 	}
 
 	orders := twoLineCellOrders(boxes, crop)
@@ -74,13 +67,7 @@ func GroupCropBoxesByRCWithColumns(boxes []pdf.TextBox, crop image.Image) ([][]p
 	cmap := collectBoxesPerRow(boxes, rowOf, orders)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
-	grid := buildGrid(cmap, cCompressed, maxCol, compressed)
-	for _, box := range boxes {
-		if box.C < 0 && strings.TrimSpace(box.Text) != "" {
-			return grid, nil
-		}
-	}
-	return grid, originalColumnIndices(boxes)
+	return buildGrid(cmap, cCompressed, maxCol, compressed)
 }
 
 // sortRFirstly sorts by Y first (with a fuzzy row-height threshold), then
@@ -339,7 +326,7 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]stri
 // compressColIndices maps the table's distinct C labels to contiguous column
 // indices. The mapping is table-wide so the same C always lands in the same
 // column across rows; rows without a C render as empty cells.
-func originalColumnIndices(boxes []pdf.TextBox) []int {
+func compressColIndices(boxes []pdf.TextBox, rowOf []int, compressed int) (map[int]map[int]int, int) {
 	distinctC := make(map[int]bool)
 	for _, b := range boxes {
 		if b.C >= 0 {
@@ -351,11 +338,6 @@ func originalColumnIndices(boxes []pdf.TextBox) []int {
 		cs = append(cs, c)
 	}
 	sort.Ints(cs)
-	return cs
-}
-
-func compressColIndices(boxes []pdf.TextBox, rowOf []int, compressed int) (map[int]map[int]int, int) {
-	cs := originalColumnIndices(boxes)
 	rank := make(map[int]int, len(cs))
 	for i, c := range cs {
 		rank[c] = i

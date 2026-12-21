@@ -195,7 +195,6 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		})
 	}
 	var grid [][]pdf.TSRCell
-	var gridColumns []int
 	// A builder that renders its own HTML from assembled cells (the EE V/H
 	// builder) needs no OSS cross-product grid or R/C annotation. Skip the
 	// grid path for it so item.Grid stays nil and its grid-free cell stream
@@ -222,8 +221,8 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			if bestAngle != 0 {
 				cropped = nil // Rotated text has a different reading direction.
 			}
-			if rcGrid, columns := tbl.GroupCropBoxesByRCWithColumns(boxInCrop, cropped); len(rcGrid) > 0 {
-				grid, gridColumns = rcGrid, columns
+			if rcGrid := tbl.GroupCropBoxesByRC(boxInCrop, cropped); len(rcGrid) > 0 {
+				grid = rcGrid
 			} else {
 				grid = annotGrid
 			}
@@ -242,7 +241,7 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		headerRows = leadingHeaderRows(tbl.HeaderSetWithBlockType(grid, boxInCrop))
 	}
 	item := pdf.TableItem{
-		Cells: cells, Grid: grid, Positions: positions, GridColumnIndices: gridColumns,
+		Cells: cells, Grid: grid, Positions: positions,
 		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
 		RegionLeft: tm.Region.X0 / scale, RegionRight: tm.Region.X1 / scale,
 		RegionTop: tm.Region.Y0 / scale, RegionBottom: tm.Region.Y1 / scale,

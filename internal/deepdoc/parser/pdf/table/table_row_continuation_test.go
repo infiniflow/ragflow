@@ -528,12 +528,6 @@ func TestMergeTablesAcrossPagesSpanValidationDoesNotFoldText(t *testing.T) {
 	if !strings.Contains(html, `<td colspan="2">Earlier B Earlier C</td>`) {
 		t.Fatalf("expected earlier span to fold its text once: %s", html)
 	}
-	if again := ConstructTable(got.Cells, nil, "", &got); again != html {
-		t.Fatalf("re-rendering changed the saved span: %s", again)
-	}
-	if left.Grid[1][1].Text != "Earlier B" {
-		t.Fatal("rendering mutated the original page")
-	}
 }
 
 func TestMergeTablesAcrossPagesPreservesIndependentSparseRow(t *testing.T) {
@@ -715,8 +709,7 @@ func rebuildContinuationGrid(item *pdf.TableItem) {
 	}
 	grid := new(DeepDocTableBuilder).GroupCells(item.Cells)
 	AnnotateBoxesWithGridAndRows(boxes, grid, AnnotationRowBands(item.Cells))
-	item.Grid, item.GridColumnIndices = GroupCropBoxesByRCWithColumns(boxes, nil)
-	item.Grid = DropAllEmptyRows(item.Grid)
+	item.Grid = DropAllEmptyRows(GroupCropBoxesByRC(boxes, nil))
 }
 
 func rowContinuationPage(page int, top float64, rows [][]string, bands ...[2]float64) pdf.TableItem {
@@ -757,149 +750,4 @@ func checkContinuationRows(t *testing.T, left, right pdf.TableItem, want [][]str
 		t.Fatalf("rows = %q; want %q", got, want)
 	}
 	return tables[0]
-}
-
-func TestMergeTablesAcrossPagesPreservesEarlierSpanAtLaterSeam(t *testing.T) {
-	first := rowContinuationPage(0, 750, [][]string{{"1", "Shared", ""}, {"2", "Earlier", "Value"}}, [2]float64{10, 31}, [2]float64{32, 51})
-	first.Grid[0][1].Label = "table spanning cell"
-	first.Grid[0][1].X0, first.Grid[0][1].X1 = 110, 251
-	middle := rowContinuationPage(1, 70, [][]string{{"3", "Issue", "First. (Continued on next page)"}}, [2]float64{10, 31})
-	middle.RegionBottom, middle.Positions[0].Bottom = 780, 780
-	last := rowContinuationPage(2, 70, [][]string{{"", "", "(Continued from previous page) Last."}, {"4", "Next", "End"}}, [2]float64{10, 31}, [2]float64{32, 51})
-	for _, item := range []*pdf.TableItem{&middle, &last} {
-		for i := 1; i < 3; i++ {
-			item.Cells[i].X0 += 5
-			item.Cells[i].X1 += 5
-		}
-	}
-	got := MergeTablesAcrossPages([]pdf.TableItem{first, middle, last}, nil, map[int]float64{0: 842, 1: 842}, nil)
-	if len(got) != 1 || len(got[0].Grid) != 4 {
-		t.Fatalf("expected four logical rows, got %+v", got)
-	}
-	html := ConstructTable(got[0].Cells, nil, "", &got[0])
-	if !strings.Contains(html, `colspan="2">Shared</`) || !strings.Contains(html, "First. (Continued on next page) (Continued from previous page) Last.") {
-		t.Fatalf("earlier span or continuation lost: %s", html)
-	}
-}
-
-func TestMergeTablesAcrossPagesLearnsSequenceAtFirstSeam(t *testing.T) {
-	for _, ids := range [][2]string{{"A-12", "A-13"}, {"1.12", "1.13"}, {"第12项", "第13项"}, {"A-009", "A-010"}} {
-		t.Run(ids[0], func(t *testing.T) {
-			leftRow := []string{ids[0] + " (Continued on next page)", "Issue"}
-			rightRow := []string{"(Continued from previous page) " + ids[1], "New record"}
-			checkContinuationRows(t, rowContinuationPage(0, 750, [][]string{leftRow}, [2]float64{10, 31}), rowContinuationPage(1, 70, [][]string{rightRow}, [2]float64{10, 31}), [][]string{leftRow, rightRow})
-			first := []string{ids[0], "(1) First."}
-			fragment := []string{"", "(2) Second; (3) Third."}
-			next := []string{ids[1], "New record"}
-			checkContinuationRows(t, rowContinuationPage(0, 750, [][]string{first}, [2]float64{10, 31}),
-				rowContinuationPage(1, 70, [][]string{fragment, next}, [2]float64{10, 31}, [2]float64{32, 51}),
-				[][]string{{ids[0], first[1] + " " + fragment[1]}, next})
-		})
-	}
-}
-
-func TestMergeTablesAcrossPagesRejectsLabelledIDAfterMarker(t *testing.T) {
-	header := []string{"Record ID", "Notes"}
-	first := []string{"A-12 (Continued on next page)", "Issue"}
-	marker := []string{"(Continued from previous page)", ""}
-	next := []string{"South wing", "Later row"}
-	left := rowContinuationPage(0, 750, [][]string{header, first}, [2]float64{10, 31}, [2]float64{32, 51})
-	right := rowContinuationPage(1, 70, [][]string{header, marker, next}, [2]float64{10, 31}, [2]float64{32, 71})
-	left.HeaderRows, right.HeaderRows = 1, 1
-	checkContinuationRows(t, left, right, [][]string{header, first, marker, next})
-}
-
-func TestMergeTablesAcrossPagesRemapsIncomingRowspan(t *testing.T) {
-	for _, tc := range []struct {
-		name, destination string
-		count             int
-		join              bool
-	}{
-		{"one absorbed row", "", 1, true},
-		{"two absorbed rows", "", 2, true},
-		{"shared value already present", "Shared", 1, true},
-		{"conflicting shared value", "Different", 1, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			first := []string{"8", tc.destination, "First. (Continued on next page)"}
-			fragment := []string{"", "Shared", "(Continued from previous page) Last."}
-			source := [][]string{fragment}
-			if tc.count == 2 {
-				source = append(source, []string{"", "", "More."})
-			}
-			next := []string{"9", "", "Next record"}
-			source = append(source, next)
-			left := rowContinuationPage(0, 750, [][]string{first}, [2]float64{10, 31})
-			boundary := float64(12 + tc.count*20)
-			right := rowContinuationPage(1, 70, source, [2]float64{10, boundary - 1}, [2]float64{boundary, boundary + 19})
-			right.Grid[0][1].Label = "table spanning cell"
-			right.Grid[0][1].Y0, right.Grid[0][1].Y1 = 10, boundary+19
-			body := first[2] + " " + fragment[2]
-			if tc.count == 2 {
-				body += " More."
-			}
-			want := [][]string{{"8", "Shared", body}, next}
-			if !tc.join {
-				want = append([][]string{first}, source...)
-			}
-			got := checkContinuationRows(t, left, right, want)
-			html := ConstructTable(got.Cells, nil, "", &got)
-			if !strings.Contains(html, `rowspan="2">Shared</`) || strings.Count(html, "Shared") != 1 || !strings.Contains(html, "Next record") {
-				t.Fatalf("shared value or independent row lost: %s", html)
-			}
-		})
-	}
-}
-
-func TestMergeTablesAcrossPagesReusesMatchingColspan(t *testing.T) {
-	first := []string{"8", "First. (Continued on next page)", ""}
-	fragment := []string{"", "(Continued from previous page) Last.", ""}
-	left := rowContinuationPage(0, 750, [][]string{first}, [2]float64{10, 31})
-	right := rowContinuationPage(1, 70, [][]string{fragment}, [2]float64{10, 31})
-	for _, item := range []*pdf.TableItem{&left, &right} {
-		cell := &item.Grid[0][1]
-		cell.Label = "table spanning cell"
-		cell.X0, cell.X1 = 110, 299
-	}
-	got := checkContinuationRows(t, left, right, [][]string{{"8", first[1] + " " + fragment[1], ""}})
-	html := ConstructTable(got.Cells, nil, "", &got)
-	if !strings.Contains(html, `colspan="2">First. (Continued on next page) (Continued from previous page) Last.</`) {
-		t.Fatalf("compatible colspan was not reused: %s", html)
-	}
-}
-
-func TestMergeTablesAcrossPagesRestoresCompressedLogicalColumns(t *testing.T) {
-	first := []string{"8", "", "First. (Continued on next page)"}
-	fragment := []string{"", "", "(Continued from previous page) Last."}
-	left := rowContinuationPage(0, 750, [][]string{first}, [2]float64{10, 31})
-	right := rowContinuationPage(1, 70, [][]string{fragment}, [2]float64{10, 31})
-	left.Grid[0] = []pdf.TSRCell{left.Grid[0][0], left.Grid[0][2]}
-	left.GridColumnIndices = []int{0, 2}
-	right.Grid[0] = []pdf.TSRCell{right.Grid[0][2]}
-	right.GridColumnIndices = []int{2}
-	got := checkContinuationRows(t, left, right, [][]string{{"8", "", first[2] + " " + fragment[2]}})
-	if !strings.Contains(ConstructTable(got.Cells, nil, "", &got), "First. (Continued on next page) (Continued from previous page) Last.") {
-		t.Fatal("compressed logical column lost its continuation")
-	}
-}
-
-func TestMergeTablesAcrossPagesReusesSequenceFromEarlierRows(t *testing.T) {
-	first := []string{"A-10", "Prior"}
-	tail := []string{"A-11 (Continued on next page)", "Issue"}
-	for _, id := range []string{"A-1", "A-99", "B-12"} {
-		t.Run(id, func(t *testing.T) {
-			next := []string{"(Continued from previous page) " + id, "Independent"}
-			checkContinuationRows(t, rowContinuationPage(0, 750, [][]string{first, tail}, [2]float64{10, 31}, [2]float64{32, 51}),
-				rowContinuationPage(1, 70, [][]string{next}, [2]float64{10, 31}), [][]string{first, tail, next})
-		})
-	}
-}
-
-func TestMergeTablesAcrossPagesAllowsLaterNumericValues(t *testing.T) {
-	left := []string{"8", "1", "12.5", "First. (Continued on next page)"}
-	fragment := []string{"", "2", "13.5", "(Continued from previous page) Last."}
-	next := []string{"9", "3", "14.5", "Next"}
-	checkContinuationRows(t, rowContinuationPage(0, 750, [][]string{left}, [2]float64{10, 31}),
-		rowContinuationPage(1, 70, [][]string{fragment, next}, [2]float64{10, 31}, [2]float64{32, 51}),
-		[][]string{{"8", "1 2", "12.5 13.5", left[3] + " " + fragment[3]}, next})
 }
