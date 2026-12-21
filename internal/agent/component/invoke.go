@@ -208,6 +208,12 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// Form variables supply request fields unless an explicit body is configured.
 	if _, explicit := inputs["body"]; !explicit {
 		fields := map[string]any{}
+		// fromRef records which fields were resolved through a
+		// variable ref. Only ref-resolved values may carry
+		// upstream JSON text that needs structural embedding;
+		// a literal string stays a string even when its text
+		// happens to parse as a JSON array.
+		fromRef := map[string]bool{}
 		variables, _ := inputs["variables"].([]any)
 		for _, raw := range variables {
 			variable, ok := raw.(map[string]any)
@@ -217,6 +223,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			key, _ := variable["key"].(string)
 			value := variable["value"]
 			if ref, _ := variable["ref"].(string); ref != "" {
+				fromRef[key] = true
 				var found bool
 				value, found = inputs[ref]
 				if !found {
@@ -273,7 +280,10 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 					}
 				}
 				inputs["body"] = form.Encode()
-				if _, configured := inputs["content_type"]; !configured {
+				// An empty configured Content-Type is unspecified,
+				// not an override: the JSON default selected above
+				// must not ride on a form-encoded body.
+				if strings.TrimSpace(invokeStringParam(inputs["content_type"])) == "" {
 					contentType = "application/x-www-form-urlencoded"
 				}
 			} else {
@@ -281,7 +291,11 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 				// instead of being stringified into opaque strings.
 				payload := make(map[string]any, len(fields))
 				for key, value := range fields {
-					payload[key] = invokeJSONValue(value)
+					if fromRef[key] {
+						payload[key] = invokeJSONValue(value)
+					} else {
+						payload[key] = value
+					}
 				}
 				encoded, err := json.Marshal(payload)
 				if err != nil {
@@ -552,9 +566,11 @@ func invokeStringParam(value any) string {
 // invokeJSONValue preserves structured values in a JSON variable body: a
 // string holding a JSON array is embedded as that array, since variables
 // have no array type channel and JSON text is how array outputs arrive.
-// JSON objects stay strings unless the variable declares type "object"
-// (handled during variable resolution), and plain strings (including
-// numeric-looking ones) stay strings.
+// Callers pass only ref-resolved values here, so a literal string that
+// happens to parse as a JSON array is never rewritten. JSON objects stay
+// strings unless the variable declares type "object" (handled during
+// variable resolution), and plain strings (including numeric-looking
+// ones) stay strings.
 func invokeJSONValue(value any) any {
 	s, ok := value.(string)
 	if !ok {
@@ -569,7 +585,10 @@ func invokeJSONValue(value any) any {
 		return s
 	}
 	if _, isArray := decoded.([]any); isArray {
-		return decoded
+		// Embed the validated text verbatim: decoding into any
+		// would route numbers through float64 and rewrite
+		// large integers (9007199254740993 -> ...992).
+		return json.RawMessage(trimmed)
 	}
 	return s
 }

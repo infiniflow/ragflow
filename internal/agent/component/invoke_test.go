@@ -843,6 +843,46 @@ func TestInvoke_POSTVariablesJSONStringArrayKeepsType(t *testing.T) {
 	}
 }
 
+// TestInvoke_POSTVariablesLiteralJSONStringStaysString pins review
+// feedback on PR #20620: a literal string variable whose text parses
+// as a JSON array is still a string — only ref-resolved values carry
+// upstream JSON text that embeds structurally.
+func TestInvoke_POSTVariablesLiteralJSONStringStaysString(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var seenBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &seenBody); err != nil {
+			t.Errorf("server: body is not valid JSON: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewInvokeComponent(map[string]any{
+		"variables": []any{
+			map[string]any{"key": "literal", "type": "string", "value": `[1,2]`},
+			map[string]any{"key": "upstream", "ref": "Retrieval:Search@json", "value": ""},
+		},
+	})
+	_, err := c.Invoke(t.Context(), nil, map[string]any{
+		"method":                "POST",
+		"url":                   srv.URL,
+		"Retrieval:Search@json": `[1,2]`,
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := seenBody["literal"].(string); got != `[1,2]` {
+		t.Errorf("literal = %#v, want string %q (literal strings are not rewritten)", seenBody["literal"], `[1,2]`)
+	}
+	if _, ok := seenBody["upstream"].([]any); !ok {
+		t.Errorf("upstream = %#v, want JSON array (ref-resolved JSON text embeds)", seenBody["upstream"])
+	}
+}
+
 // TestInvoke_POSTVariablesAsFormBody pins issue #20612 for the form
 // datatype: variables become application/x-www-form-urlencoded fields.
 func TestInvoke_POSTVariablesAsFormBody(t *testing.T) {
@@ -861,6 +901,46 @@ func TestInvoke_POSTVariablesAsFormBody(t *testing.T) {
 
 	c, _ := NewInvokeComponent(map[string]any{
 		"datatype": "form",
+		"variables": []any{
+			map[string]any{"key": "question", "ref": "", "value": "hello world"},
+		},
+	})
+	_, err := c.Invoke(t.Context(), nil, map[string]any{
+		"method": "POST",
+		"url":    srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if seenCT != "application/x-www-form-urlencoded" {
+		t.Errorf("server saw Content-Type %q, want application/x-www-form-urlencoded", seenCT)
+	}
+	if got := seenForm.Get("question"); got != "hello world" {
+		t.Errorf("question form field = %q, want %q", got, "hello world")
+	}
+}
+
+// TestInvoke_POSTFormBodyEmptyContentType pins review feedback on
+// PR #20620: a configured-but-empty content_type is unspecified, so
+// a form body still gets the form Content-Type instead of the JSON
+// default selected for POST/PUT.
+func TestInvoke_POSTFormBodyEmptyContentType(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var seenCT string
+	var seenForm url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCT = r.Header.Get("Content-Type")
+		b, _ := io.ReadAll(r.Body)
+		seenForm, _ = url.ParseQuery(string(b))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewInvokeComponent(map[string]any{
+		"datatype":     "form",
+		"content_type": "",
 		"variables": []any{
 			map[string]any{"key": "question", "ref": "", "value": "hello world"},
 		},
@@ -1002,8 +1082,14 @@ func TestInvokeJSONValue(t *testing.T) {
 	if got := invokeJSONValue(arr); !reflect.DeepEqual(got, arr) {
 		t.Errorf("invokeJSONValue(slice) = %#v, want passthrough", got)
 	}
-	if got, ok := invokeJSONValue(`[1,2]`).([]any); !ok || len(got) != 2 {
+	if got, ok := invokeJSONValue(`[1,2]`).(json.RawMessage); !ok || string(got) != `[1,2]` {
 		t.Errorf("invokeJSONValue(%q) = %#v, want embedded array", `[1,2]`, got)
+	}
+	// Numeric tokens survive embedding verbatim: decoding through
+	// float64 would rewrite 9007199254740993 as 9007199254740992.
+	encoded, err := json.Marshal(invokeJSONValue(`[9007199254740993]`))
+	if err != nil || string(encoded) != `[9007199254740993]` {
+		t.Errorf("invokeJSONValue large integer marshaled as %q (err %v), want [9007199254740993]", encoded, err)
 	}
 	if got := invokeJSONValue(`{"a":1}`); got != `{"a":1}` {
 		t.Errorf("invokeJSONValue(%q) = %#v, want string passthrough (objects embed only via type \"object\")", `{"a":1}`, got)
