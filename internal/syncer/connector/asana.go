@@ -158,7 +158,7 @@ type asanaSyncCursor struct {
 	SourceID   string `json:"source_id"`
 }
 
-// NewAsanaConnector creates an Asana connector from Python-compatible config.
+// NewAsanaConnector creates an Asana connector from connector config.
 func NewAsanaConnector(config map[string]any) (*AsanaConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	connector := &AsanaConnector{

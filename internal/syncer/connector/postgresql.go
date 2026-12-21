@@ -46,12 +46,11 @@ const (
 
 // PostgreSQLConnector imports PostgreSQL rows as documents.
 //
-// It mirrors the Python RDBMSConnector's PostgreSQL dialect: a custom SQL
-// query runs verbatim, otherwise every table in the public schema is loaded.
-// Rows become documents whose content is built from the configured content
-// columns (or every column), the id column (or an MD5 of the content) forms
-// the stable document id, and the timestamp column drives incremental sync
-// and the document update time.
+// A custom SQL query runs verbatim; otherwise every table in the public schema
+// is loaded. Rows become documents whose content is built from the configured
+// content columns (or every column), the id column (or an MD5 of the content)
+// forms the stable document id, and the timestamp column drives incremental
+// sync and the document update time.
 type PostgreSQLConnector struct {
 	host            string
 	port            int
@@ -71,7 +70,7 @@ type PostgreSQLConnector struct {
 	openDB func(dsn string) (*sql.DB, error)
 }
 
-// NewPostgreSQLConnector creates a PostgreSQL connector from Python-compatible config.
+// NewPostgreSQLConnector creates a PostgreSQL connector from connector config.
 func NewPostgreSQLConnector(config map[string]any) (*PostgreSQLConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	connector := &PostgreSQLConnector{
@@ -180,9 +179,8 @@ func (c *PostgreSQLConnector) OpenPrune(ctx context.Context, request PruneReques
 }
 
 // open builds a PostgreSQL connection from the connector settings. The DSN
-// carries connector-controlled sslmode (default prefer, matching Python's
-// psycopg2) and a finite connect_timeout so an unreachable host cannot hang
-// a sync worker.
+// carries connector-controlled sslmode (defaulting to prefer) and a finite
+// connect_timeout so an unreachable host cannot hang a sync worker.
 func (c *PostgreSQLConnector) open() (*sql.DB, error) {
 	dsn := url.URL{
 		Scheme: "postgres",
@@ -446,8 +444,8 @@ func (c *PostgreSQLConnector) buildContent(row map[string]any, columns []string)
 	return strings.Join(parts, "\n\n")
 }
 
-// buildDocumentID derives the stable document id, matching the Python format
-// "postgresql:<database>:<id value>" with an MD5 content fallback.
+// buildDocumentID derives the stable document id in the format
+// "postgresql:<database>:<id value>", falling back to an MD5 hash of the content.
 func (c *PostgreSQLConnector) buildDocumentID(row map[string]any, orderedColumns []string) string {
 	if c.idColumn != "" {
 		if value, ok := row[c.idColumn]; ok && value != nil {
@@ -520,8 +518,8 @@ func (c *PostgreSQLConnector) renderValue(value any) string {
 	return fmt.Sprint(value)
 }
 
-// formatMetadataValue formats a row value for metadata, mirroring Python's
-// isoformat for datetimes and string rendering otherwise.
+// formatMetadataValue formats a row value for metadata as RFC3339 for
+// timestamps and string rendering otherwise.
 func (c *PostgreSQLConnector) formatMetadataValue(value any) string {
 	if typed, ok := value.(time.Time); ok {
 		return typed.Format(time.RFC3339)
@@ -625,7 +623,7 @@ func (s *postgresSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) 
 		}
 		row, columns, err := s.connector.scanRow(s.rows)
 		if err != nil {
-			// Skip rows that fail to convert (mirrors Python).
+			// Skip rows that fail to scan/convert rather than aborting the batch.
 			continue
 		}
 		if doc, ok := s.connector.rowToSourceDocument(row, columns); ok {

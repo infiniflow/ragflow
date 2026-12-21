@@ -626,11 +626,10 @@ func (s *SiliconflowModel) TranscribeAudioWithSender(ctx context.Context, modelN
 	return fmt.Errorf("%s: no such method: TranscribeAudioWithSender", s.Name())
 }
 
-// siliconflowTTSRequestBody mirrors rag/llm/tts_model.py SILICONFLOWTTS._build_payload:
-// /v1/audio/speech requires voice as "{model}:{voice_name}" and only synthesizes
-// mp3 at 32000 or 44100 Hz, so the defaults pin the payload to a shape the
-// provider accepts. ttsConfig.Params overrides any field; Format overrides
-// response_format last.
+// siliconflowTTSRequestBody builds the /v1/audio/speech payload: the endpoint
+// requires voice as "{model}:{voice_name}" and only synthesizes mp3 at 32000 or
+// 44100 Hz, so the defaults pin the payload to a shape the provider accepts.
+// ttsConfig.Params overrides any field; Format overrides response_format last.
 func siliconflowTTSRequestBody(modelName, audioContent string, ttsConfig *TTSConfig, stream bool) map[string]interface{} {
 	reqBody := map[string]interface{}{
 		"model":           modelName,

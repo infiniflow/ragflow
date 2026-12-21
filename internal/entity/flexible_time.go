@@ -116,9 +116,8 @@ func (f *FlexibleTime) parse(value string) {
 
 // Value implements driver.Valuer. The shared sync_logs columns are varchar
 // and the metadata DSN renders time.Time in the local zone, so an explicit
-// UTC ISO string is written to keep the stored instant unambiguous. The
-// layout mirrors Python's DateTimeTzField.db_value (datetime.isoformat on a
-// UTC value): 6-digit microseconds and a "+00:00" offset.
+// UTC ISO string is written to keep the stored instant unambiguous: 6-digit
+// microseconds and a "+00:00" offset.
 func (f FlexibleTime) Value() (driver.Value, error) {
 	value := time.Time(f)
 	if value.IsZero() {

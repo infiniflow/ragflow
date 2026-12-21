@@ -131,7 +131,6 @@ def test_sdk_propagates_api_error(sdk, document, monkeypatch, operation):
             "keyword": True,
             "cross_languages": ["English"],
             "metadata_condition": {"logic": "and", "conditions": []},
-            "use_kg": True,
         },
     ],
 )
@@ -152,7 +151,6 @@ def test_retrieve_payload_and_response(sdk, monkeypatch, options):
         "keyword": False,
         "cross_languages": None,
         "metadata_condition": None,
-        "use_kg": False,
         **options,
     }
     post.assert_called_once_with("/retrieval", json=expected)

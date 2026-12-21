@@ -56,8 +56,7 @@ const (
 
 // aimlapiEnvOr returns the trimmed value of an environment variable when it is
 // set — even to an empty string, which is how an override turns a header off —
-// and the default otherwise. This matches common/aimlapi_utils.py from #17491,
-// where os.environ.get(name, default) behaves the same way.
+// and the default otherwise.
 func aimlapiEnvOr(name, fallback string) string {
 	if value, ok := os.LookupEnv(name); ok {
 		return strings.TrimSpace(value)

@@ -497,17 +497,6 @@ func buildPubMedTool(params map[string]any) (einotool.BaseTool, error) {
 
 func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
 	defaults := retrievalArgs{}
-	for key := range params {
-		switch key {
-		case "dataset_ids", "kb_ids", "top_n", "rerank_candidates_count", "top_k", "similarity_threshold",
-			"keywords_similarity_weight", "use_kg", "rerank_id", "empty_response",
-			"highlight", "meta_data_filter", "retrieval_from", "memory_ids",
-			"kb_vars", "cross_languages", "function_name", "description", "meta",
-			"inputs", "outputs", "user_id":
-		default:
-			return nil, fmt.Errorf("agent tool: retrieval tool does not accept node-level param %s", key)
-		}
-	}
 
 	if v, ok := stringParam(params, "function_name"); ok {
 		defaults.FunctionName = v
@@ -553,9 +542,6 @@ func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
 			return nil, fmt.Errorf("agent tool: retrieval tool requires positive integer node-level param top_k")
 		}
 		defaults.TopK = value
-	}
-	if v, ok := boolParam(params, "use_kg"); ok {
-		defaults.UseKG = v
 	}
 	if v, ok := boolParam(params, "highlight"); ok {
 		defaults.Highlight = boolPtr(v)

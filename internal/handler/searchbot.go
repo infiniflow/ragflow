@@ -60,7 +60,6 @@ type SearchBotRetrievalTestRequest struct {
 	Size                     *int                   `json:"size,omitempty"`
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"`
 	CrossLanguages           []string               `json:"cross_languages,omitempty"`
 	SearchID                 *string                `json:"search_id,omitempty"`
@@ -598,7 +597,6 @@ func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.Retrie
 		Size:                   h.Size,
 		RerankCandidatesCount:  h.RerankCandidatesCount,
 		DocIDs:                 h.DocIDs,
-		UseKG:                  h.UseKG,
 		TopK:                   h.TopK,
 		CrossLanguages:         h.CrossLanguages,
 		SearchID:               h.SearchID,
@@ -626,10 +624,6 @@ func applyRetrievalDefaults(req *SearchBotRetrievalTestRequest) {
 	if req.Size == nil {
 		v := common.DefaultPageSize
 		req.Size = &v
-	}
-	if req.UseKG == nil {
-		v := false
-		req.UseKG = &v
 	}
 	if req.Keyword == nil {
 		v := false

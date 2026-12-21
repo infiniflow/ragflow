@@ -29,13 +29,11 @@
 //	  "path": [...], "retrieval": {...}, "history": [...]
 //	}
 //
-// Go server code (handler/service/Compile) reads the `components` block —
-// the Python server (agent/canvas.py) does the same. The `graph` block is
-// consumed by the React-Flow front-end to render the canvas. Either side
-// can be missing on a given row (e.g. a hand-imported v1 export from a
-// Python server has `components` but no `graph`; a v1 fixture from the
-// Go port test suite has `graph` and `components` but a slightly
-// different internal layout convention).
+// Server code (handler/service/Compile) reads the `components` block. The
+// `graph` block is consumed by the React-Flow front-end to render the canvas.
+// Either side can be missing on a given row (e.g. a hand-imported v1 export
+// with `components` but no `graph`, or a fixture with a different internal
+// layout convention).
 //
 // NormalizeForCanvas is the decoder-boundary entry point for every
 // front-end-facing Go path (handler.AgentHandler, service.AgentService

@@ -57,8 +57,7 @@ type S3CompatibleConnector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewS3CompatibleConnector creates an S3-compatible connector from
-// Python-compatible config.
+// NewS3CompatibleConnector creates an S3-compatible connector from connector config.
 func NewS3CompatibleConnector(config map[string]any) (*S3CompatibleConnector, error) {
 	return newS3CompatibleConnector(config, s3CompatibleSource)
 }

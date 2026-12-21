@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package blobs
+package storage
 
 import (
 	"context"

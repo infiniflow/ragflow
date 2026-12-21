@@ -41,13 +41,13 @@ import (
 	"gorm.io/gorm"
 )
 
-// This file ports tools/scripts/mysql_migration.py. It backfills the tenant
-// model tables (tenant_model_provider, tenant_model_instance, tenant_model)
-// from the legacy tenant_llm table, rewrites stored model ids from
-// "<model>@<provider>" to "<model>@default@<provider>", and populates the
-// tenant_*_id columns. Every step is idempotent, so re-running a stage is safe,
-// and the two steps are gated by the database version in system_settings,
-// mirroring the two --database-version calls in tools/scripts/run_migrations.sh.
+// This file backfills the tenant model tables (tenant_model_provider,
+// tenant_model_instance, tenant_model) from the legacy tenant_llm table,
+// rewrites stored model ids from "<model>@<provider>" to
+// "<model>@default@<provider>", and populates the tenant_*_id columns. Every
+// step is idempotent, so re-running a stage is safe, and the two steps are
+// gated by the database version in system_settings, matching the two
+// --database-version calls in tools/scripts/run_migrations.sh.
 
 const modelMigrationInstanceName = "default"
 

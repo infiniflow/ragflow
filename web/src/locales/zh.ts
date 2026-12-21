@@ -1387,9 +1387,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       howUseId: '如何使用聊天 ID？',
       description: '助理描述',
       descriptionPlaceholder: '我是一个聊天助手。',
-      useKnowledgeGraph: '使用 Graph',
-      useKnowledgeGraphTip:
-        '是否检索与所选知识库对应的 Graph 相关文本块，以处理复杂的多跳问题。这一过程将涉及对 Entities、Relations 和 Community 报告文本块的多次检索，会显著延长检索时间。',
       keyword: '关键词分析',
       keywordTip: `应用 LLM 分析用户的问题，提取在相关性计算中要强调的关键词。对长查询效果较好，但会延长响应时间。`,
       reasoning: '推理',

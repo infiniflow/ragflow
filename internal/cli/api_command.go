@@ -509,9 +509,6 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 	if val, ok := cmd.Params["keyword"]; ok {
 		payload["keyword"] = val
 	}
-	if val, ok := cmd.Params["use_kg"]; ok {
-		payload["use_kg"] = val
-	}
 	if val, ok := cmd.Params["rerank_id"]; ok {
 		payload["rerank_id"] = val
 	}
@@ -3461,10 +3458,9 @@ func validateExtraBody(eb map[string]interface{}) error {
 // `metadata_condition`) flow in via the user-supplied `extra_body`
 // JSON literal, which is validated against the `allowedExtraBodyKeys`
 // allowlist above before the request goes out. `stop` and `user` are
-// not first-class CLI options — the Python server does not inspect
-// them, and the Go server has dropped them from its request struct;
-// the parser rejects them as "unknown option" so there is exactly
-// one place to set them.
+// not first-class CLI options — the server has dropped them from its
+// request struct, and the parser rejects them as "unknown option" so
+// there is exactly one place to set request fields.
 //
 // The `messages` array is built from three optional sources, in
 // this order:
@@ -3504,8 +3500,7 @@ func buildOpenaiChatRequestBody(cmd *Command) (map[string]interface{}, error) {
 		"stream":   stream,
 	}
 	// Only emit generation params when the user actually set them
-	// (zero is the parser-default for "unset" and matches Python's
-	// behavior of dropping the field).
+	// (zero is the parser-default for "unset" and omits the field).
 	if temp != 0.0 {
 		body["temperature"] = temp
 	}
@@ -3550,8 +3545,8 @@ func (c *CLI) oneshotOpenaiChat(url string, body map[string]interface{}) (Respon
 		return nil, fmt.Errorf("openai_chat request: %w", err)
 	}
 	if resp.StatusCode != 200 {
-		// Python wraps errors as `{"code":..., "message":...}`. Surface
-		// the body verbatim so the user can read the upstream error.
+		// Surface non-200 response bodies verbatim (such as `{"code":...,
+		// "message":...}` envelopes) so the user can read the upstream error.
 		return &OpenAIChatResponse{
 			Code:    resp.StatusCode,
 			Message: string(resp.Body),
