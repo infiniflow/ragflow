@@ -568,6 +568,58 @@ func TestTavilyExtract_ParseResponse(t *testing.T) {
 	}
 }
 
+func TestTavilyExtract_FailedResults(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		response string
+		wantErr  bool
+		wantRows []map[string]any
+	}{
+		{
+			name: "all failed",
+			response: `{"results":[],"failed_results":[
+				{"url":"https://a.example","error":"Timeout"},
+				{"url":"https://b.example","error":"Not found"}]}`,
+			wantErr:  true,
+			wantRows: []map[string]any{},
+		},
+		{
+			name: "partial success",
+			response: `{"results":[{"url":"https://a.example","raw_content":"alpha"}],
+				"failed_results":[{"url":"https://b.example","error":"Not found"}]}`,
+			wantRows: []map[string]any{{"url": "https://a.example", "raw_content": "alpha"}},
+		},
+		{
+			name:     "empty",
+			response: `{"results":[],"failed_results":[]}`,
+			wantRows: []map[string]any{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.response))
+			}))
+			defer srv.Close()
+			helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+			out, err := NewTavilyExtractToolWith(helper).InvokableRun(t.Context(),
+				`{"urls":["https://a.example","https://b.example"],"api_key":"k"}`)
+			if err != nil {
+				t.Fatalf("expected a recoverable tool result: %v", err)
+			}
+			var env tavilyExtractEnvelope
+			if err := json.Unmarshal([]byte(out), &env); err != nil {
+				t.Fatal(err)
+			}
+			if (env.Error != "") != tc.wantErr || !reflect.DeepEqual(env.Results, tc.wantRows) {
+				t.Fatalf("want _ERROR=%t and results %v, got %s", tc.wantErr, tc.wantRows, out)
+			}
+		})
+	}
+}
+
 func TestTavilyExtract_RequiresAPIKey(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
