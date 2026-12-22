@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/server/config"
 
 	"github.com/bytedance/sonic"
 
@@ -81,9 +82,12 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 
 	// Load mapping based on index type
 	var mapping map[string]interface{}
+	var overrides config.OpenSearchIndexSettings
 	if strings.HasPrefix(baseName, "memory_") {
+		overrides = e.indexSettings().Memory
 		mapping = esoscommon.GetMemoryMessageMapping(vectorSize, esoscommon.OSVectorField)
 	} else if datasetID == "skill" {
+		overrides = e.indexSettings().Skill
 		// Load skill-specific mapping
 		skillMapping, err := esoscommon.LoadSkillMapping("conf/skill_os_mapping.json", esoscommon.OSVectorField)
 		if err != nil {
@@ -91,6 +95,7 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 		}
 		mapping = skillMapping
 	} else {
+		overrides = e.indexSettings().Chunk
 		// Default mapping for dataset: the full OpenSearch mapping
 		// (settings.index.knn=true, knn_vector dynamic templates, scripted_sim).
 		// Loading the whole file is required because an explicit index-create
@@ -107,6 +112,9 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	// Prepare request body
 	var body io.Reader
 	if mapping != nil {
+		if err := applyIndexSettings(mapping, overrides); err != nil {
+			return fmt.Errorf("failed to apply index settings to %q: %w", baseName, err)
+		}
 		data, err := json.Marshal(mapping)
 		if err != nil {
 			return fmt.Errorf("failed to marshal mapping: %w", err)

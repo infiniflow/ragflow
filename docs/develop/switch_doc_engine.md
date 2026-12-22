@@ -65,3 +65,38 @@ OpenSearch is supported as an alternative to Elasticsearch. RAGFlow requires Ope
    cluster with a self-signed certificate.
 
 3. Start the deployment and reindex the documents, as in the Infinity steps above. The index template in **conf/os_mapping.json** declares `knn_vector` fields for the common embedding dimensions (128–10240); an embedding model whose dimension is not listed there cannot be indexed until a matching template is added.
+
+### Configure shards and replicas
+
+By default, `chunk` and `doc_meta` indices use two primary shards, `skill` and `memory` indices use one, and no index has replicas. To change this, set `number_of_shards` (1 or more) and `number_of_replicas` (0 or more) per index type under `os.index_settings` in **conf/service_conf.yaml**, or in **docker/service_conf.yaml.template** for Docker deployments. Every index type and field is optional. An omitted one keeps its default, and nothing is shared between index types. RAGFlow refuses to start if a value is not an integer, is out of range, or belongs to an unknown key.
+
+Single node: a replica cannot be allocated on the same node as its primary, so keep zero replicas. This example only reduces the chunk shard count:
+
+```yaml
+os:
+  index_settings:
+    chunk:
+      number_of_shards: 1
+      number_of_replicas: 0
+```
+
+Multiple zones: one replica per primary keeps an index available when a data node leaves the cluster. To place the copies in different zones, also configure [shard allocation awareness](https://docs.opensearch.org/latest/tuning-your-cluster/creating-a-cluster/#shard-allocation-awareness) in OpenSearch.
+
+```yaml
+os:
+  index_settings:
+    chunk:
+      number_of_shards: 2
+      number_of_replicas: 1
+    doc_meta:
+      number_of_shards: 2
+      number_of_replicas: 1
+    skill:
+      number_of_shards: 1
+      number_of_replicas: 1
+    memory:
+      number_of_shards: 1
+      number_of_replicas: 1
+```
+
+These settings apply only to indices created after RAGFlow restarts. Existing indices are not changed. Update their replica count with the OpenSearch [update settings API](https://docs.opensearch.org/latest/api-reference/index-apis/update-settings/). Changing the primary shard count of an existing index requires a separate migration, such as a reindex.
