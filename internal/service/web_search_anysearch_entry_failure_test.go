@@ -177,7 +177,7 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 				if sessionID == "" {
 					t.Fatal("completion did not create a saved session")
 				}
-				saved, err := dao.NewChatSessionDAO().GetByID(ctx, db, sessionID, dao.ConversationHistoryOptions{IncludeReference: true})
+				saved, err := dao.NewChatSessionDAO().GetByID(ctx, db, sessionID, entity.ConversationHistoryOptions{IncludeReference: true})
 				if err != nil {
 					t.Fatal(err)
 				}
