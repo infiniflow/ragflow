@@ -471,7 +471,13 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 			rows = tableutil.ResolveRows(td, tableutil.RowsQA)
 		}
 		if len(rows) > 0 {
-			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "")
+			var counts []int
+			if strictCSV {
+				if err := json.Unmarshal(item.Extra[parser.CSVQAFieldCountsKey], &counts); err != nil {
+					counts = nil
+				}
+			}
+			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "", counts)
 		} else {
 			tmp = extractQAText(txt)
 		}
@@ -513,7 +519,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 // mirroring 's enumerate over the extracted pairs — PDF items
 // write layout boxes into the same field, so they must not be reinterpreted
 // as spreadsheet rows.
-func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
+func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessage, spreadsheetPositions bool, counts []int) []qaPair {
 	var matrix [][]float64
 	if len(positions) > 0 {
 		if err := json.Unmarshal(positions, &matrix); err != nil {
@@ -531,12 +537,33 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 	}
 	pairs := make([]qaPair, 0, len(rows))
 	for i, cells := range rows {
-		// requires exactly two fields for CSV pairs
-		if strictPairs && len(cells) != 2 {
-			if len(pairs) > 0 {
-				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+		if strictPairs {
+			if rowAligned && len(counts) == len(rows) {
+				switch counts[i] {
+				case 1:
+					if len(pairs) > 0 && len(cells) > 0 && cells[0] != "" {
+						pairs[len(pairs)-1].Answer += "\n" + cells[0]
+					}
+					continue
+				case 2:
+					if len(cells) < 2 || cells[0] == "" || cells[1] == "" {
+						continue
+					}
+					cells = cells[:2]
+				default:
+					// Preserve the legacy handling of malformed, wider rows.
+					if counts[i] > 2 && len(pairs) > 0 {
+						pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+					}
+					continue
+				}
+			} else if len(cells) != 2 {
+				// Legacy payloads do not identify source field counts.
+				if len(pairs) > 0 {
+					pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+				}
+				continue
 			}
-			continue
 		}
 		var texts []string
 		for _, cell := range cells {

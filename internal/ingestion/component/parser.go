@@ -131,6 +131,7 @@ const pageFormFeed = '\f'
 // the goroutine that returned from Invoke. The static Param is
 // read-only after construction.
 type ParserComponent struct {
+	csvQAPairs              bool
 	setups                  map[string]schema.ParserSetup
 	enableVisionEnhancement bool
 	vision                  visionSettings
@@ -242,7 +243,8 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 		}
 	}
 	schema.ApplyParserGlobalOptions(params, s)
-	pc := &ParserComponent{setups: s, enableVisionEnhancement: enableVisionEnhancement, vision: vision}
+	csvQAPairs, _ := params[schema.CSVQAPairs].(bool)
+	pc := &ParserComponent{setups: s, enableVisionEnhancement: enableVisionEnhancement, vision: vision, csvQAPairs: csvQAPairs}
 	if err := pc.Check(); err != nil {
 		return nil, fmt.Errorf("parser: %w", err)
 	}
@@ -572,6 +574,9 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		}
 		langHint, _ := getString(inputs, "lang")
 		configureParserLanguage(fileParser, langHint)
+		if csvParser, ok := fileParser.(*parser.CSVParser); ok {
+			csvParser.QAPairs = c.csvQAPairs
+		}
 		tenantIDForResolver, _ := getString(inputs, "tenant_id")
 		instanceIDForResolver := deepdocInstanceRefFromSetup(setups["pdf"])
 		attachDeepDocResolverHook(ctx, fileParser, db, tenantIDForResolver, instanceIDForResolver)

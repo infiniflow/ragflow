@@ -210,7 +210,7 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"rows disagree under every separator", "Name,Note\nWidget\n", ','},
 	}
 	for _, tc := range cases {
-		if got := detectCSVDelimiter(tc.text); got != tc.want {
+		if got := detectCSVDelimiter(tc.text, false); got != tc.want {
 			t.Errorf("%s: detectCSVDelimiter = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -225,7 +225,7 @@ func TestDetectCSVDelimiter_LeavesOutTheRowTheSampleCutsShort(t *testing.T) {
 	if !strings.HasSuffix(text[:csvSampleBytes], "\nCable;E") {
 		t.Fatalf("sample does not end inside the third row: %q", text[csvSampleBytes-12:csvSampleBytes])
 	}
-	if got := detectCSVDelimiter(text); got != ';' {
+	if got := detectCSVDelimiter(text, false); got != ';' {
 		t.Errorf("detectCSVDelimiter = %q, want ';'", got)
 	}
 }
@@ -243,7 +243,7 @@ func TestDetectCSVDelimiter_LeavesOutTheLastSampledRowWhenTheCutEndsIt(t *testin
 	if n := strings.Count(text[:csvSampleBytes], "\n"); n != csvSampleRows-1 {
 		t.Fatalf("sample holds %d complete rows, want %d", n, csvSampleRows-1)
 	}
-	if got := detectCSVDelimiter(text); got != ';' {
+	if got := detectCSVDelimiter(text, false); got != ';' {
 		t.Errorf("detectCSVDelimiter = %q, want ';'", got)
 	}
 }
@@ -318,5 +318,26 @@ func TestCSVParser_GBK(t *testing.T) {
 	}
 	if enc, _ := res.File["encoding"].(string); enc != "gb18030" && enc != "gbk" && enc != "gb2312" {
 		t.Errorf("CSV File.encoding = %q, want gbk/gb2312/gb18030", enc)
+	}
+}
+
+func TestCSVStandaloneDelimiterPreservesGenericTables(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want rune
+	}{
+		{"regular wider semicolon table", "a;b;c\nx;y;z\n", ';'},
+		{"regular wider semicolon table with comma pairs", "a;b;c,d\nx;y;z,w\n", ';'},
+		{"irregular comma table", "a,b;x\ncontinued\nq,z;y\nc,d,e\n", ','},
+		{"only one possible pair", "a;b\ncontinued\n", ','},
+		{"ambiguous alternate separators", "a;b|c\ncontinued\nx;y|z\n", ','},
+		{"recover an otherwise one-column table", "q1;a1\ncontinued\nq2;a2\n", ';'},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectCSVDelimiter(tc.text, false); got != tc.want {
+				t.Fatalf("generic CSV delimiter = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
