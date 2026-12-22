@@ -115,6 +115,7 @@ const svgIcons = [
   LLMFactory.FuturMix,
   LLMFactory.Xiaomi,
   LLMFactory.XiaomiOCR,
+  LLMFactory.TeleOCR,
   LLMFactory.YouDao,
   LLMFactory.BAAI,
   LLMFactory.NomicAI,

@@ -92,6 +92,8 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**TeleOCR (layout + block parsing).** [TeleOCR](https://github.com/caipeng328/TeleOCR) is an Apache-2.0 document-parsing model for digital and camera-captured pages. Serve `StarDoc-AI/TeleOCR` with the TeleOCR vLLM plugin (or another OpenAI-compatible server exposing `/v1/chat/completions` and `/v1/models`), then add a **TeleOCR** instance under **Model providers** with the server's base URL (for example, `http://ocr:8000/v1`). RAGFlow runs TeleOCR's layout pass, crops each text, table, formula, code and seal region, and converts OTSL tables to HTML for PDF and image parsing. An API key is optional for local deployments.
+
 ##### Table Parsing
 
 Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.

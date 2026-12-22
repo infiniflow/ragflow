@@ -167,6 +167,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewMinerLocalUModel(baseURL, urlSuffix), nil
 	case "xiaomiocr":
 		return &xiaomiOCRModel{NewVllmModel(baseURL, urlSuffix)}, nil
+	case "teleocr":
+		return NewTeleOCRModel(baseURL, urlSuffix), nil
 	case "monkeyocrv2":
 		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
 	case "monkeyocr":

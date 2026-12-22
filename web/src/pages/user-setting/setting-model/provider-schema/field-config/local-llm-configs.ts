@@ -52,6 +52,13 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
     'https://github.com/infiniflow/ragflow/blob/main/docs/guides/models/deploy_local_llm.mdx',
   ),
   [LLMFactory.XiaomiOCR]: buildLocalConfig(LLMFactory.XiaomiOCR, 'XiaomiOCR'),
+  [LLMFactory.TeleOCR]: buildLocalConfig(
+    LLMFactory.TeleOCR,
+    'TeleOCR',
+    false,
+    undefined,
+    'https://github.com/caipeng328/TeleOCR',
+  ),
   [LLMFactory.Xinference]: buildLocalConfig(
     LLMFactory.Xinference,
     'Xinference',
