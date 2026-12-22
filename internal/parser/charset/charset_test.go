@@ -17,8 +17,6 @@
 package charset
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -183,56 +181,34 @@ func TestDecodeToUTF8(t *testing.T) {
 	}
 }
 
-func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
+func TestDecodeToUTF8_DatasetLanguage(t *testing.T) {
+	const longChinese = "这份会议记录是中文的，请确认。"
 	tests := []struct {
-		text     string
-		encoding encoding.Encoding
-		label    string
+		language, text, label string
+		enc                   encoding.Encoding
 	}{
-		{"회의록", korean.EUCKR, "euc-kr"},
-		{"서울", korean.EUCKR, "euc-kr"},
-		{"가격: 1,000원", korean.EUCKR, "euc-kr"},
-		{"회의록: 2027 예산안 검토 완료", korean.EUCKR, "euc-kr"},
-		{"안녕하세요. 오늘 회의는 3시에 시작합니다. 참석자는 모두 자료를 미리 읽어 주세요.", korean.EUCKR, "euc-kr"},
-		{"똠방각하", korean.EUCKR, "euc-kr"},
-		{"완료", korean.EUCKR, "euc-kr"},
-		{"완료,완료", korean.EUCKR, "euc-kr"},
-		{"사랑 사랑 사랑 사랑 사랑。\n", korean.EUCKR, "euc-kr"},
-		{"검토완료", korean.EUCKR, "euc-kr"},
-		{"제품", korean.EUCKR, "euc-kr"},
-		{"계약", korean.EUCKR, "euc-kr"},
-		{"날짜", korean.EUCKR, "euc-kr"},
-		{"대구", korean.EUCKR, "euc-kr"},
-		{"울산", korean.EUCKR, "euc-kr"},
-		{"세종", korean.EUCKR, "euc-kr"},
-		{"충북", korean.EUCKR, "euc-kr"},
-		{"中文", simplifiedchinese.GBK, "gb18030"},
-		{"北京", simplifiedchinese.GBK, "gb18030"},
-		{"价格", simplifiedchinese.GBK, "gb18030"},
-		{"你好", simplifiedchinese.GBK, "gb18030"},
-		{"你好，世界！", simplifiedchinese.GBK, "gb18030"},
-		{"版本", simplifiedchinese.GBK, "gb18030"},
-		{"登录", simplifiedchinese.GBK, "gb18030"},
-		{"面积", simplifiedchinese.GBK, "gb18030"},
-		{"面积,面积", simplifiedchinese.GBK, "gb18030"},
-		{"面积面积", simplifiedchinese.GBK, "gb18030"},
-		{"老化", simplifiedchinese.GBK, "gb18030"},
-		{"地老", simplifiedchinese.GBK, "gb18030"},
-		{"工老", simplifiedchinese.GBK, "gb18030"},
-		{"父亲", simplifiedchinese.GBK, "gb18030"},
-		{"父亲,父亲", simplifiedchinese.GBK, "gb18030"},
-		{"积极", simplifiedchinese.GBK, "gb18030"},
-		{"困难", simplifiedchinese.GBK, "gb18030"},
-		{"古老", simplifiedchinese.GBK, "gb18030"},
-		{"酒店", simplifiedchinese.GBK, "gb18030"},
+		{"Korean", "회의록", "euc-kr", korean.EUCKR},
+		{"Korean", "서울", "euc-kr", korean.EUCKR},
+		{"Korean", "가격: 1,000원", "euc-kr", korean.EUCKR},
+		{"Korean", "회의록: 2027 예산안 검토 완료", "euc-kr", korean.EUCKR},
+		{"Korean", "사랑,사랑,사랑,사랑,사랑。\n", "euc-kr", korean.EUCKR},
+		{"ko-KR", "가능", "euc-kr", korean.EUCKR},
+		{"Korean", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Japanese", "テスト", "shift_jis", japanese.ShiftJIS},
+		{"ja", "これは日本語の文書です。文字コードを確認します。", "euc-jp", japanese.EUCJP},
+		{"Japanese", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Traditional Chinese", "會議", "big5", traditionalchinese.Big5},
+		{"zh-TW", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Chinese", "面积", "gb18030", simplifiedchinese.GBK},
+		{"", "面积", "gb18030", simplifiedchinese.GBK},
 	}
 	for _, tt := range tests {
-		t.Run(tt.text, func(t *testing.T) {
-			raw, err := tt.encoding.NewEncoder().Bytes([]byte(tt.text))
+		t.Run(tt.language+"/"+tt.text, func(t *testing.T) {
+			raw, err := tt.enc.NewEncoder().Bytes([]byte(tt.text))
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, label := DecodeToUTF8(raw, "text/plain")
+			out, label := DecodeToUTF8(raw, "text/plain", tt.language)
 			if string(out) != tt.text || label != tt.label {
 				t.Errorf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, tt.text, tt.label)
 			}
@@ -240,10 +216,19 @@ func TestDecodeToUTF8_UndeclaredKoreanAndChinese(t *testing.T) {
 	}
 }
 
-func TestCommonAmbiguousHan(t *testing.T) {
-	const want = "c8f7a90155318c4eb44d01bd8bd6a8cda5bb651fc360af88c1af52566fc9eb6f"
-	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(commonAmbiguousHan))); got != want {
-		t.Errorf("commonAmbiguousHan SHA-256 = %s, want %s", got, want)
+func TestDecodeToUTF8_DeclaredCharsetBeatsDatasetLanguage(t *testing.T) {
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("面积"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hint, data := range map[string][]byte{
+		"text/plain; charset=gbk": gbk,
+		"text/html":               append([]byte(`<meta charset="gbk">`), gbk...),
+		"text/plain":              []byte("面积"),
+	} {
+		if out, label := DecodeToUTF8(data, hint, "Korean"); !strings.HasSuffix(string(out), "面积") {
+			t.Errorf("DecodeToUTF8(hint=%q) = (%q, %q), want 面积", hint, out, label)
+		}
 	}
 }
 

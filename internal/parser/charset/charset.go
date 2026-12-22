@@ -28,7 +28,6 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
@@ -150,130 +149,6 @@ func decodeFirstCharsetMatch(data []byte, labels []string) (string, string, bool
 	return "", "", false
 }
 
-const charsetSampleSize = 1024
-const minFrequencySampleSyllables = 12
-
-//go:generate go run generate_charset_tables.go -root ../../..
-
-func decodeKoreanCandidate(data []byte) (string, int) {
-	if len(data) > charsetSampleSize {
-		return "", 0
-	}
-	decoded, err := decodeWithCharset(data, "euc-kr")
-	if err != nil {
-		return "", 0
-	}
-	hangulSyllables := 0
-	for _, r := range decoded {
-		if isHangulSyllable(r) {
-			hangulSyllables++
-		} else if r > unicode.MaxASCII && unicode.IsLetter(r) {
-			return "", 0
-		}
-	}
-	if hangulSyllables < 2 {
-		return "", 0
-	}
-	return decoded, hangulSyllables
-}
-
-func isHangulSyllable(r rune) bool {
-	return '가' <= r && r <= '힣'
-}
-
-var koreanPairSet = func() map[[2]rune]struct{} {
-	runes := []rune(ambiguousKoreanPairs)
-	pairs := make(map[[2]rune]struct{}, len(runes)/2)
-	for i := 0; i < len(runes); i += 2 {
-		pairs[[2]rune{runes[i], runes[i+1]}] = struct{}{}
-	}
-	return pairs
-}()
-
-func hasKoreanWordEvidence(text string, syllables int) bool {
-	matchedSyllables := 0
-	var previous rune
-	for _, r := range text {
-		if !isHangulSyllable(r) {
-			previous = 0
-			continue
-		}
-		if _, ok := koreanPairSet[[2]rune{previous, r}]; ok {
-			matchedSyllables += 2
-			previous = 0
-			continue
-		}
-		previous = r
-	}
-	return matchedSyllables*2 >= syllables
-}
-
-func hasRepeatedKoreanWordEvidence(text string) bool {
-	text = strings.TrimRightFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r)
-	})
-	words := strings.Fields(text)
-	if len(words) < 2 || !strings.Contains(repeatedKoreanWords, " "+words[0]+" ") {
-		return false
-	}
-	for _, word := range words[1:] {
-		if word != words[0] {
-			return false
-		}
-	}
-	return true
-}
-
-func hasThreeDistinctHangulSyllables(text string) bool {
-	var first, second rune
-	for _, r := range text {
-		if !isHangulSyllable(r) || r == first || r == second {
-			continue
-		}
-		switch {
-		case first == 0:
-			first = r
-		case second == 0:
-			second = r
-		default:
-			return true
-		}
-	}
-	return false
-}
-
-func prefersKorean(chinese string, koreanWordEvidence bool, results []chardet.Result) bool {
-	var koreanScore, chineseScore int
-	for _, result := range results {
-		switch result.Charset {
-		case "EUC-KR":
-			koreanScore = result.Confidence
-		case "GB-18030":
-			chineseScore = result.Confidence
-		}
-	}
-	if chineseScore == 0 || koreanScore < chineseScore {
-		return false
-	}
-	if koreanWordEvidence {
-		return true
-	}
-	commonHan, totalHan := 0, 0
-	for _, r := range chinese {
-		if unicode.Is(unicode.Han, r) {
-			totalHan++
-			if strings.ContainsRune(commonAmbiguousHan, r) {
-				commonHan++
-			}
-		}
-	}
-	// One common Han character is meaningful in a two-character sample.
-	if totalHan <= 2 && commonHan > 0 {
-		return false
-	}
-	return koreanScore > chineseScore && commonHan*2 <= totalHan
-}
-
 // fallbackCharsetLabels is the ordered brute-force decode loop for bytes
 // that are neither valid UTF-8 nor carrying a BOM / explicit charset declaration.
 // GB18030 (the GBK superset) leads for CJK documents, followed by Big5, Shift-JIS,
@@ -284,11 +159,56 @@ var fallbackCharsetLabels = []string{"gb18030", "big5", "shift_jis", "euc-kr", "
 // (on chardet's 0-100 scale) allowed to override the fallback chain order.
 const charsetDetectConfidence = 90
 
+// charsetForLanguage returns the legacy encoding to prefer for a dataset
+// language, given as a RAGFlow display name ("Korean") or a language tag ("ko-KR").
+func charsetForLanguage(language string) string {
+	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(language)), "_", "-") {
+	case "korean", "ko", "ko-kr":
+		return "euc-kr"
+	case "japanese", "ja", "ja-jp":
+		return "shift_jis"
+	case "traditional chinese", "zh-hant", "zh-tw", "zh-hk":
+		return "big5"
+	}
+	return ""
+}
+
+func detectCharsets(data []byte) []chardet.Result {
+	sample := data
+	if len(sample) > 1024 {
+		sample = sample[:1024]
+	}
+	results, err := chardet.NewTextDetector().DetectAll(sample)
+	if err != nil {
+		return nil
+	}
+	return results
+}
+
+// overridesLanguageCharset reports whether the detector is confident in another
+// CJK encoding and ranks it above preferred. Detections outside the CJK family
+// do not count: chardet reads short Korean text as KOI8-R at 98.
+func overridesLanguageCharset(results []chardet.Result, preferred string) bool {
+	best, preferredConfidence := 0, 0
+	for _, res := range results {
+		switch label := canonicalCharsetLabel(res.Charset); label {
+		case canonicalCharsetLabel(preferred):
+			preferredConfidence = res.Confidence
+		case "gb18030", "gb2312", "gbk", "big5", "shiftjis", "eucjp", "euckr":
+			best = max(best, res.Confidence)
+		}
+	}
+	return best >= charsetDetectConfidence && best > preferredConfidence
+}
+
 func detectedCharset(results []chardet.Result) string {
-	if len(results) == 0 || results[0].Confidence < charsetDetectConfidence {
+	if len(results) == 0 {
 		return ""
 	}
 	res := results[0]
+	if res.Charset == "" || res.Confidence < charsetDetectConfidence {
+		return ""
+	}
 	detected := canonicalCharsetLabel(res.Charset)
 	// The detector reports the GBK family as GB2312 / GBK; GB18030 is the
 	// superset we ship, so both map onto the gb18030 candidate.
@@ -316,7 +236,9 @@ var (
 )
 
 func declaresWindows1252(data []byte) bool {
-	data = data[:min(len(data), charsetSampleSize)]
+	if len(data) > 1024 {
+		data = data[:1024]
+	}
 	for _, m := range htmlMetaCharsetRe.FindAllSubmatch(data, -1) {
 		if _, name := htmlcharset.Lookup(string(m[1])); name == "windows-1252" {
 			return true
@@ -331,7 +253,10 @@ func declaresWindows1252(data []byte) bool {
 }
 
 func declaredXMLEncoding(data []byte) string {
-	sample := data[:min(len(data), charsetSampleSize)]
+	sample := data
+	if len(sample) > 1024 {
+		sample = sample[:1024]
+	}
 	m := xmlEncodingRe.FindSubmatch(sample)
 	if len(m) > 1 {
 		return string(m[1])
@@ -372,13 +297,16 @@ var utf8BOM = []byte("\ufeff")
 //   - A MIME Content-Type (e.g. "text/html", "application/xhtml+xml", "text/csv", "text/plain")
 //   - Empty string ""
 //
+// language is the optional dataset language. It only decides between legacy
+// encodings when data declares none and is not valid UTF-8.
+//
 // It returns the decoded UTF-8 bytes and the canonical encoding label used.
-func DecodeToUTF8(data []byte, hint string) ([]byte, string) {
-	decoded, label := decodeToUTF8(data, hint)
+func DecodeToUTF8(data []byte, hint string, language ...string) ([]byte, string) {
+	decoded, label := decodeToUTF8(data, hint, strings.Join(language, ""))
 	return bytes.TrimPrefix(decoded, utf8BOM), label
 }
 
-func decodeToUTF8(data []byte, hint string) ([]byte, string) {
+func decodeToUTF8(data []byte, hint, language string) ([]byte, string) {
 	if len(data) == 0 {
 		return data, "utf-8"
 	}
@@ -431,38 +359,22 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 		}
 	}
 
-	// 6. Score the sample once. When known words cover at least half of a
-	// short Hangul reading, they can break a chardet tie on the original bytes.
-	// Otherwise, repeat short ambiguous inputs to activate the frequency model.
-	sample := data[:min(len(data), charsetSampleSize)]
-	korean, syllables := decodeKoreanCandidate(data)
-	var chinese string
-	if syllables > 0 {
-		chinese, _ = decodeWithCharset(data, "gb18030")
-	}
-	shortAmbiguity := chinese != "" && syllables < minFrequencySampleSyllables
-	koreanWordEvidence := shortAmbiguity && (hasKoreanWordEvidence(korean, syllables) ||
-		hasRepeatedKoreanWordEvidence(korean))
-	canUseKoreanFrequency := chinese != "" && !koreanWordEvidence && syllables > 2 && hasThreeDistinctHangulSyllables(korean)
-	if shortAmbiguity && canUseKoreanFrequency {
-		sample = bytes.Repeat(data, min(minFrequencySampleSyllables, charsetSampleSize/len(data)))
-	}
-	results, _ := chardet.NewTextDetector().DetectAll(sample)
-	if !shortAmbiguity {
-		if label := detectedCharset(results); label != "" {
-			if decoded, err := decodeWithCharset(data, label); err == nil {
-				return []byte(decoded), label
-			}
+	// 6. Dataset language, unless the detector is confident in another CJK encoding.
+	detected := detectCharsets(data)
+	if preferred := charsetForLanguage(language); preferred != "" && !overridesLanguageCharset(detected, preferred) {
+		if decoded, err := decodeWithCharset(data, preferred); err == nil {
+			return []byte(decoded), preferred
 		}
 	}
 
-	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
-	if chinese != "" {
-		if (canUseKoreanFrequency || koreanWordEvidence) && prefersKorean(chinese, koreanWordEvidence, results) {
-			return []byte(korean), "euc-kr"
+	// 7. Statistical detection with chardet (confidence >= 90)
+	if label := detectedCharset(detected); label != "" {
+		if decoded, err := decodeWithCharset(data, label); err == nil {
+			return []byte(decoded), label
 		}
-		return []byte(chinese), "gb18030"
 	}
+
+	// 8. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
 		return []byte(decoded), label
 	}

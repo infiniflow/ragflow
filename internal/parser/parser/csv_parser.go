@@ -50,6 +50,7 @@ const (
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
 type CSVParser struct {
+	charsetLanguage
 	ParseMethod                    string
 	TCADPAPIServer                 string
 	TCADPAPIKey                    string
@@ -110,7 +111,7 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 		// are meaningless for CSV; fall through to the default CSV path.
 	}
 
-	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
+	decoded, encName := charset.DecodeToUTF8(data, "text/csv", p.language)
 	text := string(decoded)
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
