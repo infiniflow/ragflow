@@ -16,23 +16,42 @@
 
 import { PageFrame } from '@/components/page-frame';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
+import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { ICompilationTemplateBuiltin } from '@/interfaces/database/compilation-template';
+import { formatKindLabel } from '@/utils/compilation-template-util';
+import { TFunction } from 'i18next';
+import { Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useCallback, useMemo, useState } from 'react';
-import { useWatch } from 'react-hook-form';
+import { useFieldArray, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { BlueprintSection } from './components/blueprint-section';
 import { CompilationTemplateEditorSidebar } from './sidebar';
 import { JsonPreview } from './components/json-preview';
 import { TemplateConfiguration } from './components/template-configuration';
-import { CompilationTemplateEditorView } from './constant';
+import {
+  CompilationTemplateEditorView,
+  createDefaultTemplate,
+} from './constant';
+import { getAvailableKindOptions } from './hooks/use-available-kind-options';
 import { CompilationTemplateGroupSaveResult } from './hooks/use-compilation-template-group-submit';
 import { useEditNextCompilationTemplateGroup } from './hooks/use-edit-next-compilation-template-group';
+import { TemplateSchemaType } from './schema';
 
-const SelectedTemplateIndex = 0;
+const getTemplateLabel = (
+  t: TFunction,
+  template: TemplateSchemaType | undefined,
+  index: number,
+) => {
+  const name = template?.name?.trim();
+  if (name) return name;
+  if (template?.kind) return formatKindLabel(t, template.kind);
+  return t('knowledgeCompilation.templateFallback', { index: index + 1 });
+};
 
 type CompilationTemplateGroupEditorProps = {
   id?: string;
@@ -66,18 +85,57 @@ export function CompilationTemplateGroupEditor({
   const [activeView, setActiveView] = useState(
     CompilationTemplateEditorView.Configuration,
   );
+  const [selectedTemplateIndex, setSelectedTemplateIndex] = useState(0);
 
-  const selectedKind = useWatch({
+  const { fields, append, remove } = useFieldArray({
     control: form.control,
-    name: `templates.${SelectedTemplateIndex}.kind`,
-  });
-  const templateName = useWatch({
-    control: form.control,
-    name: `templates.${SelectedTemplateIndex}.name`,
+    name: 'templates',
+    keyName: 'fieldKey',
   });
   const allFormValues = useWatch({ control: form.control });
+  const templates = useMemo(
+    () => (allFormValues?.templates ?? []) as TemplateSchemaType[],
+    [allFormValues?.templates],
+  );
+  const activeTemplateIndex = Math.min(
+    selectedTemplateIndex,
+    Math.max(templates.length - 1, 0),
+  );
 
-  const isArtifacts = selectedKind === CompilationTemplateKind.Artifacts;
+  const activeTemplate = templates[activeTemplateIndex];
+  const isArtifacts =
+    activeTemplate?.kind === CompilationTemplateKind.Artifacts;
+  const templateSelectionDisabled = Boolean(lockedTemplate);
+  const canAddTemplate =
+    !templateSelectionDisabled &&
+    getAvailableKindOptions(templates, kindOptions).length > 0;
+
+  const handleSelectTemplate = useCallback((value: string) => {
+    const index = Number(value);
+    if (Number.isInteger(index) && index >= 0) {
+      setSelectedTemplateIndex(index);
+    }
+  }, []);
+
+  const handleAddTemplate = useCallback(() => {
+    if (!canAddTemplate) return;
+    const nextIndex = (form.getValues('templates') ?? []).length;
+    append(createDefaultTemplate(), { shouldFocus: false });
+    setSelectedTemplateIndex(nextIndex);
+  }, [append, canAddTemplate, form]);
+
+  const handleRemoveTemplate = useCallback(() => {
+    const currentTemplates = form.getValues('templates') ?? [];
+    if (templateSelectionDisabled || currentTemplates.length <= 1) return;
+    const removeIndex = Math.min(
+      selectedTemplateIndex,
+      currentTemplates.length - 1,
+    );
+    remove(removeIndex);
+    setSelectedTemplateIndex(
+      Math.min(removeIndex, currentTemplates.length - 2),
+    );
+  }, [form, remove, selectedTemplateIndex, templateSelectionDisabled]);
 
   const handleSave = useMemo(
     () => form.handleSubmit(onSubmit),
@@ -99,7 +157,7 @@ export function CompilationTemplateGroupEditor({
           {!sidebarCollapsed && (
             <CompilationTemplateEditorSidebar
               activeView={activeView}
-              templateName={templateName}
+              templateName={activeTemplate?.name}
               onViewChange={setActiveView}
               onCollapse={onSidebarCollapse}
             />
@@ -122,21 +180,89 @@ export function CompilationTemplateGroupEditor({
                 {activeView === CompilationTemplateEditorView.Json ? (
                   <JsonPreview value={allFormValues} />
                 ) : (
-                  <TemplateConfiguration
-                    form={form}
-                    builtins={builtins}
-                    kindOptions={kindOptions}
-                    selectedTemplateIndex={SelectedTemplateIndex}
-                    templateSelectionDisabled={Boolean(lockedTemplate)}
-                  >
-                    {isArtifacts && (
-                      <BlueprintSection
-                        form={form}
-                        selectedTemplateIndex={SelectedTemplateIndex}
-                        builtins={builtins}
-                      />
+                  <>
+                    {templates.length > 0 && (
+                      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+                        <Tabs
+                          value={String(activeTemplateIndex)}
+                          onValueChange={handleSelectTemplate}
+                          className="min-w-0 flex-1"
+                        >
+                          <TabsList className="max-w-full justify-start overflow-x-auto">
+                            {templates.map((template, index) => {
+                              const label = getTemplateLabel(
+                                t,
+                                template,
+                                index,
+                              );
+                              return (
+                                <TabsTrigger
+                                  key={fields[index]?.fieldKey ?? index}
+                                  value={String(index)}
+                                  title={label}
+                                  className="flex-none"
+                                >
+                                  <TruncatedText
+                                    as="span"
+                                    className="min-w-0 max-w-40 truncate"
+                                  >
+                                    {label}
+                                  </TruncatedText>
+                                </TabsTrigger>
+                              );
+                            })}
+                          </TabsList>
+                        </Tabs>
+                        {!templateSelectionDisabled && (
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={!canAddTemplate}
+                              onClick={handleAddTemplate}
+                            >
+                              <Plus className="size-4" />
+                              {t('knowledgeCompilation.addTemplate')}
+                            </Button>
+                            {templates.length > 1 && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={t(
+                                  'knowledgeCompilation.removeTemplate',
+                                )}
+                                title={t('knowledgeCompilation.removeTemplate')}
+                                onClick={handleRemoveTemplate}
+                              >
+                                <Trash2 className="size-4" />
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
-                  </TemplateConfiguration>
+                    <TemplateConfiguration
+                      key={
+                        fields[activeTemplateIndex]?.fieldKey ??
+                        activeTemplateIndex
+                      }
+                      form={form}
+                      builtins={builtins}
+                      kindOptions={kindOptions}
+                      selectedTemplateIndex={activeTemplateIndex}
+                      templateSelectionDisabled={templateSelectionDisabled}
+                    >
+                      {isArtifacts && (
+                        <BlueprintSection
+                          form={form}
+                          selectedTemplateIndex={activeTemplateIndex}
+                          builtins={builtins}
+                        />
+                      )}
+                    </TemplateConfiguration>
+                  </>
                 )}
               </SettingsFormLayout>
             </PageFrame>

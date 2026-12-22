@@ -46,11 +46,16 @@ export const DefaultTemplateValues: TemplateSchemaType = {
   },
 };
 
+export const createDefaultTemplate = (): TemplateSchemaType => ({
+  ...DefaultTemplateValues,
+  config: { ...DefaultTemplateValues.config },
+});
+
 export const DefaultValues: FormSchemaType = {
   name: '',
   description: '',
   avatar: '',
-  templates: [DefaultTemplateValues],
+  templates: [createDefaultTemplate()],
 };
 
 export const SectionTitleKeyMap: Record<string, string> = {
