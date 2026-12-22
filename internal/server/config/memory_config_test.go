@@ -35,6 +35,99 @@ func TestParseMemoryConfigDefaults(t *testing.T) {
 	if got := cfg.GetMemoryConfig().Answer.MaxContextTokens; got != 16384 {
 		t.Fatalf("answer context cap = %d, want 16384", got)
 	}
+	wantIngest := MemoryIngestConfig{
+		MaxMemoryIDs: 16, MaxBatchTurns: 200, MaxBatchChars: 768000,
+		WindowChars: 3000, EarlierContextChars: 6000,
+	}
+	if got := cfg.GetMemoryConfig().Ingest; got != wantIngest {
+		t.Fatalf("ingest defaults = %+v, want %+v", got, wantIngest)
+	}
+}
+
+func TestParseMemoryIngestConfigYAMLAndEnv(t *testing.T) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	v.SetEnvPrefix("RAGFLOW")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	if err := v.ReadConfig(strings.NewReader(`
+memory:
+  ingest:
+    write_topics: true
+    write_transcript: true
+    max_memory_ids: 4
+    max_batch_turns: 50
+    max_batch_chars: 1000
+    window_chars: 150
+    earlier_context_chars: 0
+`)); err != nil {
+		t.Fatal(err)
+	}
+	var cfg Config
+	want := MemoryIngestConfig{
+		WriteTopics: true, WriteTranscript: true,
+		MaxMemoryIDs: 4, MaxBatchTurns: 50, MaxBatchChars: 1000, WindowChars: 150, EarlierContextChars: 0,
+	}
+	if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Ingest != want {
+		t.Fatalf("YAML ingest config = %+v, err = %v", cfg.GetMemoryConfig().Ingest, err)
+	}
+
+	t.Setenv("RAGFLOW_MEMORY_INGEST_WRITE_TOPICS", "false")
+	t.Setenv("RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT", "FALSE")
+	t.Setenv("RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS", "2")
+	t.Setenv("RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS", "20")
+	t.Setenv("RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS", "800")
+	t.Setenv("RAGFLOW_MEMORY_INGEST_WINDOW_CHARS", "100")
+	t.Setenv("RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS", "400")
+	want = MemoryIngestConfig{
+		MaxMemoryIDs: 2, MaxBatchTurns: 20, MaxBatchChars: 800, WindowChars: 100, EarlierContextChars: 400,
+	}
+	if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Ingest != want {
+		t.Fatalf("env ingest config = %+v, err = %v", cfg.GetMemoryConfig().Ingest, err)
+	}
+	t.Setenv("RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS", "0")
+	if err := cfg.ParseMemoryConfig(v); err != nil || cfg.GetMemoryConfig().Ingest.EarlierContextChars != 0 {
+		t.Fatalf("zero earlier context = %+v, err = %v", cfg.GetMemoryConfig().Ingest, err)
+	}
+}
+
+func TestParseMemoryIngestConfigRejectsInvalidValues(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		yaml  []string
+		env   []string
+	}{
+		{"write_topics", []string{"1", "yes", "'false'"}, []string{"1", "yes", ""}},
+		{"write_transcript", []string{"0", "[]"}, []string{"not-a-bool", ""}},
+		{"max_memory_ids", []string{"0", "-1", "false"}, []string{"0", "-1", "false"}},
+		{"max_batch_turns", []string{"0", "2.5"}, []string{"0", "2.5"}},
+		{"max_batch_chars", []string{"0", "99999999999999999999"}, []string{"0", "99999999999999999999"}},
+		{"window_chars", []string{"0", "1.0"}, []string{"0", "many", ""}},
+		{"earlier_context_chars", []string{"-1", "0.5"}, []string{"-1", "0.5"}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			key := "memory.ingest." + tc.field
+			v := viper.New()
+			v.SetConfigType("yaml")
+			cfg := &Config{}
+			for _, input := range append(tc.yaml, "null", "~", "") {
+				yaml := "memory:\n  ingest:\n    " + tc.field + ": " + input + "\n"
+				if err := v.ReadConfig(strings.NewReader(yaml)); err != nil {
+					t.Fatal(err)
+				}
+				if err := cfg.ParseMemoryConfig(v); err == nil || !strings.Contains(err.Error(), key) {
+					t.Errorf("YAML %q = %v, want an error naming %s", input, err, key)
+				}
+			}
+			envKey := "RAGFLOW_MEMORY_INGEST_" + strings.ToUpper(tc.field)
+			for _, input := range tc.env {
+				t.Setenv(envKey, input)
+				if err := cfg.ParseMemoryConfig(viper.New()); err == nil || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), envKey) {
+					t.Errorf("env %q = %v, want an error naming %s and %s", input, err, key, envKey)
+				}
+			}
+		})
+	}
 }
 
 func TestParseMemoryAnswerConfigYAMLAndEnv(t *testing.T) {

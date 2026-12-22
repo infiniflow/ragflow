@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/server/config"
 	"ragflow/internal/service"
 )
 
@@ -549,5 +550,59 @@ func TestAnswerMemoryReportsInvalidArguments(t *testing.T) {
 		if resp["code"] != float64(common.CodeArgumentError) || !strings.Contains(fmt.Sprint(resp["message"]), tc.field) {
 			t.Errorf("%s: got %s, want argument error for %s", tc.body, recorder.Body.String(), tc.field)
 		}
+	}
+}
+
+func TestAddMessageIngestLimits(t *testing.T) {
+	db := setupProviderHandlerTestDB(t)
+	seedProviderHandlerModel(t, db)
+	if err := db.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Memory{ID: "a", Name: "Memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultMemoryIngestConfig()
+	cfg.MaxMemoryIDs, cfg.MaxBatchTurns, cfg.MaxBatchChars = 1, 2, 4
+	h := NewMemoryHandler(service.NewMemoryService(db, nil, service.WithMemoryIngestConfig(cfg)))
+	router := gin.New()
+	router.POST("/api/v1/messages", h.AddMessage)
+
+	var queued int64
+	for _, tc := range []struct {
+		name   string
+		body   string
+		code   common.ErrorCode
+		detail string
+	}{
+		{"too many distinct IDs", `"memory_id":["a, a","b"],"user_input":"问","agent_response":"答"`, common.CodeArgumentError, "max_memory_ids"},
+		{"too many turns", `"memory_id":"a","messages":[{"user_input":"问"},{"user_input":"问"},{"user_input":"问"}]`, common.CodeArgumentError, "max_batch_turns"},
+		{"too many runes in the batch", `"memory_id":"a","messages":[{"user_input":"问问","agent_response":"🙂"},{"user_input":"问","agent_response":"答"}]`, common.CodeArgumentError, "max_batch_chars"},
+		{"too many runes in a single turn", `"memory_id":"a","user_input":"问🙂问","agent_response":"答答"`, common.CodeArgumentError, "max_batch_chars"},
+		{"at the caps with repeated IDs", `"memory_id":["a, a"," a "],"messages":[{"user_input":"问🙂"},{"agent_response":"答答"}]`, common.CodeServerError, "message store is not initialized"},
+		{"single turn at the rune cap", `"memory_id":"a","user_input":"问🙂","agent_response":"答答"`, common.CodeServerError, "message store is not initialized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"agent_id":"agent-1","session_id":"session-1",` + tc.body + "}"
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/messages", strings.NewReader(body))
+			req = req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1"))
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, req)
+			resp := decodeBody(t, recorder)
+			if resp["code"] != float64(tc.code) || !strings.Contains(fmt.Sprint(resp["message"]), tc.detail) {
+				t.Fatalf("response = %s, want code %d and %s", recorder.Body, tc.code, tc.detail)
+			}
+			// Requests within the caps reach the queue. The nil document store
+			// then fails the raw write, leaving the task available to count.
+			if tc.code == common.CodeServerError {
+				queued++
+			}
+			for _, model := range []any{&entity.Task{}, &entity.MemoryTask{}} {
+				var count int64
+				if err := db.Model(model).Count(&count).Error; err != nil || count != queued {
+					t.Fatalf("%T count = %d, err = %v, want %d", model, count, err, queued)
+				}
+			}
+		})
 	}
 }

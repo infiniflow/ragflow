@@ -54,10 +54,33 @@ type MemoryAnswerConfig struct {
 	MaxContextTokens int `mapstructure:"max_context_tokens"`
 }
 
+// MemoryIngestConfig controls memory writes and extraction. Character limits count UTF-8 runes.
+type MemoryIngestConfig struct {
+	WriteTopics         bool `mapstructure:"write_topics"`
+	WriteTranscript     bool `mapstructure:"write_transcript"`
+	MaxMemoryIDs        int  `mapstructure:"max_memory_ids"`
+	MaxBatchTurns       int  `mapstructure:"max_batch_turns"`
+	MaxBatchChars       int  `mapstructure:"max_batch_chars"`
+	WindowChars         int  `mapstructure:"window_chars"`
+	EarlierContextChars int  `mapstructure:"earlier_context_chars"`
+}
+
+// DefaultMemoryIngestConfig returns the built-in ingest settings.
+func DefaultMemoryIngestConfig() MemoryIngestConfig {
+	return MemoryIngestConfig{
+		MaxMemoryIDs:        16,
+		MaxBatchTurns:       200,
+		MaxBatchChars:       768000,
+		WindowChars:         3000,
+		EarlierContextChars: 6000,
+	}
+}
+
 // MemoryConfig groups memory-related server configuration.
 type MemoryConfig struct {
 	Retrieval MemoryRetrievalConfig `mapstructure:"retrieval"`
 	Answer    MemoryAnswerConfig    `mapstructure:"answer"`
+	Ingest    MemoryIngestConfig    `mapstructure:"ingest"`
 }
 
 // DefaultMemoryConfig returns the built-in memory configuration defaults.
@@ -69,11 +92,11 @@ func DefaultMemoryConfig() MemoryConfig {
 			RerankPoolCap:   DefaultMemoryRerankPoolCap,
 		},
 		Answer: MemoryAnswerConfig{MaxContextTokens: DefaultMemoryAnswerMaxContextTokens},
+		Ingest: DefaultMemoryIngestConfig(),
 	}
 }
 
-// ParseMemoryConfig loads and validates retrieval and answer limits from YAML
-// and RAGFLOW_MEMORY_* environment variables.
+// ParseMemoryConfig loads and validates memory settings from YAML and RAGFLOW_MEMORY_* environment variables.
 func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 	defaults := DefaultMemoryConfig()
 	armCap, err := parsePositiveMemoryInt(v, "memory.retrieval.arm_candidate_cap", "RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP", defaults.Retrieval.ArmCandidateCap)
@@ -105,6 +128,10 @@ func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 	if maxContextTokens < MinMemoryAnswerContextTokens {
 		return fmt.Errorf("invalid %s (%d): must be at least %d", answerKey, maxContextTokens, MinMemoryAnswerContextTokens)
 	}
+	ingest, err := parseMemoryIngestConfig(v, defaults.Ingest)
+	if err != nil {
+		return err
+	}
 	c.memory = MemoryConfig{
 		Retrieval: MemoryRetrievalConfig{
 			ArmCandidateCap: armCap,
@@ -112,8 +139,83 @@ func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 			RerankPoolCap:   rerankCap,
 		},
 		Answer: MemoryAnswerConfig{MaxContextTokens: maxContextTokens},
+		Ingest: ingest,
 	}
 	return nil
+}
+
+func parseMemoryIngestConfig(v *viper.Viper, cfg MemoryIngestConfig) (MemoryIngestConfig, error) {
+	var yamlKeys []string
+	if v != nil {
+		yamlKeys = v.AllKeys()
+		if slices.Contains(yamlKeys, "memory.ingest") {
+			return cfg, fmt.Errorf("invalid memory.ingest: must be a mapping")
+		}
+	}
+	for _, field := range []struct {
+		name string
+		dest *bool
+	}{
+		{"write_topics", &cfg.WriteTopics},
+		{"write_transcript", &cfg.WriteTranscript},
+	} {
+		raw, key, present := memoryIngestValue(v, yamlKeys, field.name)
+		if !present {
+			continue
+		}
+		value, ok := raw.(bool)
+		if !ok {
+			return cfg, fmt.Errorf("invalid %s: must be true or false", key)
+		}
+		*field.dest = value
+	}
+	for _, field := range []struct {
+		name string
+		dest *int
+		min  int
+	}{
+		{"max_memory_ids", &cfg.MaxMemoryIDs, 1},
+		{"max_batch_turns", &cfg.MaxBatchTurns, 1},
+		{"max_batch_chars", &cfg.MaxBatchChars, 1},
+		{"window_chars", &cfg.WindowChars, 1},
+		{"earlier_context_chars", &cfg.EarlierContextChars, 0},
+	} {
+		raw, key, present := memoryIngestValue(v, yamlKeys, field.name)
+		if !present {
+			continue
+		}
+		value, ok := raw.(int)
+		if !ok || value < field.min {
+			return cfg, fmt.Errorf("invalid %s: must be an integer of at least %d", key, field.min)
+		}
+		*field.dest = value
+	}
+	return cfg, nil
+}
+
+// memoryIngestValue gives environment overrides precedence and distinguishes an
+// omitted YAML key from an explicit null, which Viper reports as unset.
+func memoryIngestValue(v *viper.Viper, yamlKeys []string, field string) (any, string, bool) {
+	key := "memory.ingest." + field
+	envKey := "RAGFLOW_MEMORY_INGEST_" + strings.ToUpper(field)
+	if raw, present := os.LookupEnv(envKey); present {
+		source := envKey + " (for " + key + ")"
+		raw = strings.TrimSpace(raw)
+		switch strings.ToLower(raw) {
+		case "true":
+			return true, source, true
+		case "false":
+			return false, source, true
+		}
+		if n, err := strconv.Atoi(raw); err == nil {
+			return n, source, true
+		}
+		return raw, source, true
+	}
+	if v != nil && (v.IsSet(key) || slices.Contains(yamlKeys, key)) {
+		return v.Get(key), key, true
+	}
+	return nil, key, false
 }
 
 func parsePositiveMemoryInt(v *viper.Viper, yamlKey, envKey string, fallback int) (int, error) {

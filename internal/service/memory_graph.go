@@ -22,8 +22,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
@@ -70,11 +72,8 @@ const (
 	memoryOpenEndEpochSeconds = 4102444800 // 2100-01-01T00:00:00Z
 	memoryOpenEndText         = "2100-01-01 00:00:00"
 
-	// memoryWindowCharBudget is the extraction chunk budget (hindsight's
-	// retain_chunk_size is 3000 characters); memoryWindowSessionTurns limits the
-	// earlier turns handed to the extractor as read-only context, and
-	// memoryWindowSessionGap is the silence that ends a session window.
-	memoryWindowCharBudget  = 3000
+	// Bound how many earlier raw rows can contribute to a session window, and
+	// how much silence can separate them from the current write.
 	memoryWindowSessionTurn = 30
 	memoryWindowSessionGap  = 30 * time.Minute
 )
@@ -216,40 +215,41 @@ func memoryEntitiesFromItems(items []extractedMemory, resolver *memoryEntityReso
 }
 
 // splitMemoryWindows cuts one conversation into the char-budget chunks the
-// extractor runs over. The cut never lands inside a turn marker or a sentence
-// when a boundary is available, mirroring hindsight's chunker (3000 characters,
-// turn boundaries for conversation-shaped input).
+// extractor runs over, preferring turn and sentence boundaries within the
+// UTF-8 rune budget.
 func splitMemoryWindows(conversation string, budget int) []string {
 	conversation = strings.TrimSpace(conversation)
-	if conversation == "" {
+	if conversation == "" || budget <= 0 {
 		return nil
 	}
-	if budget <= 0 {
-		budget = memoryWindowCharBudget
-	}
-	if len(conversation) <= budget {
-		return []string{conversation}
-	}
 	var windows []string
-	remaining := conversation
-	for len(remaining) > budget {
+	for remaining := conversation; remaining != ""; {
 		cut := memoryWindowCut(remaining, budget)
-		head := strings.TrimSpace(remaining[:cut])
-		if head != "" {
-			windows = append(windows, head)
-		}
+		windows = append(windows, strings.TrimSpace(remaining[:cut]))
 		remaining = strings.TrimSpace(remaining[cut:])
-	}
-	if remaining != "" {
-		windows = append(windows, remaining)
 	}
 	return windows
 }
 
+// memoryRunePrefixEnd returns the byte offset after the first budget runes.
+func memoryRunePrefixEnd(text string, budget int) int {
+	for offset := range text {
+		if budget == 0 {
+			return offset
+		}
+		budget--
+	}
+	return len(text)
+}
+
 // memoryWindowCut picks the last turn or sentence boundary at or before the
-// budget, falling back to the last space and finally to the budget itself.
+// rune budget and returns its byte offset.
 func memoryWindowCut(text string, budget int) int {
-	window := text[:budget]
+	end := memoryRunePrefixEnd(text, budget)
+	if end == len(text) {
+		return end
+	}
+	window := text[:end]
 	if idx := strings.LastIndex(window, "\nUser Input:"); idx > 0 {
 		return idx + 1
 	}
@@ -257,7 +257,8 @@ func memoryWindowCut(text string, budget int) int {
 		return idx + 1
 	}
 	if idx := strings.LastIndexAny(window, "。！？\n"); idx > 0 {
-		return idx + len(string(window[idx]))
+		_, width := utf8.DecodeRuneInString(window[idx:])
+		return idx + width
 	}
 	if idx := strings.LastIndex(window, ". "); idx > 0 {
 		return idx + 2
@@ -265,7 +266,7 @@ func memoryWindowCut(text string, budget int) int {
 	if idx := strings.LastIndex(window, " "); idx > 0 {
 		return idx + 1
 	}
-	return budget
+	return end
 }
 
 // memoryCosine is the similarity the semantic links are drawn at.
@@ -640,61 +641,192 @@ func (s *MemoryMessageService) writeMemoryLinks(ctx context.Context, mem *Create
 	}
 }
 
-// memorySessionContext returns the earlier turns of the same session that fall
-// inside the window the current turn closes: at most memoryWindowSessionTurn
-// turns, no gap larger than memoryWindowSessionGap, oldest first. It is
-// context only — the extractor is told to read it, never to extract from it, so
-// the same turn is not remembered twice.
-func (s *MemoryMessageService) memorySessionContext(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage) string {
+type memorySessionRow struct {
+	at   time.Time
+	text string
+	size int
+}
+
+func newestMemorySessionRows(rows []memorySessionRow) []memorySessionRow {
+	slices.SortStableFunc(rows, func(a, b memorySessionRow) int { return b.at.Compare(a.at) })
+	return rows[:min(len(rows), memoryWindowSessionTurn)]
+}
+
+func memorySessionRowTime(row map[string]any) (time.Time, bool) {
+	stored, hasStored := memoryParseStoredTime(row["valid_at"])
+	epoch := memoryFloatParam(memoryStringParam(row["valid_at_flt"]), 0)
+	if epoch == 0 || math.IsNaN(epoch) || math.IsInf(epoch, 0) {
+		return stored, hasStored
+	}
+	stamp := time.Unix(int64(epoch), 0).In(time.Local)
+	if !isValidMemoryTime(stamp) {
+		return stored, hasStored
+	}
+	if !hasStored || stamp.Format(memoryTimeLayout) == stored.In(time.Local).Format(memoryTimeLayout) {
+		return stamp, true
+	}
+	return memorySessionPreciseTime(stored.In(time.Local), stamp), true
+}
+
+// Some stores encode the epoch as float32. Resolve the wall-clock second
+// against the rounded instant, considering both sides of a clock rollback.
+func memorySessionPreciseTime(wall, hint time.Time) time.Time {
+	start, end := wall.ZoneBounds()
+	_, wallOffset := wall.Zone()
+	candidates := []time.Time{wall}
+	for _, boundary := range []time.Time{start, end} {
+		if boundary.IsZero() {
+			continue
+		}
+		if boundary.Equal(start) {
+			boundary = boundary.Add(-time.Nanosecond)
+		}
+		_, offset := boundary.Zone()
+		candidates = append(candidates, wall.Add(time.Duration(wallOffset-offset)*time.Second))
+	}
+
+	nearest, distance := hint, math.Inf(1)
+	wallTime := wall.Format(memoryTimeLayout)
+	for _, candidate := range candidates {
+		if candidate.Format(memoryTimeLayout) != wallTime || float32(candidate.Unix()) != float32(hint.Unix()) {
+			continue
+		}
+		if gap := math.Abs(float64(candidate.Unix() - hint.Unix())); gap < distance {
+			nearest, distance = candidate, gap
+		}
+	}
+	return nearest
+}
+
+// memorySessionContext returns recent raw rows within the configured rune
+// budget, oldest first. The extraction prompt treats them as read-only context.
+func (s *MemoryMessageService) memorySessionContext(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, sourceID int64) string {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || msg.SessionID == "" {
 		return ""
 	}
-	current := fmt.Sprintf("User Input: %s\nAgent Response: %s", msg.UserInput, msg.AgentResponse)
-	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
-		Limit:        memoryWindowSessionTurn + 1,
-		SelectFields: []string{"content", "valid_at"},
-		Filter: map[string]interface{}{
-			"memory_id":    []string{mem.ID},
-			"session_id":   []string{msg.SessionID},
-			"message_type": []string{"raw"},
-			"status":       1,
-		},
-		OrderBy: (&enginetypes.OrderByExpr{}).Desc("message_id"),
-	})
-	if err != nil || result == nil {
+	remaining := s.memories.effectiveIngestConfig().EarlierContextChars
+	if remaining == 0 {
 		return ""
 	}
-	anchor := memoryNow()
-	if parsed, ok := normalizeMemoryTime(msg.CreatedAt); ok {
-		if value, err := time.ParseInLocation(memoryTimeLayout, parsed, time.Local); err == nil {
-			anchor = value
+	exclusions := []any{map[string]any{"exists": "forget_at"}}
+	if sourceID > 0 {
+		exclusions = append(exclusions, map[string]any{"message_id": []any{sourceID}})
+	}
+	anchor := memoryReferenceTime(msg).Truncate(time.Second)
+	cutoff := anchor.Add(-memoryWindowSessionGap)
+	_, anchorOffset := anchor.Zone()
+	_, cutoffOffset := cutoff.Zone()
+	clockRolledBack := anchorOffset < cutoffOffset
+	// The backend orders valid_at by local wall time. Use a wall-time lower
+	// bound when deciding whether following pages are older than the window.
+	wallFloor := cutoff.UTC().Add(time.Duration(min(anchorOffset, cutoffOffset)) * time.Second).Format(memoryTimeLayout)
+	filter := map[string]any{
+		"memory_id":    []string{mem.ID},
+		"session_id":   []string{msg.SessionID},
+		"message_type": []string{"raw"},
+		"status":       1,
+		"must_not":     exclusions,
+	}
+	if memoryValidityPushdownSupported(s.memories.docEngine) {
+		validity := memoryValidityFilter{from: cutoff, hasFrom: true, to: anchor, hasTo: true}
+		for key, value := range validity.numericConditions(true) {
+			filter[key] = value
 		}
 	}
-	turns := make([]string, 0, len(result.Chunks))
-	for _, chunk := range result.Chunks {
-		content := memoryStringParam(chunk["content"])
-		if content == "" || content == current {
-			continue
+	search := enginetypes.SearchRequest{
+		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
+		Limit:        memoryWindowSessionTurn,
+		SelectFields: []string{"content", "valid_at", "valid_at_flt"},
+		Filter:       filter,
+		OrderBy:      (&enginetypes.OrderByExpr{}).Desc("valid_at").Desc("message_id"),
+	}
+	const separator = "\n\n"
+	rows := make([]memorySessionRow, 0, memoryWindowSessionTurn)
+	collectedChars := 0
+	// Page past rows the engine could not filter by time, including legacy
+	// rows with a stored timestamp but no numeric companion.
+pages:
+	for offset := 0; ; offset += search.Limit {
+		page := search
+		page.Offset = offset
+		result, err := s.memories.docEngine.Search(ctx, &page)
+		if err != nil || result == nil {
+			break
 		}
-		stamp := memoryStringParam(chunk["valid_at"])
-		if parsed, ok := normalizeMemoryTime(stamp); ok {
-			if value, err := time.ParseInLocation(memoryTimeLayout, parsed, time.Local); err == nil {
-				if anchor.Sub(value) > memoryWindowSessionGap {
-					break
+		pastCutoff := false
+		for _, chunk := range result.Chunks {
+			stamp, ok := memorySessionRowTime(chunk)
+			if !ok || stamp.After(anchor) {
+				continue
+			}
+			if stamp.Before(cutoff) {
+				wallTime := memoryStringParam(chunk["valid_at"])
+				pastCutoff = pastCutoff || (len(wallTime) == len(memoryTimeLayout) && wallTime < wallFloor)
+				continue
+			}
+			content := memoryStringParam(chunk["content"])
+			if content == "" {
+				continue
+			}
+			content = "[" + stamp.In(time.Local).Format(memoryTimeLayout) + "] " + content
+			size := utf8.RuneCountInString(content)
+			rows = append(rows, memorySessionRow{at: stamp, text: content, size: size})
+			if !clockRolledBack {
+				if len(rows) > 1 {
+					collectedChars += len(separator)
 				}
-				content = "[" + parsed + "] " + content
+				collectedChars += size
+				if len(rows) == memoryWindowSessionTurn || remaining-collectedChars <= len(separator) {
+					break pages
+				}
 			}
 		}
-		turns = append(turns, content)
+		// The repeated local hour can interleave older instants with newer
+		// ones. Keep the newest candidates across all pages in the interval.
+		if clockRolledBack && len(rows) > memoryWindowSessionTurn {
+			rows = newestMemorySessionRows(rows)
+		}
+		if pastCutoff || len(result.Chunks) < search.Limit {
+			break
+		}
 	}
-	if len(turns) == 0 {
-		return ""
+	turns := make([]string, 0, len(rows))
+	for _, row := range newestMemorySessionRows(rows) {
+		if len(turns) > 0 {
+			remaining -= len(separator)
+		}
+		if remaining <= 0 {
+			break
+		}
+		if row.size > remaining {
+			turns = append(turns, memoryContextTail(row.text, remaining))
+			break
+		}
+		turns = append(turns, row.text)
+		remaining -= row.size
 	}
-	for i, j := 0, len(turns)-1; i < j; i, j = i+1, j-1 {
-		turns[i], turns[j] = turns[j], turns[i]
+	slices.Reverse(turns)
+	return strings.Join(turns, separator)
+}
+
+func memoryContextTail(text string, runes int) string {
+	end := len(text)
+	for range runes {
+		_, size := utf8.DecodeLastRuneInString(text[:end])
+		end -= size
 	}
-	return strings.Join(turns, "\n\n")
+	tail := text[end:]
+	if end > 0 && text[end-1] == '\n' && strings.HasPrefix(tail, "User Input:") {
+		return tail
+	}
+	for _, boundary := range []string{"\nUser Input:", "\n"} {
+		if _, rest, found := strings.Cut(tail, boundary); found {
+			if aligned := strings.TrimSpace(boundary[1:] + rest); aligned != "" {
+				return aligned
+			}
+		}
+	}
+	return tail
 }
 
 // memoryRelatedMessageIDs answers "what else mentions these entities" from the

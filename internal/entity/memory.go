@@ -44,7 +44,7 @@ type Memory struct {
 	Description        *string `gorm:"column:description;type:longtext" json:"description,omitempty"`
 	MemorySize         int64   `gorm:"column:memory_size;default:5242880;not null" json:"memory_size"`
 	ForgettingPolicy   string  `gorm:"column:forgetting_policy;size:32;not null;default:FIFO" json:"forgetting_policy"`
-	Temperature        float64 `gorm:"column:temperature;default:0.5;not null" json:"temperature"`
+	Temperature        float64 `gorm:"column:temperature;default:0.1;not null" json:"temperature"`
 	SystemPrompt       *string `gorm:"column:system_prompt;type:longtext" json:"system_prompt,omitempty"`
 	UserPrompt         *string `gorm:"column:user_prompt;type:longtext" json:"user_prompt,omitempty"`
 	OperatorPermission int32   `gorm:"-" json:"operator_permission,omitempty"`

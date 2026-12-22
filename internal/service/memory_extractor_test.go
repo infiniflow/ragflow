@@ -103,7 +103,7 @@ func TestNormalizeMemoryTimeRejectsOutOfRangeYear(t *testing.T) {
 		if got, ok := normalizeMemoryTime(value); ok || got != "" {
 			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (\"\", false)", value, got, ok)
 		}
-		if got, err := NormalizeConversationAt(value); err == nil || got != "" {
+		if got, _, err := NormalizeConversationAt(value); err == nil || got != "" {
 			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want error", value, got, err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestNormalizeMemoryTimeRejectsOutOfRangeYear(t *testing.T) {
 		if got, ok := normalizeMemoryTime(tc.value); !ok || got != tc.want {
 			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (%q, true)", tc.value, got, ok, tc.want)
 		}
-		if got, err := NormalizeConversationAt(tc.value); err != nil || got != tc.want {
+		if got, original, err := NormalizeConversationAt(tc.value); err != nil || got != tc.want || original != "" {
 			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want (%q, nil)", tc.value, got, err, tc.want)
 		}
 	}
@@ -253,6 +253,18 @@ func TestMaterializeMemoryExtractionDropsInvalidOccurredWindow(t *testing.T) {
 	}
 }
 
+func TestMaterializeMemoryExtractionPreservesFutureOccurrences(t *testing.T) {
+	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.Local)
+	result := materializeMemoryExtraction(t.Context(), []extractedMemory{{
+		ValidAt: "2026-04-10", OccurredStart: "2026-04-10", OccurredEnd: "2026-04-15", InvalidAt: "2026-05-01",
+	}}, now, nil)
+	got := result[0]
+	if got.ValidAt != now.Format(memoryTimeLayout) || got.OccurredStart != "2026-04-10 00:00:00" ||
+		got.OccurredEnd != "2026-04-15 00:00:00" || got.InvalidAt != "2026-05-01 00:00:00" {
+		t.Fatalf("future plan times = %+v", got)
+	}
+}
+
 // TestBuildExtractedMessageUsesStandardDocumentID ensures extracted items
 // use the standard memoryID_messageID identity expected by GetMessageContent.
 func TestBuildExtractedMessageUsesStandardDocumentID(t *testing.T) {
@@ -334,7 +346,7 @@ func TestExtractByLLMMarksMissingModelPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "deleted-model-id",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, &entity.MemoryTask{TaskID: "task-X"})
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent missing-model error", err)
 	}
@@ -374,7 +386,7 @@ func TestExtractByLLMMarksInvalidModelConfigPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "gpt-4o@default@OpenAI",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, &entity.MemoryTask{TaskID: "task-X"})
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent invalid-model-config error", err)
 	}
@@ -1090,9 +1102,10 @@ func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
 // that carries an offset names an instant, and formatting it as-is kept the
 // offset's wall clock while dropping the offset, shifting the stored time.
 func TestNormalizeTimeKeepsOffsetBearingInstants(t *testing.T) {
-	want := time.Date(2024, 5, 10, 10, 0, 0, 0, time.Local).Format(memoryTimeLayout)
-	if got, err := NormalizeConversationAt("2024-05-10T02:00:00Z"); err != nil || got != want {
-		t.Fatalf("NormalizeConversationAt(Z) = (%q, %v), want %q", got, err, want)
+	const original = "2024-05-10T02:00:00Z"
+	want := time.Date(2024, 5, 10, 2, 0, 0, 0, time.UTC).In(time.Local).Format(memoryTimeLayout)
+	if got, captured, err := NormalizeConversationAt(original); err != nil || got != want || captured != original {
+		t.Fatalf("NormalizeConversationAt(Z) = (%q, %q, %v), want %q and %q", got, captured, err, want, original)
 	}
 	if got, ok := normalizeMemoryTime("2024-05-10T02:00:00Z"); !ok || got != want {
 		t.Fatalf("normalizeMemoryTime(Z) = (%q, %v), want %q", got, ok, want)

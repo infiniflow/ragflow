@@ -315,6 +315,148 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	}
 	t.Logf("verified against %s: %d facts (1 closed), %d entities, %d links (causal=%d temporal=%d), as_of rows=%d, early as_of rows=0",
 		index, len(byKind["memory_facts"]), len(byKind[memoryEntityMessageType]), len(byKind[memoryLinkMessageType]), linkTypes[memoryLinkCausal], linkTypes[memoryLinkTemporal], len(live.Chunks))
+
+	insertSessionRows := func(t *testing.T, session string, rows []map[string]any) {
+		t.Helper()
+		for _, row := range rows {
+			row["id"] = fmt.Sprintf("%s_%v", mem.ID, row["message_id"])
+			row["doc_id"] = mem.ID
+		}
+		if _, err := docEngine.InsertChunks(ctx, rows, index, mem.ID, ""); err != nil {
+			t.Fatalf("insert raw session rows: %v", err)
+		}
+		// Wait until all fixtures are visible before querying the session.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			result, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
+				IndexNames: []string{index}, Limit: len(rows) + 1, SelectFields: []string{"content"},
+				Filter: map[string]any{"memory_id": []string{mem.ID}, "session_id": []string{session}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Chunks) == len(rows) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %d visible raw rows, got %d", len(rows), len(result.Chunks))
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
+	t.Run("session context excludes current and forgotten raw rows", func(t *testing.T) {
+		for _, batch := range []bool{false, true} {
+			name := "timestamped single turn"
+			if batch {
+				name = "timestamped batch with legacy future rows"
+			}
+			t.Run(name, func(t *testing.T) {
+				session := fmt.Sprintf("history-batch-%t", batch)
+				current := MemoryMessage{
+					AgentID: "a-1", SessionID: session,
+					UserInput: "current write", AgentResponse: "current answer",
+					CreatedAt: "2026-03-01 10:00:00",
+				}
+				if batch {
+					current.Turns = []MemoryTurn{
+						{UserInput: "current first turn", AgentResponse: "current first answer", CreatedAt: "2026-03-01 09:58:00"},
+						{UserInput: "current last turn", AgentResponse: "current last answer", CreatedAt: "2026-03-01 10:00:00"},
+					}
+				}
+				// Adjacent IDs above 2^53 must stay distinct in the ES filter.
+				sourceID := int64(9007199254740993)
+				if batch {
+					sourceID += 100
+				}
+				kept := buildRawMessage(sourceID-1, mem.ID, MemoryMessage{
+					AgentID: "a-1", SessionID: session, UserInput: "仍然有效。", AgentResponse: "保留。",
+					CreatedAt: "2026-03-01 09:56:00",
+				})
+				forgotten := buildRawMessage(sourceID-2, mem.ID, MemoryMessage{
+					AgentID: "a-1", SessionID: session, UserInput: "forgotten text", AgentResponse: "forgotten answer",
+					CreatedAt: "2026-03-01 09:55:00",
+				})
+				forgotten["forget_at"] = "2026-03-01 09:59:30"
+				raw := buildRawMessage(sourceID, mem.ID, current)
+				// Give older dialogue a newer ID, as in an out-of-order import.
+				earlier := buildRawMessage(sourceID+1, mem.ID, MemoryMessage{
+					AgentID: "a-1", SessionID: session, UserInput: "更早写的。", AgentResponse: "也保留。",
+					CreatedAt: "2026-03-01 09:54:00",
+				})
+				delete(earlier, "valid_at_flt") // older rows may lack the numeric companion
+				stale := buildRawMessage(sourceID+2, mem.ID, MemoryMessage{
+					AgentID: "a-1", SessionID: session, UserInput: "outside the window", AgentResponse: "stale",
+					CreatedAt: "2026-03-01 08:00:00",
+				})
+				rows := []map[string]any{raw, kept, forgotten, earlier, stale}
+				for i := range memoryWindowSessionTurn + 1 {
+					future := buildRawMessage(sourceID+10+int64(i), mem.ID, MemoryMessage{
+						AgentID: "a-1", SessionID: session, UserInput: "future dialogue", AgentResponse: "next day",
+						CreatedAt: "2026-03-02 10:00:00",
+					})
+					if batch {
+						delete(future, "valid_at_flt")
+					}
+					rows = append(rows, future)
+				}
+				insertSessionRows(t, session, rows)
+				want := "[2026-03-01 09:54:00] " + earlier["content"].(string) + "\n\n[2026-03-01 09:56:00] " + kept["content"].(string)
+				if got := messages.memorySessionContext(ctx, mem, current, sourceID); got != want {
+					t.Fatalf("earlier context = %q, want retained rows in time order %q", got, want)
+				}
+			})
+		}
+	})
+	t.Run("session context during DST rollback", func(t *testing.T) {
+		location, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldLocal := time.Local
+		time.Local = location
+		t.Cleanup(func() { time.Local = oldLocal })
+		for _, tc := range []struct {
+			session, anchor, first, second string
+			keepFirst                      bool
+		}{
+			{"after-rollback", "2026-11-01T01:35:00-05:00", "2026-11-01T01:25:00-04:00", "2026-11-01T01:25:00-05:00", false},
+			{"across-rollback", "2026-11-01T01:15:00-05:00", "2026-11-01T01:57:00-04:00", "2026-11-01T01:10:00-05:00", true},
+		} {
+			t.Run(tc.session, func(t *testing.T) {
+				at := func(clock, text string) MemoryMessage {
+					t.Helper()
+					local, original, err := NormalizeConversationAt(clock)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return MemoryMessage{
+						AgentID: "a-1", SessionID: tc.session, UserInput: text, AgentResponse: "received",
+						CreatedAt: local, OriginalConversationAt: original,
+					}
+				}
+				id := int64(10000)
+				if tc.keepFirst {
+					id += 10
+				}
+				first := buildRawMessage(id-2, mem.ID, at(tc.first, "first turn"))
+				second := buildRawMessage(id-1, mem.ID, at(tc.second, "second turn"))
+				current := at(tc.anchor, "current turn")
+				insertSessionRows(t, tc.session, []map[string]any{first, second, buildRawMessage(id, mem.ID, current)})
+
+				rowText := func(row map[string]any) string {
+					return "[" + row["valid_at"].(string) + "] " + row["content"].(string)
+				}
+				want := rowText(second)
+				if tc.keepFirst {
+					want = rowText(first) + "\n\n" + want
+				}
+				if got := messages.memorySessionContext(ctx, mem, current, id); got != want {
+					t.Fatalf("context during clock rollback = %q, want %q", got, want)
+				}
+			})
+		}
+	})
 }
 
 // TestMemoryFourArmRecallAgainstRealES proves the recall path against a real

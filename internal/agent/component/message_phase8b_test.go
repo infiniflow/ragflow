@@ -361,6 +361,49 @@ func TestMessage_MemorySave_FromDSLParams(t *testing.T) {
 	}
 }
 
+func TestMessage_MemorySave_Toggle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dsl   any
+		input any
+		calls int
+	}{
+		{name: "DSL disabled", dsl: false},
+		{name: "runtime disabled", input: false},
+		{name: "runtime disables DSL enable", dsl: true, input: "false"},
+		{name: "runtime enables DSL disable", dsl: false, input: true, calls: 1},
+		{name: "DSL enabled", dsl: "true", calls: 1},
+		{name: "omitted", calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			save := memSaverFunc(func(context.Context, MemorySaveRequest) error {
+				calls++
+				return nil
+			})
+			SetMemorySaver(&save)
+			t.Cleanup(func() { SetMemorySaver(nil) })
+			params := map[string]any{"text": "hi", "memory_ids": []string{"m1"}}
+			if tc.dsl != nil {
+				params["memory_save"] = tc.dsl
+			}
+			inputs := map[string]any{}
+			if tc.input != nil {
+				inputs["memory_save"] = tc.input
+			}
+			component, err := NewMessageComponent(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := canvas.NewCanvasState("run", "session")
+			out, err := component.Invoke(withStateForTest(t.Context(), state), nil, inputs)
+			if err != nil || out["content"] != "hi" || calls != tc.calls {
+				t.Fatalf("Invoke = %v, %v, Save called %d times, want %d", out, err, calls, tc.calls)
+			}
+		})
+	}
+}
+
 // TestMessage_MemorySave_UserIDVariable: when user_id is a canvas
 // variable reference (e.g. "{begin@user_id}"), it is resolved
 // against the current state before being passed to the saver.

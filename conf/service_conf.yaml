@@ -260,3 +260,11 @@ audit:
 #     rerank_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP (> 0, <= fusion_pool_cap)
 #   answer:
 #     max_context_tokens: 16384 # env: RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS (>= 8)
+#   ingest:
+#     write_topics: false        # env: RAGFLOW_MEMORY_INGEST_WRITE_TOPICS
+#     write_transcript: false    # env: RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT
+#     max_memory_ids: 16         # env: RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS (> 0)
+#     max_batch_turns: 200       # env: RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS (> 0)
+#     max_batch_chars: 768000    # env: RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS (> 0, UTF-8 runes)
+#     window_chars: 3000         # env: RAGFLOW_MEMORY_INGEST_WINDOW_CHARS (> 0, UTF-8 runes)
+#     earlier_context_chars: 6000 # env: RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS (>= 0, UTF-8 runes)

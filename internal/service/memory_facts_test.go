@@ -574,14 +574,14 @@ func TestMemoryFactRowRejectsYearZeroAndFallsBackToInference(t *testing.T) {
 // the way hindsight's retain message carries `Context: ...` ahead of the chunk.
 func TestMemoryConversationChunksCarryTheScope(t *testing.T) {
 	conversation := "User Input: what next?\nAgent Response: ship the export"
-	scoped := memoryConversationChunks("src", conversation, "", "Alice's budget tracker project")
+	scoped := memoryConversationChunks("src", []string{conversation}, "", "Alice's budget tracker project")
 	if len(scoped) != 1 {
 		t.Fatalf("chunks = %d, want 1", len(scoped))
 	}
 	if !strings.HasPrefix(scoped[0].Text, "Context: Alice's budget tracker project") {
 		t.Fatalf("chunk text = %q, want the scope first", scoped[0].Text)
 	}
-	plain := memoryConversationChunks("src", conversation, "", "")
+	plain := memoryConversationChunks("src", []string{conversation}, "", "")
 	if strings.Contains(plain[0].Text, "Context: ") {
 		t.Fatalf("chunk text = %q, want no scope line when the memory has none", plain[0].Text)
 	}

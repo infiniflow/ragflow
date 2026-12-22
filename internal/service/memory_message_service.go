@@ -84,23 +84,27 @@ type MemoryMessage struct {
 	SessionID     string
 	UserInput     string
 	AgentResponse string
-	// CreatedAt is when the turn was written, in memoryTimeLayout. Extraction
-	// resolves relative dates against it; empty means the time is unknown and the
-	// extractor must not invent one.
-	CreatedAt string
+	// CreatedAt is the server-local time. OriginalConversationAt preserves a
+	// supplied RFC3339 timestamp for extraction.
+	CreatedAt              string
+	OriginalConversationAt string
 	// Turns carries a whole session in one task: every turn with its own time, so
 	// extraction sees the session the way hindsight's retain batch does instead of
 	// one isolated exchange at a time. When empty the single UserInput/AgentResponse
 	// pair above is the batch of one.
 	Turns []MemoryTurn
+	// anchorAt keeps the exact reference time for a live write or a task
+	// carrying a server-local timestamp without an offset.
+	anchorAt time.Time
 }
 
 // MemoryTurn is one exchange inside a batched session submission. Its CreatedAt
 // is the turn's own clock, which is what the extractor anchors relative dates to.
 type MemoryTurn struct {
-	UserInput     string
-	AgentResponse string
-	CreatedAt     string
+	UserInput              string
+	AgentResponse          string
+	CreatedAt              string
+	OriginalConversationAt string
 }
 
 // turns returns the message as a list of turns, so callers that predate batching
@@ -112,20 +116,48 @@ func (m MemoryMessage) turns() []MemoryTurn {
 	if m.UserInput == "" && m.AgentResponse == "" {
 		return nil
 	}
-	return []MemoryTurn{{UserInput: m.UserInput, AgentResponse: m.AgentResponse, CreatedAt: m.CreatedAt}}
+	return []MemoryTurn{{
+		UserInput: m.UserInput, AgentResponse: m.AgentResponse,
+		CreatedAt: m.CreatedAt, OriginalConversationAt: m.OriginalConversationAt,
+	}}
 }
 
-// lastTurnAt is the batch's clock: the newest turn time it carries. Extraction
-// falls back to it when a fact does not say when it happened.
-func (m MemoryMessage) lastTurnAt() string {
-	last := m.CreatedAt
-	for _, turn := range m.Turns {
-		if turn.CreatedAt > last {
-			last = turn.CreatedAt
+type memoryConversationClock struct {
+	at       time.Time
+	original string
+	valid    bool
+}
+
+func parseMemoryConversationClock(local, original string) memoryConversationClock {
+	if original != "" {
+		if at, err := time.Parse(time.RFC3339Nano, original); err == nil && isValidMemoryTime(at) && isValidMemoryTime(at.In(time.Local)) {
+			return memoryConversationClock{at: at, original: original, valid: true}
 		}
 	}
-	return last
+	at, err := time.ParseInLocation(memoryTimeLayout, local, time.Local)
+	return memoryConversationClock{at: at, valid: err == nil && isValidMemoryTime(at)}
 }
+
+// lastTurnAt compares actual instants, which can sort differently from their
+// original wall-clock times. A batch without timed turns uses the request time.
+func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+	var last memoryConversationClock
+	for _, turn := range m.Turns {
+		clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt)
+		if clock.valid && (!last.valid || clock.at.After(last.at)) {
+			last = clock
+		}
+	}
+	if last.valid {
+		return last
+	}
+	if m.OriginalConversationAt == "" && !m.anchorAt.IsZero() {
+		return memoryConversationClock{at: m.anchorAt, valid: true}
+	}
+	return parseMemoryConversationClock(m.CreatedAt, m.OriginalConversationAt)
+}
+
+const memoryConversationTimePrefix = "Conversation time: "
 
 // renderTranscript renders every turn with its own timestamp, the same shape a
 // single turn gets. A turn without a time keeps its text and says nothing about
@@ -134,7 +166,7 @@ func renderTranscript(turns []MemoryTurn) string {
 	lines := make([]string, 0, len(turns)*3)
 	for _, turn := range turns {
 		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
-			lines = append(lines, "Conversation time: "+when)
+			lines = append(lines, memoryConversationTimePrefix+when)
 		}
 		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
 	}
@@ -146,45 +178,42 @@ const (
 	// Like observation and topic it is a derived row type: not a configurable
 	// pipeline, never a consolidation source, never evidence for a fact search.
 	memoryTranscriptMessageType = "memory_transcript"
-	// memoryTranscriptChunkChars is the size a transcript chunk is cut at.
-	// hindsight's retain chunker uses the same 3000 characters, and the size is
-	// what decides whether a page can hold the conversation: a whole session is
-	// 160k+ characters, a chunk is one screen.
-	memoryTranscriptChunkChars = 3000
 )
 
 // splitTranscriptChunks cuts a rendered transcript into retrieval-sized chunks,
 // at line boundaries. A chunk that ends mid-turn costs the reader the turn's
 // referent; only a single line longer than a whole chunk is cut inside itself,
 // and then on a rune boundary so a multi-byte character is never split.
-func splitTranscriptChunks(content string) []string {
+func splitTranscriptChunks(content string, budget int) []string {
 	content = strings.TrimSpace(content)
-	if content == "" {
+	if content == "" || budget <= 0 {
 		return nil
 	}
-	if len(content) <= memoryTranscriptChunkChars {
+	if utf8.RuneCountInString(content) <= budget {
 		return []string{content}
 	}
-	chunks := make([]string, 0, len(content)/memoryTranscriptChunkChars+1)
+	var chunks []string
 	var builder strings.Builder
+	var chunkRunes int
 	for _, line := range strings.Split(content, "\n") {
-		if builder.Len() > 0 && builder.Len()+len(line)+1 > memoryTranscriptChunkChars {
+		lineRunes := utf8.RuneCountInString(line)
+		if chunkRunes > 0 && lineRunes >= budget-chunkRunes {
 			chunks = append(chunks, builder.String())
 			builder.Reset()
+			chunkRunes = 0
 		}
-		for len(line) > memoryTranscriptChunkChars {
-			head := line[:memoryTranscriptChunkChars]
-			// Trim to a rune boundary before cutting the chunk.
-			for len(head) > 0 && !utf8.ValidString(head) {
-				head = head[:len(head)-1]
-			}
-			chunks = append(chunks, head)
-			line = line[len(head):]
+		for lineRunes > budget {
+			cut := memoryRunePrefixEnd(line, budget)
+			chunks = append(chunks, line[:cut])
+			line = line[cut:]
+			lineRunes -= budget
 		}
-		if builder.Len() > 0 {
+		if chunkRunes > 0 {
 			builder.WriteString("\n")
+			chunkRunes++
 		}
 		builder.WriteString(line)
+		chunkRunes += lineRunes
 	}
 	if builder.Len() > 0 {
 		chunks = append(chunks, builder.String())
@@ -201,10 +230,10 @@ func splitTranscriptChunks(content string) []string {
 // transcript rows on the page lifted summarization from 0.666 to 0.831, and
 // chunk-sized rows are what makes that affordable rather than a one-off.
 func buildTranscriptMessages(
-	ctx context.Context, kv *kvrocks.Client, memoryID string, msg MemoryMessage,
+	ctx context.Context, kv *kvrocks.Client, memoryID string, msg MemoryMessage, windowChars int,
 ) []map[string]any {
 	content := renderTranscript(msg.turns())
-	chunks := splitTranscriptChunks(content)
+	chunks := splitTranscriptChunks(content, windowChars)
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -216,13 +245,7 @@ func buildTranscriptMessages(
 	// 1.5-3k characters: four of nineteen sessions had no transcript row at all,
 	// and they were exactly the ones a question about the early conversation
 	// needed.
-	anchor := msg.lastTurnAt()
-	now := memoryNow()
-	if anchor != "" {
-		if parsed, parseErr := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); parseErr == nil && isValidMemoryTime(parsed) {
-			now = parsed
-		}
-	}
+	now := memoryReferenceTime(msg)
 	validAt := now.Format(memoryTimeLayout)
 	messages := make([]map[string]any, 0, len(chunks))
 	for _, chunk := range chunks {
@@ -375,7 +398,15 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 	if s == nil || s.memories == nil {
 		return nil, errors.New("memory: nil MemoryMessageService or memory dependency")
 	}
+	if !msg.lastTurnAt().valid {
+		msg.anchorAt = memoryNow()
+	}
 
+	ingest := s.memories.effectiveIngestConfig()
+	save := s.saveMessages
+	if save == nil {
+		save = s.embedAndSaveMessages
+	}
 	res := &QueueSaveResult{}
 	for _, memoryID := range memoryIDs {
 		// (1) Look up the memory (no access control — trusted internal queue processing).
@@ -406,14 +437,17 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			continue
 		}
 
-		if transcripts := buildTranscriptMessages(ctx, s.kvrocksClient, memoryID, msg); len(transcripts) > 0 {
+		if ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw {
+			transcripts := buildTranscriptMessages(ctx, s.kvrocksClient, memoryID, msg, ingest.WindowChars)
 			// Best-effort: a chunk store failure degrades the transcript channel,
 			// never the ingestion the extraction depends on.
-			if err := s.embedAndSaveMessages(ctx, mem, transcripts); err != nil {
-				common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
+			if len(transcripts) > 0 {
+				if err := save(ctx, mem, transcripts); err != nil {
+					common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
+				}
 			}
 		}
-		if err := s.embedAndSave(ctx, mem, rawMessage); err != nil {
+		if err := save(ctx, mem, []map[string]any{rawMessage}); err != nil {
 			failure := fmt.Errorf("store raw memory message: %w", err)
 			failed, failErr := s.memoryTaskDAO.MarkUnclaimedFailed(ctx, s.memories.db, task.ID, failure.Error())
 			if failErr != nil {
@@ -715,12 +749,7 @@ func buildRawMessage(
 	// when it happened keeps its own time so imported history lands in the right
 	// window; only a live turn falls back to the moment it was written. A batch
 	// is anchored to its newest turn.
-	now := memoryNow()
-	if anchor := msg.lastTurnAt(); anchor != "" {
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); err == nil && isValidMemoryTime(parsed) {
-			now = parsed
-		}
-	}
+	now := memoryReferenceTime(msg)
 	validAt := now.Format(memoryTimeLayout)
 	return map[string]any{
 		"message_id":   rawMessageID,
@@ -761,6 +790,10 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 		BeginAt:     &beginAt,
 		Digest:      &digest,
 	}
+	clock := msg.lastTurnAt()
+	if !clock.valid {
+		clock.at = memoryNow()
+	}
 	input := entity.JSONMap{
 		"user_id":        msg.UserID,
 		"agent_id":       msg.AgentID,
@@ -771,7 +804,12 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 		// A turn that says when it happened must carry that time through,
 		// otherwise an imported 2024 turn is extracted against today's clock
 		// and every "March 29" comes back as the current year.
-		"conversation_at": memoryReferenceTime(msg).Format(memoryTimeLayout),
+		"conversation_at": clock.at.In(time.Local).Format(memoryTimeLayout),
+	}
+	if clock.original != "" {
+		input["original_conversation_at"] = clock.original
+	} else {
+		input["conversation_at_unix"] = clock.at.Unix()
 	}
 	// A session batch travels with the task: the worker extracts the turns as one
 	// conversation, which is what lets a later turn refine an earlier one instead
@@ -783,11 +821,15 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 	if turns := msg.turns(); len(turns) > 0 {
 		encoded := make([]map[string]any, 0, len(turns))
 		for _, turn := range turns {
-			encoded = append(encoded, map[string]any{
+			turnInput := map[string]any{
 				"user_input":      turn.UserInput,
 				"agent_response":  turn.AgentResponse,
 				"conversation_at": turn.CreatedAt,
-			})
+			}
+			if turn.OriginalConversationAt != "" {
+				turnInput["original_conversation_at"] = turn.OriginalConversationAt
+			}
+			encoded = append(encoded, turnInput)
 		}
 		input["turns"] = encoded
 	}
@@ -800,10 +842,6 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 		LastError: "",
 	}
 	return task, memoryTask
-}
-
-func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemoryResponse, rawMessage map[string]any) error {
-	return s.embedAndSaveMessages(ctx, mem, []map[string]any{rawMessage})
 }
 
 // embedAndSaveMessages embeds every message's content with the memory's

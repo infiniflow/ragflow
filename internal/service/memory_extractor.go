@@ -56,31 +56,33 @@ import (
 // server-local wall-clock string ("YYYY-MM-DD HH:MM:SS"), never UTC-shifted.
 const memoryTimeLayout = "2006-01-02 15:04:05"
 
-// NormalizeConversationAt accepts the wire formats a client may use for the
-// moment a turn happened and returns it in memoryTimeLayout. Imported history
-// is the reason this exists: extraction resolves relative dates against the
-// turn time, and without it the model anchors "March 29" to its own clock.
-func NormalizeConversationAt(value string) (string, error) {
+// NormalizeConversationAt returns the server-local storage time and preserves
+// the original timestamp when the client supplied an RFC3339 offset.
+func NormalizeConversationAt(value string) (local, original string, err error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", nil
+		return "", "", nil
 	}
 	for _, layout := range []string{
 		memoryTimeLayout,
 		time.RFC3339Nano,
-		time.RFC3339,
 		"2006-01-02T15:04:05",
 		"2006-01-02",
 	} {
-		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil && isValidMemoryTime(parsed) {
-			// A value that carries its own offset names an instant, not a wall
-			// clock: formatting the parsed value as-is kept the offset's wall
-			// time and dropped the offset, shifting the stored instant by the
-			// difference. Convert to the server zone the stored layout uses.
-			return parsed.In(time.Local).Format(memoryTimeLayout), nil
+		parsed, parseErr := time.ParseInLocation(layout, value, time.Local)
+		if parseErr != nil || !isValidMemoryTime(parsed) {
+			continue
 		}
+		stored := parsed.In(time.Local)
+		if !isValidMemoryTime(stored) {
+			continue
+		}
+		if layout == time.RFC3339Nano {
+			original = value
+		}
+		return stored.Format(memoryTimeLayout), original, nil
 	}
-	return "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
+	return "", "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
 }
 
 const (
@@ -181,7 +183,7 @@ type memoryFactSource struct {
 
 type memoryTurnSpan struct{ start, end, number int }
 
-func memoryWindowSources(taskID, conversation string, turns []MemoryTurn) map[string]memoryFactSource {
+func memoryWindowSources(taskID, conversation string, turns []MemoryTurn, windows []string) map[string]memoryFactSource {
 	spans := make([]memoryTurnSpan, 0, len(turns))
 	pos := 0
 	for i, turn := range turns {
@@ -191,7 +193,7 @@ func memoryWindowSources(taskID, conversation string, turns []MemoryTurn) map[st
 	}
 	sources := make(map[string]memoryFactSource)
 	cursor := 0
-	for i, window := range splitMemoryWindows(conversation, memoryWindowCharBudget) {
+	for i, window := range windows {
 		if cursor > len(conversation) {
 			break
 		}
@@ -213,6 +215,36 @@ func memoryWindowSources(taskID, conversation string, turns []MemoryTurn) map[st
 		cursor = end
 	}
 	return sources
+}
+
+// memoryWindowPromptText attaches each client's timestamp to the dialogue from
+// that turn in this window. The source retains its byte offsets into the raw row.
+func memoryWindowPromptText(source memoryFactSource, turns []MemoryTurn) string {
+	var prompt strings.Builder
+	cursor := 0
+	for _, span := range source.turnSpans {
+		turn := turns[span.number-1]
+		stored := strings.TrimSpace(turn.CreatedAt)
+		if turn.OriginalConversationAt == "" || stored == "" {
+			continue
+		}
+		start := max(span.start-source.StartByte, 0)
+		end := min(span.end-source.StartByte, len(source.windowText))
+		dialogueStart := span.start + len(memoryConversationTimePrefix) + len(stored) + len("\n") - source.StartByte
+		prompt.WriteString(source.windowText[cursor:start])
+		if dialogue := max(start, dialogueStart); dialogue < end {
+			prompt.WriteString(memoryConversationTimePrefix)
+			prompt.WriteString(turn.OriginalConversationAt)
+			prompt.WriteByte('\n')
+			prompt.WriteString(source.windowText[dialogue:end])
+		}
+		cursor = end
+	}
+	if cursor == 0 {
+		return source.windowText
+	}
+	prompt.WriteString(source.windowText[cursor:])
+	return strings.TrimSpace(prompt.String())
 }
 
 type memoryExtractionCheckpoint struct {
@@ -497,7 +529,7 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			}
 			task.State = entity.MemoryTaskStateStored
 			mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
-			if cfgErr == nil {
+			if cfgErr == nil && s.memories.effectiveIngestConfig().WriteTopics && mem.Memory.MemoryType != dao.MemoryTypeRaw {
 				// The session's own order is a property no fact row carries: one
 				// statement is one claim, and a question about the order the user
 				// raised things cannot be answered from claims alone. Derive it
@@ -577,7 +609,7 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		return []extractedMemory{}, nil
 	}
 
-	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task.TaskID)
+	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task)
 	if err != nil {
 		if errors.Is(err, errMemoryChatCall) {
 			// A failed model call says nothing about the conversation, and the
@@ -653,15 +685,16 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // conversation, the memory's model settings and the memory-level prompt
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
-func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
+func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, task *entity.MemoryTask) ([]extractedMemory, error) {
 	// Every turn carries its own time: that is the reference for relative dates.
 	// Without it the template would have to guess "yesterday" from the model's
 	// clock. A batched session renders as one multi-turn transcript, so a later
 	// turn can refine or contradict an earlier one inside a single extraction.
-	conversation := renderTranscript(msg.turns())
+	turns := msg.turns()
+	conversation := renderTranscript(turns)
 	// The compiler stamps provenance with the chunk id; the task id identifies
 	// the conversation, and each window adds its own index.
-	sourceID := taskID
+	taskID := task.TaskID
 
 	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
 	// reference); the legacy tenant_llm_id column is no longer read.
@@ -676,11 +709,24 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// conversation instead of extracting it. Duplicates that per-window calls
 	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
 	// across conversations, by consolidation.
-	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg), memoryScopeContext(mem))
-	windowSources := memoryWindowSources(sourceID, conversation, msg.turns())
+	windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
+	if len(windows) == 0 {
+		windows = []string{conversation}
+	}
+	windowSources := memoryWindowSources(taskID, conversation, turns, windows)
+	for i := range windows {
+		source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
+		windows[i] = memoryWindowPromptText(source, turns)
+	}
+	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
+	chunks := memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
+	clock := msg.lastTurnAt()
+	if !clock.valid {
+		clock.at = memoryNow()
+	}
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
-		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg), windowSources)
+		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, taskID, clock, windowSources)
 		if err != nil {
 			// A model that cannot be resolved (deleted, no access, malformed
 			// provider config) will never resolve on retry: keep it permanent.
@@ -714,20 +760,16 @@ const memoryScopeHeader = "Context: "
 // the session's earlier turns attached to the first as read-only context and the
 // memory's scope carried on every window (hindsight's per-request `Context:`
 // line).
-//
-// The budget is hindsight's retain chunker (3000 characters): that is the size
-// its extraction prompt was tuned for, and the compiler's own PackBatches then
-// groups several windows into one model call when the window allows it.
-func memoryConversationChunks(sourceID, conversation, earlier, scope string) []kccommon.Chunk {
-	windows := splitMemoryWindows(conversation, memoryWindowCharBudget)
-	if len(windows) == 0 {
-		windows = []string{conversation}
-	}
-	if earlier = strings.TrimSpace(earlier); earlier != "" {
-		windows[0] = memoryEarlierContextPrelude + earlier + "\n\n" + windows[0]
-	}
+func memoryConversationChunks(sourceID string, windows []string, earlier, scope string) []kccommon.Chunk {
+	earlier = strings.TrimSpace(earlier)
 	chunks := make([]kccommon.Chunk, 0, len(windows))
 	for i, window := range windows {
+		if window == "" && len(windows) > 1 {
+			continue
+		}
+		if len(chunks) == 0 && earlier != "" {
+			window = memoryEarlierContextPrelude + earlier + "\n\n" + window
+		}
 		if len(windows) > 1 {
 			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
 		}
@@ -756,16 +798,8 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 		if parsed, err := time.ParseInLocation(memoryTimeLayout, item.ValidAt, time.Local); err == nil && parsed.After(reference) {
 			item.ValidAt = anchor
 		}
-		// Invalid or year-0000 occurred_start clears to "" rather than fabricating the
-		// conversation timestamp; a valid future occurrence still clamps to the turn.
-		if normalized, ok := normalizeMemoryTime(item.OccurredStart); ok {
-			item.OccurredStart = normalized
-			if parsed, err := time.ParseInLocation(memoryTimeLayout, item.OccurredStart, time.Local); err == nil && parsed.After(reference) {
-				item.OccurredStart = anchor
-			}
-		} else {
-			item.OccurredStart = ""
-		}
+		// A future occurrence still belongs to the event's own timeline.
+		item.OccurredStart, _ = normalizeMemoryTime(item.OccurredStart)
 		// An ended event keeps its end; a missing one stays missing (the event is
 		// still going on) and is not replaced by the extraction clock.
 		item.OccurredEnd, _ = normalizeMemoryTime(item.OccurredEnd)
@@ -783,10 +817,8 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 // own time when the client supplied one (imported history), otherwise the
 // moment extraction runs (a live turn).
 func memoryReferenceTime(msg MemoryMessage) time.Time {
-	if msg.CreatedAt != "" {
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, msg.CreatedAt, time.Local); err == nil && isValidMemoryTime(parsed) {
-			return parsed
-		}
+	if clock := msg.lastTurnAt(); clock.valid {
+		return clock.at.In(time.Local)
 	}
 	return memoryNow()
 }
@@ -850,19 +882,24 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 // memoryMessageFromTaskInput reads the dialogue persisted with the durable task.
 func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
 	msg := MemoryMessage{
-		UserID:        stringFromJSONMap(input, "user_id"),
-		AgentID:       stringFromJSONMap(input, "agent_id"),
-		SessionID:     stringFromJSONMap(input, "session_id"),
-		UserInput:     stringFromJSONMap(input, "user_input"),
-		AgentResponse: stringFromJSONMap(input, "agent_response"),
-		CreatedAt:     stringFromJSONMap(input, "conversation_at"),
-		Turns:         turnsFromTaskInput(input["turns"]),
+		UserID:                 stringFromJSONMap(input, "user_id"),
+		AgentID:                stringFromJSONMap(input, "agent_id"),
+		SessionID:              stringFromJSONMap(input, "session_id"),
+		UserInput:              stringFromJSONMap(input, "user_input"),
+		AgentResponse:          stringFromJSONMap(input, "agent_response"),
+		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
+		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
+		Turns:                  turnsFromTaskInput(input["turns"]),
 	}
 	if msg.AgentID == "" {
 		return MemoryMessage{}, errors.New("agent_id is required")
 	}
-	if anchor := msg.lastTurnAt(); anchor > msg.CreatedAt {
-		msg.CreatedAt = anchor
+	if epoch := memoryInt64Param(input["conversation_at_unix"]); epoch != 0 {
+		msg.anchorAt = time.Unix(epoch, 0).In(time.Local)
+	}
+	if clock := msg.lastTurnAt(); clock.valid {
+		msg.CreatedAt = clock.at.In(time.Local).Format(memoryTimeLayout)
+		msg.OriginalConversationAt = clock.original
 	}
 	return msg, nil
 }
@@ -890,9 +927,10 @@ func turnsFromTaskInput(value any) []MemoryTurn {
 	turns := make([]MemoryTurn, 0, len(raw))
 	for _, turn := range raw {
 		turns = append(turns, MemoryTurn{
-			UserInput:     stringFromJSONMap(turn, "user_input"),
-			AgentResponse: stringFromJSONMap(turn, "agent_response"),
-			CreatedAt:     stringFromJSONMap(turn, "conversation_at"),
+			UserInput:              stringFromJSONMap(turn, "user_input"),
+			AgentResponse:          stringFromJSONMap(turn, "agent_response"),
+			CreatedAt:              stringFromJSONMap(turn, "conversation_at"),
+			OriginalConversationAt: stringFromJSONMap(turn, "original_conversation_at"),
 		})
 	}
 	return turns

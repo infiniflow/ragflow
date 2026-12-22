@@ -648,7 +648,7 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 
 	turns := make([]service.MemoryTurn, 0, len(reqBody.Messages))
 	for index, turn := range reqBody.Messages {
-		turnAt, err := service.NormalizeConversationAt(turn.ConversationAt)
+		turnAt, originalTurnAt, err := service.NormalizeConversationAt(turn.ConversationAt)
 		if err != nil {
 			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("messages[%d]: %s", index, err.Error()))
 			return
@@ -658,9 +658,10 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 			return
 		}
 		turns = append(turns, service.MemoryTurn{
-			UserInput:     turn.UserInput,
-			AgentResponse: turn.AgentResponse,
-			CreatedAt:     turnAt,
+			UserInput:              turn.UserInput,
+			AgentResponse:          turn.AgentResponse,
+			CreatedAt:              turnAt,
+			OriginalConversationAt: originalTurnAt,
 		})
 	}
 	if len(turns) == 0 && (strings.TrimSpace(reqBody.UserInput) == "" || strings.TrimSpace(reqBody.AgentResponse) == "") {
@@ -668,30 +669,29 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		return
 	}
 
-	conversationAt, err := service.NormalizeConversationAt(reqBody.ConversationAt)
+	conversationAt, originalConversationAt, err := service.NormalizeConversationAt(reqBody.ConversationAt)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
 	msg := service.MemoryMessage{
-		UserID:        effectiveUserID,
-		AgentID:       reqBody.AgentID,
-		SessionID:     reqBody.SessionID,
-		UserInput:     reqBody.UserInput,
-		AgentResponse: reqBody.AgentResponse,
-		CreatedAt:     conversationAt,
-		Turns:         turns,
-	}
-	// A batch is anchored to its newest turn so relative dates in the last
-	// exchange resolve against the session's own clock.
-	for _, turn := range turns {
-		if turn.CreatedAt > msg.CreatedAt {
-			msg.CreatedAt = turn.CreatedAt
-		}
+		UserID:                 effectiveUserID,
+		AgentID:                reqBody.AgentID,
+		SessionID:              reqBody.SessionID,
+		UserInput:              reqBody.UserInput,
+		AgentResponse:          reqBody.AgentResponse,
+		CreatedAt:              conversationAt,
+		OriginalConversationAt: originalConversationAt,
+		Turns:                  turns,
 	}
 
 	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg)
+	var limitErr *service.MemoryIngestLimitError
+	if errors.As(err, &limitErr) {
+		common.RespondError(c, common.CodeArgumentError, limitErr.Error())
+		return
+	}
 	if err != nil || !ok {
 		common.RespondError(c, common.CodeServerError, "Some messages failed to add. Detail:"+message)
 		return

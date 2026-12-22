@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -147,45 +148,10 @@ func (PromptAssembler) AssembleSystemPrompt(memoryTypes []string) string {
 	return builder.String()
 }
 
-// baseUserPromptTemplate is the default user prompt for memory extraction,
-// matching Python PromptAssembler.BASE_USER_PROMPT.
-const baseUserPromptTemplate = `
-**CONVERSATION:**
-{conversation}
-
-**CONVERSATION TIME:** {conversation_time}
-**CURRENT TIME:** {current_time}
-`
-
-// AssembleUserPrompt renders the default extraction user prompt with the
-// conversation content and timestamps.
-func (PromptAssembler) AssembleUserPrompt(conversation, conversationTime, currentTime string) string {
-	prompt := strings.Replace(baseUserPromptTemplate, "{conversation}", conversation, 1)
-	prompt = strings.Replace(prompt, "{conversation_time}", conversationTime, 1)
-	prompt = strings.Replace(prompt, "{current_time}", currentTime, 1)
-	return prompt
-}
-
 // DefaultMemoryTypes returns the pipeline a memory runs when the caller does not
 // choose one: memory_facts. raw is always stored and is added by the caller.
 func DefaultMemoryTypes() []string {
 	return []string{"memory_facts"}
-}
-
-// MemoryPipelines describes the built-in extraction pipelines for the API
-// catalog: id, display title and description.
-func MemoryPipelines() []map[string]any {
-	out := make([]map[string]any, 0, len(MemoryCompileKinds))
-	for _, kind := range MemoryCompileKinds {
-		entry := map[string]any{"id": kind, "kind": kind}
-		if template, err := builtinMemoryTemplate(kind); err == nil {
-			entry["title"] = template.DisplayName
-			entry["description"] = template.Description
-			entry["template_id"] = template.ID
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 // MemoryRetrievalConfig holds deployment-level hard caps for memory recall.
@@ -227,6 +193,7 @@ type MemoryService struct {
 	mqEngine        engine.MessageQueue
 	retrievalConfig MemoryRetrievalConfig
 	answerConfig    config.MemoryAnswerConfig
+	ingestConfig    config.MemoryIngestConfig
 }
 
 // MemoryServiceOption configures a MemoryService at construction time.
@@ -240,6 +207,18 @@ func WithMemoryRetrievalConfig(cfg MemoryRetrievalConfig) MemoryServiceOption {
 // WithMemoryAnswerConfig binds the deployment-level answer context limit.
 func WithMemoryAnswerConfig(cfg config.MemoryAnswerConfig) MemoryServiceOption {
 	return func(s *MemoryService) { s.answerConfig = cfg }
+}
+
+// WithMemoryIngestConfig binds the deployment-level ingest settings.
+func WithMemoryIngestConfig(cfg config.MemoryIngestConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.ingestConfig = cfg }
+}
+
+func (s *MemoryService) effectiveIngestConfig() config.MemoryIngestConfig {
+	if s == nil || s.ingestConfig == (config.MemoryIngestConfig{}) {
+		return config.DefaultMemoryIngestConfig()
+	}
+	return s.ingestConfig
 }
 
 func (s *MemoryService) effectiveRetrievalConfig() MemoryRetrievalConfig {
@@ -610,18 +589,13 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 
 	memoryName := req.Name
 
-	if !isList(req.MemoryType) {
-		return nil, errors.New("memory type must be a list")
-	}
-
-	// No explicit selection means "run every built-in pipeline"; raw is always
-	// stored.
+	// An omitted or empty list selects the default extraction pipeline.
 	requestedTypes := req.MemoryType
 	if len(requestedTypes) == 0 {
-		requestedTypes = append([]string{"raw"}, DefaultMemoryTypes()...)
+		requestedTypes = DefaultMemoryTypes()
 	}
 
-	memoryTypeSet := make(map[string]bool)
+	memoryTypeSet := map[string]bool{"raw": true}
 	for _, mt := range requestedTypes {
 		lowerMT := strings.ToLower(mt)
 		if _, ok := dao.MemoryTypeMap[lowerMT]; !ok {
@@ -662,7 +636,7 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		Permissions:      "me",
 		MemorySize:       MemorySizeLimit,
 		ForgettingPolicy: string(ForgettingPolicyFIFO),
-		Temperature:      0.5,
+		Temperature:      0.1,
 		SystemPrompt:     &systemPrompt,
 	}
 
@@ -1235,12 +1209,48 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 	return nil
 }
 
+// MemoryIngestLimitError reports which write limit a message exceeds.
+type MemoryIngestLimitError struct {
+	field string
+	max   int
+}
+
+func (e *MemoryIngestLimitError) Error() string {
+	return fmt.Sprintf("message exceeds memory.ingest.%s (%d)", e.field, e.max)
+}
+
+func (s *MemoryService) validateMemoryIngestLimits(memoryIDs []string, msg MemoryMessage) error {
+	cfg := s.effectiveIngestConfig()
+	if len(memoryIDs) > cfg.MaxMemoryIDs {
+		return &MemoryIngestLimitError{field: "max_memory_ids", max: cfg.MaxMemoryIDs}
+	}
+	turns := msg.turns()
+	if max(1, len(turns)) > cfg.MaxBatchTurns {
+		return &MemoryIngestLimitError{field: "max_batch_turns", max: cfg.MaxBatchTurns}
+	}
+	remaining := cfg.MaxBatchChars
+	for _, turn := range turns {
+		remaining -= utf8.RuneCountInString(turn.UserInput)
+		if remaining < 0 {
+			return &MemoryIngestLimitError{field: "max_batch_chars", max: cfg.MaxBatchChars}
+		}
+		remaining -= utf8.RuneCountInString(turn.AgentResponse)
+		if remaining < 0 {
+			return &MemoryIngestLimitError{field: "max_batch_chars", max: cfg.MaxBatchChars}
+		}
+	}
+	return nil
+}
+
 // AddMessage filters inaccessible memories and queues the raw message for
 // memory extraction. msg.UserID is the attribution stored on the message and
 // may differ for API-token callers.
 func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
-	requestedMemoryIDs := splitFilterValues(memoryIDs)
-	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
+	requestedMemoryIDs := common.Deduplicate(splitFilterValues(memoryIDs))
+	if err := s.validateMemoryIngestLimits(requestedMemoryIDs, msg); err != nil {
+		return false, err.Error(), err
+	}
+	memories, err := s.filterAccessibleMemories(ctx, requestedMemoryIDs)
 	if err != nil {
 		return false, err.Error(), err
 	}
@@ -1275,6 +1285,10 @@ func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg 
 }
 
 func (s *MemoryService) saveAgentMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
+	memoryIDs = common.Deduplicate(splitFilterValues(memoryIDs))
+	if err := s.validateMemoryIngestLimits(memoryIDs, msg); err != nil {
+		return false, err.Error(), err
+	}
 	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
 	if err != nil {
 		return false, err.Error(), err
@@ -2882,28 +2896,6 @@ func memoryValidAtSortKey(value interface{}) string {
 		return s
 	}
 	return fmt.Sprint(value)
-}
-
-// isList checks if a value is a list or array type
-// This is a utility function for type validation
-//
-// Parameters:
-//   - v: The value to check
-//
-// Returns:
-//   - bool: true if v is []interface{} or []string, false otherwise
-//
-// Example:
-//
-//	isList([]string{"a", "b"}) returns true
-//	isList("test") returns false
-func isList(v interface{}) bool {
-	switch v.(type) {
-	case []interface{}, []string:
-		return true
-	default:
-		return false
-	}
 }
 
 // formatRetDataFromMemory converts a Memory model to CreateMemoryResponse format

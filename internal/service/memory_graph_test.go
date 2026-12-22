@@ -22,9 +22,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 )
 
 func TestMemoryEpochSecondsResolvesStoredAndOpenEnd(t *testing.T) {
@@ -93,7 +95,7 @@ func TestMemoryEntitiesFromItemsAggregatesMentions(t *testing.T) {
 
 func TestSplitMemoryWindowsCutsAtTurnAndSentenceBoundaries(t *testing.T) {
 	short := "User Input: hi\nAgent Response: hello"
-	if windows := splitMemoryWindows(short, memoryWindowCharBudget); len(windows) != 1 {
+	if windows := splitMemoryWindows(short, config.DefaultMemoryIngestConfig().WindowChars); len(windows) != 1 {
 		t.Fatalf("short windows = %v", windows)
 	}
 
@@ -115,6 +117,37 @@ func TestSplitMemoryWindowsCutsAtTurnAndSentenceBoundaries(t *testing.T) {
 	// turn marker when the input is conversation-shaped.
 	if !strings.HasPrefix(windows[1], "User Input:") && !strings.HasPrefix(windows[1], "Agent Response:") {
 		t.Fatalf("second window starts mid-turn: %q", firstRunes(windows[1], 24))
+	}
+}
+
+func TestSplitMemoryWindowsKeepsUTF8(t *testing.T) {
+	for _, stop := range []string{"。", "！", "？"} {
+		text := "甲乙" + stop + "丙丁戊己"
+		want := []string{"甲乙" + stop, "丙丁戊己"}
+		if got := splitMemoryWindows(text, 4); !reflect.DeepEqual(got, want) {
+			t.Errorf("split %q = %v, want %v", text, got, want)
+		}
+	}
+	if got := splitMemoryWindows("甲🙂乙丙", 2); !reflect.DeepEqual(got, []string{"甲🙂", "乙丙"}) {
+		t.Fatalf("hard cut split UTF-8 or exceeded the rune cap: %v", got)
+	}
+}
+
+func TestMemoryWindowSourcesUseStoredRawByteOffsets(t *testing.T) {
+	msg := MemoryMessage{Turns: []MemoryTurn{
+		{UserInput: "甲乙。丙丁🙂", AgentResponse: "一二三", CreatedAt: "2026-03-01 09:55:00"},
+		{UserInput: "戊己！庚辛", AgentResponse: "四五六", CreatedAt: "2026-03-01 10:00:00"},
+	}}
+	stored := buildRawMessage(42, "mem", msg)["content"].(string)
+	windows := splitMemoryWindows(stored, 40)
+	sources := memoryWindowSources("task-1", stored, msg.turns(), windows)
+	if len(sources) != len(windows) || len(sources) < 2 {
+		t.Fatalf("sources = %v, want one per window", sources)
+	}
+	for _, source := range sources {
+		if got := stored[source.StartByte:source.EndByte]; got != source.windowText || !utf8.ValidString(got) {
+			t.Fatalf("byte range %d:%d reads %q, want %q", source.StartByte, source.EndByte, got, source.windowText)
+		}
 	}
 }
 
@@ -262,6 +295,7 @@ type memoryGraphDocEngine struct {
 	rows     []map[string]interface{}
 	inserted []map[string]interface{}
 	updates  []consolidationUpdate
+	searches []*enginetypes.SearchRequest
 }
 
 func (e *memoryGraphDocEngine) CreateChunkStore(context.Context, string, string, int, string, string) error {
@@ -279,10 +313,194 @@ func (e *memoryGraphDocEngine) UpdateChunks(_ context.Context, condition map[str
 }
 
 func (e *memoryGraphDocEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.searches = append(e.searches, req)
 	if _, entityLookup := req.Filter["id"]; entityLookup {
 		return &enginetypes.SearchResult{}, nil
 	}
-	return &enginetypes.SearchResult{Chunks: e.rows, Total: int64(len(e.rows))}, nil
+	start := min(req.Offset, len(e.rows))
+	end := len(e.rows)
+	if req.Limit > 0 {
+		end = min(start+req.Limit, end)
+	}
+	return &enginetypes.SearchResult{Chunks: e.rows[start:end], Total: int64(len(e.rows))}, nil
+}
+
+func TestMemorySessionContextExcludesCurrentAndForgottenRows(t *testing.T) {
+	current := MemoryMessage{
+		SessionID: "session-1", CreatedAt: "2026-03-01 10:00:00",
+		Turns: []MemoryTurn{{UserInput: "same input", AgentResponse: "same reply", CreatedAt: "2026-03-01 10:00:00"}},
+	}
+	const sourceID int64 = 9007199254740993
+	// The engine receives both exclusions, so its result can include a
+	// different row whose content happens to match the current submission.
+	sameContent := renderTranscript(current.turns())
+	engine := &memoryGraphDocEngine{rows: []map[string]any{
+		{"content": "imported future turn", "valid_at": "2026-03-02 10:00:00"},
+		{"content": "outside the session gap", "valid_at": "2026-03-01 08:00:00"},
+		{"content": sameContent, "valid_at": "2026-03-01 09:59:00"},
+		{"content": "earlier work", "valid_at": "2026-03-01 09:58:00"},
+	}}
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	cfg := config.DefaultMemoryIngestConfig()
+	cfg.EarlierContextChars = 0
+	svc := NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	if got := svc.memorySessionContext(t.Context(), mem, current, sourceID); got != "" || len(engine.searches) != 0 {
+		t.Fatalf("disabled context = %q, searches = %d", got, len(engine.searches))
+	}
+	cfg.EarlierContextChars = 1000
+	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	want := "[2026-03-01 09:58:00] earlier work\n\n[2026-03-01 09:59:00] " + sameContent
+	if got := svc.memorySessionContext(t.Context(), mem, current, sourceID); got != want {
+		t.Fatalf("earlier context = %q, want %q", got, want)
+	}
+	wantExclusions := []any{
+		map[string]any{"exists": "forget_at"},
+		map[string]any{"message_id": []any{sourceID}},
+	}
+	if len(engine.searches) != 1 || !reflect.DeepEqual(engine.searches[0].Filter["must_not"], wantExclusions) {
+		t.Fatalf("query failed to exclude the current and forgotten rows: %v", engine.searches)
+	}
+	wantOrder := (&enginetypes.OrderByExpr{}).Desc("valid_at").Desc("message_id")
+	if got := engine.searches[0].OrderBy; !reflect.DeepEqual(got, wantOrder) {
+		t.Fatalf("order = %v, want newest conversation time first, %v", got, wantOrder)
+	}
+}
+
+func TestMemorySessionContextUsesNewestSuffixWithinRuneBudget(t *testing.T) {
+	engine := &memoryGraphDocEngine{rows: []map[string]any{
+		{"content": "近🙂", "valid_at": "2026-03-01 09:59:00"},
+		{"content": strings.Repeat("旧", 50) + "\nUser Input: 中\nAgent Response: 答", "valid_at": "2026-03-01 09:58:00"},
+		{"content": "should not be included after the truncated row", "valid_at": "2026-03-01 09:55:00"},
+	}}
+	cfg := config.DefaultMemoryIngestConfig()
+	newest := "[2026-03-01 09:59:00] 近🙂"
+	suffix := "User Input: 中\nAgent Response: 答"
+	cfg.EarlierContextChars = utf8.RuneCountInString(newest+"\n\n"+suffix) + 4
+	svc := NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	msg := MemoryMessage{SessionID: "session-1", CreatedAt: "2026-03-01 10:00:00"}
+	want := suffix + "\n\n" + newest
+	if got := svc.memorySessionContext(t.Context(), mem, msg, 42); got != want || !utf8.ValidString(got) || utf8.RuneCountInString(got) > cfg.EarlierContextChars {
+		t.Fatalf("earlier context = %q, want %q within %d runes", got, want, cfg.EarlierContextChars)
+	}
+
+	engine.rows = []map[string]any{
+		{"content": "甲乙🙂丙", "valid_at": "2026-03-01 09:59:00"},
+		{"content": "older", "valid_at": "2026-03-01 09:55:00"},
+	}
+	cfg.EarlierContextChars = 2
+	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	if got := svc.memorySessionContext(t.Context(), mem, msg, 42); got != "🙂丙" {
+		t.Fatalf("unbroken UTF-8 suffix = %q, want %q", got, "🙂丙")
+	}
+}
+
+func TestMemorySessionContextPagesPastFutureRows(t *testing.T) {
+	engine := &memoryGraphDocEngine{}
+	for range memoryWindowSessionTurn + 1 {
+		engine.rows = append(engine.rows, map[string]any{
+			"content": "future import", "valid_at": "2026-03-02 10:00:00",
+		})
+	}
+	engine.rows = append(engine.rows, map[string]any{
+		"content": "retained legacy history", "valid_at": "2026-03-01 09:55:00",
+	})
+	msg := MemoryMessage{SessionID: "session-1", CreatedAt: "2026-03-01 10:00:00"}
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	svc := NewMemoryMessageService(NewMemoryService(nil, engine))
+	if got := svc.memorySessionContext(t.Context(), mem, msg, 42); got != "[2026-03-01 09:55:00] retained legacy history" {
+		t.Fatalf("history on the next page = %q", got)
+	}
+	if len(engine.searches) != 2 || engine.searches[1].Offset != memoryWindowSessionTurn {
+		t.Fatalf("expected a second page after %d matches, requests = %v", memoryWindowSessionTurn, engine.searches)
+	}
+}
+
+func TestMemorySessionContextUsesActualInstantsDuringClockRollback(t *testing.T) {
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLocal := time.Local
+	time.Local = location
+	t.Cleanup(func() { time.Local = oldLocal })
+
+	stored := func(input, content string) map[string]any {
+		t.Helper()
+		stamp, err := time.Parse(time.RFC3339, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{
+			"content": content, "valid_at": stamp.In(location).Format(memoryTimeLayout),
+			"valid_at_flt": float64(stamp.Unix()),
+		}
+	}
+	current := func(input string) MemoryMessage {
+		t.Helper()
+		local, original, err := NormalizeConversationAt(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return MemoryMessage{SessionID: "session-1", CreatedAt: local, OriginalConversationAt: original}
+	}
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	engine := &memoryGraphDocEngine{rows: []map[string]any{
+		stored("2026-11-01T01:25:00-04:00", "70 minutes earlier"),
+		stored("2026-11-01T01:25:00-05:00", "10 minutes earlier"),
+	}}
+	svc := NewMemoryMessageService(NewMemoryService(nil, engine))
+	msg := current("2026-11-01T01:35:00-05:00")
+	want := "[2026-11-01 01:25:00] 10 minutes earlier"
+	if got := svc.memorySessionContext(t.Context(), mem, msg, 42); got != want {
+		t.Fatalf("context after the rollback = %q, want %q", got, want)
+	}
+
+	engine.rows = nil
+	engine.searches = nil
+	for range memoryWindowSessionTurn + 1 {
+		engine.rows = append(engine.rows, stored("2026-11-01T01:57:00-04:00", "older"))
+	}
+	engine.rows = append(engine.rows, stored("2026-11-01T01:10:00-05:00", "newest"))
+	cfg := config.DefaultMemoryIngestConfig()
+	want = "[2026-11-01 01:10:00] newest"
+	cfg.EarlierContextChars = utf8.RuneCountInString(want)
+	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	if got := svc.memorySessionContext(t.Context(), mem, current("2026-11-01T01:15:00-05:00"), 42); got != want {
+		t.Fatalf("newest context across the rollback = %q, want %q", got, want)
+	}
+	if len(engine.searches) != 2 {
+		t.Fatalf("searched %d pages across the repeated hour, want 2", len(engine.searches))
+	}
+}
+
+func TestMemorySessionRowTimeRecoversRoundedEpoch(t *testing.T) {
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLocal := time.Local
+	time.Local = location
+	t.Cleanup(func() { time.Local = oldLocal })
+
+	// Both sides of the transition round to the same float32 epoch. The
+	// stored wall time recovers the exact instant in each case.
+	for _, input := range []string{"2026-11-01T01:59:59-04:00", "2026-11-01T01:00:01-05:00", "2026-11-01T01:25:00-05:00"} {
+		want, err := time.Parse(time.RFC3339, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		epoch := float32(want.Unix())
+		if int64(epoch) == want.Unix() {
+			t.Fatalf("fixture %q did not exercise epoch rounding", input)
+		}
+		row := map[string]any{
+			"valid_at": want.In(location).Format(memoryTimeLayout), "valid_at_flt": epoch,
+		}
+		if got, ok := memorySessionRowTime(row); !ok || !got.Equal(want) {
+			t.Fatalf("stored time for %s, with rounded epoch %g, gave %s, want %s", input, epoch, got, want)
+		}
+	}
 }
 
 func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
