@@ -165,6 +165,7 @@ Parameters required by the `Webhook` method:
 - **AgentID**: The WeCom application identifier. Obtain it from **WeCom Admin Console > Application Management**. An incorrect value causes application message sending to fail.
 - **Token**: The callback signature verification credential. Obtain it from **WeCom Admin Console > Callback Configuration**. An incorrect value causes callback verification to fail.
 - **AESKey**: The message encryption and decryption key. Obtain it from **WeCom Admin Console > Callback Configuration**. An incorrect value causes messages to fail to decrypt.
+- **RAG Mode**: Select `Naive` for standard retrieval or `Agentic` for agent-driven retrieval. Leave it on `Inherit assistant setting` to use the connected Chat's own mode.
 
 Parameters required by the `WebSocket` method:
 
@@ -172,6 +173,7 @@ Parameters required by the `WebSocket` method:
 - **ConnectionType**: Select `WebSocket`. After selecting it, you only need to fill in `BotID` and `Secret`.
 - **BotID**: The WeCom smart bot identifier. Obtain it from **WeCom Admin Console > Smart Bot**. An incorrect value causes long-connection subscription to fail.
 - **Secret**: The long-connection subscription secret. Obtain it from **WeCom Admin Console > Smart Bot**. An incorrect value causes `WebSocket` authentication to fail.
+- **RAG Mode**: Select `Naive` for standard retrieval or `Agentic` for agent-driven retrieval. Leave it on `Inherit assistant setting` to use the connected Chat's own mode.
 
 Usage:
 
