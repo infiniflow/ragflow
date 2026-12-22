@@ -29,7 +29,7 @@ func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
 	allowlist := NewAllowlist([]string{
 		"x-request-id, X-Tenant ",
 		"Authorization", "cookie", "Host",
-		"te", "Keep-Alive", "trailer", "proxy-authenticate",
+		"te", "Keep-Alive", "trailer", "proxy-authenticate", "proxy-connection",
 		"",
 	})
 
@@ -44,6 +44,7 @@ func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
 		"Keep-Alive":         {"timeout=5"},
 		"Trailer":            {"Expires"},
 		"Proxy-Authenticate": {`Basic realm="mcp"`},
+		"Proxy-Connection":   {"keep-alive"},
 	})
 
 	if len(collected) != 2 {

@@ -56,6 +56,7 @@ var blocked = map[string]struct{}{
 	"Content-Type":      {},
 	"Host":              {},
 	"Keep-Alive":        {},
+	"Proxy-Connection":  {},
 	"Te":                {},
 	"Trailer":           {},
 	"Transfer-Encoding": {},
