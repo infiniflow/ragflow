@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -441,46 +440,4 @@ func TestUpdateConnectorScheduleDoesNotDuplicateRunningTask(t *testing.T) {
 	if activeCount != 1 {
 		t.Fatalf("active tasks = %d, want 1", activeCount)
 	}
-}
-
-func TestUpdateSharePointScopeChangeSchedulesFullSync(t *testing.T) {
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	prevEnd := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	for _, row := range []any{
-		&entity.Connector{ID: "sp-1", TenantID: "user-1", Name: "sp-1", Source: "sharepoint", InputType: "poll",
-			Config: entity.ConnectorConfig{"folder_paths": []string{"/Documents/A"}, "include_subfolders": true},
-			Status: string(entity.TaskStatusSchedule), TimeoutSecs: 60},
-		&entity.Knowledgebase{ID: "kb-1", TenantID: "user-1", Name: "kb-1"},
-		&entity.Connector2Kb{ConnectorID: "sp-1", KbID: "kb-1", AutoParse: "1"},
-		&entity.SyncLogs{ID: "done-1", ConnectorID: "sp-1", KbID: "kb-1", TaskType: dao.TaskTypeSync,
-			Status: string(entity.TaskStatusDone), PollRangeEnd: entity.NewFlexibleTime(&prevEnd)},
-	} {
-		if err := db.Create(row).Error; err != nil {
-			t.Fatalf("seed %T: %v", row, err)
-		}
-	}
-	prevPub := getSyncerTaskPublisher
-	getSyncerTaskPublisher = func() (syncTaskPublisher, bool) { return &fakeSyncerTaskPublisher{}, true }
-	t.Cleanup(func() { getSyncerTaskPublisher = prevPub })
-
-	ctx, svc := serviceTestContext(t, "user-1", "user-1"), NewConnectorService()
-	checkUpdate := func(cfg entity.JSONMap, wantFull bool) {
-		t.Helper()
-		if _, code, err := svc.UpdateConnector(ctx, "sp-1", &UpdateConnectorRequest{Config: cfg, Reschedule: true}); err != nil || code != common.CodeSuccess {
-			t.Fatalf("UpdateConnector: code=%v err=%v", code, err)
-		}
-		var task entity.SyncLogs
-		if err := db.Where("connector_id = ? AND status = ?", "sp-1", string(entity.TaskStatusSchedule)).First(&task).Error; err != nil {
-			t.Fatalf("load task: %v", err)
-		}
-		if IsFromBeginning(task.FromBeginning) != wantFull || (task.PollRangeStart == nil) != wantFull {
-			t.Fatalf("from_beginning=%v poll_range_start=%v, wantFull=%v", task.FromBeginning, task.PollRangeStart, wantFull)
-		}
-	}
-	checkUpdate(entity.JSONMap{"folder_paths": []string{"/documents/A/"}, "include_subfolders": true}, false)
-	checkUpdate(entity.JSONMap{"folder_paths": []string{"/Documents/A", "/Documents/B"}, "include_subfolders": true}, true)
 }

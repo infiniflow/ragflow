@@ -241,6 +241,10 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			completeEnd = *oldest
 		}
 	}
+	// Commit the resolved scope only alongside its successful polling boundary.
+	if scoped, ok := session.(interface{ PollScope() string }); ok {
+		taskContext.Task.PollScope = scoped.PollScope()
+	}
 	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, nextRetrySet, processedSources, stats)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
@@ -266,6 +270,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		KBID:          taskContext.Knowledgebase.ID,
 		SourceType:    sourceType,
 		Fingerprints:  fingerprints,
+		PollScope:     taskContext.Task.PollScope,
 		FromBeginning: checkpointState.WindowStart == nil,
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,

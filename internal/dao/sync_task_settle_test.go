@@ -231,6 +231,7 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 	db := setupSyncSettleTestDB(t)
 	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
 	dao := NewSyncTaskDAO(db)
+	taskContext.Task.PollScope = "scope-a"
 	windowEnd := time.Now().Truncate(time.Second)
 	retrySet := `[{"source_id":"file-1","failures":1}]`
 	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, nil, 0, 0, 0, "")
@@ -241,6 +242,13 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 	var done entity.SyncLogs
 	if err := db.Where("id = ?", "task-1").First(&done).Error; err != nil {
 		t.Fatalf("load completed task: %v", err)
+	}
+	var next entity.SyncLogs
+	if err := db.First(&next, "id = ?", nextTaskID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if done.PollScope != "scope-a" || next.PollScope != done.PollScope {
+		t.Fatal("poll scope missing from completion or successor")
 	}
 	if done.FetchRetrySet != retrySet {
 		t.Fatalf("completed row retry set = %q, want %q", done.FetchRetrySet, retrySet)
@@ -259,6 +267,9 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 	if err := db.Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", "conn-1", "kb-1", TaskTypeSync, SyncStatusSchedule).
 		Order("update_time DESC").First(&replacement).Error; err != nil {
 		t.Fatalf("load replacement task: %v", err)
+	}
+	if replacement.PollScope != done.PollScope {
+		t.Fatal("reschedule lost poll scope")
 	}
 	if replacement.FetchRetrySet != retrySet {
 		t.Fatalf("replacement retry set = %q, want %q", replacement.FetchRetrySet, retrySet)

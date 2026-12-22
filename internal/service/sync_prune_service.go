@@ -19,6 +19,11 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"ragflow/internal/dao"
 )
 
 // ErrSyncDocumentDeleterNotConfigured reports a missing production delete service.
@@ -44,6 +49,29 @@ func NewSyncPruneService(deleter SyncDocumentDeleter, store DocumentStore) *Sync
 	return &SyncPruneService{deleter: deleter, store: store}
 }
 
+type pruneRevisionKey struct{}
+type pruneRevision struct {
+	id       string
+	revision int64
+}
+
+// CheckPruneRevision locks the connector until the document deletion commits.
+// A selection edited after the remote scan invalidates its retain set.
+func CheckPruneRevision(ctx context.Context, tx *gorm.DB) error {
+	snapshot, ok := ctx.Value(pruneRevisionKey{}).(pruneRevision)
+	if !ok {
+		return nil
+	}
+	current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, snapshot.id)
+	if err != nil {
+		return err
+	}
+	if current.ConfigRevision != snapshot.revision {
+		return errors.New("SharePoint configuration changed during prune")
+	}
+	return nil
+}
+
 // DeleteStale removes documents missing from the complete source snapshot.
 func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTaskContext, retain map[string]struct{}, onDelete func(docID string, err error)) (int64, error) {
 	sourceType := SourceType(taskContext.Connector.Source, taskContext.Connector.ID)
@@ -53,6 +81,9 @@ func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTask
 	remove := func(ctx context.Context, docID string) error {
 		if s.deleter == nil {
 			return ErrSyncDocumentDeleterNotConfigured
+		}
+		if strings.EqualFold(taskContext.Connector.Source, "sharepoint") {
+			ctx = context.WithValue(ctx, pruneRevisionKey{}, pruneRevision{taskContext.Connector.ID, taskContext.Connector.ConfigRevision})
 		}
 		err := s.deleter.DeleteDocument(ctx, docID)
 		if onDelete != nil {

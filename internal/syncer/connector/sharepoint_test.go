@@ -438,9 +438,14 @@ func TestSharePointWindowFilter(t *testing.T) {
 	server := newTestSharePointServer(t, fixtures)
 	connector := mustSharePointConnector(t, server.URL, nil)
 
+	initial, err := connector.OpenSync(t.Context(), SyncRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	windowStart := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
 	windowEnd := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	session, err := connector.OpenSync(context.Background(), SyncRequest{
+		PollScope:   initial.(*sharePointSyncSession).PollScope(),
 		WindowStart: &windowStart,
 		WindowEnd:   windowEnd,
 	})
@@ -489,8 +494,13 @@ func TestSharePointResumeSkipsSyncedDrives(t *testing.T) {
 	server := newTestSharePointServer(t, fixtures)
 	connector := mustSharePointConnector(t, server.URL, nil)
 
+	initial, err := connector.OpenSync(context.Background(), SyncRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := initial.(*sharePointSyncSession).PollScope()
 	session, err := connector.OpenSync(context.Background(), SyncRequest{
-		Resume: &SyncCheckpoint{Cursor: "sharepoint_drive_drv-A"},
+		Resume: &SyncCheckpoint{Cursor: key, SourceID: "sharepoint_drive_drv-A"},
 	})
 	if err != nil {
 		t.Fatalf("OpenSync: %v", err)
@@ -512,8 +522,8 @@ func TestSharePointResumeSkipsSyncedDrives(t *testing.T) {
 	if len(checkpoints) != 2 {
 		t.Fatalf("checkpoints = %d, want 2", len(checkpoints))
 	}
-	if checkpoints[0].Cursor != "sharepoint_drive_drv-B" || checkpoints[1].Cursor != "sharepoint_drive_drv-C" {
-		t.Fatalf("checkpoint cursors = %q, %q", checkpoints[0].Cursor, checkpoints[1].Cursor)
+	if checkpoints[0].SourceID != "sharepoint_drive_drv-B" || checkpoints[1].SourceID != "sharepoint_drive_drv-C" {
+		t.Fatalf("checkpoint anchors = %q, %q", checkpoints[0].SourceID, checkpoints[1].SourceID)
 	}
 	if fixtures.contentCalls.Load() != 2 {
 		t.Fatalf("content calls = %d, want 2 (drv-A skipped)", fixtures.contentCalls.Load())
@@ -530,8 +540,13 @@ func TestSharePointResumeRejectsMissingDrive(t *testing.T) {
 	server := newTestSharePointServer(t, fixtures)
 	connector := mustSharePointConnector(t, server.URL, nil)
 
+	initial, err := connector.OpenSync(context.Background(), SyncRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := initial.(*sharePointSyncSession).PollScope()
 	session, err := connector.OpenSync(context.Background(), SyncRequest{
-		Resume: &SyncCheckpoint{Cursor: "sharepoint_drive_drv-C"},
+		Resume: &SyncCheckpoint{Cursor: key, SourceID: "sharepoint_drive_drv-C"},
 	})
 	if session != nil || err == nil || !errors.Is(err, ErrSyncResumeInvalid) {
 		t.Fatalf("resume OpenSync = session %v, err %v, want ErrSyncResumeInvalid", session, err)
@@ -565,7 +580,7 @@ func TestSharePointCheckpointAdvancesAfterDriveFlush(t *testing.T) {
 	if len(first.Documents) != 1 || first.Documents[0].SourceID != "drv-A:a1" {
 		t.Fatalf("first batch = %+v", first)
 	}
-	if first.Checkpoint == nil || first.Checkpoint.Cursor != "sharepoint_drive_drv-A" {
+	if first.Checkpoint == nil || first.Checkpoint.SourceID != "sharepoint_drive_drv-A" {
 		t.Fatalf("first checkpoint = %+v, want sharepoint_drive_drv-A", first.Checkpoint)
 	}
 
@@ -576,7 +591,7 @@ func TestSharePointCheckpointAdvancesAfterDriveFlush(t *testing.T) {
 	if len(second.Documents) != 1 || second.Documents[0].SourceID != "drv-B:b1" {
 		t.Fatalf("second batch = %+v", second)
 	}
-	if second.Checkpoint == nil || second.Checkpoint.Cursor != "sharepoint_drive_drv-B" {
+	if second.Checkpoint == nil || second.Checkpoint.SourceID != "sharepoint_drive_drv-B" {
 		t.Fatalf("second checkpoint = %+v, want sharepoint_drive_drv-B", second.Checkpoint)
 	}
 
@@ -783,7 +798,7 @@ func TestSharePointFolderScopingSyncAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenPrune: %v", err)
 	}
-	slimIDs := 0
+	slimIDs := make(map[string]int)
 	for {
 		batch, err := prune.NextBatch(context.Background())
 		if errors.Is(err, io.EOF) {
@@ -792,12 +807,14 @@ func TestSharePointFolderScopingSyncAndPrune(t *testing.T) {
 		if err != nil {
 			t.Fatalf("prune: %v", err)
 		}
-		slimIDs += len(batch.Documents)
+		for _, doc := range batch.Documents {
+			slimIDs[doc.SourceID]++
+		}
 	}
-	if slimIDs != 3 || fixtures.contentCalls.Load() != 0 {
-		t.Fatalf("prune = %d (downloads=%d), want 3 and 0", slimIDs, fixtures.contentCalls.Load())
+	if len(slimIDs) != 3 || slimIDs["drv-A:f-a1"] != 1 || slimIDs["drv-A:f-sub1"] != 1 || slimIDs["drv-B:f-sp1"] != 1 || fixtures.contentCalls.Load() != 0 {
+		t.Fatalf("prune = %v (downloads=%d), want three scoped IDs and no downloads", slimIDs, fixtures.contentCalls.Load())
 	}
-	resumed, err := c.OpenSync(context.Background(), SyncRequest{Resume: &SyncCheckpoint{Cursor: "sharepoint_drive_drv-A"}})
+	resumed, err := c.OpenSync(context.Background(), SyncRequest{Resume: &SyncCheckpoint{Cursor: sess.(*sharePointSyncSession).PollScope(), SourceID: "sharepoint_drive_drv-A"}})
 	if err != nil {
 		t.Fatalf("OpenSync(resume): %v", err)
 	}
@@ -846,5 +863,46 @@ func TestSharePointIncludeSubfoldersAndErrors(t *testing.T) {
 				t.Fatalf("Validate err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSharePointPollingScope(t *testing.T) {
+	server := newTestSharePointServer(t, sharePointScopedFixtures())
+	open := func(paths []string, recursive bool, req SyncRequest) *sharePointSyncSession {
+		t.Helper()
+		c := mustSharePointConnector(t, server.URL, map[string]any{"folder_paths": paths, "include_subfolders": recursive})
+		session, err := c.OpenSync(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.(*sharePointSyncSession)
+	}
+	base := open([]string{"/Project A"}, true, SyncRequest{})
+	batch, err := base.NextBatch(t.Context())
+	if err != nil || batch.Checkpoint == nil {
+		t.Fatalf("checkpoint: %+v, %v", batch, err)
+	}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	req := SyncRequest{WindowStart: &start, PollScope: base.PollScope()}
+	equivalent := open([]string{"/Documents/Project A/Sub", "/Shared Documents/Project A"}, true, req)
+	if docs := drainSharePointSync(t, equivalent); len(docs) != 0 {
+		t.Fatalf("equivalent scope redownloaded %d files", len(docs))
+	}
+	for _, key := range []string{"", base.PollScope()} {
+		req.PollScope = key
+		expanded := open([]string{"/Project A", "/Specs"}, true, req)
+		if docs := drainSharePointSync(t, expanded); len(docs) != 3 {
+			t.Fatalf("expanded scope returned %d files", len(docs))
+		}
+	}
+	changed := open([]string{"/Project A"}, false, req)
+	if err := changed.applyResume(batch.Checkpoint); !errors.Is(err, ErrSyncResumeInvalid) {
+		t.Fatalf("stale resume: %v", err)
+	}
+	if docs := drainSharePointSync(t, changed); len(docs) != 1 {
+		t.Fatalf("changed recursion returned %d files", len(docs))
+	}
+	if sharePointPollScope("another-site", base.scopes, true) == base.PollScope() {
+		t.Fatal("site change reused polling boundary")
 	}
 }

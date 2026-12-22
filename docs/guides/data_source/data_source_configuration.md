@@ -96,6 +96,10 @@ The SharePoint data source is used to synchronize SharePoint site document libra
 - **Include subfolders**: Choose whether to recursively synchronize files inside nested subfolders when folder paths are configured (enabled by default).
 - **Sync deleted files**: After this is enabled, content deleted from the external system is removed from the Dataset index.
 
+Changing the site, selected folders, or recursion can trigger a full scan. With **Sync deleted files** enabled, narrowing the selection also removes previously indexed documents outside it from the Dataset. SharePoint files remain unchanged.
+
+Upgrade all sync workers before configuring folders. Before rolling back to workers that scan entire sites, pause scoped connectors and let active tasks stop.
+
 ![SharePoint](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/SharePoint.jpg)
 
 ## Box

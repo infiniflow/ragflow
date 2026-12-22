@@ -16,6 +16,7 @@
 
 import sitemapSvg from '@/assets/svg/data-source/sitemap.svg?raw';
 import { FormFieldType } from '@/components/dynamic-form';
+import EditTag from '@/components/edit-tag';
 import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import { TFunction } from 'i18next';
@@ -1363,6 +1364,13 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Tag,
       required: false,
       placeholder: '/Shared Documents/ProjectA',
+      render: (props: any) => (
+        <EditTag
+          {...props}
+          splitOnSemicolon={false}
+          placeholder="/Shared Documents/ProjectA"
+        />
+      ),
       tooltip: t('setting.sharepointFolderPathsTip'),
     },
     {

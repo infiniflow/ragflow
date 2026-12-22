@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { fireEvent, render } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { FormFieldType } from '@/components/dynamic-form';
 import {
@@ -474,6 +475,27 @@ describe.each([
 });
 
 describe('SharePoint data source', () => {
+  it('keeps a semicolon inside one folder name', () => {
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.SHAREPOINT,
+    ) as Array<{
+      name: string;
+      render?: (props: {
+        value: string[];
+        onChange: jest.Mock;
+      }) => React.ReactElement;
+    }>;
+    const field = fields.find((item) => item.name === 'config.folder_paths');
+    const onChange = jest.fn();
+    const view = render(field!.render!({ value: [], onChange }));
+    fireEvent.click(view.getByRole('button'));
+    const input = view.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '/Documents/Design;Review' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith(['/Documents/Design;Review']);
+  });
+
   it('exposes optional folder scoping with recursive sync enabled by default', () => {
     const defaults = DataSourceFormDefaultValues[DataSourceKey.SHAREPOINT];
     expect(defaults.config).toMatchObject({

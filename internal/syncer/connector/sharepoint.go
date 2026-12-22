@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,37 +101,16 @@ func NewSharePointConnector(config map[string]any) (*SharePointConnector, error)
 
 // Validate validates SharePoint connector settings, credentials, and access.
 func (c *SharePointConnector) Validate(ctx context.Context) error {
-	if c == nil {
-		return &ConnectorValidationError{Message: "SharePoint connector is nil"}
-	}
-	if c.tenantID == "" || c.clientID == "" || c.clientSecret == "" || c.siteURL == "" {
-		return &ConnectorMissingCredentialError{Message: "SharePoint credentials are incomplete: tenant_id, client_id, client_secret, and site_url are required"}
-	}
-	if c.batchSize <= 0 {
-		return &ConnectorValidationError{Message: "SharePoint connector batch_size must be a positive integer"}
-	}
-	if _, err := c.token(ctx); err != nil {
-		return &ConnectorMissingCredentialError{Message: fmt.Sprintf("Failed to acquire SharePoint access token: %v", err)}
-	}
-	site, err := c.resolveSite(ctx)
-	if err != nil {
-		return c.siteValidationError(err)
-	}
-	if len(c.folderPaths) == 0 {
+	_, _, err := c.loadScopes(ctx, true)
+	if err == nil {
 		return nil
 	}
-	drives, err := c.listDrives(ctx, site.ID)
-	if err != nil {
-		return c.siteValidationError(err)
+	var validation *ConnectorValidationError
+	var credentials *ConnectorMissingCredentialError
+	if errors.As(err, &validation) || errors.As(err, &credentials) {
+		return err
 	}
-	if _, err := c.resolveDriveScopes(ctx, drives); err != nil {
-		var validationErr *ConnectorValidationError
-		if errors.As(err, &validationErr) {
-			return validationErr
-		}
-		return c.siteValidationError(err)
-	}
-	return nil
+	return c.siteValidationError(err)
 }
 
 // ValidateConnectorSetting validates SharePoint settings from an unsaved config.
@@ -140,13 +120,25 @@ func (c *SharePointConnector) ValidateConnectorSetting(ctx context.Context, requ
 	return c.Validate(ctx)
 }
 
-func (c *SharePointConnector) loadScopes(ctx context.Context) (*sharePointSite, []sharePointDriveScope, error) {
-	if err := c.Validate(ctx); err != nil {
-		return nil, nil, err
+func (c *SharePointConnector) loadScopes(ctx context.Context, validating bool) (*sharePointSite, []sharePointDriveScope, error) {
+	if c == nil {
+		return nil, nil, &ConnectorValidationError{Message: "SharePoint connector is nil"}
+	}
+	if c.tenantID == "" || c.clientID == "" || c.clientSecret == "" || c.siteURL == "" {
+		return nil, nil, &ConnectorMissingCredentialError{Message: "SharePoint credentials are incomplete: tenant_id, client_id, client_secret, and site_url are required"}
+	}
+	if c.batchSize <= 0 {
+		return nil, nil, &ConnectorValidationError{Message: "SharePoint connector batch_size must be a positive integer"}
+	}
+	if _, err := c.token(ctx); err != nil {
+		return nil, nil, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Failed to acquire SharePoint access token: %v", err)}
 	}
 	site, err := c.resolveSite(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	if validating && len(c.folderPaths) == 0 {
+		return site, nil, nil
 	}
 	drives, err := c.listDrives(ctx, site.ID)
 	if err != nil {
@@ -158,11 +150,18 @@ func (c *SharePointConnector) loadScopes(ctx context.Context) (*sharePointSite, 
 
 // OpenSync opens one SharePoint sync session.
 func (c *SharePointConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	site, scopes, err := c.loadScopes(ctx)
+	site, scopes, err := c.loadScopes(ctx, false)
 	if err != nil {
 		return nil, err
 	}
+	key := sharePointPollScope(site.ID, scopes, c.includeSubfolders)
+	// Only a successful scan of this selection establishes a lower bound.
+	if request.PollScope != key {
+		request.WindowStart = nil
+		request.FromBeginning = true
+	}
 	session := &sharePointSyncSession{
+		pollScope: key,
 		connector: c,
 		request:   request,
 		site:      site,
@@ -177,7 +176,7 @@ func (c *SharePointConnector) OpenSync(ctx context.Context, request SyncRequest)
 
 // OpenPrune opens one complete SharePoint prune snapshot session.
 func (c *SharePointConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	_, scopes, err := c.loadScopes(ctx)
+	_, scopes, err := c.loadScopes(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -344,30 +343,6 @@ func (c *SharePointConnector) listChildren(ctx context.Context, driveID, itemID 
 	return items, nil
 }
 
-// SharePointScopeEqual reports whether two SharePoint configs select the same
-// effective folder scope.
-func SharePointScopeEqual(a, b map[string]any) bool {
-	pathsA, errA := parseSharePointFolderPaths(a["folder_paths"])
-	pathsB, errB := parseSharePointFolderPaths(b["folder_paths"])
-	if errA != nil || errB != nil || len(pathsA) != len(pathsB) {
-		return false
-	}
-	if (len(pathsA) == 0 || configBoolDefault(a["include_subfolders"], true)) !=
-		(len(pathsB) == 0 || configBoolDefault(b["include_subfolders"], true)) {
-		return false
-	}
-	setA := make(map[string]struct{}, len(pathsA))
-	for _, p := range pathsA {
-		setA[strings.ToLower(p)] = struct{}{}
-	}
-	for _, p := range pathsB {
-		if _, ok := setA[strings.ToLower(p)]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
 // parseSharePointFolderPaths normalizes optional folder_paths arrays and
 // rejects dot segments, root-only values, or non-array inputs.
 func parseSharePointFolderPaths(raw any) ([]string, error) {
@@ -449,6 +424,21 @@ func (c *SharePointConnector) resolveFolderItem(ctx context.Context, driveID str
 	return &item, true, nil
 }
 
+// PollScope binds both the completed window and partial drive progress to
+// Graph IDs. Different library aliases can resolve to the same selection.
+func (s *sharePointSyncSession) PollScope() string { return s.pollScope }
+
+func sharePointPollScope(siteID string, scopes []sharePointDriveScope, recursive bool) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%t\x00", siteID, recursive)
+	for _, scope := range scopes {
+		for _, id := range scope.folderIDs {
+			fmt.Fprintf(h, "%s\x00%s\x00", scope.drive.ID, id)
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 // resolveDriveScopes maps configured folder_paths onto deterministic, ID-sorted
 // document library scopes. Empty folder_paths selects every drive root.
 func (c *SharePointConnector) resolveDriveScopes(ctx context.Context, drives []sharePointDrive) ([]sharePointDriveScope, error) {
@@ -461,13 +451,12 @@ func (c *SharePointConnector) resolveDriveScopes(ctx context.Context, drives []s
 		}
 		return scopes, nil
 	}
-	foldersByDrive, seen := make(map[string][]string), make(map[string]struct{})
-	addTarget := func(driveID, folderID string) {
-		key := driveID + "\x00" + folderID
-		if _, dup := seen[key]; !dup {
-			seen[key] = struct{}{}
-			foldersByDrive[driveID] = append(foldersByDrive[driveID], folderID)
+	foldersByDrive := make(map[string]map[string]string)
+	addTarget := func(driveID, path, folderID string) {
+		if foldersByDrive[driveID] == nil {
+			foldersByDrive[driveID] = make(map[string]string)
 		}
+		foldersByDrive[driveID][strings.ToLower(path)] = folderID
 	}
 	for _, folderPath := range c.folderPaths {
 		segments := strings.Split(strings.TrimPrefix(folderPath, "/"), "/")
@@ -484,7 +473,7 @@ func (c *SharePointConnector) resolveDriveScopes(ctx context.Context, drives []s
 			if len(candidates) > 1 {
 				return nil, &ConnectorValidationError{Message: fmt.Sprintf("SharePoint folder %q matches multiple document libraries", folderPath)}
 			}
-			addTarget(candidates[0].ID, "")
+			addTarget(candidates[0].ID, "", "")
 			continue
 		}
 		var matchedDrive sharePointDrive
@@ -514,11 +503,27 @@ func (c *SharePointConnector) resolveDriveScopes(ctx context.Context, drives []s
 		if matchedItem.Folder == nil || matchedItem.ID == "" {
 			return nil, &ConnectorValidationError{Message: fmt.Sprintf("SharePoint path %q is not a folder", folderPath)}
 		}
-		addTarget(matchedDrive.ID, matchedItem.ID)
+		addTarget(matchedDrive.ID, strings.Join(rel, "/"), matchedItem.ID)
 	}
 	scopes := make([]sharePointDriveScope, 0, len(foldersByDrive))
 	for _, drive := range sorted {
-		if folderIDs, ok := foldersByDrive[drive.ID]; ok {
+		if paths, ok := foldersByDrive[drive.ID]; ok {
+			// Drop descendants only after every configured path has been validated.
+			var folderIDs []string
+			for path, id := range paths {
+				covered := false
+				for c.includeSubfolders && path != "" {
+					parent := strings.LastIndexByte(path, '/')
+					path = path[:max(0, parent)]
+					if _, covered = paths[path]; covered {
+						break
+					}
+				}
+				if !covered {
+					folderIDs = append(folderIDs, id)
+				}
+			}
+			sort.Strings(folderIDs)
 			scopes = append(scopes, sharePointDriveScope{drive: drive, folderIDs: folderIDs})
 		}
 	}
@@ -847,6 +852,7 @@ type sharePointSyncSession struct {
 	scopes    []sharePointDriveScope
 	batchSize int
 
+	pollScope          string
 	resumeAfterDriveID string
 	driveIndex         int
 	pending            []SourceDocument
@@ -880,7 +886,7 @@ func (s *sharePointSyncSession) NextBatch(ctx context.Context) (SyncBatch, error
 			s.pending = documents
 			updatedAt := s.maxUpdatedAt(documents)
 			checkpoint := &SyncCheckpoint{
-				Cursor:    fmt.Sprintf("sharepoint_drive_%s", scope.drive.ID),
+				Cursor:    s.pollScope,
 				SourceID:  fmt.Sprintf("sharepoint_drive_%s", scope.drive.ID),
 				UpdatedAt: &updatedAt,
 			}
@@ -912,7 +918,10 @@ func (s *sharePointSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	if checkpoint == nil {
 		return nil
 	}
-	sourceID := firstNonEmpty(checkpoint.SourceID, checkpoint.Cursor)
+	if checkpoint.Cursor != s.pollScope {
+		return fmt.Errorf("sharepoint folder scope changed: %w", ErrSyncResumeInvalid)
+	}
+	sourceID := checkpoint.SourceID
 	const prefix = "sharepoint_drive_"
 	if sourceID == "" || !strings.HasPrefix(sourceID, prefix) {
 		return fmt.Errorf("sharepoint sync checkpoint has no source anchor: %w", ErrSyncResumeInvalid)

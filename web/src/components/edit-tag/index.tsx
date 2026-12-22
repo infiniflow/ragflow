@@ -32,6 +32,7 @@ interface EditTagsProps extends Pick<
   placeholder?: string;
   addButtonTestId?: string;
   inputTestId?: string;
+  splitOnSemicolon?: boolean;
 }
 
 const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
@@ -43,6 +44,7 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
       placeholder,
       addButtonTestId,
       inputTestId,
+      splitOnSemicolon = true,
       id,
       'aria-describedby': describedBy,
       'aria-invalid': invalid,
@@ -75,8 +77,9 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
     const handleInputConfirm = () => {
       if (inputValue && value) {
         const seenTags = new Set(value);
-        const newTags = inputValue
-          .split(';')
+        const newTags = (
+          splitOnSemicolon ? inputValue.split(';') : [inputValue]
+        )
           .map((tag) => tag.trim())
           .filter((tag) => {
             if (!tag || seenTags.has(tag)) return false;
