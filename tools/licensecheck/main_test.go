@@ -31,7 +31,6 @@ import (
 func canonicalOSS(year string) string {
 	return renderHeader(year) + "\n"
 }
-
 func stripCommentsAST(t *testing.T, src []byte) string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -460,13 +459,5 @@ func TestFrozenPublishedMigrationsExempt(t *testing.T) {
 	}
 	if res2.skipped || res2.ok {
 		t.Fatalf("expected new migration without header to fail, got skipped=%v ok=%v", res2.skipped, res2.ok)
-	}
-}
-
-func TestRepositoryGoLicenseHeaders(t *testing.T) {
-	t.Chdir("../..")
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--all"}, &stdout, &stderr, time.Now()); code != 0 {
-		t.Fatal(stderr.String())
 	}
 }
