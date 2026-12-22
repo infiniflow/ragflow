@@ -449,6 +449,31 @@ export const initialOctenSearchValues = {
   },
 };
 
+export enum GainflowFreshness {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialGainflowSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  freshness: GainflowFreshness.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export enum ExaSearchType {
   Auto = 'auto',
   Lite = 'lite',
@@ -1142,6 +1167,7 @@ export const RestrictedUpstreamMap = {
   [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1212,6 +1238,7 @@ export const NodeMap = {
   [Operator.SearchApiSearch]: 'ragNode',
   [Operator.OctenSearch]: 'ragNode',
   [Operator.ExaSearch]: 'ragNode',
+  [Operator.GainflowSearch]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',

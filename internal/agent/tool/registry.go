@@ -56,6 +56,7 @@ var registry = map[string]Factory{
 	"exa":                        buildExaTool,
 	"execute_sql":                buildExeSQLTool,
 	"exesql":                     buildExeSQLTool,
+	"gainflow":                   buildGainflowTool,
 	"github":                     buildGitHubTool,
 	"google":                     buildGoogleTool,
 	"google_scholar":             buildGoogleScholarTool,
@@ -103,6 +104,8 @@ var canvasToolNames = map[string]string{
 	"codeexec":          "code_exec",
 	"exasearch":         "exa",
 	"exa_search":        "exa",
+	"gainflowsearch":    "gainflow",
+	"gainflow_search":   "gainflow",
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
 	"octensearch":       "octen",
@@ -1136,6 +1139,41 @@ func parseOctenParams(params map[string]any) (string, octenDefaults, error) {
 		defaults.TopN = topN
 	}
 	return apiKey, defaults, nil
+}
+
+func buildGainflowTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := gainflowDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "gainflow")
+		}
+	}
+	if value, ok := params["query"]; ok && value != nil {
+		query, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "gainflow")
+		}
+		defaults.Query = query
+	}
+	if value, ok := params["freshness"]; ok {
+		freshness, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(freshness))
+		if !valid || (normalized != "" && !slices.Contains(gainflowFreshnessValues, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires freshness to be any, day, week, month, year, or blank for the default", "gainflow")
+		}
+		defaults.Freshness = normalized
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > gainflowMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "gainflow", gainflowMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newGainflowTool(nil, apiKey, defaults), nil
 }
 
 func buildTinyFishSearchTool(params map[string]any) (einotool.BaseTool, error) {
