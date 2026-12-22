@@ -148,8 +148,17 @@ func (m *EmbeddingModel) embedCut(ctx context.Context, req EmbedRequest, embeddi
 		return nil, err
 	}
 	if len(embeds) == len(attempt.Texts) {
+		aligned := true
 		for i := range embeds {
-			embeds[i].AcceptedText = attempt.Texts[i]
+			if embeds[i].Index != i {
+				aligned = false
+				break
+			}
+		}
+		if aligned {
+			for i := range embeds {
+				embeds[i].AcceptedText = attempt.Texts[i]
+			}
 		}
 	}
 	return embeds, nil

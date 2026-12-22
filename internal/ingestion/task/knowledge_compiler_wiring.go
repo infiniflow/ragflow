@@ -1126,7 +1126,7 @@ func (e *kcEmbedder) EncodeWithProvenance(ctx context.Context, texts []string) (
 	var accepted []string
 	err = dao.InvokeWithGroupFailover(ctx, e.db, e.tenantID, entity.ModelTypeEmbedding, modelRef,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
-			return e.resolveModel(ctx)
+			return e.resolveModelRef(ctx, modelRef)
 		}, nil,
 		func(ctx context.Context, mdl *models.EmbeddingModel) error {
 			embeds, textsUsed, runErr := kcEncodeBatches(ctx, mdl, texts)
@@ -1242,6 +1242,10 @@ func (e *kcEmbedder) resolveModel(ctx context.Context) (*models.EmbeddingModel, 
 	if err != nil {
 		return nil, err
 	}
+	return e.resolveModelRef(ctx, ref)
+}
+
+func (e *kcEmbedder) resolveModelRef(ctx context.Context, ref string) (*models.EmbeddingModel, error) {
 	embeddingModel, err := e.factory.NewEmbeddingModel(permission.WithTenantID(ctx, e.tenantID), ref)
 	if err != nil {
 		if embdID := strings.TrimSpace(e.embdID); embdID == "" {
