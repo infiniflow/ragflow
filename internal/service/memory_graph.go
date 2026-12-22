@@ -52,14 +52,6 @@ const (
 	memoryLinkSemantic = "semantic"
 	memoryLinkCausal   = "causal"
 
-	// memoryEntityMentionLimit caps the reverse index an entity row carries. An
-	// entity mentioned more often than this keeps its newest mentions; the row
-	// is a recall aid, not an authoritative count.
-	memoryEntityMentionLimit = 200
-	// memoryEntityCooccurrenceLimit caps the co-mentioned neighbours stored per
-	// entity row.
-	memoryEntityCooccurrenceLimit = 8
-
 	// memoryTemporalLinkWindow is the largest occurrence gap two rows may have
 	// and still be linked as neighbours; memoryTemporalLinksPerRow bounds the
 	// edges one row may contribute so a dense batch cannot explode the graph.
@@ -322,6 +314,7 @@ func (s *MemoryMessageService) loadRecentMemoryRows(ctx context.Context, mem *Cr
 			"memory_id":    []string{mem.ID},
 			"message_type": types,
 			"status":       1,
+			"must_not":     map[string]interface{}{"exists": "forget_at"},
 		},
 		OrderBy: (&enginetypes.OrderByExpr{}).Desc("valid_at"),
 	})
@@ -335,7 +328,7 @@ func (s *MemoryMessageService) loadRecentMemoryRows(ctx context.Context, mem *Cr
 	for _, chunk := range searchResult.Chunks {
 		rows = append(rows, memoryRecentRow{
 			ID:        memoryStringParam(chunk["id"]),
-			MessageID: int64(memoryNumberParam(chunk["message_id"])),
+			MessageID: memoryInt64Param(chunk["message_id"]),
 			Type:      strings.TrimSpace(memoryStringParam(chunk["message_type"])),
 			Content:   memoryStringParam(chunk["content"]),
 			ValidAt:   memoryStringParam(chunk["valid_at"]),
@@ -370,10 +363,29 @@ func memoryNumberParam(value any) float64 {
 	return 0
 }
 
+// memoryEntityActivityAt is the timestamp used when ranking entity candidates.
+// Older rows use their stored validity date until a mention date is available.
+func memoryEntityActivityAt(row map[string]interface{}) time.Time {
+	for _, field := range []string{"mentioned_at", "valid_at"} {
+		if at, err := parseMemoryTimeValue(memoryStringParam(row[field])); err == nil && isValidMemoryTime(at) {
+			return at
+		}
+	}
+	return time.Time{}
+}
+
+func memoryEntityTime(value, fallback string) string {
+	at, err := parseMemoryTimeValue(value)
+	if err != nil || !isValidMemoryTime(at) {
+		return fallback
+	}
+	return at.In(time.Local).Format(memoryTimeLayout)
+}
+
 // upsertMemoryEntities merges this batch's mentions into the entity rows. An
 // entity row carries the reverse index (its source message ids), which is what
 // makes "which memories mention X" answerable without scanning facts.
-func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, aggregates []memoryEntityAggregate, now string) {
+func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, aggregates []memoryEntityAggregate, reference time.Time) {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || len(aggregates) == 0 {
 		return
 	}
@@ -391,12 +403,17 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 	}
 
 	existing := make(map[string]map[string]any, len(ids))
-	if result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
+	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Limit:        len(ids),
-		SelectFields: []string{"id", "content", "meta"},
+		SelectFields: []string{"id", "content", "meta", "valid_at", "mentioned_at"},
 		Filter:       map[string]interface{}{"memory_id": []string{mem.ID}, "id": ids},
-	}); err == nil && result != nil {
+	})
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: could not read entity rows for %s, skipping upsert: %v", mem.ID, err))
+		return
+	}
+	if result != nil {
 		for _, chunk := range result.Chunks {
 			if id := memoryStringParam(chunk["id"]); id != "" {
 				existing[id] = chunk
@@ -404,30 +421,28 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 		}
 	}
 
+	mentionLimit := s.memories.effectiveGraphConfig().EntityMentionLimit
+	now := reference.In(time.Local).Format(memoryTimeLayout)
 	docs := make([]map[string]any, 0, len(aggregates))
 	for id, aggregate := range byID {
-		sourceIDs := make([]int64, 0, len(aggregate.MessageIDs))
-		seen := make(map[int64]struct{}, len(aggregate.MessageIDs))
-		for _, messageID := range aggregate.MessageIDs {
-			if _, duplicate := seen[messageID]; duplicate {
-				continue
-			}
-			seen[messageID] = struct{}{}
-			sourceIDs = append(sourceIDs, messageID)
-		}
-		meta := memoryRowMeta{SourceMessageIDs: sourceIDs}
-		firstSeen, lastSeen := aggregate.FirstSeen, aggregate.LastSeen
+		firstSeen := memoryEntityTime(aggregate.FirstSeen, now)
+		lastSeen := memoryEntityTime(aggregate.LastSeen, firstSeen)
+		mentionedAt := reference
 		content := aggregate.Name
+		meta := memoryRowMeta{}
 		for _, alias := range aggregate.Aliases {
 			meta.Aliases = appendUnique(meta.Aliases, alias)
 		}
+		var previousIDs []int64
 		if row, ok := existing[id]; ok {
 			previous := decodeMemoryRowMeta(memoryStringParam(row["meta"]))
-			sourceIDs = append(previous.SourceMessageIDs, sourceIDs...)
-			if len(sourceIDs) > memoryEntityMentionLimit {
-				sourceIDs = sourceIDs[len(sourceIDs)-memoryEntityMentionLimit:]
+			previousIDs = previous.SourceMessageIDs
+			previousValidAt := memoryEntityTime(memoryStringParam(row["valid_at"]), firstSeen)
+			firstSeen = min(firstSeen, previousValidAt, memoryEntityTime(previous.FirstSeen, firstSeen))
+			lastSeen = max(lastSeen, memoryEntityTime(previous.LastSeen, previousValidAt))
+			if previousActivity := memoryEntityActivityAt(row); previousActivity.After(mentionedAt) {
+				mentionedAt = previousActivity
 			}
-			meta.SourceMessageIDs = sourceIDs
 			// The row's aliases accumulate: a spelling seen once must keep
 			// resolving next month, when the mention no longer accompanies it.
 			for _, alias := range previous.Aliases {
@@ -437,12 +452,11 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 				content = stored
 			}
 		}
-		if firstSeen == "" {
-			firstSeen = now
+		sourceIDs := mergeMessageIDs(previousIDs, aggregate.MessageIDs)
+		if len(sourceIDs) > mentionLimit {
+			sourceIDs = sourceIDs[len(sourceIDs)-mentionLimit:]
 		}
-		if lastSeen == "" {
-			lastSeen = now
-		}
+		meta.SourceMessageIDs = sourceIDs
 		meta.FirstSeen = firstSeen
 		meta.LastSeen = lastSeen
 		doc := map[string]any{
@@ -458,6 +472,7 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 			"session_id":   msg.SessionID,
 			"content":      content,
 			"valid_at":     firstSeen,
+			"mentioned_at": mentionedAt.UTC().Format(time.RFC3339),
 			"invalid_at":   nil,
 			"forget_at":    nil,
 			"status":       true,
@@ -492,8 +507,7 @@ func memoryStableMessageID(docID string) int64 {
 }
 
 // writeMemoryLinks writes the temporal, semantic and causal edges of one batch.
-// The links are rows (not columns) because they are read on demand by graph
-// expansion, never filtered together with the facts.
+// Explicit link queries read the edges as memory rows.
 func (s *MemoryMessageService) writeMemoryLinks(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, items []extractedMemory, vectors [][]float64, recent []memoryRecentRow, now string) {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || len(items) < 2 {
 		return
@@ -525,10 +539,6 @@ func (s *MemoryMessageService) writeMemoryLinks(ctx context.Context, mem *Create
 	// Temporal neighbours: occurrence windows that are close together inside the
 	// batch, and against the newest stored rows so a continuing thread links to
 	// what came before it.
-	temporalCandidates := make([]memoryRecentRow, 0, len(items)+len(recent))
-	for _, row := range recent {
-		temporalCandidates = append(temporalCandidates, row)
-	}
 	for i := range items {
 		from := items[i]
 		fromSeconds, ok := memoryEpochSeconds(from.ValidAt)
@@ -827,45 +837,4 @@ func memoryContextTail(text string, runes int) string {
 		}
 	}
 	return tail
-}
-
-// memoryRelatedMessageIDs answers "what else mentions these entities" from the
-// entity rows' reverse index. The result is bounded and de-duplicated so a
-// popular entity cannot flood a recall.
-func (s *MemoryMessageService) memoryRelatedMessageIDs(ctx context.Context, mem *CreateMemoryResponse, keys []string, limit int) []int64 {
-	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || len(keys) == 0 {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	ids := make([]string, 0, len(keys))
-	for _, key := range keys {
-		ids = append(ids, memoryEntityDocID(mem.ID, key))
-	}
-	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
-		Limit:        len(ids),
-		SelectFields: []string{"id", "meta"},
-		Filter:       map[string]interface{}{"memory_id": []string{mem.ID}, "id": ids},
-	})
-	if err != nil || result == nil {
-		return nil
-	}
-	out := make([]int64, 0, limit)
-	seen := make(map[int64]struct{}, limit)
-	for _, chunk := range result.Chunks {
-		meta := decodeMemoryRowMeta(memoryStringParam(chunk["meta"]))
-		for _, messageID := range meta.SourceMessageIDs {
-			if _, duplicate := seen[messageID]; duplicate {
-				continue
-			}
-			seen[messageID] = struct{}{}
-			out = append(out, messageID)
-			if len(out) >= limit {
-				return out
-			}
-		}
-	}
-	return out
 }

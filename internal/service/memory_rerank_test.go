@@ -19,9 +19,11 @@ package service
 import (
 	"math"
 	models "ragflow/internal/entity/models"
+	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/tokenizer"
 )
 
 func rerankTestRows(contents ...string) []*memoryFusionScore {
@@ -421,6 +423,7 @@ func TestPairMemoryConflictsLeavesUnrelatedDenialsAlone(t *testing.T) {
 // TestPairMemoryConflictsReadsChineseDenials covers the other script: a denial
 // spelled without spaces still pairs with the row it argues with.
 func TestPairMemoryConflictsReadsChineseDenials(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
 	rows := conflictTestRows(
 		"Kubernetes 集群的配置文件放在 config 目录。",
 		"账单导出脚本每周运行一次。",
@@ -607,5 +610,89 @@ func TestGradedDecisionOrderFollowsExpectedGrade(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("order = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestOrderMemoryRerankRetainsScopedStatements(t *testing.T) {
+	for _, field := range []string{"memory_id", "message_type", "valid_at", "invalid_at", "session_id"} {
+		t.Run(field, func(t *testing.T) {
+			rows := rerankTestRows("Uses Postgres", "USES   Postgres", "Uses Postgres")
+			rows[2].Row[field] = "different"
+			got := orderMemoryRerank(rows, []float64{0.4, 0.9, 0.7}, []bool{true, true, true})
+			if len(got) != 2 || got[0] != rows[1] || got[1] != rows[2] {
+				t.Fatalf("kept %v, want the best representative and the other scope", got)
+			}
+		})
+	}
+}
+
+func TestMemoryRowDeniedMatchesContractionsAndChinesePhrases(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
+	for _, token := range []string{
+		"haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't", "wasn't", "isn't", "aren't",
+	} {
+		for _, word := range []string{token, strings.ReplaceAll(token, "'", "’")} {
+			if !memoryRowDenied("I '" + word + "' use Postgres.") {
+				t.Errorf("missed %q", word)
+			}
+		}
+	}
+	for _, phrase := range []string{"不再", "不是", "不会", "不能", "并非", "并不"} {
+		if !memoryRowDenied("用户" + phrase + "使用 PostgreSQL。") {
+			t.Errorf("missed %q", phrase)
+		}
+	}
+	for _, text := range []string{"adont", "don'tpanic", "prefixdon’t", "not", "不便", "v1don't", "rock'n'don't", "a piano longer than two meters",
+		"用户会合并不同的 PostgreSQL 分支", "项目计划合并非默认选项"} {
+		if memoryRowDenied(text) {
+			t.Errorf("unexpected denial in %q", text)
+		}
+	}
+}
+
+func TestPairMemoryConflictsSkipsGenericChineseSubject(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
+	for _, denial := range []string{"用户不再使用 PostgreSQL。", "They don’t use PostgreSQL."} {
+		rows := conflictTestRows("用户喜欢 MySQL。", "The database in use is PostgreSQL.", denial)
+		claim, contrary := rows[1], rows[2]
+		paired := pairMemoryConflicts(rows, len(rows))
+		if paired[0] != rows[0] || paired[1] != claim || paired[2] != contrary {
+			t.Fatalf("unexpected pairing order for %q: %v", denial, paired)
+		}
+		if _, ok := rows[0].Row["conflict_of"]; ok {
+			t.Fatalf("unrelated row matched for %q", denial)
+		}
+		if claim.Row["conflict_of"] != memoryRowID(contrary.Row) || contrary.Row["conflict_of"] != memoryRowID(claim.Row) {
+			t.Fatalf("missing reciprocal conflict IDs for %q", denial)
+		}
+	}
+}
+
+func initMemoryConflictTestTokenizer(t *testing.T) {
+	t.Helper()
+	if tokenizer.IsInitialized() {
+		return
+	}
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tokenizer.Close() })
+}
+
+func TestPairMemoryConflictsSkipsGenericChineseProjectTerms(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
+	rows := conflictTestRows(
+		"项目已上线",
+		"项目使用 PostgreSQL 存储数据",
+		"团队今天发布了新版",
+		"项目不再使用 PostgreSQL",
+	)
+	claim, denial := rows[1], rows[3]
+	paired := pairMemoryConflicts(rows, len(rows))
+	if paired[0] != rows[0] || paired[1] != claim || paired[2] != denial || paired[3] != rows[2] {
+		t.Fatalf("unrelated project row changed the pairing: %+v", paired)
+	}
+	if claim.Row["conflict_of"] != memoryRowID(denial.Row) || denial.Row["conflict_of"] != memoryRowID(claim.Row) {
+		t.Fatal("missing reciprocal conflict IDs")
 	}
 }

@@ -6383,6 +6383,22 @@ Configure `memory.ingest` at server startup. Environment variables override the 
 
 Each extraction request carries the original RFC 3339 timestamps of the turns whose text appears in its window. Prompts can also include the memory scope and earlier context. The batch and window limits require positive integers. The earlier-context limit accepts zero or a positive integer. Startup rejects invalid values and explicit YAML `null` values. Writes that exceed a target, turn, or character limit return business code `101` before creating tasks or storing messages.
 
+At startup, `memory.consolidation` and `memory.graph` use environment variables first, then YAML, then the defaults below.
+
+| YAML field | Default | Environment variable | Behavior |
+| --- | --- | --- | --- |
+| `memory.consolidation.batch_size` | `200` | `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | Maximum source rows loaded per consolidation pass |
+| `memory.consolidation.merge_batch_size` | `12` | `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | Maximum source rows in one merge request, at most `batch_size` |
+| `memory.consolidation.observation_scan` | `300` | `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN` | Maximum recent observation rows scanned before selecting the merge group |
+| `memory.consolidation.observation_limit` | `60` | `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT` | Maximum recent observations selected for the merge group, at most `observation_scan`. Supplemental vector recall can add up to 15 more observations. |
+| `memory.graph.write_links` | `false` | `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS` | Enable automatic temporal, semantic, and causal edge writes for eligible extraction batches |
+| `memory.graph.entity_candidate_scan` | `200` | `RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN` | Maximum entity candidates examined during name resolution |
+| `memory.graph.entity_mention_limit` | `200` | `RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT` | Maximum distinct source message IDs stored per entity |
+
+Integer limits require positive integers. An explicitly configured `write_links` requires a boolean. Startup rejects invalid effective values and explicit YAML `null` for a field without an environment override. When upgrading, check `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE`. Values that previously fell back to the default or were clamped now fail startup if empty, invalid, nonpositive, or larger than `batch_size`. Unset the variable to use the YAML setting or the default.
+
+Entity rows store the latest batch mention as a UTC timestamp. Entity extraction and entity-based recall operate with the default `write_links: false`. Explicit `link` queries can still read older edges. New CJK entities merge automatically on normalized exact spelling. Previously stored aliases continue to participate in exact matching. Simultaneous extraction tasks may update the same entity from the same stored version.
+
 #### Response
 
 Success

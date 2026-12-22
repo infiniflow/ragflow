@@ -79,6 +79,8 @@ func NewAgentServices(memoryCfg config.MemoryConfig) *AgentServices {
 			}),
 			service.WithMemoryAnswerConfig(memoryCfg.Answer),
 			service.WithMemoryIngestConfig(memoryCfg.Ingest),
+			service.WithMemoryConsolidationConfig(memoryCfg.Consolidation),
+			service.WithMemoryGraphConfig(memoryCfg.Graph),
 		),
 		ModelFactory:     service.NewModelFactory(),
 		ModelCallService: service.NewModelCallService(),

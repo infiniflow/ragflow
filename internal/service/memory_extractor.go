@@ -669,11 +669,18 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	// Entity and link rows are stamped with the same clock as the facts they
 	// describe, so an imported turn does not scatter 2024 facts across a 2026
 	// graph.
-	now := memoryReferenceTime(msg).Format(memoryTimeLayout)
-	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
+	reference := memoryReferenceTime(msg)
+	now := reference.Format(memoryTimeLayout)
+	writeLinks := s.memories.effectiveGraphConfig().WriteLinks
+	var recent []memoryRecentRow
+	if writeLinks {
+		recent = s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
+	}
 	resolver := s.resolveMemoryEntities(ctx, mem, entityNamesOf(extracted), now)
-	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), now)
-	s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
+	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), reference)
+	if writeLinks {
+		s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
+	}
 	return nil
 }
 

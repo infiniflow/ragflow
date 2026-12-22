@@ -868,7 +868,7 @@ func (s *MemoryService) searchMemoryTopics(ctx context.Context, memories []*enti
 		if leftAt != rightAt {
 			return leftAt < rightAt
 		}
-		return memoryFloatParam(rows[i]["message_id"], 0) < memoryFloatParam(rows[j]["message_id"], 0)
+		return memoryInt64Param(rows[i]["message_id"]) < memoryInt64Param(rows[j]["message_id"])
 	})
 	return rows, nil
 }

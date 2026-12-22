@@ -76,11 +76,43 @@ func DefaultMemoryIngestConfig() MemoryIngestConfig {
 	}
 }
 
+// MemoryConsolidationConfig bounds each pass and the context sent to the merge model.
+type MemoryConsolidationConfig struct {
+	BatchSize        int `mapstructure:"batch_size"`
+	MergeBatchSize   int `mapstructure:"merge_batch_size"`
+	ObservationScan  int `mapstructure:"observation_scan"`
+	ObservationLimit int `mapstructure:"observation_limit"`
+}
+
+// DefaultMemoryConsolidationConfig returns the built-in consolidation limits.
+func DefaultMemoryConsolidationConfig() MemoryConsolidationConfig {
+	return MemoryConsolidationConfig{
+		BatchSize:        200,
+		MergeBatchSize:   12,
+		ObservationScan:  300,
+		ObservationLimit: 60,
+	}
+}
+
+// MemoryGraphConfig controls link writes and bounds entity resolution.
+type MemoryGraphConfig struct {
+	WriteLinks          bool `mapstructure:"write_links"`
+	EntityCandidateScan int  `mapstructure:"entity_candidate_scan"`
+	EntityMentionLimit  int  `mapstructure:"entity_mention_limit"`
+}
+
+// DefaultMemoryGraphConfig returns the built-in graph settings.
+func DefaultMemoryGraphConfig() MemoryGraphConfig {
+	return MemoryGraphConfig{EntityCandidateScan: 200, EntityMentionLimit: 200}
+}
+
 // MemoryConfig groups memory-related server configuration.
 type MemoryConfig struct {
-	Retrieval MemoryRetrievalConfig `mapstructure:"retrieval"`
-	Answer    MemoryAnswerConfig    `mapstructure:"answer"`
-	Ingest    MemoryIngestConfig    `mapstructure:"ingest"`
+	Retrieval     MemoryRetrievalConfig     `mapstructure:"retrieval"`
+	Answer        MemoryAnswerConfig        `mapstructure:"answer"`
+	Ingest        MemoryIngestConfig        `mapstructure:"ingest"`
+	Consolidation MemoryConsolidationConfig `mapstructure:"consolidation"`
+	Graph         MemoryGraphConfig         `mapstructure:"graph"`
 }
 
 // DefaultMemoryConfig returns the built-in memory configuration defaults.
@@ -91,8 +123,10 @@ func DefaultMemoryConfig() MemoryConfig {
 			FusionPoolCap:   DefaultMemoryFusionPoolCap,
 			RerankPoolCap:   DefaultMemoryRerankPoolCap,
 		},
-		Answer: MemoryAnswerConfig{MaxContextTokens: DefaultMemoryAnswerMaxContextTokens},
-		Ingest: DefaultMemoryIngestConfig(),
+		Answer:        MemoryAnswerConfig{MaxContextTokens: DefaultMemoryAnswerMaxContextTokens},
+		Ingest:        DefaultMemoryIngestConfig(),
+		Consolidation: DefaultMemoryConsolidationConfig(),
+		Graph:         DefaultMemoryGraphConfig(),
 	}
 }
 
@@ -128,8 +162,44 @@ func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 	if maxContextTokens < MinMemoryAnswerContextTokens {
 		return fmt.Errorf("invalid %s (%d): must be at least %d", answerKey, maxContextTokens, MinMemoryAnswerContextTokens)
 	}
-	ingest, err := parseMemoryIngestConfig(v, defaults.Ingest)
-	if err != nil {
+	if err := parseMemorySection(v, "ingest",
+		[]memoryIntField{
+			{"max_memory_ids", &defaults.Ingest.MaxMemoryIDs, 1},
+			{"max_batch_turns", &defaults.Ingest.MaxBatchTurns, 1},
+			{"max_batch_chars", &defaults.Ingest.MaxBatchChars, 1},
+			{"window_chars", &defaults.Ingest.WindowChars, 1},
+			{"earlier_context_chars", &defaults.Ingest.EarlierContextChars, 0},
+		},
+		[]memoryBoolField{
+			{"write_topics", &defaults.Ingest.WriteTopics},
+			{"write_transcript", &defaults.Ingest.WriteTranscript},
+		},
+	); err != nil {
+		return err
+	}
+	consolidation := defaults.Consolidation
+	if err := parseMemorySection(v, "consolidation", []memoryIntField{
+		{"batch_size", &consolidation.BatchSize, 1},
+		{"merge_batch_size", &consolidation.MergeBatchSize, 1},
+		{"observation_scan", &consolidation.ObservationScan, 1},
+		{"observation_limit", &consolidation.ObservationLimit, 1},
+	}, nil); err != nil {
+		return err
+	}
+	if consolidation.MergeBatchSize > consolidation.BatchSize {
+		return fmt.Errorf("invalid memory.consolidation.merge_batch_size (%d): must be <= memory.consolidation.batch_size (%d)", consolidation.MergeBatchSize, consolidation.BatchSize)
+	}
+	if consolidation.ObservationLimit > consolidation.ObservationScan {
+		return fmt.Errorf("invalid memory.consolidation.observation_limit (%d): must be <= memory.consolidation.observation_scan (%d)", consolidation.ObservationLimit, consolidation.ObservationScan)
+	}
+	graph := defaults.Graph
+	if err := parseMemorySection(v, "graph",
+		[]memoryIntField{
+			{"entity_candidate_scan", &graph.EntityCandidateScan, 1},
+			{"entity_mention_limit", &graph.EntityMentionLimit, 1},
+		},
+		[]memoryBoolField{{"write_links", &graph.WriteLinks}},
+	); err != nil {
 		return err
 	}
 	c.memory = MemoryConfig{
@@ -138,66 +208,65 @@ func (c *Config) ParseMemoryConfig(v *viper.Viper) error {
 			FusionPoolCap:   fusionCap,
 			RerankPoolCap:   rerankCap,
 		},
-		Answer: MemoryAnswerConfig{MaxContextTokens: maxContextTokens},
-		Ingest: ingest,
+		Answer:        MemoryAnswerConfig{MaxContextTokens: maxContextTokens},
+		Ingest:        defaults.Ingest,
+		Consolidation: consolidation,
+		Graph:         graph,
 	}
 	return nil
 }
 
-func parseMemoryIngestConfig(v *viper.Viper, cfg MemoryIngestConfig) (MemoryIngestConfig, error) {
+type memoryIntField struct {
+	name string
+	dest *int
+	min  int
+}
+
+type memoryBoolField struct {
+	name string
+	dest *bool
+}
+
+func parseMemorySection(v *viper.Viper, section string, integers []memoryIntField, booleans []memoryBoolField) error {
+	keyPrefix := "memory." + section
 	var yamlKeys []string
 	if v != nil {
 		yamlKeys = v.AllKeys()
-		if slices.Contains(yamlKeys, "memory.ingest") {
-			return cfg, fmt.Errorf("invalid memory.ingest: must be a mapping")
+		if slices.Contains(yamlKeys, keyPrefix) {
+			return fmt.Errorf("invalid %s: must be a mapping", keyPrefix)
 		}
 	}
-	for _, field := range []struct {
-		name string
-		dest *bool
-	}{
-		{"write_topics", &cfg.WriteTopics},
-		{"write_transcript", &cfg.WriteTranscript},
-	} {
-		raw, key, present := memoryIngestValue(v, yamlKeys, field.name)
+
+	for _, field := range booleans {
+		raw, key, present := memoryConfigValue(v, yamlKeys, section, field.name)
 		if !present {
 			continue
 		}
 		value, ok := raw.(bool)
 		if !ok {
-			return cfg, fmt.Errorf("invalid %s: must be true or false", key)
+			return fmt.Errorf("invalid %s: must be true or false", key)
 		}
 		*field.dest = value
 	}
-	for _, field := range []struct {
-		name string
-		dest *int
-		min  int
-	}{
-		{"max_memory_ids", &cfg.MaxMemoryIDs, 1},
-		{"max_batch_turns", &cfg.MaxBatchTurns, 1},
-		{"max_batch_chars", &cfg.MaxBatchChars, 1},
-		{"window_chars", &cfg.WindowChars, 1},
-		{"earlier_context_chars", &cfg.EarlierContextChars, 0},
-	} {
-		raw, key, present := memoryIngestValue(v, yamlKeys, field.name)
+	for _, field := range integers {
+		raw, key, present := memoryConfigValue(v, yamlKeys, section, field.name)
 		if !present {
 			continue
 		}
 		value, ok := raw.(int)
 		if !ok || value < field.min {
-			return cfg, fmt.Errorf("invalid %s: must be an integer of at least %d", key, field.min)
+			return fmt.Errorf("invalid %s: must be an integer of at least %d", key, field.min)
 		}
 		*field.dest = value
 	}
-	return cfg, nil
+	return nil
 }
 
-// memoryIngestValue gives environment overrides precedence and distinguishes an
+// memoryConfigValue gives environment overrides precedence and distinguishes an
 // omitted YAML key from an explicit null, which Viper reports as unset.
-func memoryIngestValue(v *viper.Viper, yamlKeys []string, field string) (any, string, bool) {
-	key := "memory.ingest." + field
-	envKey := "RAGFLOW_MEMORY_INGEST_" + strings.ToUpper(field)
+func memoryConfigValue(v *viper.Viper, yamlKeys []string, section, field string) (any, string, bool) {
+	key := "memory." + section + "." + field
+	envKey := "RAGFLOW_MEMORY_" + strings.ToUpper(section+"_"+field)
 	if raw, present := os.LookupEnv(envKey); present {
 		source := envKey + " (for " + key + ")"
 		raw = strings.TrimSpace(raw)

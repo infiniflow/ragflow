@@ -21,8 +21,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/server/config"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1109,5 +1115,112 @@ func TestNormalizeTimeKeepsOffsetBearingInstants(t *testing.T) {
 	}
 	if got, ok := normalizeMemoryTime("2024-05-10T02:00:00Z"); !ok || got != want {
 		t.Fatalf("normalizeMemoryTime(Z) = (%q, %v), want %q", got, ok, want)
+	}
+}
+
+func setupMemoryGraphExtractionFixture(t *testing.T, tenant string) (*entity.Memory, *entity.MemoryTask, MemoryMessage) {
+	t.Helper()
+	setupMemoryMessageTestDB(t)
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var data []map[string]any
+		for i := range request.Input {
+			data = append(data, map[string]any{
+				"object": "embedding", "index": i, "embedding": []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list", "model": "graph-embedding", "data": data,
+			"usage": map[string]int{"prompt_tokens": 1, "total_tokens": 1},
+		})
+	}))
+	t.Cleanup(provider.Close)
+	extra, err := json.Marshal(map[string]string{"base_url": provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := &entity.Memory{
+		ID: "mem-graph", Name: "Graph fixture", UserID: tenant, TenantID: tenant,
+		EmbdID: "graph-embedding", MemoryType: dao.MemoryTypeFacts, StorageType: "table", Permissions: "me",
+	}
+	for _, record := range []any{
+		mem,
+		&entity.TenantModelProvider{ID: "graph-provider", UserID: tenant, TenantID: tenant, ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "graph-instance", ProviderID: "graph-provider", InstanceName: "graph", APIKey: "fixture-key", Status: "active", Extra: string(extra)},
+		&entity.TenantModel{ID: mem.EmbdID, ModelName: mem.EmbdID, ProviderID: "graph-provider", InstanceID: "graph-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
+	} {
+		if err := dao.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const occurredAt = "2026-12-22 10:00:00"
+	result, err := encodeMemoryExtraction([]extractedMemory{
+		{MessageID: 51, MessageType: "memory_facts", ValidAt: occurredAt, Content: "Aurora tests passed.",
+			Meta: memoryRowMeta{Entities: []string{"Aurora"}}},
+		{MessageID: 52, MessageType: "memory_facts", ValidAt: occurredAt, Content: "Aurora deployed.",
+			Meta: memoryRowMeta{Entities: []string{"Aurora"}, CausedBy: []string{"Aurora tests passed."}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &entity.MemoryTask{TaskID: "graph-extraction", MemoryID: mem.ID, SourceID: 50, Extraction: result}
+	msg := MemoryMessage{UserID: tenant, AgentID: "agent", SessionID: "session", CreatedAt: occurredAt}
+	return mem, task, msg
+}
+
+func memoryGraphRecentSearchCount(requests []*enginetypes.SearchRequest) int {
+	count := 0
+	for _, req := range requests {
+		if req.Limit == memoryRecentRowWindow && slices.Contains(req.SelectFields, "invalid_at") {
+			count++
+		}
+	}
+	return count
+}
+
+func TestStoreMemoryTaskExtractionHonorsWriteLinks(t *testing.T) {
+	tenant := "graph-tenant"
+	mem, task, msg := setupMemoryGraphExtractionFixture(t, tenant)
+	for _, tc := range []struct {
+		name         string
+		enabled      bool
+		wantSearches int
+	}{
+		{name: "default"},
+		{name: "enabled", enabled: true, wantSearches: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &memoryGraphDocEngine{}
+			svc := NewMemoryMessageService(NewMemoryService(dao.DB, store,
+				WithMemoryGraphConfig(config.MemoryGraphConfig{WriteLinks: tc.enabled})))
+			if err := svc.storeMemoryTaskExtraction(serviceTestContext(t, tenant, tenant), task, msg); err != nil {
+				t.Fatal(err)
+			}
+			var facts, entities, links int
+			for _, row := range store.inserted {
+				switch row["message_type"] {
+				case "memory_facts":
+					facts++
+				case memoryEntityMessageType:
+					entities++
+				case memoryLinkMessageType:
+					links++
+				}
+			}
+			if facts != 2 || entities != 1 || (links > 0) != tc.enabled {
+				t.Fatalf("wrote %d facts, %d entities and %d links for memory %s", facts, entities, links, mem.ID)
+			}
+			if calls := memoryGraphRecentSearchCount(store.searches); calls != tc.wantSearches {
+				t.Fatalf("recent searches = %d, want %d", calls, tc.wantSearches)
+			}
+		})
 	}
 }

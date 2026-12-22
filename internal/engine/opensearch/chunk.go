@@ -1283,6 +1283,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
 		sort := parseOrderByExpr(req.OrderBy)
+		if isMemoryIndex && len(req.IndexNames) == 1 {
+			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, e.getIndexProperties); err != nil {
+				return nil, err
+			}
+		}
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// OpenSearch omits _score (returns null) when explicit sort is

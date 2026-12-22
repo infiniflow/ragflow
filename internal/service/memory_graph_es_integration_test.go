@@ -160,7 +160,7 @@ func TestMemoryGraphWriteSideAgainstRealES(t *testing.T) {
 	// cannot know what the bank already holds, so the row behind the replaced
 	// value (message 1) is closed here against the row that replaced it (3).
 	messages.invalidateSupersededRows(ctx, mem, index, []int64{1}, 3, "2026-11-30 09:00:00")
-	messages.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(items, nil), now)
+	messages.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(items, nil), memoryGraphTestTime(t, now))
 	messages.writeMemoryLinks(ctx, mem, msg, items, nil, recent, now)
 
 	// Read everything back from the index.
@@ -1265,4 +1265,228 @@ func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
 			t.Fatalf("capped recall len=%d, want 2 (arm_candidate_cap)", len(rows))
 		}
 	})
+}
+
+type observedMemoryGraphStore struct {
+	engine.DocEngine
+	searches []*enginetypes.SearchRequest
+}
+
+func (e *observedMemoryGraphStore) Search(ctx context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.searches = append(e.searches, req)
+	return e.DocEngine.Search(ctx, req)
+}
+
+func TestMemoryGraphDeploymentAgainstRealES(t *testing.T) {
+	if os.Getenv("ES_TEST") != "1" {
+		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
+	}
+	host, username, password := os.Getenv("ES_HOST"), os.Getenv("ES_USERNAME"), os.Getenv("ES_PASSWORD")
+	if host == "" {
+		host = "http://localhost:1200"
+	}
+	if username == "" {
+		username = "elastic"
+	}
+	if password == "" {
+		password = "infini_rag_flow"
+	}
+	tenant := fmt.Sprintf("graphdeploy%d", time.Now().UnixNano())
+	mem, extraction, msg := setupMemoryGraphExtractionFixture(t, tenant)
+	ctx, cancel := context.WithTimeout(serviceTestContext(t, tenant, tenant), 90*time.Second)
+	defer cancel()
+	es, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: host, Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := MemoryIndexName(tenant)
+	// Simulate a pre-upgrade index whose dynamic mapping guessed text. The
+	// ordinary store creation path fills in the rest of the memory envelope.
+	legacyMapping := `{"mappings":{"properties":{"mentioned_at":{"type":"text","fields":{"keyword":{"type":"keyword"}}}}}}`
+	firstHost := strings.TrimSpace(strings.Split(host, ",")[0])
+	create, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimRight(firstHost, "/")+"/"+index, strings.NewReader(legacyMapping))
+	if err != nil {
+		t.Fatal(err)
+	}
+	create.SetBasicAuth(username, password)
+	create.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil || res.StatusCode >= http.StatusBadRequest {
+		t.Fatalf("create legacy memory mapping: %s (%v): %s", res.Status, err, body)
+	}
+	t.Cleanup(func() {
+		cleanup, finish := context.WithTimeout(context.Background(), 15*time.Second)
+		defer finish()
+		if err := es.DropChunkStore(cleanup, index, mem.ID); err != nil {
+			t.Errorf("drop test memory index: %v", err)
+		}
+	})
+	if err := es.CreateChunkStore(ctx, index, mem.ID, 8, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	const lower int64 = 9007199254740995
+	const upper int64 = 9007199254740996
+	const forgottenFact int64 = 97
+	const historicalLink int64 = 98
+	const factTime = "2026-12-22 08:00:00"
+	const forgottenAt = "2026-12-22 11:00:00"
+	doc := func(id int64, kind, content, validAt string) map[string]interface{} {
+		return map[string]interface{}{
+			"id": fmt.Sprintf("%s_%d", mem.ID, id), "doc_id": mem.ID, "memory_id": mem.ID,
+			"message_id": id, "message_type": kind, "content": content, "valid_at": validAt, "status": true,
+		}
+	}
+	legacy := doc(61, memoryEntityMessageType, "Legacy entity", "2025-01-01 00:00:00")
+	active := doc(62, memoryEntityMessageType, "Recently mentioned entity", "2020-01-01 00:00:00")
+	active["mentioned_at"] = "2026-11-01T06:05:00Z"
+	earlier := doc(64, memoryEntityMessageType, "Mentioned before the clock rolled back", "2020-01-01 00:00:00")
+	earlier["mentioned_at"] = "2026-11-01T05:50:00Z"
+	forgottenEntity := doc(63, memoryEntityMessageType, "Forgotten entity", "2020-01-01 00:00:00")
+	forgottenEntity["mentioned_at"], forgottenEntity["forget_at"] = "2026-12-22T11:00:00Z", forgottenAt
+	forgotten := doc(forgottenFact, "memory_facts", "Forgotten fact", factTime)
+	forgotten["forget_at"] = forgottenAt
+
+	group := mergeGroupKey("memory_facts", memoryFactTypeWorld)
+	observation := doc(71, memoryObservationType, "Older visible observation", "2020-01-01 00:00:00")
+	observation["meta"] = encodeMemoryRowMeta(memoryRowMeta{MergeGroup: group})
+	observation["q_8_vec"] = []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.79}
+	forgottenObservation := doc(72, memoryObservationType, "Forgotten nearest observation", factTime)
+	forgottenObservation["meta"] = observation["meta"]
+	forgottenObservation["forget_at"] = forgottenAt
+	forgottenObservation["q_8_vec"] = []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8}
+	newestObservation := doc(73, memoryObservationType, "Recent observation closest to the query", factTime)
+	newestObservation["meta"] = observation["meta"]
+	newestObservation["q_8_vec"] = forgottenObservation["q_8_vec"]
+
+	rows := []map[string]interface{}{
+		legacy, active, earlier, forgottenEntity,
+		doc(lower, "memory_facts", "Earlier lower ID", factTime),
+		doc(upper, "memory_facts", "Earlier upper ID", factTime),
+		forgotten, doc(historicalLink, memoryLinkMessageType, "Historical link", factTime),
+		legacyGraphTopicFixture(doc(upper, memoryTopicsMessageType, "Second topic", factTime), mem.ID),
+		// Topic rows have distinct document IDs even when they reuse test message IDs.
+		legacyGraphTopicFixture(doc(lower, memoryTopicsMessageType, "First topic", factTime), mem.ID),
+		observation, forgottenObservation, newestObservation,
+	}
+	for i := 1; i < memoryConsolidationRecallExtra; i++ {
+		row := doc(1000+int64(i), memoryObservationType, fmt.Sprintf("Eligible older observation %d", i), "2021-01-01 00:00:00")
+		row["meta"] = observation["meta"]
+		row["q_8_vec"] = []float64{0.2, 0.1, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8}
+		rows = append(rows, row)
+	}
+	if _, err := es.InsertChunks(ctx, rows, index, mem.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	store := &observedMemoryGraphStore{DocEngine: es}
+	graphConfig := config.MemoryGraphConfig{EntityCandidateScan: 1}
+	consolidationConfig := config.MemoryConsolidationConfig{ObservationScan: 2, ObservationLimit: 1}
+	svc := NewMemoryService(dao.DB, store, WithMemoryGraphConfig(graphConfig), WithMemoryConsolidationConfig(consolidationConfig))
+	messages := NewMemoryMessageService(svc)
+	memoryResponse := &CreateMemoryResponse{Memory: *mem}
+	candidates := messages.loadMemoryEntityCandidates(ctx, memoryResponse)
+	if len(candidates) != 1 || candidates[0].Name != active["content"] {
+		t.Fatalf("legacy-mapped entity candidates = %+v", candidates)
+	}
+	if len(store.searches) != 2 || store.searches[0].Limit != 1 || store.searches[1].Limit != 1 {
+		t.Fatalf("expected two bounded entity queries, got %+v", store.searches)
+	}
+	recent := messages.loadRecentMemoryRows(ctx, memoryResponse, []string{"memory_facts"}, 10)
+	seen := map[int64]bool{}
+	for _, row := range recent {
+		seen[row.MessageID] = true
+	}
+	if len(recent) != 2 || !seen[lower] || !seen[upper] {
+		t.Fatalf("recent rows = %+v, want only both unforgotten 64-bit IDs", recent)
+	}
+
+	t.Run("supplemental recall skips forgotten and already selected observations", func(t *testing.T) {
+		observations, err := svc.loadObservations(ctx, memoryResponse, group)
+		if err != nil || len(observations) != 1 || observations[0].Text != newestObservation["content"] {
+			t.Fatalf("recent observations = %+v, %v", observations, err)
+		}
+		row := consolidationSourceRow{MergeGroup: group, Content: "Relevant source fact"}
+		triage := messages.recallTriageCandidates(ctx, memoryResponse, row)
+		if len(triage) != triageCandidateLimit || triage[0].Text != newestObservation["content"] {
+			t.Fatalf("triage candidates = %+v, want the nearest visible observations, capped at %d", triage, triageCandidateLimit)
+		}
+		augmented := messages.augmentObservationsWithRecall(ctx, memoryResponse, group, []consolidationSourceRow{row}, observations)
+		if len(augmented) != 1+memoryConsolidationRecallExtra || augmented[1].Text != observation["content"] {
+			t.Fatalf("augmented observations = %+v, want all %d additional candidates", augmented, memoryConsolidationRecallExtra)
+		}
+		seen := map[string]bool{}
+		for _, item := range augmented {
+			if seen[item.ID] || item.ID == forgottenObservation["id"] {
+				t.Fatalf("unexpected or repeated observation in recall: %+v", item)
+			}
+			seen[item.ID] = true
+		}
+	})
+
+	t.Run("topic ordering preserves adjacent 64-bit IDs", func(t *testing.T) {
+		rows, err := svc.searchMemoryTopics(ctx, []*entity.Memory{mem}, map[string]interface{}{"memory_id": []string{mem.ID}}, 2)
+		if err != nil || len(rows) != 2 || memoryInt64Param(rows[0]["message_id"]) != lower || memoryInt64Param(rows[1]["message_id"]) != upper {
+			t.Fatalf("topics = %v, %v, want both IDs in order", rows, err)
+		}
+	})
+
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("write_links_%t", enabled), func(t *testing.T) {
+			store.searches = nil
+			graphConfig.WriteLinks = enabled
+			current := NewMemoryService(dao.DB, store, WithMemoryGraphConfig(graphConfig))
+			worker := NewMemoryMessageService(current)
+			if err := worker.storeMemoryTaskExtraction(ctx, extraction, msg); err != nil {
+				t.Fatal(err)
+			}
+			searches := memoryGraphRecentSearchCount(store.searches)
+			if !enabled && searches != 0 || enabled && searches != 1 {
+				t.Fatalf("recent queries = %d with write_links=%t", searches, enabled)
+			}
+			entityResult, err := es.Search(ctx, &enginetypes.SearchRequest{IndexNames: []string{index}, Filter: map[string]interface{}{
+				"id": []string{memoryEntityDocID(mem.ID, "aurora")},
+			}})
+			if err != nil || entityResult == nil || len(entityResult.Chunks) != 1 ||
+				!slices.Equal(decodeMemoryRowMeta(entityResult.Chunks[0]["meta"]).SourceMessageIDs, []int64{51, 52}) {
+				t.Fatalf("entity with unique sources not stored: %+v, %v", entityResult, err)
+			}
+			links, code, err := current.queryMessage(ctx, []*entity.Memory{mem},
+				map[string]interface{}{"memory_id": []string{mem.ID}, "message_type": []string{memoryLinkMessageType}},
+				map[string]interface{}{"top_n": 30}, true)
+			if err != nil {
+				t.Fatalf("explicit link query failed with code %v: %v", code, err)
+			}
+			if !enabled && (len(links) != 1 || memoryInt64Param(links[0]["message_id"]) != historicalLink) {
+				t.Fatalf("expected only the historical link when disabled, got %+v", links)
+			}
+			if enabled {
+				edgeRows, err := es.Search(ctx, &enginetypes.SearchRequest{IndexNames: []string{index}, Limit: 30,
+					Filter: map[string]interface{}{"memory_id": []string{mem.ID}, "message_type": []string{memoryLinkMessageType}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				endpoints := map[int64]bool{}
+				for _, edge := range edgeRows.Chunks {
+					meta := decodeMemoryRowMeta(edge["meta"])
+					endpoints[meta.LinkFrom], endpoints[meta.LinkTo] = true, true
+				}
+				if len(links) <= 1 || !endpoints[lower] || !endpoints[upper] || endpoints[forgottenFact] {
+					t.Fatalf("new edges did not preserve the intended recent IDs: %v", endpoints)
+				}
+			}
+		})
+	}
+}
+
+func legacyGraphTopicFixture(row map[string]interface{}, memoryID string) map[string]interface{} {
+	row["id"] = fmt.Sprintf("%s_topic_%v", memoryID, row["message_id"])
+	return row
 }

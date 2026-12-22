@@ -186,14 +186,16 @@ func DefaultMemoryRetrievalConfig() MemoryRetrievalConfig {
 // MemoryService handles business logic for memory operations
 // It provides methods for creating, updating, deleting, and querying memories
 type MemoryService struct {
-	memoryDAO       *dao.MemoryDAO
-	db              *gorm.DB
-	docEngine       engine.DocEngine
-	kvrocksClient   *kvrocks.Client
-	mqEngine        engine.MessageQueue
-	retrievalConfig MemoryRetrievalConfig
-	answerConfig    config.MemoryAnswerConfig
-	ingestConfig    config.MemoryIngestConfig
+	memoryDAO           *dao.MemoryDAO
+	db                  *gorm.DB
+	docEngine           engine.DocEngine
+	kvrocksClient       *kvrocks.Client
+	mqEngine            engine.MessageQueue
+	retrievalConfig     MemoryRetrievalConfig
+	answerConfig        config.MemoryAnswerConfig
+	ingestConfig        config.MemoryIngestConfig
+	consolidationConfig config.MemoryConsolidationConfig
+	graphConfig         config.MemoryGraphConfig
 }
 
 // MemoryServiceOption configures a MemoryService at construction time.
@@ -212,6 +214,54 @@ func WithMemoryAnswerConfig(cfg config.MemoryAnswerConfig) MemoryServiceOption {
 // WithMemoryIngestConfig binds the deployment-level ingest settings.
 func WithMemoryIngestConfig(cfg config.MemoryIngestConfig) MemoryServiceOption {
 	return func(s *MemoryService) { s.ingestConfig = cfg }
+}
+
+// WithMemoryConsolidationConfig binds the deployment-level consolidation limits.
+func WithMemoryConsolidationConfig(cfg config.MemoryConsolidationConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.consolidationConfig = cfg }
+}
+
+// WithMemoryGraphConfig binds the deployment-level graph settings.
+func WithMemoryGraphConfig(cfg config.MemoryGraphConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.graphConfig = cfg }
+}
+
+func (s *MemoryService) effectiveConsolidationConfig() config.MemoryConsolidationConfig {
+	defaults := config.DefaultMemoryConsolidationConfig()
+	if s == nil {
+		return defaults
+	}
+	cfg := s.consolidationConfig
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = defaults.BatchSize
+	}
+	if cfg.MergeBatchSize <= 0 {
+		cfg.MergeBatchSize = defaults.MergeBatchSize
+	}
+	if cfg.ObservationScan <= 0 {
+		cfg.ObservationScan = defaults.ObservationScan
+	}
+	if cfg.ObservationLimit <= 0 {
+		cfg.ObservationLimit = defaults.ObservationLimit
+	}
+	cfg.MergeBatchSize = min(cfg.MergeBatchSize, cfg.BatchSize)
+	cfg.ObservationLimit = min(cfg.ObservationLimit, cfg.ObservationScan)
+	return cfg
+}
+
+func (s *MemoryService) effectiveGraphConfig() config.MemoryGraphConfig {
+	defaults := config.DefaultMemoryGraphConfig()
+	if s == nil {
+		return defaults
+	}
+	cfg := s.graphConfig
+	if cfg.EntityCandidateScan <= 0 {
+		cfg.EntityCandidateScan = defaults.EntityCandidateScan
+	}
+	if cfg.EntityMentionLimit <= 0 {
+		cfg.EntityMentionLimit = defaults.EntityMentionLimit
+	}
+	return cfg
 }
 
 func (s *MemoryService) effectiveIngestConfig() config.MemoryIngestConfig {

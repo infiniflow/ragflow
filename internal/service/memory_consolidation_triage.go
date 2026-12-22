@@ -388,11 +388,7 @@ func (s *MemoryMessageService) triageConsolidationRows(ctx context.Context, mem 
 // the detail the row added. A restatement has to be a duplicate, so the recall
 // uses the same 0.90 the merge exchange dedups at.
 func (s *MemoryMessageService) recallTriageCandidates(ctx context.Context, mem *CreateMemoryResponse, row consolidationSourceRow) []consolidationObservation {
-	candidates := s.recallObservationCandidates(ctx, mem, row.MergeGroup, row.Content, memoryConsolidationCandidateSimilarity)
-	if len(candidates) <= triageCandidateLimit {
-		return candidates
-	}
-	return candidates[:triageCandidateLimit]
+	return s.recallObservationCandidates(ctx, mem, row.MergeGroup, row.Content, memoryConsolidationCandidateSimilarity, triageCandidateLimit, nil)
 }
 
 // attachRestatement adds a row to the observation that already says it. The

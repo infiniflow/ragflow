@@ -53,6 +53,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,26 +66,6 @@ import (
 )
 
 const (
-	// memoryConsolidationBatchSize bounds one pass. Consolidation is incremental:
-	// each pass merges the oldest unconsolidated rows, and the next pass (queued by
-	// the next extraction) picks up where this one stopped.
-	memoryConsolidationBatchSize = 200
-	// memoryConsolidationMergeBatchSize bounds how many rows one merge exchange
-	// carries. The pass still loads memoryConsolidationBatchSize rows, but the
-	// model sees them a handful at a time: hindsight merges in calls of eight
-	// facts, and a prompt with a couple of hundred rows dilutes the instruction
-	// that every row id must appear exactly once in the reply — the failure mode
-	// is a reply that silently omits half the batch.
-	memoryConsolidationMergeBatchSize = 12
-	// memoryConsolidationObservationLimit bounds the observation context handed
-	// to the model. The model merges by key, so the most recent observations are
-	// the ones a new statement can restate or change.
-	memoryConsolidationObservationLimit = 60
-	// memoryConsolidationObservationScan is how many recent observations the
-	// pass reads before keeping the ones of its merge group. A group is a column
-	// pair, but the scan still runs in Go so one query serves both the context
-	// and the candidate search.
-	memoryConsolidationObservationScan = 300
 	// memoryConsolidationCandidateTopN bounds the near-duplicate candidates one
 	// created observation is compared against one pair at a time.
 	memoryConsolidationCandidateTopN = 3
@@ -556,26 +537,9 @@ func (s *MemoryMessageService) consolidateBatch(ctx context.Context, mem *Create
 	return applied + handled, failed, err
 }
 
-// consolidationMergeBatchSize returns the per-call row limit for the merge
-// exchange, falling back to memoryConsolidationMergeBatchSize when unset or
-// non-positive and clamping to memoryConsolidationBatchSize.
-func consolidationMergeBatchSize() int {
-	size := common.GetEnvInt(common.EnvMemoryConsolidationMergeBatchSize, memoryConsolidationMergeBatchSize)
-	if size <= 0 {
-		return memoryConsolidationMergeBatchSize
-	}
-	if size > memoryConsolidationBatchSize {
-		return memoryConsolidationBatchSize
-	}
-	return size
-}
-
-// consolidateRows runs the merge exchange over one group, one bounded batch at a
-// time. The loop keeps the 200-row load window (a pass still picks up where the
-// previous one stopped) while every model call carries at most
-// consolidationMergeBatchSize rows (default memoryConsolidationMergeBatchSize).
+// consolidateRows sends the loaded facts in bounded model exchanges.
 func (s *MemoryMessageService) consolidateRows(ctx context.Context, mem *CreateMemoryResponse, rows []consolidationSourceRow, now time.Time) (applied, failed int, err error) {
-	batchSize := consolidationMergeBatchSize()
+	batchSize := s.memories.effectiveConsolidationConfig().MergeBatchSize
 	for start := 0; start < len(rows); start += batchSize {
 		end := start + batchSize
 		if end > len(rows) {
@@ -649,7 +613,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 	}
 	req := &enginetypes.SearchRequest{
 		IndexNames: memoryRowIndexNames(mem, s.docEngine),
-		Limit:      memoryConsolidationBatchSize,
+		Limit:      s.effectiveConsolidationConfig().BatchSize,
 		SelectFields: []string{
 			"id", "message_id", "message_type", "fact_type", "content",
 			"valid_at", "mentioned_at", "invalid_at", "meta", "consolidation_failed_at",
@@ -755,7 +719,7 @@ func (s *MemoryService) hasUnconsolidatedRows(ctx context.Context, mem *CreateMe
 	}
 	req := &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.docEngine),
-		Limit:        memoryConsolidationBatchSize,
+		Limit:        s.effectiveConsolidationConfig().BatchSize,
 		SelectFields: []string{"id", "consolidation_failed_at"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
@@ -792,9 +756,10 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	if s == nil || s.docEngine == nil {
 		return nil, errors.New("message store is not initialized")
 	}
+	cfg := s.effectiveConsolidationConfig()
 	req := &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.docEngine),
-		Limit:        memoryConsolidationObservationScan,
+		Limit:        cfg.ObservationScan,
 		SelectFields: []string{"id", "valid_at", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
@@ -816,7 +781,7 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	if result == nil || len(result.Chunks) == 0 {
 		return nil, nil
 	}
-	observations := make([]consolidationObservation, 0, memoryConsolidationObservationLimit)
+	observations := make([]consolidationObservation, 0, min(len(result.Chunks), cfg.ObservationLimit))
 	for _, chunk := range result.Chunks {
 		meta := decodeMemoryRowMeta(chunk["meta"])
 		if meta.MergeGroup != group {
@@ -840,7 +805,7 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 			observation.Key = observationKeyFromText(observation.Text)
 		}
 		observations = append(observations, observation)
-		if len(observations) >= memoryConsolidationObservationLimit {
+		if len(observations) >= cfg.ObservationLimit {
 			break
 		}
 	}
@@ -855,23 +820,21 @@ func (s *MemoryMessageService) augmentObservationsWithRecall(ctx context.Context
 	if s == nil || len(rows) == 0 {
 		return observations
 	}
-	budget := memoryConsolidationObservationLimit + memoryConsolidationRecallExtra
 	seen := make(map[string]struct{}, len(observations))
-	out := make([]consolidationObservation, 0, budget)
+	recentIDs := make([]string, 0, len(observations))
+	out := make([]consolidationObservation, 0, len(observations))
 	for _, observation := range observations {
 		seen[observation.ID] = struct{}{}
+		recentIDs = append(recentIDs, observation.ID)
 		out = append(out, observation)
 	}
 	probe := consolidationProbeText(rows)
 	if probe == "" {
 		return out
 	}
-	for _, candidate := range s.recallObservationCandidates(ctx, mem, group, probe, memoryConsolidationCandidateSimilarity) {
+	for _, candidate := range s.recallObservationCandidates(ctx, mem, group, probe, memoryConsolidationCandidateSimilarity, memoryConsolidationRecallExtra, recentIDs) {
 		if _, duplicate := seen[candidate.ID]; duplicate {
 			continue
-		}
-		if len(out) >= budget {
-			break
 		}
 		seen[candidate.ID] = struct{}{}
 		out = append(out, candidate)
@@ -897,24 +860,31 @@ func consolidationProbeText(rows []consolidationSourceRow) string {
 // It is a vector search over the memory's observations, filtered to one merge
 // group; a memory without an embedding model simply has no candidates, and the
 // statement becomes a new observation.
-func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, mem *CreateMemoryResponse, group, statement string, similarity float64) []consolidationObservation {
+func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, mem *CreateMemoryResponse, group, statement string, similarity float64, limit int, excludedIDs []string) []consolidationObservation {
 	if s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil || strings.TrimSpace(statement) == "" {
 		return nil
 	}
 	denseExpr, err := s.memories.memoryMessageDenseExpr(ctx, statement, &mem.Memory,
-		memoryConsolidationCandidateTopN, similarity)
+		limit, similarity)
 	if err != nil {
 		common.Warn(fmt.Sprintf("memory: could not embed a statement for candidate recall in %s: %v", mem.ID, err))
 		return nil
 	}
+	// Exclude recent observations before selecting the nearest candidates so
+	// they cannot use up the supplemental recall budget.
+	exclusions := []map[string]interface{}{{"exists": "forget_at"}}
+	if len(excludedIDs) != 0 {
+		exclusions = append(exclusions, map[string]interface{}{"id": excludedIDs})
+	}
 	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
-		Limit:        memoryConsolidationCandidateTopN * 4,
+		Limit:        limit * 4,
 		SelectFields: []string{"id", "valid_at", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
 			"status":       1,
+			"must_not":     exclusions,
 		},
 		MatchExprs: []interface{}{denseExpr},
 	})
@@ -925,7 +895,7 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 	if result == nil || len(result.Chunks) == 0 {
 		return nil
 	}
-	candidates := make([]consolidationObservation, 0, memoryConsolidationCandidateTopN)
+	candidates := make([]consolidationObservation, 0, limit)
 	for _, chunk := range result.Chunks {
 		meta := decodeMemoryRowMeta(chunk["meta"])
 		if meta.MergeGroup != group {
@@ -946,7 +916,7 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 			History:          meta.History,
 			Context:          meta.Context,
 		})
-		if len(candidates) >= memoryConsolidationCandidateTopN {
+		if len(candidates) >= limit {
 			break
 		}
 	}
@@ -1017,7 +987,7 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			// is cheap enough to ask, and it is the only stage that can catch a
 			// restatement worded differently.
 			if target := s.verifyMerge(ctx, mem, text,
-				s.recallObservationCandidates(ctx, mem, group, text, memoryConsolidationCandidateSimilarity)); target != nil {
+				s.recallObservationCandidates(ctx, mem, group, text, memoryConsolidationCandidateSimilarity, memoryConsolidationCandidateTopN, nil)); target != nil {
 				if target.Context == "" {
 					// An observation written before rows carried a scope inherits
 					// the batch's on its next rewrite.
@@ -1783,8 +1753,15 @@ func memoryInt64Param(value interface{}) int64 {
 	case float64:
 		return int64(typed)
 	case json.Number:
-		parsed, _ := typed.Int64()
-		return parsed
+		parsed, err := typed.Int64()
+		if err == nil {
+			return parsed
+		}
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		if err == nil {
+			return parsed
+		}
 	}
 	return 0
 }

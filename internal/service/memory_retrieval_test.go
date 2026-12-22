@@ -1717,3 +1717,22 @@ func TestSearchFactsExplicitTypesAndQuotaConflictsAndTopN(t *testing.T) {
 		t.Fatalf("weighted_sum MatchTextExpr.TopN=%#v, want 160", backend.requests[0].MatchExprs[0])
 	}
 }
+
+func TestSearchMemoryTopicsOrdersFullWidthMessageIDs(t *testing.T) {
+	const lower int64 = 9007199254740995
+	const upper int64 = 9007199254740996
+	const validAt = "2026-12-22 00:00:00"
+	backend := &armsRecordingEngine{
+		answer: func(*enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			return []map[string]interface{}{
+				{"message_id": upper, "valid_at": validAt},
+				{"message_id": json.Number("9007199254740995"), "valid_at": validAt},
+			}, nil
+		},
+	}
+	svc := NewMemoryService(nil, backend)
+	rows, err := svc.searchMemoryTopics(t.Context(), []*entity.Memory{{ID: "mem-1", TenantID: "tenant-1"}}, nil, 2)
+	if err != nil || len(rows) != 2 || memoryInt64Param(rows[0]["message_id"]) != lower || memoryInt64Param(rows[1]["message_id"]) != upper {
+		t.Fatalf("topics = %v, %v, want ascending message IDs", rows, err)
+	}
+}

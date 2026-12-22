@@ -987,6 +987,35 @@ func ParseMemoryMessageVectorSize(field string) (int, bool) {
 	return dim, true
 }
 
+// MapMemoryMentionedAtSort uses the sortable subfield in older memory indices
+// that dynamically mapped mentioned_at as text. The date mapping in new
+// indices already has doc values on the field itself.
+func MapMemoryMentionedAtSort(ctx context.Context, index string, sortFields []map[string]interface{}, properties func(context.Context, string) (map[string]interface{}, error)) error {
+	for _, field := range sortFields {
+		sortOrder, ok := field["mentioned_at"]
+		if !ok {
+			continue
+		}
+		mapping, err := properties(ctx, index)
+		if err != nil {
+			return err
+		}
+		mentionedAt, _ := mapping["mentioned_at"].(map[string]interface{})
+		if mentionedAt["type"] != "text" {
+			return nil
+		}
+		fields, _ := mentionedAt["fields"].(map[string]interface{})
+		keyword, _ := fields["keyword"].(map[string]interface{})
+		if keyword["type"] != "keyword" {
+			return fmt.Errorf("memory index %s maps mentioned_at as text without a keyword subfield", index)
+		}
+		delete(field, "mentioned_at")
+		field["mentioned_at.keyword"] = sortOrder
+		return nil
+	}
+	return nil
+}
+
 func ParseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {
 	if orderBy == nil || len(orderBy.Fields) == 0 {
 		return nil

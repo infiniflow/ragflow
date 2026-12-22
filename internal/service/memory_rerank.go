@@ -20,15 +20,19 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/tokenizer"
 )
 
 // Memory recall reranks after fusion, the way hindsight's recall does: the four
@@ -394,7 +398,7 @@ func normaliseRerankScores(probs []float64, judged []bool) {
 
 // orderMemoryRerank turns per-row relevance into an order.
 //
-// Rows are ordered by probability, near-identical text collapses to one row, and
+// Rows are ordered by probability, duplicate statements in the same scope collapse, and
 // rows under the floor follow the relevant ones instead of being dropped: the
 // pool is what the arms found, and a judge's "not relevant to this question" is
 // not evidence that the row is wrong. Dropping it is how the newer value of an
@@ -425,9 +429,9 @@ func orderMemoryRerank(rows []*memoryFusionScore, probs []float64, judged []bool
 	})
 
 	out := make([]*memoryFusionScore, 0, len(rows))
-	seen := make(map[string]struct{}, len(rows))
+	seen := make(map[memoryRerankFingerprint]struct{}, len(rows))
 	appendRow := func(index int) {
-		if fingerprint := memoryRowFingerprint(rows[index].Row); fingerprint != "" {
+		if fingerprint := memoryRowFingerprint(rows[index].Row); fingerprint.content != "" {
 			if _, duplicate := seen[fingerprint]; duplicate {
 				return
 			}
@@ -653,15 +657,20 @@ func memoryRerankPassage(text string) string {
 	return string(runes[:memoryRerankMaxChars])
 }
 
-// memoryRowFingerprint is the text two rows must share to count as the same
-// statement once relevance orders them: case and whitespace do not distinguish
-// a memory worth showing twice.
-func memoryRowFingerprint(row map[string]interface{}) string {
-	text := strings.ToLower(memoryRowText(row))
-	if text == "" {
-		return ""
+type memoryRerankFingerprint struct {
+	memoryID, messageType, validAt, invalidAt, sessionID, content string
+}
+
+// memoryRowFingerprint keeps independently scoped statements in the reranked pool.
+func memoryRowFingerprint(row map[string]interface{}) memoryRerankFingerprint {
+	return memoryRerankFingerprint{
+		memoryID:    memoryStringParam(row["memory_id"]),
+		messageType: memoryStringParam(row["message_type"]),
+		validAt:     memoryStringParam(row["valid_at"]),
+		invalidAt:   memoryStringParam(row["invalid_at"]),
+		sessionID:   memoryStringParam(row["session_id"]),
+		content:     strings.Join(strings.Fields(strings.ToLower(memoryRowText(row))), " "),
 	}
-	return strings.Join(strings.Fields(text), " ")
 }
 
 // pairMemoryConflicts moves a denial next to the claim it contradicts, so the
@@ -765,24 +774,36 @@ func memoryRowID(row map[string]interface{}) string {
 	return strings.TrimSpace(memoryStringParam(row["message_id"]))
 }
 
-// memoryRowDenied reports whether the row states that something is not the case.
-// Only the leading negations matter: a row that says "the user has never written
-// Flask routes" denies, one that says "no errors were found" is a result, not a
-// denial of the topic, and the shared-term test keeps the two apart.
+// memoryRowDenied finds a denial at a word boundary in either script.
 func memoryRowDenied(text string) bool {
-	if text == "" {
-		return false
+	lower := strings.ReplaceAll(strings.ToLower(text), "’", "'")
+	for _, word := range strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '\''
+	}) {
+		if slices.Contains(memoryDenialWords, strings.Trim(word, "'")) {
+			return true
+		}
 	}
-	lower := strings.ToLower(text)
-	for _, denial := range memoryDenialWords {
-		if denial.hasSpace {
-			if strings.Contains(lower, denial.word) {
-				return true
-			}
+	if memoryNoLongerPattern.MatchString(lower) {
+		return true
+	}
+	// Match whole lexical tokens within each uninterrupted Han run. A cue
+	// such as 并不 can be split into two tokens, while 合并 + 不同 cannot form it.
+	for _, run := range strings.FieldsFunc(lower, func(r rune) bool { return !unicode.Is(unicode.Han, r) }) {
+		if !slices.ContainsFunc(memoryChineseDenials, func(phrase string) bool {
+			return strings.Contains(run, phrase)
+		}) {
 			continue
 		}
-		for _, term := range memoryTextTerms(lower) {
-			if term == denial.word {
+		tokens, err := tokenizer.Analyze(run)
+		if err != nil {
+			continue
+		}
+		for i, token := range tokens {
+			if slices.Contains(memoryChineseDenials, token.Text) {
+				return true
+			}
+			if i+1 < len(tokens) && slices.Contains(memoryChineseDenials, token.Text+tokens[i+1].Text) {
 				return true
 			}
 		}
@@ -790,34 +811,12 @@ func memoryRowDenied(text string) bool {
 	return false
 }
 
-// memoryDenial is one way a sentence says "not": a word, or a phrase that only
-// means denial when its parts stay together ("no longer", "没有").
-type memoryDenial struct {
-	word     string
-	hasSpace bool
+// Bare "not" and "不" are too general to identify a conflicting claim.
+var memoryDenialWords = []string{
+	"never", "cannot", "haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't", "wasn't", "isn't", "aren't",
 }
-
-var memoryDenialWords = []memoryDenial{
-	// A bare "not" is left out on purpose: "does not affect" and "not
-	// necessarily" are statements about a detail, not denials of the topic, and
-	// a maths conversation is full of them.
-	{word: "never"},
-	{word: "cannot"},
-	{word: "haven't"},
-	{word: "hasn't"},
-	{word: "hadn't"},
-	{word: "didn't"},
-	{word: "doesn't"},
-	{word: "don't"},
-	{word: "wasn't"},
-	{word: "isn't"},
-	{word: "aren't"},
-	{word: "no longer", hasSpace: true},
-	{word: "没有", hasSpace: true},
-	{word: "从未", hasSpace: true},
-	{word: "未曾", hasSpace: true},
-	{word: "不曾", hasSpace: true},
-}
+var memoryChineseDenials = []string{"没有", "从未", "未曾", "不曾", "不再", "不是", "不会", "不能", "并非", "并不"}
+var memoryNoLongerPattern = regexp.MustCompile(`\bno\s+longer\b`)
 
 // memoryStopWords are the words that say nothing about the topic: function words
 // plus the vocabulary every memory row shares (user, project, app), which would
@@ -839,6 +838,8 @@ func init() {
 		"user", "users", "project", "projects", "app", "application", "agent",
 		"assistant", "conversation", "memory", "stated", "mentioned", "said",
 		"has", "been", "now", "still", "yet", "already", "one", "two",
+		"用户", "项目", "应用", "程序", "助手", "代理", "系统", "会话", "对话", "记忆",
+		"表示", "提到", "使用", "正在", "已经", "仍然", "目前",
 	} {
 		memoryStopWords[word] = struct{}{}
 	}
@@ -851,7 +852,9 @@ func init() {
 func memoryRowTerms(text string) map[string]struct{} {
 	terms := make(map[string]struct{}, 16)
 	for _, term := range memoryTextTerms(strings.ToLower(text)) {
-		terms[term] = struct{}{}
+		if _, stop := memoryStopWords[term]; !stop {
+			terms[term] = struct{}{}
+		}
 	}
 	return terms
 }

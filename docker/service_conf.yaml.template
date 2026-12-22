@@ -286,3 +286,12 @@ user_default_llm:
 #     max_batch_chars: 768000    # env: RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS (> 0, UTF-8 runes)
 #     window_chars: 3000         # env: RAGFLOW_MEMORY_INGEST_WINDOW_CHARS (> 0, UTF-8 runes)
 #     earlier_context_chars: 6000 # env: RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS (>= 0, UTF-8 runes)
+#   consolidation:
+#     batch_size: 200            # env: RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE
+#     merge_batch_size: 12       # env: RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE (<= batch_size)
+#     observation_scan: 300      # env: RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN
+#     observation_limit: 60      # env: RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT (<= observation_scan)
+#   graph:
+#     write_links: false         # env: RAGFLOW_MEMORY_GRAPH_WRITE_LINKS
+#     entity_candidate_scan: 200 # env: RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN
+#     entity_mention_limit: 200  # env: RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT

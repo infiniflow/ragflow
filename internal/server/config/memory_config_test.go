@@ -42,6 +42,12 @@ func TestParseMemoryConfigDefaults(t *testing.T) {
 	if got := cfg.GetMemoryConfig().Ingest; got != wantIngest {
 		t.Fatalf("ingest defaults = %+v, want %+v", got, wantIngest)
 	}
+	if got, want := cfg.GetMemoryConfig().Consolidation, (MemoryConsolidationConfig{200, 12, 300, 60}); got != want {
+		t.Fatalf("consolidation defaults = %+v, want %+v", got, want)
+	}
+	if got, want := cfg.GetMemoryConfig().Graph, (MemoryGraphConfig{false, 200, 200}); got != want {
+		t.Fatalf("graph defaults = %+v, want %+v", got, want)
+	}
 }
 
 func TestParseMemoryIngestConfigYAMLAndEnv(t *testing.T) {
@@ -290,4 +296,92 @@ func TestParseMemoryConfigRejectsInvalidValues(t *testing.T) {
 			t.Fatalf("err=%v, want error naming both rerank_pool_cap and fusion_pool_cap", err)
 		}
 	})
+}
+
+func TestParseMemoryConsolidationAndGraphConfig(t *testing.T) {
+	cfg := &Config{}
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(strings.NewReader(`
+memory:
+  consolidation:
+    batch_size: 30
+    merge_batch_size: 5
+    observation_scan: 20
+    observation_limit: 6
+  graph:
+    write_links: true
+    entity_candidate_scan: 41
+    entity_mention_limit: 42
+`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ParseMemoryConfig(v); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.GetMemoryConfig().Consolidation, (MemoryConsolidationConfig{30, 5, 20, 6}); got != want {
+		t.Fatalf("consolidation YAML = %+v, want %+v", got, want)
+	}
+	if got, want := cfg.GetMemoryConfig().Graph, (MemoryGraphConfig{true, 41, 42}); got != want {
+		t.Fatalf("graph YAML = %+v, want %+v", got, want)
+	}
+
+	t.Setenv("RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE", " 18 ")
+	t.Setenv("RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE", "4")
+	t.Setenv("RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN", "35")
+	t.Setenv("RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT", "9")
+	t.Setenv("RAGFLOW_MEMORY_GRAPH_WRITE_LINKS", " FALSE ")
+	t.Setenv("RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN", "11")
+	t.Setenv("RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT", "12")
+	for _, source := range []*viper.Viper{v, viper.New()} {
+		if err := cfg.ParseMemoryConfig(source); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := cfg.GetMemoryConfig().Consolidation, (MemoryConsolidationConfig{18, 4, 35, 9}); got != want {
+			t.Fatalf("consolidation environment = %+v, want %+v", got, want)
+		}
+		if got, want := cfg.GetMemoryConfig().Graph, (MemoryGraphConfig{false, 11, 12}); got != want {
+			t.Fatalf("graph environment = %+v, want %+v", got, want)
+		}
+	}
+}
+
+func TestParseMemoryConsolidationAndGraphRejectsInvalidConfig(t *testing.T) {
+	for _, tc := range []struct {
+		yaml, key, env, value string
+	}{
+		{yaml: "graph: null", key: "memory.graph"},
+		{yaml: "consolidation: []", key: "memory.consolidation"},
+		{yaml: "graph: {write_links: null}", key: "memory.graph.write_links"},
+		{yaml: "graph: {write_links: 1}", key: "memory.graph.write_links"},
+		{yaml: "graph: {entity_candidate_scan: 0}", key: "memory.graph.entity_candidate_scan"},
+		{yaml: "graph: {entity_mention_limit: null}", key: "memory.graph.entity_mention_limit"},
+		{yaml: "consolidation: {batch_size: 0}", key: "memory.consolidation.batch_size"},
+		{yaml: "consolidation: {merge_batch_size: 1.5}", key: "memory.consolidation.merge_batch_size"},
+		{yaml: "consolidation: {observation_scan: null}", key: "memory.consolidation.observation_scan"},
+		{yaml: "consolidation: {observation_limit: -1}", key: "memory.consolidation.observation_limit"},
+		{yaml: "consolidation: {batch_size: 18, merge_batch_size: 19}", key: "memory.consolidation.merge_batch_size"},
+		{yaml: "consolidation: {observation_scan: 5, observation_limit: 6}", key: "memory.consolidation.observation_limit"},
+		{key: "memory.graph.write_links", env: "RAGFLOW_MEMORY_GRAPH_WRITE_LINKS", value: "1"},
+		{key: "memory.consolidation.merge_batch_size", env: "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE", value: ""},
+		{key: "memory.consolidation.merge_batch_size", env: "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE", value: "999999999999999999999"},
+		{yaml: "consolidation: {batch_size: 20}", key: "memory.consolidation.merge_batch_size", env: "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE", value: "21"},
+	} {
+		t.Run(tc.key+"/"+tc.yaml+"/"+tc.value, func(t *testing.T) {
+			v := viper.New()
+			if tc.yaml != "" {
+				v.SetConfigType("yaml")
+				if err := v.ReadConfig(strings.NewReader("memory:\n  " + tc.yaml + "\n")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.env != "" {
+				t.Setenv(tc.env, tc.value)
+			}
+			err := (&Config{}).ParseMemoryConfig(v)
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("parse error = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
 }

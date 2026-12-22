@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -292,10 +293,12 @@ func TestBuildExtractedMessageStampsNumericValidity(t *testing.T) {
 // reads they make: the recent-row window and the entity row lookup.
 type memoryGraphDocEngine struct {
 	fakeChatDocEngine
-	rows     []map[string]interface{}
-	inserted []map[string]interface{}
-	updates  []consolidationUpdate
-	searches []*enginetypes.SearchRequest
+	rows       []map[string]interface{}
+	lookupRows []map[string]interface{}
+	lookupErr  error
+	inserted   []map[string]interface{}
+	updates    []consolidationUpdate
+	searches   []*enginetypes.SearchRequest
 }
 
 func (e *memoryGraphDocEngine) CreateChunkStore(context.Context, string, string, int, string, string) error {
@@ -315,7 +318,10 @@ func (e *memoryGraphDocEngine) UpdateChunks(_ context.Context, condition map[str
 func (e *memoryGraphDocEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
 	e.searches = append(e.searches, req)
 	if _, entityLookup := req.Filter["id"]; entityLookup {
-		return &enginetypes.SearchResult{}, nil
+		if e.lookupErr != nil {
+			return nil, e.lookupErr
+		}
+		return &enginetypes.SearchResult{Chunks: e.lookupRows}, nil
 	}
 	start := min(req.Offset, len(e.rows))
 	end := len(e.rows)
@@ -547,7 +553,7 @@ func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
 	}
 
 	now := "2026-11-30 10:00:00"
-	service.upsertMemoryEntities(context.Background(), mem, msg, memoryEntitiesFromItems(items, nil), now)
+	service.upsertMemoryEntities(context.Background(), mem, msg, memoryEntitiesFromItems(items, nil), memoryGraphTestTime(t, now))
 	service.writeMemoryLinks(context.Background(), mem, msg, items, nil, recent, now)
 
 	entityNames := make(map[string]struct{}, 2)
@@ -589,11 +595,160 @@ func TestMemoryGraphWritesEntitiesLinksAndExpiry(t *testing.T) {
 	}
 }
 
-func TestMemoryRelatedMessageIDsReadsTheEntityReverseIndex(t *testing.T) {
-	engine := &memoryGraphDocEngine{}
-	service := &MemoryMessageService{memories: &MemoryService{docEngine: engine}}
+func TestMemoryEntityResolutionKeepsCJKNamesDistinct(t *testing.T) {
+	resolver := &memoryEntityResolver{candidates: []memoryEntityCandidate{
+		{Key: "北京市第一医院", Name: "北京市第一医院", normalized: []string{"北京市第一医院", "beijing hospital"}},
+		{Key: "kubernetes", Name: "Kubernetes", normalized: []string{"kubernetes"}},
+	}}
+	for _, tc := range []struct{ name, want string }{
+		{"北京市第一医院", "北京市第一医院"},
+		{"北京市第二医院", "北京市第二医院"},
+		{"beijing hospital", "北京市第一医院"},
+		{"beijing hospita", "beijing hospita"},
+		{"kubernete", "kubernetes"},
+	} {
+		if got, _ := resolver.resolve(tc.name); got != tc.want {
+			t.Errorf("resolve(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestUpsertMemoryEntitiesPreservesBoundedUniqueMentions(t *testing.T) {
 	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
-	if got := service.memoryRelatedMessageIDs(context.Background(), mem, []string{"alice"}, 5); len(got) != 0 {
-		t.Fatalf("related ids = %v, want none for a missing entity row", got)
+	const earlier = "2020-01-01 00:00:00"
+	const legacy = "2025-01-01 00:00:00"
+	const recent = "2026-12-22 12:00:00"
+	for _, tc := range []struct {
+		name                                string
+		old                                 []map[string]interface{}
+		queryErr                            error
+		now, validAt, mentionedAt, lastSeen string
+		sourceIDs                           []int64
+	}{
+		{name: "first write", now: recent, validAt: earlier, mentionedAt: recent, lastSeen: earlier, sourceIDs: []int64{2, 3}},
+		{
+			name: "legacy row with newer validity",
+			old: []map[string]interface{}{{
+				"id": memoryEntityDocID(mem.ID, "alpha"), "content": "Alpha", "valid_at": legacy,
+				"meta": encodeMemoryRowMeta(memoryRowMeta{SourceMessageIDs: []int64{1, 1, 2}}),
+			}},
+			now: earlier, validAt: earlier, mentionedAt: legacy, lastSeen: legacy, sourceIDs: []int64{2, 3},
+		},
+		{
+			name: "new conversation rementions an old fact",
+			old: []map[string]interface{}{{
+				"id": memoryEntityDocID(mem.ID, "alpha"), "valid_at": legacy, "mentioned_at": legacy,
+				"meta": encodeMemoryRowMeta(memoryRowMeta{FirstSeen: legacy, LastSeen: legacy}),
+			}},
+			now: recent, validAt: earlier, mentionedAt: recent, lastSeen: legacy, sourceIDs: []int64{2, 3},
+		},
+		{name: "failed read", now: recent, queryErr: errors.New("read unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &memoryGraphDocEngine{lookupRows: tc.old, lookupErr: tc.queryErr}
+			svc := NewMemoryMessageService(NewMemoryService(nil, backend,
+				WithMemoryGraphConfig(config.MemoryGraphConfig{EntityMentionLimit: 2})))
+			svc.upsertMemoryEntities(t.Context(), mem, MemoryMessage{}, []memoryEntityAggregate{{
+				Key: "alpha", Name: "Alpha", FirstSeen: earlier, LastSeen: earlier,
+				MessageIDs: []int64{1, 2, 1, 3, 3},
+			}}, memoryGraphTestTime(t, tc.now))
+			if tc.queryErr != nil {
+				if len(backend.inserted) != 0 {
+					t.Fatalf("entity was overwritten after read error: %v", backend.inserted)
+				}
+				return
+			}
+			if len(backend.inserted) != 1 {
+				t.Fatalf("inserted rows = %v", backend.inserted)
+			}
+			row := backend.inserted[0]
+			meta := decodeMemoryRowMeta(row["meta"])
+			validEpoch, _ := memoryEpochSeconds(tc.validAt)
+			if row["valid_at"] != tc.validAt || row["valid_at_flt"] != validEpoch || row["mentioned_at"] != memoryGraphTestTime(t, tc.mentionedAt).UTC().Format(time.RFC3339) ||
+				meta.FirstSeen != tc.validAt || meta.LastSeen != tc.lastSeen || !reflect.DeepEqual(meta.SourceMessageIDs, tc.sourceIDs) {
+				t.Fatalf("entity row = %+v, meta = %+v", row, meta)
+			}
+		})
+	}
+}
+
+func memoryGraphTestTime(t *testing.T, value string) time.Time {
+	t.Helper()
+	at, err := parseMemoryTimeValue(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func TestUpsertMemoryEntitiesKeepsLatestInstantDuringClockRollback(t *testing.T) {
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalLocal := time.Local
+	time.Local = location
+	t.Cleanup(func() { time.Local = originalLocal })
+
+	backend := &memoryGraphDocEngine{}
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	svc := NewMemoryMessageService(NewMemoryService(nil, backend))
+	for _, input := range []string{"2026-11-01T01:50:00-04:00", "2026-11-01T01:05:00-05:00"} {
+		message := MemoryMessage{OriginalConversationAt: input}
+		svc.upsertMemoryEntities(t.Context(), mem, message, []memoryEntityAggregate{{
+			Key: "alpha", Name: "Alpha", FirstSeen: "2020-01-01 00:00:00", LastSeen: "2020-01-01 00:00:00",
+		}}, memoryReferenceTime(message))
+		backend.lookupRows = backend.inserted[len(backend.inserted)-1:]
+	}
+	if got := backend.lookupRows[0]["mentioned_at"]; got != "2026-11-01T06:05:00Z" {
+		t.Fatalf("latest mention = %v, want the instant after the clock rollback", got)
+	}
+}
+
+func TestMemoryGraphWindowQueriesExcludeForgottenRows(t *testing.T) {
+	var recentQueries, entityQueries int
+	backend := &armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			forgottenExcluded := false
+			for _, clause := range enginetypes.FilterExclusions(req.Filter["must_not"]) {
+				if clause["exists"] == "forget_at" {
+					forgottenExcluded = true
+				}
+			}
+			if !forgottenExcluded {
+				t.Fatalf("graph query must exclude forgotten rows: %+v", req.Filter)
+			}
+			if req.Limit != 1 {
+				t.Fatalf("graph query limit = %d, want 1", req.Limit)
+			}
+			switch types := req.Filter["message_type"].([]string); types[0] {
+			case "memory_facts":
+				recentQueries++
+				return []map[string]interface{}{{"id": "visible-fact", "message_id": int64(71)}}, nil
+			case memoryEntityMessageType:
+				entityQueries++
+				if req.Filter["exists"] == "mentioned_at" {
+					return []map[string]interface{}{{
+						"id": "visible-entity", "message_id": int64(72), "content": "Visible",
+						"mentioned_at": "2026-12-01T00:00:00Z",
+					}}, nil
+				}
+			default:
+				t.Fatalf("unexpected graph query type %s", types[0])
+			}
+			return nil, nil
+		},
+	}
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	svc := NewMemoryMessageService(NewMemoryService(nil, backend,
+		WithMemoryGraphConfig(config.MemoryGraphConfig{EntityCandidateScan: 1})))
+	if rows := svc.loadRecentMemoryRows(t.Context(), mem, []string{"memory_facts"}, 1); len(rows) != 1 || rows[0].ID != "visible-fact" {
+		t.Fatalf("recent rows = %+v", rows)
+	}
+	if candidates := svc.loadMemoryEntityCandidates(t.Context(), mem); len(candidates) != 1 || candidates[0].Name != "Visible" {
+		t.Fatalf("entity candidates = %+v", candidates)
+	}
+	if recentQueries != 1 || entityQueries != 2 {
+		t.Fatalf("queries = %d recent, %d entity", recentQueries, entityQueries)
 	}
 }

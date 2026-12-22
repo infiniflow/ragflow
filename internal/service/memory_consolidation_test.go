@@ -21,18 +21,19 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/testutil"
+	"ragflow/internal/server/config"
 
 	"gorm.io/gorm"
 )
@@ -1296,7 +1297,7 @@ func consolidationTestRows(n int) []map[string]interface{} {
 func TestConsolidationMergeCallsCarryBoundedBatches(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
-	t.Setenv(common.EnvMemoryConsolidationMergeBatchSize, "")
+	mergeSize := config.DefaultMemoryConsolidationConfig().MergeBatchSize
 	db := setupConsolidationTestDB(t)
 
 	const rowCount = 30
@@ -1327,8 +1328,8 @@ func TestConsolidationMergeCallsCarryBoundedBatches(t *testing.T) {
 	}
 	shown := make(map[int64]int, rowCount)
 	for index, ids := range batches {
-		if len(ids) > memoryConsolidationMergeBatchSize {
-			t.Fatalf("batch %d carried %d rows, want at most %d", index, len(ids), memoryConsolidationMergeBatchSize)
+		if len(ids) > mergeSize {
+			t.Fatalf("batch %d carried %d rows, want at most %d", index, len(ids), mergeSize)
 		}
 		for _, id := range ids {
 			shown[id]++
@@ -1339,43 +1340,19 @@ func TestConsolidationMergeCallsCarryBoundedBatches(t *testing.T) {
 			t.Fatalf("row %d was shown %d time(s) across the merge calls, want exactly once", id, shown[id])
 		}
 	}
-	if wantCalls := (rowCount + memoryConsolidationMergeBatchSize - 1) / memoryConsolidationMergeBatchSize; len(batches) != wantCalls {
+	if wantCalls := (rowCount + mergeSize - 1) / mergeSize; len(batches) != wantCalls {
 		t.Fatalf("merge calls = %d, want %d bounded batches", len(batches), wantCalls)
-	}
-}
-
-func TestConsolidationMergeBatchSizeConfig(t *testing.T) {
-	tests := []struct {
-		name string
-		env  string
-		want int
-	}{
-		{name: "unset uses default", env: "", want: memoryConsolidationMergeBatchSize},
-		{name: "positive override", env: "25", want: 25},
-		{name: "zero falls back to default", env: "0", want: memoryConsolidationMergeBatchSize},
-		{name: "negative falls back to default", env: "-4", want: memoryConsolidationMergeBatchSize},
-		{name: "invalid falls back to default", env: "abc", want: memoryConsolidationMergeBatchSize},
-		{name: "above pass limit clamps to pass limit", env: "500", want: memoryConsolidationBatchSize},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(common.EnvMemoryConsolidationMergeBatchSize, tc.env)
-			if got := consolidationMergeBatchSize(); got != tc.want {
-				t.Fatalf("consolidationMergeBatchSize() = %d, want %d", got, tc.want)
-			}
-		})
 	}
 }
 
 func TestConsolidationMergeCallsRespectConfiguredBatchSize(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
-	t.Setenv(common.EnvMemoryConsolidationMergeBatchSize, "20")
 	db := setupConsolidationTestDB(t)
 
 	const rowCount = 30
 	docEngine := &consolidationDocEngine{rows: consolidationTestRows(rowCount)}
-	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine, WithMemoryConsolidationConfig(config.MemoryConsolidationConfig{MergeBatchSize: 20})))
 	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
 		docEngine.inserted = append(docEngine.inserted, messages...)
 		return nil
@@ -1784,6 +1761,76 @@ func TestExtractJSONObjectIgnoresReasoning(t *testing.T) {
 	for _, tc := range cases {
 		if got := extractJSONObject(tc.reply); got != tc.want {
 			t.Fatalf("%s: extractJSONObject = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestEffectiveMemoryConsolidationAndGraphConfig(t *testing.T) {
+	svc := NewMemoryService(nil, nil,
+		WithMemoryConsolidationConfig(config.MemoryConsolidationConfig{BatchSize: 5, ObservationScan: 8}),
+		WithMemoryGraphConfig(config.MemoryGraphConfig{WriteLinks: true, EntityMentionLimit: 4}),
+	)
+	if got, want := svc.effectiveConsolidationConfig(), (config.MemoryConsolidationConfig{
+		BatchSize: 5, MergeBatchSize: 5, ObservationScan: 8, ObservationLimit: 8,
+	}); got != want {
+		t.Fatalf("effective consolidation = %+v, want %+v", got, want)
+	}
+	if got, want := svc.effectiveGraphConfig(), (config.MemoryGraphConfig{
+		WriteLinks: true, EntityCandidateScan: 200, EntityMentionLimit: 4,
+	}); got != want {
+		t.Fatalf("effective graph = %+v, want %+v", got, want)
+	}
+}
+
+func TestConsolidationReadsRespectConfiguredLimits(t *testing.T) {
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
+	var batchQueries, observationQueries int
+	var backend = &armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 && types[0] == memoryObservationType {
+				observationQueries++
+				if req.Limit != 5 {
+					t.Fatalf("observation scan = %d, want 5", req.Limit)
+				}
+				meta := encodeMemoryRowMeta(memoryRowMeta{MergeGroup: "world"})
+				return []map[string]interface{}{
+					{"id": "a", "content": "one", "meta": meta},
+					{"id": "b", "content": "two", "meta": meta},
+				}, nil
+			}
+			batchQueries++
+			if req.Limit != 7 {
+				t.Fatalf("source limit = %d, want 7", req.Limit)
+			}
+			return consolidationTestRows(1), nil
+		},
+	}
+	cfg := config.MemoryConsolidationConfig{BatchSize: 7, MergeBatchSize: 2, ObservationScan: 5, ObservationLimit: 1}
+	svc := NewMemoryService(nil, backend, WithMemoryConsolidationConfig(cfg))
+	if rows, err := svc.loadUnconsolidatedRows(t.Context(), mem); err != nil || len(rows) != 1 {
+		t.Fatalf("unconsolidated rows = %v, %v", rows, err)
+	}
+	if more, err := svc.hasUnconsolidatedRows(t.Context(), mem); err != nil || !more {
+		t.Fatalf("has unconsolidated rows = %v, %v", more, err)
+	}
+	if rows, err := svc.loadObservations(t.Context(), mem, "world"); err != nil || len(rows) != 1 {
+		t.Fatalf("observations = %v, %v, want one", rows, err)
+	}
+	if batchQueries != 2 || observationQueries != 1 {
+		t.Fatalf("query counts = %d source, %d observation", batchQueries, observationQueries)
+	}
+}
+
+func TestMemoryInt64ParamPreservesStoredIDs(t *testing.T) {
+	const id int64 = 9007199254740995
+	for _, input := range []any{id, json.Number("9007199254740995"), " 9007199254740995 "} {
+		if got := memoryInt64Param(input); got != id {
+			t.Errorf("message ID from %T(%v) = %d, want %d", input, input, got, id)
+		}
+	}
+	for _, input := range []any{"not an id", "9223372036854775808", json.Number("9223372036854775808")} {
+		if got := memoryInt64Param(input); got != 0 {
+			t.Errorf("invalid message ID from %T(%v) = %d, want zero", input, input, got)
 		}
 	}
 }
