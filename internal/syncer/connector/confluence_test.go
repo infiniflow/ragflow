@@ -67,6 +67,10 @@ func TestConfluenceConnectorSyncPagesCommentsAndAttachments(t *testing.T) {
 	if !strings.Contains(string(page.Blob), "Hello Confluence") || !strings.Contains(string(page.Blob), "Comment text") {
 		t.Fatalf("page blob did not include page and comment text: %q", string(page.Blob))
 	}
+	if !strings.Contains(string(page.Blob), "Use &lt; for < and &amp; for &") ||
+		!strings.Contains(string(page.Blob), "/export?id=1&copy=2") {
+		t.Fatalf("page or comment entities decoded incorrectly: %q", page.Blob)
+	}
 	if page.Extension != ".txt" {
 		t.Fatalf("page Extension = %q", page.Extension)
 	}
@@ -280,7 +284,7 @@ func confluenceFixturePage() map[string]any {
 		"id":    123,
 		"type":  "page",
 		"title": "Page",
-		"body":  map[string]any{"storage": map[string]any{"value": "<p>Hello <strong>Confluence</strong></p>"}},
+		"body":  map[string]any{"storage": map[string]any{"value": "<p>Hello <strong>Confluence</strong></p><p>Use &amp;lt; for &lt; and &amp;amp; for &amp;</p>"}},
 		"space": map[string]any{"key": "SPACE", "name": "Engineering"},
 		"ancestors": []map[string]any{
 			{"title": "Root"},
@@ -296,7 +300,7 @@ func confluenceFixtureComment() map[string]any {
 		"id":      456,
 		"type":    "comment",
 		"title":   "Comment",
-		"body":    map[string]any{"storage": map[string]any{"value": "<p>Comment text</p>"}},
+		"body":    map[string]any{"storage": map[string]any{"value": "<p>Comment text: /export?id=1&amp;copy=2</p>"}},
 		"version": map[string]any{"when": "2026-01-01T11:00:00Z"},
 		"_links":  map[string]any{"webui": "/display/SPACE/Page?focusedCommentId=c1"},
 	}

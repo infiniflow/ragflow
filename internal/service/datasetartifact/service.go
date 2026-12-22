@@ -561,6 +561,9 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 		update["outlinks_kwd"] = outlinks
 	}
 	if len(update) > 0 {
+		if err := populateWikiPageLexicalFields(ctx, docEngine, tenantID, datasetID, id, update); err != nil {
+			return nil, err
+		}
 		cond := map[string]interface{}{"id": id, "kb_id": datasetID}
 		if err := docEngine.UpdateChunks(ctx, cond, update, wikiIndexName(tenantID), datasetID); err != nil {
 			return nil, err
@@ -576,6 +579,43 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 		detail.Vector = written
 	}
 	return detail, nil
+}
+
+// populateWikiPageLexicalFields keeps manual edits and version restores aligned
+// with the merged compiler's lexical index.
+func populateWikiPageLexicalFields(ctx context.Context, docEngine engine.DocEngine, tenantID, datasetID, id string, fields map[string]interface{}) error {
+	if !kccommon.WikiPageUsesLexicalFields(docEngine) {
+		return nil
+	}
+	_, hasTitle := fields["title_kwd"]
+	_, hasContent := fields["content_with_weight"]
+	var existing map[string]interface{}
+	if id != "" && (!hasTitle || !hasContent) {
+		raw, err := docEngine.GetChunk(ctx, wikiIndexName(tenantID), id, []string{datasetID})
+		if err != nil {
+			return err
+		}
+		var ok bool
+		existing, ok = raw.(map[string]interface{})
+		if !ok || existing == nil {
+			return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, id)
+		}
+	}
+	sources := kccommon.WikiPageLexicalSources(fields, existing)
+	if len(sources) == 0 {
+		return nil
+	}
+	language := ""
+	if dao.DB != nil {
+		kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, dao.DB, datasetID)
+		if err != nil {
+			return err
+		}
+		if kb.Language != nil {
+			language = *kb.Language
+		}
+	}
+	return kccommon.PopulateWikiPageLexicalFields(tokenizer.New(language), fields, sources)
 }
 
 // restorableWikiPageFields are the page fields a restore writes back. They are
@@ -950,6 +990,9 @@ func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, 
 		return nil, nil
 	}
 	fields := wikiPageRestoreFields(page, snapshot)
+	if err := populateWikiPageLexicalFields(ctx, docEngine, tenantID, datasetID, id, fields); err != nil {
+		return nil, err
+	}
 	restoreWikiPageVector(ctx, tenantID, datasetID, page, fields, derivation)
 	indexName := wikiIndexName(tenantID)
 	if id != "" {

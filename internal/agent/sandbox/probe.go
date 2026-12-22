@@ -26,7 +26,6 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
-	"ragflow/internal/utility"
 )
 
 const connectionProbeCode = `import json
@@ -119,5 +118,5 @@ func testConnectionWithProvider(ctx context.Context, provider SandboxProvider) (
 }
 
 func preview(value string) string {
-	return utility.TruncateRunes(strings.TrimSpace(value), 200)
+	return common.TruncateRunes(strings.TrimSpace(value), 200)
 }

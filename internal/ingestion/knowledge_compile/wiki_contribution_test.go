@@ -178,12 +178,10 @@ func (r *survivingWikiReader) LoadDocumentWikiPagesBySlugs(context.Context, stri
 
 func TestProcessBatchRewritesSharedWikiAfterGraphReadFailure(t *testing.T) {
 	installRecordingNav(t)
+	initWikiTokenizer(t)
 	ctx := t.Context()
+	// The merged page is the only record of doc-1's contribution before retraction.
 	store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
-	retired := wikiContributionTestProduct("entity/alpha", "retired", "old")
-	if err := store.Put(ctx, "tenant", "kb", buildWikiDocumentContribution("doc-1", []kccommon.Product{retired})); err != nil {
-		t.Fatal(err)
-	}
 	live := wikiContributionTestProduct("entity/alpha", "surviving text", "kept")
 	live.DocID = "doc-2"
 	live.Meta["source_doc_ids"] = []string{"doc-2"}
@@ -204,6 +202,10 @@ func TestProcessBatchRewritesSharedWikiAfterGraphReadFailure(t *testing.T) {
 	}
 	if err := run(); !errors.Is(err, graphErr) || !errors.Is(err, wikiErr) {
 		t.Errorf("want both failures for retry, got %v", err)
+	}
+	previous, exists, err := store.Get(ctx, "tenant", "kb", "doc-1")
+	if err != nil || !exists || len(previous.Pages) != 1 || previous.Pages[0].Slug != "entity/alpha" {
+		t.Fatalf("missing recovered Wiki page for retry: %+v, err %v", previous, err)
 	}
 	reader.err = nil
 	if err := run(); !errors.Is(err, graphErr) {

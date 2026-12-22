@@ -746,6 +746,28 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		}
 	}
 
+	unchangedWikiOnly := len(retractedDocIDs) == 0 && wikiOnly && len(wikiDiff.affectedKeys) == 0
+	// A legacy dataset may know a document's page identities only through the
+	// current merged rows. Preserve the recovered baseline under the claim's
+	// write lock before deleting or rewriting those rows. A failed batch can
+	// then diff the same page identities on retry; commitWikiContributions
+	// replaces or removes these baselines after successful processing.
+	if !unchangedWikiOnly && len(wikiDiff.recoveredPrevious) > 0 {
+		if err := c.withWriteLock(ctx, kb, token, func() error {
+			if store, ok := c.contributions.(wikiContributionBatchStore); ok {
+				return store.PutMany(ctx, tenant, kb, wikiDiff.recoveredPrevious)
+			}
+			for _, previous := range wikiDiff.recoveredPrevious {
+				if err := c.contributions.Put(ctx, tenant, kb, previous); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("persist recovered Wiki contributions: %w", err)
+		}
+	}
+
 	// Disabled documents retain their compiled rows for re-enabling.
 	if len(deleted) > 0 {
 		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(deleted)))
@@ -790,7 +812,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			}()
 		}
 	}
-	if len(retractedDocIDs) == 0 && wikiOnly && len(wikiDiff.affectedKeys) == 0 {
+	if unchangedWikiOnly {
 		c.mu.Lock()
 		for _, docID := range pendingTombClear {
 			delete(c.tombs[kb], docID)

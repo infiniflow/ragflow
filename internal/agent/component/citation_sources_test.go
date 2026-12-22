@@ -220,7 +220,7 @@ func TestApplyCitationGrounding_FiltersUnknownIDs(t *testing.T) {
 		streamed += content
 	})
 
-	got, err := applyCitationGrounding(ctx, nil, AgentParam{ModelID: "stub", Cite: true}, "original", []prompts.CitationSource{
+	got, err := applyCitationGrounding(ctx, nil, AgentParam{ModelID: "stub", Cite: true}, "original", "", []prompts.CitationSource{
 		{ID: "good", Content: "source body"},
 	})
 	if err != nil {

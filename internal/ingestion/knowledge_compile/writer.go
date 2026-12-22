@@ -196,11 +196,28 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 	}
 
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	lexicalFields := kccommon.WikiPageUsesLexicalFields(w.eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
 	targets := make([]string, 0, len(deleted))
 	for slug := range deleted {
 		targets = append(targets, slug)
 	}
 	sort.Strings(targets)
+	selectFields := []string{
+		"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
+		"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
+		"outlinks_kwd", "related_kb_pages_kwd",
+	}
+	if lexicalFields {
+		selectFields = append(selectFields, "title_tks", "title_sm_tks", "content_ltks", "content_sm_ltks")
+	}
 	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
 		for {
 			result, err := w.eng.Search(ctx, &types.SearchRequest{
@@ -212,12 +229,8 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 					"kb_id":         kb,
 					field:           targets,
 				},
-				SelectFields: []string{
-					"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
-					"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
-					"outlinks_kwd", "related_kb_pages_kwd",
-				},
-				Limit: 1000,
+				SelectFields: selectFields,
+				Limit:        1000,
 			})
 			if err != nil {
 				return err
@@ -250,6 +263,12 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 				}
 				if len(update) == 0 {
 					return fmt.Errorf("remove links to deleted Wiki page: search matched %s but found no matching link", id)
+				}
+				if lexicalFields {
+					sources := kccommon.WikiPageLexicalSources(update, row)
+					if err := kccommon.PopulateWikiPageLexicalFields(tok, update, sources); err != nil {
+						return err
+					}
 				}
 				if err := w.eng.UpdateChunks(ctx, map[string]interface{}{"id": id, "kb_id": kb}, update, baseName, kb); err != nil {
 					return fmt.Errorf("remove links to deleted Wiki page from %s: %w", id, err)
@@ -396,8 +415,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// received any wiki_page products" (generation/merge bug) rather than
 	// "received then dropped" (downstream delete bug).
 	byKwd := map[string]int{}
+	hasWikiPage := false
 	for _, p := range products {
 		byKwd[compileKwdForVariant(p.Variant)]++
+		hasWikiPage = hasWikiPage || wikiProductRowType(p) == compileKwdWikiPage
 	}
 	common.Info("knowledge_compile: WriteMerged dataset-level products",
 		zap.String("kb_id", kb),
@@ -410,6 +431,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	// ES and OpenSearch index pre-tokenized fields. Infinity analyzes the raw
+	// title and body itself and maps the logical title fields to one column.
+	lexicalFields := hasWikiPage && kccommon.WikiPageUsesLexicalFields(eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
 	// Source-tracing fields: one runID + inputHash + timestamp per WriteMerged
 	// call, shared by every shard, so rows from the same execution share
 	// plan_kwd and reruns of the same plan share input_hash_kwd.
@@ -438,24 +470,28 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// Shard the rows and drive the inserts through the shared global pool
 	// (docengine-bounded) instead of one monolithic InsertChunks call.
 	jobs := make([]CompilerJob, 0, (len(products)+writeMergedBatchSize-1)/writeMergedBatchSize)
-	// written holds the rows each job hands to the engine, so they can be recorded
-	// in the version history once every shard is in. The shards run concurrently,
-	// so each job writes its own slot rather than appending to a shared slice.
-	written := make([][]map[string]interface{}, 0, len(jobs))
+	// Build every shard before submitting inserts. A tokenizer failure is a
+	// preparation error and must not leave sibling shards partly written.
+	// Keep the prepared rows for the history recorder after all inserts succeed.
+	written := make([][]map[string]interface{}, 0, cap(jobs))
 	for start := 0; start < len(products); start += writeMergedBatchSize {
 		end := start + writeMergedBatchSize
 		if end > len(products) {
 			end = len(products)
 		}
 		batch := products[start:end]
-		written = append(written, nil)
-		slot := len(written) - 1
-		jobs = append(jobs, func() error {
-			chunks := make([]map[string]interface{}, 0, len(batch))
-			for _, p := range batch {
-				chunks = append(chunks, mergedChunkMap(tenant, kb, runID, inputHash, now, p))
+		chunks := make([]map[string]interface{}, 0, len(batch))
+		for _, p := range batch {
+			row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
+			if lexicalFields && row["type_kwd"] == compileKwdWikiPage {
+				if err := kccommon.PopulateWikiPageLexicalFields(tok, row, kccommon.WikiPageLexicalSources(row, nil)); err != nil {
+					return err
+				}
 			}
-			written[slot] = chunks
+			chunks = append(chunks, row)
+		}
+		written = append(written, chunks)
+		jobs = append(jobs, func() error {
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
 			// compile_kwd=wiki_page (vs the WriteMerged stats that only reflect
 			// the in-memory Variant). If this shows wiki_page but ES returns "",
@@ -1005,6 +1041,13 @@ func f32ToF64Slice(v []float32) []float64 {
 	return out
 }
 
+func wikiProductRowType(p kccommon.Product) string {
+	if p.Variant != kccommon.VariantWiki {
+		return ""
+	}
+	return "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+}
+
 // mergedChunkMap builds the chunk-index document for a dataset-level merged
 // product. It uses the dataset-level idempotency key as `id`, never the
 // per-doc key, and is always available_int=1 (searchable).
@@ -1036,8 +1079,8 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.Unix()),
 	}
-	if p.Variant == kccommon.VariantWiki {
-		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+	if kind := wikiProductRowType(p); kind != "" {
+		m["type_kwd"] = kind
 	}
 	// wiki_incremental port: preserve the original creation timestamp across a
 	// page merge. If the incoming merged product already carries
