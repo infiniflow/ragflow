@@ -29,9 +29,9 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/xuri/excelize/v2"
@@ -215,6 +215,23 @@ func truncateSheetName(name string, limit int) string {
 	return name
 }
 
+// foldSheetName returns the same key for names that strings.EqualFold, which
+// Excelize uses to look up a sheet, considers equal. strings.ToLower does not:
+// it keeps "σ" and "ς" apart.
+func foldSheetName(name string) string {
+	return strings.Map(func(r rune) rune {
+		// SimpleFold goes through the equal runes upwards and then starts over
+		// at the smallest one.
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
+}
+
 // WriteXLSX converts Markdown content into an Excel workbook: each
 // Markdown table lands on its own sheet; when the content has no
 // table at all, a single "Data" sheet holds the whole text.
@@ -226,23 +243,25 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 	if len(tables) == 0 {
 		tables = []xlsxTable{{sheetName: "Data", rows: [][]any{{content}}}}
 	}
-	var used []string
+	used := make(map[string]bool)
 	for i, t := range tables {
 		name := t.sheetName
 		// Ensure unique sheet names: on collision append _1, _2, ...
 		// to the original name, truncating it so the final name
-		// stays within the 31-character limit. Names are compared
-		// with EqualFold because Excelize resolves sheet names that
-		// way: otherwise "Report" followed by "report" would alias to
-		// the same sheet and the second table would overwrite the
-		// first.
+		// stays within the 31-character limit. Keys are case-folded
+		// because Excel and Excelize resolve sheet names
+		// case-insensitively: otherwise "Report" followed by "report"
+		// would alias to the same sheet and the second table would
+		// overwrite the first.
+		key := foldSheetName(name)
 		original := name
-		for counter := 1; slices.ContainsFunc(used, func(u string) bool { return strings.EqualFold(u, name) }); counter++ {
+		for counter := 1; used[key]; counter++ {
 			suffix := "_" + strconv.Itoa(counter)
 			trim := max(excelize.MaxSheetNameLength-len(suffix), 1)
 			name = truncateSheetName(original, trim) + suffix
+			key = foldSheetName(name)
 		}
-		used = append(used, name)
+		used[key] = true
 		if i == 0 {
 			// Reuse the default sheet. Deleting it at the end would
 			// drop a table that is itself named "Sheet1".
