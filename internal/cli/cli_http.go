@@ -338,6 +338,10 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.CommonAddSyncerClient(commandCount, cmd)
 	case "admin_delete_syncer_client":
 		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "admin_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "admin_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	case "admin_save_config_command":
 		return c.CommonSaveServerConfigCommand(commandCount, cmd)
 	case "admin_use_api_server":
@@ -591,11 +595,11 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListEnvironmentsCommand(commandCount, cmd)
 	case "api_check_license":
 		return c.APICheckLicenseCommand(commandCount, cmd)
-	case "api_add_api_server":
+	case "api_add_api_client":
 		return c.CommonAddAPIClient(commandCount, cmd)
 	case "api_delete_api_server":
 		return c.CommonDeleteAPIClient(commandCount, cmd)
-	case "api_add_admin_server":
+	case "api_add_admin_client":
 		return c.AddAdminServerCommand(commandCount, cmd)
 	case "api_delete_admin_server":
 		return c.DeleteAdminServerCommand(commandCount, cmd)
