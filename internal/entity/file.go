@@ -21,9 +21,9 @@ type File struct {
 	ID        string  `gorm:"column:id;primaryKey;size:32" json:"id"`
 	ParentID  string  `gorm:"column:parent_id;size:32;not null;index" json:"parent_id"`
 	UserID    string  `gorm:"column:user_id;size:32;not null;default:'';index" json:"user_id"`
-	TenantID  string  `gorm:"column:tenant_id;size:32;not null;index" json:"tenant_id"`
+	TenantID  string  `gorm:"column:tenant_id;size:32;not null;index;index:idx_file_tenant_name,priority:1" json:"tenant_id"`
 	CreatedBy string  `gorm:"column:created_by;size:32;not null;index" json:"created_by"`
-	Name      string  `gorm:"column:name;size:255;not null;index" json:"name"`
+	Name      string  `gorm:"column:name;size:255;not null;index;index:idx_file_tenant_name,priority:2" json:"name"`
 	Location  *string `gorm:"column:location;size:255;index" json:"location,omitempty"`
 	// SourceIdentity is the stable identity of a mirrored entry inside a
 	// zero-copy source (inode key on unix). Folder rows have no document of
