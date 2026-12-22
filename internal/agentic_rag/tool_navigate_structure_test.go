@@ -117,6 +117,47 @@ func TestNavigateStructureToolDrillsStructure(t *testing.T) {
 	}
 }
 
+func TestNavigateStructuresTokenizesQueryOnce(t *testing.T) {
+	row := structureRow{KnowledgeGraphKwd: "graph", Content: `{
+		"entities":[
+			{"name":"证书管理","type":"section","description":"证书轮换周期","source_chunk_ids":["c1"]},
+			{"name":"备份策略","type":"section","source_chunk_ids":["c2"]}
+		]
+	}`}
+	reader := fakeStructureReader{byDoc: map[string][]structureRow{"d1": {row}, "d2": {row}}}
+	for _, tt := range []struct {
+		name       string
+		query      string
+		docs       []string
+		wantCalls  int
+		wantCount  string
+		wantBackup bool
+	}{
+		{"two readable documents", "证书轮换周期", []string{"missing", "d1", "d2"}, 1, `count="2"`, false},
+		{"empty terms", "...", []string{"d1", "d2"}, 1, `count="2"`, true},
+		{"no readable document", "证书轮换周期", []string{"missing"}, 0, `count="0"`, false},
+		{"no document IDs", "证书轮换周期", nil, 0, `count="0"`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			out := navigateStructures(context.Background(), "tenant", tt.query, tt.docs, []string{"kb1"}, "", reader, func(query string) []string {
+				calls++
+				return queryTerms(query)
+			})
+			t.Logf("tokenize calls = %d, want %d", calls, tt.wantCalls)
+			if calls != tt.wantCalls {
+				t.Errorf("tokenize calls = %d, want %d", calls, tt.wantCalls)
+			}
+			if !strings.Contains(out, tt.wantCount) || strings.Contains(out, "备份策略") != tt.wantBackup {
+				t.Errorf("unexpected navigation result:\n%s", out)
+			}
+			if tt.wantCount == `count="2"` && strings.Count(out, "证书管理 (section)") != 2 {
+				t.Errorf("expected relevant section in both documents:\n%s", out)
+			}
+		})
+	}
+}
+
 // TestNavigateStructureToolFlatFallback renders the whole outline when the query
 // carries no usable terms (the documented no-keyword fallback).
 func TestNavigateStructureToolFlatFallback(t *testing.T) {
@@ -248,7 +289,7 @@ func TestRenderTocDrilldownMultilingual(t *testing.T) {
 		for _, query := range []string{"证书轮换周期是多少", "TLS证书轮换周期", "certificate rotation interval"} {
 			t.Run(query, func(t *testing.T) {
 				var loaded []string
-				out := renderTocDrilldown(query, nodes, rels, func(ids []string) []chunkWithText {
+				out := renderTocDrilldown(queryTerms(query), nodes, rels, func(ids []string) []chunkWithText {
 					loaded = append(loaded, ids...)
 					if slices.Contains(ids, "period") {
 						return []chunkWithText{{id: "period", text: "每90天轮换一次证书。"}}
@@ -272,7 +313,7 @@ func TestRenderTocDrilldownMultilingual(t *testing.T) {
 		}
 		for _, query := range []string{"", "……！？", "火山喷发"} {
 			t.Run("fallback/"+query, func(t *testing.T) {
-				out := renderTocDrilldown(query, nodes, rels, func(ids []string) []chunkWithText {
+				out := renderTocDrilldown(queryTerms(query), nodes, rels, func(ids []string) []chunkWithText {
 					t.Errorf("flat outline should not load chunks: %v", ids)
 					return nil
 				})
@@ -350,7 +391,7 @@ func TestRenderTocDrilldownUnicodeEdges(t *testing.T) {
 					rels = append(rels, structureRel{from: "Manual", to: child.name, relType: "include"})
 				}
 				var loaded []string
-				out := renderTocDrilldown(tt.query, nodes, rels, func(ids []string) []chunkWithText {
+				out := renderTocDrilldown(queryTerms(tt.query), nodes, rels, func(ids []string) []chunkWithText {
 					loaded = append(loaded, ids...)
 					return nil
 				})

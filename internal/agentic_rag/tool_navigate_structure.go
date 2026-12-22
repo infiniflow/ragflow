@@ -36,6 +36,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -668,8 +669,7 @@ func renderOutline(nodes []structureNode, rels []structureRel) string {
 // usable query terms fall back to the flat outline, otherwise the tree is
 // descended by keyword relevance. loader, when non-nil, fetches chunk texts so
 // short snippets can be appended.
-func renderTocDrilldown(query string, nodes []structureNode, rels []structureRel, loader func(ids []string) []chunkWithText) string {
-	terms := queryTerms(query)
+func renderTocDrilldown(terms []string, nodes []structureNode, rels []structureRel, loader func(ids []string) []chunkWithText) string {
 	if len(terms) == 0 {
 		return renderOutline(nodes, rels)
 	}
@@ -737,14 +737,17 @@ func structureDocSegment(docID string, rank, entities, relations int, outline st
 // a single <structure_navigation> with one <doc> per readable structure. A
 // document without a compiled structure of the requested kind is skipped; an
 // empty result (no doc carried a structure) reports no_structure.
-func navigateStructures(ctx context.Context, tenantID string, query string, docIDs, datasetIDs []string, kind string, reader structureReader) string {
+func navigateStructures(ctx context.Context, tenantID string, query string, docIDs, datasetIDs []string, kind string, reader structureReader, tokenize func(string) []string) string {
 	if len(docIDs) == 0 {
 		return navStructEmpty("route first with navigate_tree")
 	}
 	kinds := structureKindsFor(kind)
+	// Compute the terms only when the first readable structure needs them.
+	// Every document in this request uses the same query, including empty terms.
+	termsForQuery := sync.OnceValue(func() []string { return tokenize(query) })
 	var segs []string
 	for _, did := range docIDs {
-		outline, entities, relations, ok := readStructureDocCore(ctx, tenantID, query, did, kinds, datasetIDs, reader)
+		outline, entities, relations, ok := readStructureDocCore(ctx, tenantID, query, did, kinds, datasetIDs, reader, termsForQuery)
 		if !ok {
 			continue
 		}
@@ -775,7 +778,7 @@ func kindListOf(kinds map[string]bool) []string {
 // readStructureDocCore reads ONE document's compiled structure of the requested
 // kind and drills it toward the query. It returns the rendered outline, the
 // entity/relation counts, and whether the document carried a structure at all.
-func readStructureDocCore(ctx context.Context, tenantID, query, docID string, kinds map[string]bool, datasetIDs []string, reader structureReader) (string, int, int, bool) {
+func readStructureDocCore(ctx context.Context, tenantID, query, docID string, kinds map[string]bool, datasetIDs []string, reader structureReader, termsForQuery func() []string) (string, int, int, bool) {
 	if query == "" || docID == "" {
 		return "", 0, 0, false
 	}
@@ -804,7 +807,7 @@ func readStructureDocCore(ctx context.Context, tenantID, query, docID string, ki
 		return "", 0, 0, false
 	}
 	loader := func(ids []string) []chunkWithText { return structureNodeLoader(ctx, datasetIDs, ids) }
-	return renderTocDrilldown(query, nodes, rels, loader), len(nodes), len(rels), true
+	return renderTocDrilldown(termsForQuery(), nodes, rels, loader), len(nodes), len(rels), true
 }
 
 // structureNodeLoader fetches chunk texts by id for the drill-down snippet pass.
@@ -1072,7 +1075,7 @@ func (g *NavigateStructureTool) invokableRun(ctx context.Context, argumentsInJSO
 		docIDs = docIDs[:10]
 	}
 
-	out := navigateStructures(ctx, g.tenantID, text, docIDs, datasetIDs, args.Kind, reader)
+	out := navigateStructures(ctx, g.tenantID, text, docIDs, datasetIDs, args.Kind, reader, queryTerms)
 	// Per-call INFO: the tool-usage gate (kg_tool_calls) is read off the server
 	// log, so a graph tool that rendered a structure without leaving a line here
 	// cannot be told from one that was never called.
