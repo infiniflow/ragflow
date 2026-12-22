@@ -51,6 +51,9 @@ type ResolvedDocumentID struct {
 	StoredFingerprint string
 	StoredRevision    string
 	StoredLocator     string
+	// ObsoleteIDs lists candidate IDs that exist in the DB but were not chosen
+	// as DocID. The caller should delete these rows to prevent duplicates.
+	ObsoleteIDs []string
 }
 
 // DocumentStore reads existing connector documents.
@@ -75,12 +78,24 @@ func (r *DocumentIDResolver) ListFingerprintsBySourceType(ctx context.Context, k
 	return r.store.ListFingerprintsBySourceType(ctx, kbID, sourceType)
 }
 
-// Resolve chooses the legacy ID when already present in the KB.
+// Resolve chooses the legacy ID when already present in the KB and returns
+// the stored state so callers can detect unchanged documents.
+//
+// Three ID schemes are checked, oldest first, to handle documents imported
+// by earlier Python releases:
+//   - Hash128(sourceID) — Python v0.24.0–v0.25.1 stored raw hash128(external_id)
+//   - Hash128(connectorID+":"+sourceID) — Go and Python v0.27.1 legacy scheme
+//   - Hash128(kbID+":"+connectorID+":"+sourceID) — current scheme
+//
+// Note: Python <= v0.22.1 assigned a random UUID as doc_id and ignored the
+// syncer-provided external_id. Documents created by those releases cannot be
+// matched by any hash candidate and are outside the scope of this resolver.
 func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sourceType, sourceID string) (ResolvedDocumentID, error) {
+	oldestLegacyID := Hash128(sourceID)
 	legacyID := Hash128(connectorID + ":" + sourceID)
 	newID := Hash128(kbID + ":" + connectorID + ":" + sourceID)
 
-	states, err := r.store.GetSyncStatesByIDs(ctx, kbID, sourceType, []string{legacyID, newID})
+	states, err := r.store.GetSyncStatesByIDs(ctx, kbID, sourceType, []string{oldestLegacyID, legacyID, newID})
 	if err != nil {
 		return ResolvedDocumentID{}, err
 	}
@@ -89,6 +104,19 @@ func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sou
 	if _, ok := states[legacyID]; ok {
 		docID = legacyID
 	}
+	if _, ok := states[oldestLegacyID]; ok {
+		docID = oldestLegacyID
+	}
+
+	var obsolete []string
+	for _, candidate := range []string{oldestLegacyID, legacyID, newID} {
+		if candidate != docID {
+			if _, ok := states[candidate]; ok {
+				obsolete = append(obsolete, candidate)
+			}
+		}
+	}
+
 	state := states[docID]
 	return ResolvedDocumentID{
 		DocID:             docID,
@@ -97,6 +125,7 @@ func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sou
 		StoredFingerprint: state.Fingerprint,
 		StoredRevision:    state.Revision,
 		StoredLocator:     state.Locator,
+		ObsoleteIDs:       obsolete,
 	}, nil
 }
 
@@ -114,12 +143,10 @@ func (s *GormDocumentStore) ListIDs(ctx context.Context, kbID, sourceType string
 	if err := dao.GetDB().WithContext(ctx).Select("id").Where("kb_id = ? AND source_type = ?", kbID, sourceType).Find(&docs).Error; err != nil {
 		return nil, err
 	}
-
 	result := make(map[string]struct{}, len(docs))
 	for _, doc := range docs {
 		result[doc.ID] = struct{}{}
 	}
-
 	return result, nil
 }
 

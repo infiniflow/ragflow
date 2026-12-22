@@ -103,15 +103,17 @@ func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTask
 
 // RetainDocumentIDs calculates PRUNE retain IDs using both legacy and new schemes.
 func RetainDocumentIDs(kbID, connectorID string, sourceIDs []string) map[string]struct{} {
-	retain := make(map[string]struct{}, len(sourceIDs)*2)
+	retain := make(map[string]struct{}, len(sourceIDs)*3)
 	for _, sourceID := range sourceIDs {
 		AddRetainDocumentID(retain, kbID, connectorID, sourceID)
 	}
 	return retain
 }
 
-// AddRetainDocumentID adds both legacy and current document IDs for one source ID.
+// AddRetainDocumentID adds all known document ID schemes for one source ID so
+// that documents imported by older Python releases are not pruned.
 func AddRetainDocumentID(retain map[string]struct{}, kbID, connectorID, sourceID string) {
+	retain[Hash128(sourceID)] = struct{}{}
 	retain[Hash128(connectorID+":"+sourceID)] = struct{}{}
 	retain[Hash128(kbID+":"+connectorID+":"+sourceID)] = struct{}{}
 }

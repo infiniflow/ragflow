@@ -61,6 +61,9 @@ type DocumentUpsertInput struct {
 	// copied from the connector binding; an empty value means "copy", which is
 	// what every binding created before zero-copy sources holds.
 	ImportMode string
+	// ObsoleteIDs lists document IDs under older ID schemes that also exist in
+	// the DB. The sink should delete these rows to prevent duplicates.
+	ObsoleteIDs []string
 }
 
 // DocumentUpsertResult describes one sink write result.

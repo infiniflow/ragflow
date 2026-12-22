@@ -334,19 +334,26 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	}
 
 	// not existing, insert a new 'file'
+	var result service.DocumentUpsertResult
+	var upsertErr error
 	if existing == nil {
-		result, insertErr := s.insertSyncDocument(ctx, input, filename, displayName, w, string(filetype), w.fingerprint, tenantID, blobIntents)
-		if insertErr == nil {
+		result, upsertErr = s.insertSyncDocument(ctx, input, filename, displayName, w, string(filetype), w.fingerprint, tenantID, blobIntents)
+		if upsertErr == nil {
 			cleanupLocation = false
 		}
-		return result, insertErr
+	} else {
+		result, upsertErr = s.updateSyncDocument(ctx, input, existing, filename, displayName, w, string(filetype), w.fingerprint, blobIntents)
+		if upsertErr == nil {
+			cleanupLocation = false
+		}
 	}
-	// just update the file
-	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, displayName, w, string(filetype), w.fingerprint, blobIntents)
-	if updateErr == nil {
-		cleanupLocation = false
+	if upsertErr != nil {
+		return result, upsertErr
 	}
-	return result, updateErr
+	for _, obsoleteID := range input.ObsoleteIDs {
+		_ = s.deleteDocumentFull(ctx, obsoleteID)
+	}
+	return result, nil
 }
 
 // insertSyncDocument inserts a new synced document and file-manager link, retiring

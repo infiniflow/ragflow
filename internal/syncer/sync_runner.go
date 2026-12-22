@@ -776,5 +776,6 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		AutoParse:      taskContext.Connector2Kb.AutoParse != "0",
 		IdentityPolicy: identityPolicy,
 		ImportMode:     taskContext.Connector2Kb.ImportMode,
+		ObsoleteIDs:    resolved.ObsoleteIDs,
 	})
 }
