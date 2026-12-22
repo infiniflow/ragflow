@@ -205,6 +205,15 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 	}
 
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	lexicalFields := kccommon.WikiPageUsesLexicalFields(w.eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
 	targets := make([]string, 0, len(deleted))
 	for slug := range deleted {
 		targets = append(targets, slug)
@@ -259,6 +268,11 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 				}
 				if len(update) == 0 {
 					return fmt.Errorf("remove links to deleted Wiki page: search matched %s but found no matching link", id)
+				}
+				if lexicalFields {
+					if err := kccommon.PopulateWikiPageLexicalFields(tok, update); err != nil {
+						return err
+					}
 				}
 				if err := w.eng.UpdateChunks(ctx, map[string]interface{}{"id": id, "kb_id": kb}, update, baseName, kb); err != nil {
 					return fmt.Errorf("remove links to deleted Wiki page from %s: %w", id, err)
@@ -405,8 +419,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// received any wiki_page products" (generation/merge bug) rather than
 	// "received then dropped" (downstream delete bug).
 	byKwd := map[string]int{}
+	hasWikiPage := false
 	for _, p := range products {
 		byKwd[compileKwdForVariant(p.Variant)]++
+		hasWikiPage = hasWikiPage || wikiProductRowType(p) == compileKwdWikiPage
 	}
 	common.Info("knowledge_compile: WriteMerged dataset-level products",
 		zap.String("kb_id", kb),
@@ -419,6 +435,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	// ES and OpenSearch index pre-tokenized fields. Infinity analyzes the raw
+	// title and body itself and maps the logical title fields to one column.
+	lexicalFields := hasWikiPage && kccommon.WikiPageUsesLexicalFields(eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
 	// Source-tracing fields: one runID + inputHash + timestamp per WriteMerged
 	// call, shared by every shard, so rows from the same execution share
 	// plan_kwd and reruns of the same plan share input_hash_kwd.
@@ -462,7 +489,13 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		jobs = append(jobs, func() error {
 			chunks := make([]map[string]interface{}, 0, len(batch))
 			for _, p := range batch {
-				chunks = append(chunks, mergedChunkMap(tenant, kb, runID, inputHash, now, p))
+				row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
+				if lexicalFields && row["type_kwd"] == compileKwdWikiPage {
+					if err := kccommon.PopulateWikiPageLexicalFields(tok, row); err != nil {
+						return err
+					}
+				}
+				chunks = append(chunks, row)
 			}
 			written[slot] = chunks
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
@@ -988,6 +1021,13 @@ func f32ToF64Slice(v []float32) []float64 {
 	return out
 }
 
+func wikiProductRowType(p kccommon.Product) string {
+	if p.Variant != kccommon.VariantWiki {
+		return ""
+	}
+	return "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+}
+
 // mergedChunkMap builds the chunk-index document for a dataset-level merged
 // product. It uses the dataset-level idempotency key as `id`, never the
 // per-doc key, and is always available_int=1 (searchable).
@@ -1019,8 +1059,8 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.Unix()),
 	}
-	if p.Variant == kccommon.VariantWiki {
-		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+	if kind := wikiProductRowType(p); kind != "" {
+		m["type_kwd"] = kind
 	}
 	// wiki_incremental port: preserve the original creation timestamp across a
 	// page merge. If the incoming merged product already carries

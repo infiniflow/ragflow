@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/tokenizer"
 )
 
 type wikiLinkUpdateEngine struct {
@@ -86,6 +88,12 @@ func (e *wikiLinkUpdateEngine) UpdateChunks(_ context.Context, condition, values
 }
 
 func TestRemoveMergedWikiLinksToDeletedPages(t *testing.T) {
+	if !tokenizer.IsInitialized() {
+		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tokenizer.Close)
+	}
 	engine := &wikiLinkUpdateEngine{
 		rows: []map[string]any{{
 			"id":                   "page-alpha",
@@ -108,6 +116,29 @@ func TestRemoveMergedWikiLinksToDeletedPages(t *testing.T) {
 		if got, want := update[field], []string{"entity/gamma"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %#v, want %#v", field, got, want)
 		}
+	}
+}
+
+func TestWriteMergedWikiPageRejectsTokenizerFailure(t *testing.T) {
+	if tokenizer.IsInitialized() {
+		t.Fatal("test requires an uninitialized tokenizer pool")
+	}
+	eng := &fakeEngine{engineType: "elasticsearch"}
+	writer := engineWriter{eng: eng}
+	page := kccommon.Product{Variant: kccommon.VariantWiki, Content: "Deep sea observation", Meta: map[string]any{"title": "Ocean Centre"}}
+	if err := writer.WriteMerged(t.Context(), "tenant", "kb", []kccommon.Product{page}); err == nil || len(eng.insertedChunks) != 0 {
+		t.Fatalf("failed tokenization must prevent the page insert: err=%v, inserted=%d", err, len(eng.insertedChunks))
+	}
+}
+
+func TestWriteMergedWikiSectionDoesNotResolvePageLanguage(t *testing.T) {
+	eng := &fakeEngine{engineType: "elasticsearch"}
+	writer := engineWriter{eng: eng, resolveLanguage: func(context.Context, string) (string, error) {
+		return "", errors.New("unexpected page language lookup")
+	}}
+	section := kccommon.Product{Variant: kccommon.VariantWiki, Content: "Section body", Meta: map[string]any{"kind": "section"}}
+	if err := writer.WriteMerged(t.Context(), "tenant", "kb", []kccommon.Product{section}); err != nil || len(eng.insertedChunks) != 1 {
+		t.Fatalf("section-only writes should be unaffected: err=%v, inserted=%d", err, len(eng.insertedChunks))
 	}
 }
 
