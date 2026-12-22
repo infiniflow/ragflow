@@ -2469,10 +2469,12 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 		return common.CodeNotFound, fmt.Errorf("no instance found for provider %q and instances %q", providerIDOrName, notExistInstances)
 	}
 
-	// Second pass: delete models and instances by IDs atomically.
-	// Both deletes share one transaction so a failure of the instance delete
-	// cannot leave the tenant models already removed (partial deletion).
+	// Clear defaults while the model rows still identify their instances.
+	// Roll back the selections as well if either delete fails.
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := m.userTenantDAO.ClearDecisionDefaultsForInstances(ctx, tx, provider.TenantID, instanceIDs); err != nil {
+			return err
+		}
 		if _, err := m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
 			return err
 		}

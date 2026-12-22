@@ -1569,10 +1569,62 @@ func TestModelFactoryResolveModelConfigPropagatesLookupFailure(t *testing.T) {
 	}
 }
 
+func seedDecisionDefaultForInstance(t *testing.T, db *gorm.DB) context.Context {
+	t.Helper()
+	seedModelProviderServiceScope(t, db)
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-1").Update("model_type", int(entity.ModelTypeDecision)).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	code, err := NewUserTenantService().SetModelSettings(ctx, &SetModelSettingsRequest{
+		Raw: map[string]interface{}{"tenant_decision_id": "model-1"},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SetModelSettings() = (%v, %v), want success", code, err)
+	}
+	return ctx
+}
+
+func TestDropProviderInstancesClearsAffectedDecisionDefaults(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	ctx := seedDecisionDefaultForInstance(t, db)
+
+	removed, other := "model-1", "model-2"
+	for _, row := range []any{
+		&entity.TenantModelInstance{ID: "instance-2", ProviderID: "provider-1", InstanceName: "other", Status: "active"},
+		&entity.TenantModel{ID: other, ProviderID: "provider-1", InstanceID: "instance-2", ModelName: "gpt-test", ModelType: int(entity.ModelTypeDecision), Status: "active"},
+		&entity.UserTenant{ID: "member", UserID: "user-2", TenantID: "user-1", Role: "normal", DecisionID: &removed},
+		&entity.UserTenant{ID: "unrelated", UserID: "user-3", TenantID: "user-1", Role: "normal", DecisionID: &other, TenantDecisionID: &other},
+		&entity.UserTenant{ID: "foreign", UserID: "user-1", TenantID: "tenant-2", Role: "normal", DecisionID: &removed, TenantDecisionID: &removed},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	code, err := NewModelProviderService().DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("DropProviderInstances() = (%v, %v), want success", code, err)
+	}
+	for id, want := range map[string]string{"user-tenant-1": "", "member": "", "unrelated": other, "foreign": removed} {
+		var membership entity.UserTenant
+		if err := db.Where("id = ?", id).First(&membership).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got := ptrStringValue(membership.DecisionID); got != want {
+			t.Errorf("%s decision_id = %q, want %q", id, got, want)
+		}
+		if got := ptrStringValue(membership.TenantDecisionID); got != want || (want == "" && membership.TenantDecisionID != nil) {
+			t.Errorf("%s tenant_decision_id = %q, want %q (NULL when cleared)", id, got, want)
+		}
+	}
+}
+
 func TestDropProviderInstancesRollsBackWhenInstanceDeleteFails(t *testing.T) {
 	db := setupModelProviderServiceTestDB(t)
 	useModelProviderServiceTestDB(t, db)
-	seedModelProviderServiceScope(t, db)
+	ctx := seedDecisionDefaultForInstance(t, db)
 
 	// Force the second delete (tenant_model_instance) to fail so the
 	// transaction must roll back the already-applied tenant_model delete.
@@ -1590,7 +1642,7 @@ func TestDropProviderInstancesRollsBackWhenInstanceDeleteFails(t *testing.T) {
 		_ = db.Callback().Delete().Remove("test:fail_tenant_model_instance_delete")
 	})
 
-	code, err := NewModelProviderService().DropProviderInstances(serviceTestContext(t, "user-1", "user-1"), "provider-1", []string{"instance-1"})
+	code, err := NewModelProviderService().DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
 	if err == nil {
 		t.Fatalf("DropProviderInstances() error = nil, want forced instance delete failure")
 	}
@@ -1604,6 +1656,13 @@ func TestDropProviderInstancesRollsBackWhenInstanceDeleteFails(t *testing.T) {
 	}
 	if modelCount != 1 {
 		t.Fatalf("rollback must keep tenant models for the instance, got %d rows", modelCount)
+	}
+	var membership entity.UserTenant
+	if err := db.Where("id = ?", "user-tenant-1").First(&membership).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ptrStringValue(membership.DecisionID) != "model-1" || ptrStringValue(membership.TenantDecisionID) != "model-1" {
+		t.Error("rollback must preserve the decision model default")
 	}
 }
 
