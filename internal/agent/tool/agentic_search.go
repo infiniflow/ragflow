@@ -151,12 +151,12 @@ type searchEvidenceKey struct{}
 type SearchEvidence struct {
 	mu     sync.Mutex
 	chunks []RetrievalChunk
-	byID   map[string]searchHit
+	byID   map[string]*searchHit
 }
 
 type searchHit struct {
-	index    int
 	original string
+	excerpts []string
 }
 
 // WithSearchEvidence binds the current Agent's collector. A nil collector
@@ -169,7 +169,7 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.byID == nil {
-		e.byID = make(map[string]searchHit)
+		e.byID = make(map[string]*searchHit)
 	}
 	for i, c := range chunks {
 		c.ID = strings.TrimSpace(c.ID)
@@ -184,19 +184,17 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 		if hit, ok := e.byID[c.ID]; ok {
 			// Compare before highlighting. Image descriptions can differ
 			// between queries even when the chunk ID is identical.
-			existing := &e.chunks[hit.index]
 			if hit.original == c.Content {
-				existing.Content = c.Content
-			} else if existing.Content != original && !strings.Contains(existing.Content, c.Content) {
-				existing.Content += "\n" + c.Content
+				hit.excerpts = []string{c.Content}
+			} else if !slices.Contains(hit.excerpts, original) && !slices.Contains(hit.excerpts, c.Content) {
+				hit.excerpts = append(hit.excerpts, c.Content)
 				if hit.original != original {
 					hit.original = ""
-					e.byID[c.ID] = hit
 				}
 			}
 			continue
 		}
-		e.byID[c.ID] = searchHit{index: len(e.chunks), original: original}
+		e.byID[c.ID] = &searchHit{original: original, excerpts: []string{c.Content}}
 		e.chunks = append(e.chunks, c)
 	}
 }
@@ -205,19 +203,28 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 func (e *SearchEvidence) Chunks() []RetrievalChunk {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.Clone(e.chunks)
+	chunks := slices.Clone(e.chunks)
+	for i, c := range chunks {
+		chunks[i].Content = strings.Join(e.byID[c.ID].excerpts, "\n")
+	}
+	return chunks
 }
 
 // Publish records just the selected chunks and derives document counts from them.
 func (e *SearchEvidence) Publish(state *runtime.CanvasState, cited map[string]bool) {
 	var selected []RetrievalChunk
-	for _, c := range e.Chunks() {
+	excerpts := make(map[string][]string)
+	e.mu.Lock()
+	for _, c := range e.chunks {
 		if cited[c.ID] {
+			excerpts[c.ID] = slices.Clone(e.byID[c.ID].excerpts)
+			c.Content = strings.Join(excerpts[c.ID], "\n")
 			selected = append(selected, c)
 		}
 	}
+	e.mu.Unlock()
 	if len(selected) > 0 {
-		state.SetAgenticSearchReferences(referenceChunksFromRetrieval(selected), referenceDocAggsFromRetrieval(selected))
+		state.SetAgenticSearchReferences(referenceChunksFromRetrieval(selected), referenceDocAggsFromRetrieval(selected), excerpts)
 	}
 }
 

@@ -214,7 +214,7 @@ func TestAgenticSearchReferences(t *testing.T) {
 	if out, err := search.InvokableRun(ctx, noMatch); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
 		t.Fatalf("no match: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
 	}
-	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c4", DocumentID: "d4", DocumentName: "Invalid", Score: math.NaN()}}})
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c4", DocumentID: "d4", DocumentName: "Invalid", Content: "Unencodable hit", Score: math.NaN()}}})
 	if out, err := search.InvokableRun(ctx, `{"query":"schedule","kb_ids":["kb"]}`); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
 		t.Fatalf("invalid score: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
 	}
@@ -289,16 +289,18 @@ func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
 
 func TestAgenticSearchReferencesAcrossInvocations(t *testing.T) {
 	state := runtime.NewCanvasState("run", "session")
-	publish := func(content string) {
+	publish := func(excerpts ...string) {
 		evidence := &SearchEvidence{}
-		evidence.add([]RetrievalChunk{{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content}}, nil)
+		for _, content := range excerpts {
+			evidence.add([]RetrievalChunk{{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content}}, nil)
+		}
 		evidence.Publish(state, map[string]bool{"c1": true})
 	}
 	const shuttle = "...Take the *shuttle*...."
 	const ferry = "...Board the *ferry*...."
 	publish(shuttle)
 	first := state.GetRetrievalChunks()
-	publish(ferry)
+	publish(shuttle, ferry)
 	publish(shuttle)
 	if len(first) != 1 || first[0]["content"] != shuttle {
 		t.Errorf("earlier snapshot changed: %v", first)
@@ -307,6 +309,26 @@ func TestAgenticSearchReferencesAcrossInvocations(t *testing.T) {
 	want := shuttle + "\n" + ferry
 	if len(chunks) != 1 || chunks[0]["content"] != want || chunks[0]["content_with_weight"] != want {
 		t.Errorf("cited excerpts across invocations = %v", chunks)
+	}
+
+	saved, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state = &runtime.CanvasState{}
+	if err := json.Unmarshal(saved, state); err != nil {
+		t.Fatal(err)
+	}
+	publish(ferry, "Final stop")
+	if got := state.GetRetrievalChunks(); len(got) != 1 || got[0]["content"] != want+"\nFinal stop" {
+		t.Errorf("restored excerpts = %v", got)
+	}
+
+	state.SetRetrievalChunks(nil)
+	state.SetRetrievalReferences([]map[string]any{{"id": "c1", "chunk_id": "c1", "content": "Original retrieval"}}, nil)
+	publish(ferry)
+	if got := state.GetRetrievalChunks(); len(got) != 1 || got[0]["content"] != "Original retrieval" {
+		t.Errorf("ordinary retrieval content changed: %v", got)
 	}
 }
 

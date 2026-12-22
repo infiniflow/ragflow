@@ -916,21 +916,22 @@ func (s *CanvasState) SetRetrievalChunks(chunks []map[string]any) {
 		asAny = append(asAny, c)
 	}
 	s.Retrieval["chunks"] = asAny
+	delete(s.Retrieval, "agentic_search_ids")
 }
 
 // SetRetrievalReferences records the chunks and document aggregates emitted by
 // a canvas search component.
 func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
-	s.setRetrievalReferences(chunks, docAggs, false)
+	s.setRetrievalReferences(chunks, docAggs, nil)
 }
 
 // SetAgenticSearchReferences retains distinct excerpts when successive
 // keyword searches return different passages under the same chunk ID.
-func (s *CanvasState) SetAgenticSearchReferences(chunks, docAggs []map[string]any) {
-	s.setRetrievalReferences(chunks, docAggs, true)
+func (s *CanvasState) SetAgenticSearchReferences(chunks, docAggs []map[string]any, excerpts map[string][]string) {
+	s.setRetrievalReferences(chunks, docAggs, excerpts)
 }
 
-func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, mergeExcerpts bool) {
+func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, excerpts map[string][]string) {
 	if s == nil {
 		return
 	}
@@ -953,15 +954,21 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, m
 			seenChunkIDs[id] = i
 		}
 	}
+	// Keep ownership across checkpoints without adding fields to the chat
+	// references. An ordinary Retrieval hit keeps its original content.
+	searchIDs, _ := s.Retrieval["agentic_search_ids"].(map[string]any)
+	if excerpts != nil && searchIDs == nil {
+		searchIDs = make(map[string]any)
+		s.Retrieval["agentic_search_ids"] = searchIDs
+	}
 	for _, chunk := range chunks {
-		if mergeExcerpts {
-			// A generated positional ID is not a stable identity across searches.
+		if excerpts != nil {
 			id, _ := chunk["chunk_id"].(string)
-			if i, found := seenChunkIDs[id]; found {
+			if i, found := seenChunkIDs[id]; !found {
+				searchIDs[id] = true
+			} else if searchIDs[id] == true {
 				existing := chunkValues[i].(map[string]any)
-				if existing["chunk_id"] == id {
-					chunkValues[i] = mergeSearchExcerpt(existing, chunk)
-				}
+				chunkValues[i] = mergeSearchExcerpts(existing, excerpts[id])
 			}
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
@@ -1015,14 +1022,16 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, m
 	s.Retrieval["doc_aggs"] = docAggValues
 }
 
-func mergeSearchExcerpt(existing, incoming map[string]any) map[string]any {
+func mergeSearchExcerpts(existing map[string]any, excerpts []string) map[string]any {
 	old, _ := existing["content"].(string)
-	text, _ := incoming["content"].(string)
-	if strings.Contains(old, text) {
-		return existing
+	text := old
+	for _, excerpt := range excerpts {
+		if !strings.Contains(text, excerpt) {
+			text += "\n" + excerpt
+		}
 	}
-	if old != "" {
-		text = old + "\n" + text
+	if text == old {
+		return existing
 	}
 	updated := maps.Clone(existing)
 	updated["content"], updated["content_with_weight"] = text, text
