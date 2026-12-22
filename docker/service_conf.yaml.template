@@ -61,6 +61,14 @@ os:
   # Optional: skip TLS certificate verification for a self-signed development
   # cluster. Leave it off (the default) for any HTTPS deployment.
   # insecure_skip_verify: false
+  # Optional per-index settings for newly created indices; omitted fields keep
+  # each mapping's defaults. Set number_of_replicas to 1 (or more) on each
+  # index type in a multi-zone deployment; explicit 0 replicas is allowed.
+  # index_settings:
+  #   chunk: {number_of_shards: 2, number_of_replicas: 1}
+  #   doc_meta: {number_of_shards: 2, number_of_replicas: 1}
+  #   skill: {number_of_shards: 1, number_of_replicas: 1}
+  #   memory: {number_of_shards: 1, number_of_replicas: 1}
 infinity:
   uri: '${INFINITY_HOST:-infinity}:23817'
   postgres_port: 5432

@@ -65,6 +65,9 @@ func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error
 		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
 	}
 	normalizeDynamicMapping(mapping)
+	if err := e.applyIndexSettings(indexTypeDocMeta, mapping); err != nil {
+		return err
+	}
 	mappingBytes, err := json.Marshal(mapping)
 	if err != nil {
 		return fmt.Errorf("failed to marshal mapping: %w", err)
