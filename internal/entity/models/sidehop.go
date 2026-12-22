@@ -24,11 +24,13 @@ type SidehopModel struct {
 	*OpenAIAPICompatibleModel
 }
 
-// NewSidehopModel creates a Sidehop driver.
+// NewSidehopModel creates a Sidehop driver. Sidehop authenticates every chat
+// call, so the driver does not keep the embedded driver's allowance for an
+// empty API key.
 func NewSidehopModel(baseURL map[string]string, urlSuffix URLSuffix) *SidehopModel {
-	return &SidehopModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
-	}
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	return &SidehopModel{OpenAIAPICompatibleModel: model}
 }
 
 // Name returns the driver name.

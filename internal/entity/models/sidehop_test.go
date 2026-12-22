@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
+	"strings"
 	"testing"
 )
 
@@ -146,5 +147,22 @@ func TestSidehopListModelsAndCheckConnection(t *testing.T) {
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+}
+
+// TestSidehopRejectsBlankAPIKey tests that the driver requires an API key.
+func TestSidehopRejectsBlankAPIKey(t *testing.T) {
+	model := newSidehopForTest("http://127.0.0.1:1")
+	blank := "  "
+	for name, apiConfig := range map[string]*APIConfig{"nil": nil, "blank": {ApiKey: &blank}} {
+		t.Run(name, func(t *testing.T) {
+			_, listErr := model.ListModels(t.Context(), apiConfig)
+			checkErr := model.CheckConnection(t.Context(), apiConfig)
+			for call, err := range map[string]error{"ListModels": listErr, "CheckConnection": checkErr} {
+				if err == nil || !strings.Contains(err.Error(), "api key is required") {
+					t.Errorf("%s: err=%v, want api key is required", call, err)
+				}
+			}
+		})
 	}
 }
