@@ -75,7 +75,7 @@ func mcpListDocuments(ctx context.Context, docs mcpDocumentService, accessScopeF
 	opts := dao.DocumentListOptions{
 		KbID:        datasetID,
 		Keywords:    strings.TrimSpace(req.Keywords),
-		Name:        strings.TrimSpace(req.Name),
+		Name:        req.Name,
 		OrderBy:     "create_time",
 		Desc:        true,
 		AccessScope: &accessScope,
@@ -175,8 +175,8 @@ func mcpListDocumentChunks(ctx context.Context, chunks mcpChunkService, req mcp.
 		return nil, err
 	}
 
-	if resp.Total == 0 && resp.Doc["chunk_count"] == int64(0) && resp.Doc["ingestion_status"] == common.UNSTART {
-		return nil, fmt.Errorf("document has not been parsed yet")
+	if status := resp.Doc["ingestion_status"]; resp.Total == 0 && resp.Doc["chunk_count"] == int64(0) && status != common.COMPLETED {
+		return nil, fmt.Errorf("document has no chunks (ingestion status: %v)", status)
 	}
 	out := mcpDocumentChunksResult(datasetID, documentID, page, pageSize, resp)
 	if req.MaxChars > 0 {

@@ -88,8 +88,8 @@ Lists documents in an authorized dataset in descending creation-time order, alon
 | Argument | Type | Required | Default | Valid values and behavior |
 | --- | --- | --- | --- | --- |
 | `dataset_id` | string | Yes | — | Authorized dataset ID from `ragflow_list_datasets`. |
-| `keywords` | string | No | Empty | Substring filter matched against document names. |
-| `name` | string | No | Empty | Exact document name filter. |
+| `keywords` | string | No | Empty | Literal substring of the document name. `%` and `_` match themselves. |
+| `name` | string | No | Empty | Exact document name, including leading and trailing spaces. |
 | `page` | integer | No | `1` | Minimum `1`. |
 | `page_size` | integer | No | `30` | From `1` through `100`. |
 
@@ -101,7 +101,7 @@ The tool returns one JSON text block in `content[0].text` containing:
 
 ## `ragflow_list_document_chunks`
 
-Lists chunks of a specific document in document order without similarity filtering or rerank candidate caps. Use this tool to read a full document sequentially across pages. An unparsed document with no chunks returns an error. A completed parse can return an empty list.
+Lists chunks of a specific document in document order without similarity filtering or rerank candidate caps. Use this tool to read a full document sequentially across pages. If a document has no chunks and parsing has not completed successfully, the tool returns an error with the ingestion status. A completed parse can return an empty list.
 
 | Argument | Type | Required | Default | Valid values and behavior |
 | --- | --- | --- | --- | --- |

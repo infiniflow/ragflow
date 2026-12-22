@@ -151,7 +151,7 @@ func TestMCPListDocumentsBatchMetadataAndProjection(t *testing.T) {
 	if docs.listCalls != 1 || docs.lastPage != 2 || docs.lastSize != 15 {
 		t.Fatalf("list calls=%d page=%d size=%d", docs.listCalls, docs.lastPage, docs.lastSize)
 	}
-	if docs.lastOpts.KbID != "ds-1" || docs.lastOpts.Keywords != "contract" || docs.lastOpts.Name != "contract.pdf" || docs.lastOpts.OrderBy != "create_time" || !docs.lastOpts.Desc {
+	if docs.lastOpts.KbID != "ds-1" || docs.lastOpts.Keywords != "contract" || docs.lastOpts.Name != " contract.pdf " || docs.lastOpts.OrderBy != "create_time" || !docs.lastOpts.Desc {
 		t.Fatalf("unexpected list options: %+v", docs.lastOpts)
 	}
 	if docs.lastOpts.AccessScope == nil {
@@ -304,10 +304,18 @@ func TestMCPDocumentChunksStatusAndAccess(t *testing.T) {
 		t.Fatalf("access error: %v", err)
 	}
 	svc.err = nil
-	svc.resp = &service.ListChunksResponse{Doc: map[string]any{"ingestion_status": "UNSTART", "chunk_count": int64(0)}}
-	if _, err := mcpListDocumentChunks(ctx, svc, req); err == nil {
-		t.Fatal("unparsed document returned a successful empty page")
+	svc.resp = &service.ListChunksResponse{Doc: map[string]any{"chunk_count": int64(0)}}
+	for _, status := range []string{"UNSTART", "RUNNING", "FAILED", "STOPPED"} {
+		svc.resp.Doc["ingestion_status"] = status
+		if _, err := mcpListDocumentChunks(ctx, svc, req); err == nil || !strings.Contains(err.Error(), status) {
+			t.Errorf("status %s: expected parse status error, got %v", status, err)
+		}
 	}
+	svc.resp.Doc["chunk_count"] = int64(3)
+	if _, err := mcpListDocumentChunks(ctx, svc, req); err != nil {
+		t.Fatalf("filtered page with existing chunks: %v", err)
+	}
+	svc.resp.Doc["chunk_count"] = int64(0)
 	svc.resp.Doc["ingestion_status"] = "COMPLETED"
 	out, err := mcpListDocumentChunks(ctx, svc, req)
 	if err != nil || out.Chunks == nil || len(out.Chunks) != 0 {

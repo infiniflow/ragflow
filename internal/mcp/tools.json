@@ -175,11 +175,11 @@
         },
         "keywords": {
           "type": "string",
-          "description": "Optional substring filter matched against document names."
+          "description": "Literal substring of the document name. % and _ match themselves."
         },
         "name": {
           "type": "string",
-          "description": "Optional exact document name filter."
+          "description": "Exact document name, including leading and trailing spaces."
         },
         "page": {
           "type": "integer",
