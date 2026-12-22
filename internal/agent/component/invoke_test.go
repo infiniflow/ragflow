@@ -1101,22 +1101,6 @@ func TestInvoke_RawBodyTakesPrecedenceOverVariables(t *testing.T) {
 	}
 }
 
-// TestResolveInvokeVariables checks the resolution rules: run-time
-// inputs win over configured defaults, blank keys are skipped, and
-// a missing input falls back to the static value. An explicit null
-// never becomes the fallback.
-
-// TestResolveInvokeVariables_StateResolution pins review feedback on
-// PR #20620: during normal canvas runs the ref values live in the
-// canvas state, not in the component inputs, so the resolver must
-// read them from state. Explicit debug inputs still override state,
-// and refs absent from both fall back to the static value.
-
-// TestResolveInvokeVariables_PreservesExplicitNull pins review
-// feedback on PR #20620: an explicitly set null must be preserved,
-// not replaced by the static fallback — whether the null arrives as
-// a debug input or from the canvas state.
-
 // TestInvokeJSONValue checks the typing rules for the JSON body:
 // structured values pass through, JSON-text arrays/objects embed
 // structurally, everything else stays a string.
@@ -1404,5 +1388,101 @@ func TestInvoke_VariableRefResolvesFromCanvasState(t *testing.T) {
 	}
 	if got, _ := seenBody["greeting"].(string); got != "debug-override" {
 		t.Errorf("greeting = %#v, want explicit input override %q", seenBody["greeting"], "debug-override")
+	}
+}
+
+// TestInvoke_VariableRefFallsBackToStaticValue pins the presence-based
+// resolution from the PR #20620 review: a ref absent from both the
+// explicit inputs and canvas state uses the configured static value,
+// while an explicit null in state is present and must not fall back.
+func TestInvoke_VariableRefFallsBackToStaticValue(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var seenBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &seenBody); err != nil {
+			t.Errorf("server: body is not valid JSON: %v (%q)", err, string(b))
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	state := runtime.NewCanvasState("run", "session")
+	state.SetVar("Upstream", "nullable", nil)
+	state.SetVar("Upstream", "nested", map[string]any{"deep": "from-dot-path"})
+	ctx := runtime.WithState(t.Context(), state)
+
+	c, _ := NewInvokeComponent(map[string]any{
+		"variables": []any{
+			map[string]any{"key": "absent", "ref": "Missing@result", "value": "static-fallback"},
+			map[string]any{"key": "nullable", "ref": "Upstream@nullable", "value": "must-not-win"},
+			map[string]any{"key": "deep", "ref": "Upstream@nested.deep", "value": "must-not-win"},
+			map[string]any{"key": "deep_absent", "ref": "Upstream@nested.missing", "value": "static-deep"},
+		},
+	})
+	if _, err := c.Invoke(ctx, nil, map[string]any{"method": "POST", "url": srv.URL}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := seenBody["absent"].(string); got != "static-fallback" {
+		t.Errorf("absent = %#v, want static fallback %q", seenBody["absent"], "static-fallback")
+	}
+	if value, present := seenBody["nullable"]; !present || value != nil {
+		t.Errorf("nullable = %#v (present=%v), want explicit JSON null from state", value, present)
+	}
+	if got, _ := seenBody["deep"].(string); got != "from-dot-path" {
+		t.Errorf("deep = %#v, want dot-path state value %q", seenBody["deep"], "from-dot-path")
+	}
+	if got, _ := seenBody["deep_absent"].(string); got != "static-deep" {
+		t.Errorf("deep_absent = %#v, want static fallback %q", seenBody["deep_absent"], "static-deep")
+	}
+
+	// Without any canvas state, an absent ref still falls back to the
+	// static value instead of erroring.
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{"method": "POST", "url": srv.URL}); err != nil {
+		t.Fatalf("Invoke without state: %v", err)
+	}
+	if got, _ := seenBody["absent"].(string); got != "static-fallback" {
+		t.Errorf("absent without state = %#v, want static fallback %q", seenBody["absent"], "static-fallback")
+	}
+}
+
+// TestInvoke_StringTypeKeepsJSONArrayText pins the PR #20620 review:
+// an explicit type "string" keeps ref-resolved JSON-array text a
+// string; only untyped ref values embed structurally.
+func TestInvoke_StringTypeKeepsJSONArrayText(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var seenBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &seenBody); err != nil {
+			t.Errorf("server: body is not valid JSON: %v (%q)", err, string(b))
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c, _ := NewInvokeComponent(map[string]any{
+		"variables": []any{
+			map[string]any{"key": "payload", "ref": "Upstream@text", "type": "string", "value": ""},
+			map[string]any{"key": "embedded", "ref": "Upstream@text", "value": ""},
+		},
+	})
+	_, err := c.Invoke(t.Context(), nil, map[string]any{
+		"method":        "POST",
+		"url":           srv.URL,
+		"Upstream@text": "[1,2]",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := seenBody["payload"].(string); got != "[1,2]" {
+		t.Errorf("payload = %#v, want string %q (type string must not embed)", seenBody["payload"], "[1,2]")
+	}
+	if _, ok := seenBody["embedded"].([]any); !ok {
+		t.Errorf("embedded = %#v, want JSON array for the untyped ref", seenBody["embedded"])
 	}
 }

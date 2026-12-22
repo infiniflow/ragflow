@@ -48,6 +48,7 @@ import (
 	"net/url"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"strconv"
 	"strings"
 	"time"
 
@@ -214,6 +215,10 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		// a literal string stays a string even when its text
 		// happens to parse as a JSON array.
 		fromRef := map[string]bool{}
+		// explicitString records rows declaring type "string": their
+		// ref-resolved JSON-array text stays a string instead of
+		// embedding structurally (the #21953 parameter-type contract).
+		explicitString := map[string]bool{}
 		variables, _ := inputs["variables"].([]any)
 		for _, raw := range variables {
 			variable, ok := raw.(map[string]any)
@@ -228,19 +233,24 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			// ref-resolved value stays a literal.
 			ref, _ := variable["ref"].(string)
 			fromRef[key] = ref != ""
+			explicitString[key] = variable["type"] == "string"
 			if ref != "" {
-				var found bool
-				value, found = inputs[ref]
-				if !found {
-					state, err := runtime.GetStateFromContext(ctx)
-					if err != nil || state == nil {
-						return nil, fmt.Errorf("Invoke: cannot resolve variable %q", key)
-					}
+				// Presence-based resolution: an explicit input wins
+				// (even an explicit null), then a value present in
+				// canvas state (again, explicit null included), and
+				// only a ref absent from both falls back to the
+				// configured static value.
+				if inputValue, found := inputs[ref]; found {
+					value = inputValue
+				} else if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil && invokeStateHasRef(state, ref) {
 					value, err = state.GetVar(ref)
 					if err != nil {
 						return nil, fmt.Errorf("Invoke: variable %q: %w", key, err)
 					}
+				} else if _, hasStatic := variable["value"]; !hasStatic {
+					return nil, fmt.Errorf("Invoke: cannot resolve variable %q", key)
 				}
+				// Otherwise value already holds the static fallback.
 			}
 			if variable["type"] == "object" {
 				if text, ok := value.(string); ok {
@@ -296,7 +306,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 				// instead of being stringified into opaque strings.
 				payload := make(map[string]any, len(fields))
 				for key, value := range fields {
-					if fromRef[key] {
+					if fromRef[key] && !explicitString[key] {
 						payload[key] = invokeJSONValue(value)
 					} else {
 						payload[key] = value
@@ -559,6 +569,92 @@ func (i *InvokeComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[st
 	ch <- out
 	close(ch)
 	return ch, nil
+}
+
+// invokeStateHasRef reports whether ref is present in canvas state,
+// distinguishing an explicitly stored null from an absent ref (GetVar
+// returns (nil, nil) for both). It mirrors getVarLocked's ref forms:
+// cpn_id@param[.path], sys.x[.path], env.x[.path], and the item/index
+// iteration aliases. Unrecognized forms report present so GetVar
+// surfaces its invalid-reference error.
+func invokeStateHasRef(state *runtime.CanvasState, ref string) bool {
+	sys, env, globals := state.SnapshotNamespaces()
+	switch {
+	case ref == "item":
+		_, ok := globals["__item__"]
+		return ok
+	case ref == "index":
+		_, ok := globals["__index__"]
+		return ok
+	case strings.HasPrefix(ref, "sys."):
+		return invokePathPresent(sys, strings.TrimPrefix(ref, "sys."))
+	case strings.HasPrefix(ref, "env."):
+		return invokePathPresent(env, strings.TrimPrefix(ref, "env."))
+	case strings.Contains(ref, "@"):
+		idx := strings.Index(ref, "@")
+		outputs, ok := state.Snapshot()[ref[:idx]]
+		if !ok {
+			return false
+		}
+		return invokePathPresent(outputs, ref[idx+1:])
+	default:
+		return true
+	}
+}
+
+// invokePathPresent walks a dot-path with the same intermediate-type
+// rules as the runtime's dotTraverse (maps by key, JSON text parsed,
+// lists by index), reporting presence rather than the value so an
+// explicit null at the leaf counts as present.
+func invokePathPresent(root any, path string) bool {
+	if path == "" {
+		return true
+	}
+	cur := root
+	for _, part := range strings.Split(path, ".") {
+		switch v := cur.(type) {
+		case map[string]any:
+			next, ok := v[part]
+			if !ok {
+				return false
+			}
+			cur = next
+		case string:
+			var parsed any
+			if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+				return false
+			}
+			// Re-walk this segment against the parsed value.
+			if !invokePathPresent(parsed, part) {
+				return false
+			}
+			// Recover the parsed child for the remaining segments.
+			switch pv := parsed.(type) {
+			case map[string]any:
+				cur = pv[part]
+			case []any:
+				i, _ := strconv.Atoi(part)
+				cur = pv[i]
+			default:
+				return false
+			}
+		case []any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(v) {
+				return false
+			}
+			cur = v[i]
+		case []map[string]any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(v) {
+				return false
+			}
+			cur = v[i]
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // invokeStringParam reads a string input, returning "" for absent or
