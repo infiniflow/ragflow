@@ -32,6 +32,10 @@ const maxColWidth = 256
 // - Numeric columns right-aligned
 // - URI/path columns not truncated
 func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat) {
+	printTableByFormat(data, format, true)
+}
+
+func printTableByFormat(data []map[string]interface{}, format OutputFormat, truncateBorderedCells bool) {
 	if len(data) == 0 {
 		switch format {
 		case OutputFormatTable:
@@ -177,7 +181,9 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 			rowParts := make([]string, 0, len(columns))
 			for _, col := range columns {
 				value := formatValue(item[col])
-				// Pad to column width
+				if truncateBorderedCells && !colIsURI[col] && getStringWidth(value) > colWidths[col] {
+					value = truncateStringByWidth([]rune(value), colWidths[col])
+				}
 				rowParts = append(rowParts, fmt.Sprintf(" %s ", padCell(value, colWidths[col], false)))
 			}
 			fmt.Println("|" + strings.Join(rowParts, "|") + "|")
