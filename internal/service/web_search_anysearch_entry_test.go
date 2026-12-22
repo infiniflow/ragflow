@@ -50,6 +50,11 @@ func TestAnySearchChatEntryPointModes(t *testing.T) {
 }
 
 func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
+	if common.Logger == nil {
+		previousSugar := common.Sugar
+		common.InitLogger("info", common.FileOutput{}, "anysearch-test")
+		t.Cleanup(func() { common.Logger, common.Sugar = nil, previousSugar })
+	}
 	queryText, key := "entry query", "entry-test-key"
 	if live {
 		queryText = "RAGFlow official documentation"
@@ -73,7 +78,7 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 			if live && tc.name != "naive_kb" && tc.name != "agentic_kb" {
 				t.Skip("live gate covers the two owning retrieval modes")
 			}
-			var searches, toolResults, modelCalls atomic.Int32
+			var searches, toolResults, modelCalls, liveHTTPStatus atomic.Int32
 			var liveSource atomic.Value
 			var liveAgenticSnippet atomic.Value
 			var liveRequestIDs atomic.Value
@@ -135,11 +140,11 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 					t.Error("model request did not receive the actual upstream text marker")
 				}
 				message := map[string]any{"role": "assistant", "content": "Entry evidence [ID:0]"}
-				if hasSource {
+				if hasSource && (!tc.agentic || hasResult) {
 					message["content"] = fmt.Sprintf("Observed source: %s %s [ID:%d]", source.Title, source.URL, ref)
 				}
 				finish := "stop"
-				if tc.agentic && !hasResult {
+				if tc.agentic && searches.Load() == 0 {
 					arguments, _ := json.Marshal(map[string]any{"queries": []string{queryText}})
 					message = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "entry-search", "type": "function", "function": map[string]any{"name": "web_search", "arguments": string(arguments)}}}}
 					finish = "tool_calls"
@@ -215,6 +220,7 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 					if err != nil {
 						return nil, err
 					}
+					liveHTTPStatus.Store(int32(response.StatusCode))
 					body, readErr := io.ReadAll(io.LimitReader(response.Body, webSearchMaxResponseBytes+1))
 					response.Body.Close()
 					if readErr != nil {
@@ -265,7 +271,11 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 			if live {
 				source, ok := liveSource.Load().(anySearchChatTestSource)
 				if !ok || source.URL == "" {
-					t.Fatal("live search delivered no usable source")
+					status := liveHTTPStatus.Load()
+					if status == 0 {
+						t.Fatal("live search did not receive an HTTP response")
+					}
+					t.Fatalf("live search delivered no usable source (HTTP status %d)", status)
 				}
 				wantAnswer = "Observed source: " + source.Title + " " + source.URL
 			}
