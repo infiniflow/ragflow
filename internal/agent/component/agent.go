@@ -2503,6 +2503,7 @@ func nestedMapFrom(inputs map[string]any, name string) (map[string]map[string]an
 func agentParamFromMap(params map[string]any) AgentParam {
 	return mergeAgentParam(AgentParam{
 		MessageHistoryWindowSize: defaultAgentMessageHistoryWindowSize,
+		Cite:                     true,
 	}, params)
 }
 
