@@ -411,6 +411,9 @@ var pdfParseMethodSpellings = map[string]string{
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
 	"xiaomiocr":       "xiaomiocr",
+	"ovisocr2":        "ovisocr2",
+	"ovis_ocr2":       "ovisocr2",
+	"ovis-ocr2":       "ovisocr2",
 }
 
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than
@@ -442,6 +445,10 @@ func normalizePDFParseMethod(raw string) string {
 		return "somark"
 	case strings.HasSuffix(method, "@opendataloader"):
 		return "opendataloader"
+	case strings.HasSuffix(method, "@xiaomiocr"):
+		return "xiaomiocr"
+	case strings.HasSuffix(method, "@ovisocr2"):
+		return "ovisocr2"
 	}
 	if canonical, ok := pdfParseMethodSpellings[method]; ok {
 		return canonical

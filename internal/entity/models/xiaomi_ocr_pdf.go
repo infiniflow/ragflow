@@ -30,6 +30,14 @@ import (
 )
 
 func xiaomiOCRPDF(ctx context.Context, content []byte, options *OCRConfig, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return renderPageOCRPDF(ctx, content, options, "XiaomiOCR", xiaomiOCRMaxEdge, recognize)
+}
+
+func ovisOCR2PDF(ctx context.Context, content []byte, options *OCRConfig, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return renderPageOCRPDF(ctx, content, options, "OvisOCR2", ovisOCR2MaxEdge, recognize)
+}
+
+func renderPageOCRPDF(ctx context.Context, content []byte, options *OCRConfig, label string, maxEdge int, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
 	_, count, err := pdfium.PageSizes(ctx, content, nil)
 	if err != nil {
 		return nil, err
@@ -41,7 +49,7 @@ func xiaomiOCRPDF(ctx context.Context, content []byte, options *OCRConfig, recog
 		}
 	}
 	if len(indexes) == 0 {
-		return nil, fmt.Errorf("XiaomiOCR: no PDF pages selected")
+		return nil, fmt.Errorf("%s: no PDF pages selected", label)
 	}
 	sizes, _, err := pdfium.PageSizes(ctx, content, indexes)
 	if err != nil {
@@ -55,14 +63,14 @@ func xiaomiOCRPDF(ctx context.Context, content []byte, options *OCRConfig, recog
 		}
 		size := sizes[i]
 		// Bound the bitmap at render time, before allocating memory for large sheets.
-		dpi := math.Min(150, 72*xiaomiOCRMaxEdge/math.Max(size[0], size[1]))
+		dpi := math.Min(150, 72*float64(maxEdge)/math.Max(size[0], size[1]))
 		page, err := pdfium.RenderPage(content, i, dpi)
 		if err != nil {
-			return nil, fmt.Errorf("XiaomiOCR render page %d: %w", i+1, err)
+			return nil, fmt.Errorf("%s render page %d: %w", label, i+1, err)
 		}
 		text, err := recognize(page)
 		if err != nil {
-			return nil, fmt.Errorf("XiaomiOCR page %d: %w", i+1, err)
+			return nil, fmt.Errorf("%s page %d: %w", label, i+1, err)
 		}
 		texts = append(texts, text)
 		// The model gives reading order for the page, without region coordinates.
