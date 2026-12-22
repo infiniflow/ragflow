@@ -585,7 +585,6 @@ func stripCitations(text string) string {
 // shapes. It keeps "ref12", which a previous answer may use as plain text.
 func stripDelimitedCitations(text string) string {
 	text = cleanCitationMarkers(text)
-	text = canonicalIDMarkerPattern.ReplaceAllString(text, "")
 	text = slotCitationPattern.ReplaceAllString(text, "")
 	text = rangeCitationPattern.ReplaceAllString(text, "")
 	for _, pattern := range delimitedBadCitationPatterns {
