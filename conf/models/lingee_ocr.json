@@ -1,0 +1,16 @@
+{
+  "name": "Lingee-OCR",
+  "url_hint": "http://host.docker.internal:18000/v1",
+  "url_suffix": {
+    "ocr": "parse/sync"
+  },
+  "class": "local",
+  "models": [
+    {
+      "name": "Lingee-OCR",
+      "model_types": [
+        "ocr"
+      ]
+    }
+  ]
+}

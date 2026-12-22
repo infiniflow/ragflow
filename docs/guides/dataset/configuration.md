@@ -92,6 +92,8 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**Lingee-OCR (local OXR document parsing).** Lingee-OCR is a fine-tuned derivative of SoMark OXR-1.0 distributed under the OXR Open Source License (Apache 2.0 with additional terms). It has no hosted API; deploy it with the [official OXR all-in-one service](https://github.com/SoMarkAI/OXR) and mount the [Lingee-OCR weights](https://github.com/sharonjunjun/Lingee-OCR) as the model directory (the reference deployment listens on port `18000`). Under **Model providers**, add a **Lingee-OCR** instance with the service base URL including `/v1`, for example `http://host.docker.internal:18000/v1` when the service runs on the Docker host. The API key field is optional because the local OXR service does not require authentication, though the configured value is forwarded in the request form. Select the **Lingee-OCR** OCR model as the PDF parsing method or image OCR model; RAGFlow uploads PDF and image files to `POST /v1/parse/sync`, requests Markdown and JSON output, and indexes the returned Markdown plus layout blocks with their source page numbers.
+
 ##### Table Parsing
 
 Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.

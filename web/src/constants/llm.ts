@@ -91,6 +91,7 @@ export enum LLMFactory {
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
   SoMark = 'SoMark',
+  LingeeOCR = 'Lingee-OCR',
   N1n = 'n1n',
   Avian = 'Avian',
   RAGcon = 'RAGcon',
@@ -408,6 +409,7 @@ export const APIMapUrl = {
   [LLMFactory.PaddleOCR]: 'https://aistudio.baidu.com/paddleocr',
   [LLMFactory.MiniCPMOCR]: 'https://platform.modelbest.cn/console/keys',
   [LLMFactory.SoMark]: 'https://somark.cn/workbench/apikey',
+  [LLMFactory.LingeeOCR]: 'https://github.com/sharonjunjun/Lingee-OCR',
   [LLMFactory.N1n]: 'https://docs.n1n.ai',
   [LLMFactory.Avian]: 'https://avian.io',
   [LLMFactory.Perplexity]:

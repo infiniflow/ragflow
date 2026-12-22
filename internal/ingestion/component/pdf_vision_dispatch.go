@@ -1841,6 +1841,8 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		return "Mistral OCR"
 	case "minicpm-ocr":
 		return "MiniCPM-OCR"
+	case "lingee-ocr", "lingeeocr":
+		return "Lingee-OCR"
 	case "xiaomiocr":
 		return "XiaomiOCR"
 	case "nace":
