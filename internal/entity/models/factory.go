@@ -188,6 +188,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewPaddleOCRLocalModel(baseURL, urlSuffix), nil
 	case "minicpm-ocr":
 		return NewMiniCPMOCRModel(baseURL, urlSuffix), nil
+	case "uzhi-ocr-luma":
+		return NewUzhiOCRLumaModel(baseURL, urlSuffix), nil
 	case "orcarouter":
 		return NewOrcaRouterModel(baseURL, urlSuffix), nil
 	case "huaweicloud":
