@@ -40,6 +40,8 @@ type DocRemover interface {
 type FileService struct {
 	fileDAO          *dao.FileDAO
 	file2DocumentDAO *dao.File2DocumentDAO
+	userTenantDAO    *dao.UserTenantDAO
+	documentDAO      *dao.DocumentDAO
 	documentService  DocRemover
 }
 
@@ -49,6 +51,8 @@ func NewFileService(dr DocRemover) *FileService {
 	return &FileService{
 		fileDAO:          dao.NewFileDAO(),
 		file2DocumentDAO: dao.NewFile2DocumentDAO(),
+		userTenantDAO:    dao.NewUserTenantDAO(),
+		documentDAO:      dao.NewDocumentDAO(),
 		documentService:  dr,
 	}
 }

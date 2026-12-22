@@ -48,7 +48,7 @@ var legacyContainsFoldPatterns = map[string]string{
 }
 
 // legacyTruncateRunesPatterns are the exact inline rune-slicing forms
-// converged to utility.TruncateRunes. Variants with separate ellipsis or
+// converged to common.TruncateRunes. Variants with separate ellipsis or
 // byte-limit logic are intentionally out of scope.
 var legacyTruncateRunesPatterns = map[string]string{
 	"../service/chat_session.go":           "string(nameRunes[:255])",
@@ -98,12 +98,12 @@ func TestCanonicalCallsPresent(t *testing.T) {
 	for _, path := range helperConvergenceAFiles {
 		src := readHelperConvergenceAFile(t, path)
 		containsFoldCalls += strings.Count(src, "common.ContainsFold(")
-		truncateCalls += strings.Count(src, "utility.TruncateRunes(")
+		truncateCalls += strings.Count(src, "common.TruncateRunes(")
 	}
 	if containsFoldCalls < 6 {
 		t.Errorf("expected at least 6 common.ContainsFold call sites, found %d", containsFoldCalls)
 	}
 	if truncateCalls < 9 {
-		t.Errorf("expected at least 9 utility.TruncateRunes call sites, found %d", truncateCalls)
+		t.Errorf("expected at least 9 common.TruncateRunes call sites, found %d", truncateCalls)
 	}
 }

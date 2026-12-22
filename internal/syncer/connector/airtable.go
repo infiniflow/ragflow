@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
@@ -390,7 +391,7 @@ func airtableRecordSourceID(recordID string) string {
 
 func airtableRecordTitle(record airtableRecord) string {
 	if name := strings.TrimSpace(stringConfig(record.Fields["Name"])); name != "" {
-		return truncateRunes(name, 120)
+		return common.TruncateRunes(name, 120)
 	}
 	fieldNames := make([]string, 0, len(record.Fields))
 	for fieldName := range record.Fields {
@@ -400,7 +401,7 @@ func airtableRecordTitle(record airtableRecord) string {
 	for _, fieldName := range fieldNames {
 		value := strings.TrimSpace(stringConfig(record.Fields[fieldName]))
 		if value != "" && len([]rune(value)) < 100 {
-			return truncateRunes(value, 50)
+			return common.TruncateRunes(value, 50)
 		}
 	}
 	return "Record " + record.ID

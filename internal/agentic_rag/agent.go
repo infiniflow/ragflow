@@ -41,7 +41,6 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 // Input carries everything Run needs to spin up a one-shot ReAct conversation
@@ -1984,7 +1983,7 @@ func truncateForLog(s string, max int) string {
 // cut mid-rune into invalid UTF-8. The ellipsis is caller-visible and only
 // appears when truncation actually happened.
 func truncateRunes(s string, max int) string {
-	if truncated := utility.TruncateRunes(s, max); truncated != s {
+	if truncated := common.TruncateRunes(s, max); truncated != s {
 		return truncated + "..."
 	}
 	return s
