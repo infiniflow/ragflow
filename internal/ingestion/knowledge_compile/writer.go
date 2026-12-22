@@ -405,8 +405,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// received any wiki_page products" (generation/merge bug) rather than
 	// "received then dropped" (downstream delete bug).
 	byKwd := map[string]int{}
+	hasWikiPage := false
 	for _, p := range products {
 		byKwd[compileKwdForVariant(p.Variant)]++
+		hasWikiPage = hasWikiPage || wikiRowType(p) == compileKwdWikiPage
 	}
 	common.Info("knowledge_compile: WriteMerged dataset-level products",
 		zap.String("kb_id", kb),
@@ -418,6 +420,19 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		return errEngineNotConfigured
 	}
 	eng := w.eng
+	// Resolve before starting any shard. A failed language lookup must not
+	// leave part of the batch indexed with a different analyzer.
+	var pageTokenizer *tokenizer.Tokenizer
+	if hasWikiPage {
+		switch engine.Type(eng) {
+		case engine.EngineElasticsearch, engine.EngineOpenSearch:
+			tok, err := w.datasetTokenizer(ctx, kb)
+			if err != nil {
+				return err
+			}
+			pageTokenizer = &tok
+		}
+	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	// Source-tracing fields: one runID + inputHash + timestamp per WriteMerged
 	// call, shared by every shard, so rows from the same execution share
@@ -462,7 +477,14 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		jobs = append(jobs, func() error {
 			chunks := make([]map[string]interface{}, 0, len(batch))
 			for _, p := range batch {
-				chunks = append(chunks, mergedChunkMap(tenant, kb, runID, inputHash, now, p))
+				row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
+				if pageTokenizer != nil && row["type_kwd"] == compileKwdWikiPage {
+					if title, ok := row["title_kwd"].(string); ok {
+						row["title_tks"], row["title_sm_tks"] = tokenizeWikiText(*pageTokenizer, title)
+					}
+					row["content_ltks"], row["content_sm_ltks"] = tokenizeWikiText(*pageTokenizer, p.Content)
+				}
+				chunks = append(chunks, row)
 			}
 			written[slot] = chunks
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
@@ -988,6 +1010,13 @@ func f32ToF64Slice(v []float32) []float64 {
 	return out
 }
 
+func wikiRowType(p kccommon.Product) string {
+	if p.Variant != kccommon.VariantWiki {
+		return ""
+	}
+	return "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+}
+
 // mergedChunkMap builds the chunk-index document for a dataset-level merged
 // product. It uses the dataset-level idempotency key as `id`, never the
 // per-doc key, and is always available_int=1 (searchable).
@@ -1019,8 +1048,8 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.Unix()),
 	}
-	if p.Variant == kccommon.VariantWiki {
-		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+	if kind := wikiRowType(p); kind != "" {
+		m["type_kwd"] = kind
 	}
 	// wiki_incremental port: preserve the original creation timestamp across a
 	// page merge. If the incoming merged product already carries
@@ -1417,7 +1446,11 @@ func wikiGraphBareKey(slug string) string {
 // `slug + " " + description`; the entity row
 // gets no title token column.
 func tokenizeWikiGraphContent(tok tokenizer.Tokenizer, slug, description string) (string, string) {
-	content := strings.TrimSpace(strings.Join([]string{slug, description}, " "))
+	return tokenizeWikiText(tok, slug+" "+description)
+}
+
+func tokenizeWikiText(tok tokenizer.Tokenizer, content string) (string, string) {
+	content = strings.TrimSpace(content)
 	if content == "" {
 		return "", ""
 	}

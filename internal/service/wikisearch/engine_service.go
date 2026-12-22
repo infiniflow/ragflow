@@ -22,8 +22,11 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
+	"ragflow/internal/service/nlp"
 )
 
 // compileKWDWikiPage identifies the wiki page role.
@@ -83,6 +86,44 @@ func (s *engineWikiService) AvailableFor(ctx context.Context, tenantID string, d
 	return res != nil && len(res.Chunks) > 0
 }
 
+// ES and OpenSearch use whitespace analyzers on the token columns. Build
+// the query in the same language as the merged pages. Other engines keep
+// their native text analysis.
+func (s *engineWikiService) pageMatch(ctx context.Context, datasetIDs []string, text string, topN int) *types.MatchTextExpr {
+	backend := engine.Type(s.engine)
+	if backend != engine.EngineElasticsearch && backend != engine.EngineOpenSearch {
+		return &types.MatchTextExpr{
+			Fields:       []string{"content_with_weight^2", "title_tks^5", "content_ltks"},
+			MatchingText: text,
+			TopN:         topN,
+		}
+	}
+
+	match := &types.MatchTextExpr{MatchingText: text}
+	if qb := nlp.GetQueryBuilder(); qb != nil {
+		match, _ = qb.Question(text, "", 0, wikiQueryLanguage(ctx, datasetIDs))
+		if match == nil || strings.TrimSpace(match.MatchingText) == "" {
+			return nil
+		}
+	}
+	// A wiki page has no question or important-keyword fields. Override
+	// only this expression, leaving the shared builder's defaults alone.
+	match.Fields = []string{"title_tks^5", "title_sm_tks^2", "content_ltks^2", "content_sm_ltks"}
+	match.TopN = topN
+	return match
+}
+
+func wikiQueryLanguage(ctx context.Context, datasetIDs []string) string {
+	if dao.DB == nil {
+		return ""
+	}
+	kbs, err := dao.NewKnowledgebaseDAO().GetByIDs(ctx, dao.DB, datasetIDs)
+	if err != nil {
+		return ""
+	}
+	return entity.KnowledgebasesLanguage(kbs)
+}
+
 func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, datasetIDs []string, query, keywords string, topN int) (SearchResult, error) {
 	if s.engine == nil || tenantID == "" || len(datasetIDs) == 0 || strings.TrimSpace(query) == "" {
 		return SearchResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, nil
@@ -93,6 +134,10 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 	text := query
 	if kw := strings.TrimSpace(keywords); kw != "" {
 		text = query + " " + kw
+	}
+	match := s.pageMatch(ctx, datasetIDs, text, topN)
+	if match == nil {
+		return SearchResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, nil
 	}
 	req := &types.SearchRequest{
 		IndexNames: []string{tenantIndexName(tenantID)},
@@ -110,13 +155,7 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 			"type_kwd":      compileKWDWikiPage,
 			"available_int": 1,
 		},
-		MatchExprs: []interface{}{
-			&types.MatchTextExpr{
-				Fields:       []string{"content_with_weight^2", "title_tks^5", "content_ltks"},
-				MatchingText: text,
-				TopN:         topN,
-			},
-		},
+		MatchExprs: []interface{}{match},
 	}
 	res, err := s.engine.Search(ctx, req)
 	if err != nil || res == nil || len(res.Chunks) == 0 {
