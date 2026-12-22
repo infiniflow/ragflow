@@ -40,6 +40,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/utility"
 	"strings"
 	"sync"
@@ -114,6 +115,7 @@ func FetchTools(ctx context.Context, opts FetchOptions) ([]Tool, error) {
 	if headerErr != nil {
 		return nil, headerErr
 	}
+	headers = mergeForwardedHeaders(ctx, headers)
 
 	connectCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
@@ -141,6 +143,13 @@ func renderHeaders(raw map[string]string, vars map[string]string) (map[string]st
 		rendered[nk] = nv
 	}
 	return rendered, nil
+}
+
+// mergeForwardedHeaders applies the allowlisted inbound headers carried by ctx
+// to an outbound MCP request (MCP_FORWARD_HEADERS). Configured headers win, so
+// a caller can never override the credentials a server configuration declares.
+func mergeForwardedHeaders(ctx context.Context, headers map[string]string) map[string]string {
+	return forwardheaders.Merge(headers, forwardheaders.From(ctx))
 }
 
 // substituteTemplate mirrors Python's string.Template.safe_substitute for the

@@ -92,11 +92,12 @@ func CallTool(ctx context.Context, opts CallOptions) (*CallResult, error) {
 	if headerErr != nil {
 		return nil, headerErr
 	}
+	headers = mergeForwardedHeaders(ctx, headers)
 	// The private-host allowlist also permits http:// endpoints; never send
-	// configured credential headers in cleartext.
+	// configured or forwarded headers in cleartext.
 	if len(headers) > 0 {
 		if u, perr := url.Parse(opts.URL); perr == nil && u.Scheme == "http" {
-			return nil, errors.New("MCP refuses to send credential headers over cleartext http")
+			return nil, errors.New("MCP refuses to send configured or forwarded headers over cleartext http")
 		}
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
