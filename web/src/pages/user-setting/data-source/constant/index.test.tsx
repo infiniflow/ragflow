@@ -472,3 +472,42 @@ describe.each([
     });
   });
 });
+
+describe('SharePoint data source', () => {
+  it('exposes optional folder scoping with recursive sync enabled by default', () => {
+    const defaults = DataSourceFormDefaultValues[DataSourceKey.SHAREPOINT];
+    expect(defaults.config).toMatchObject({
+      folder_paths: [],
+      include_subfolders: true,
+    });
+
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.SHAREPOINT,
+    ) as Array<{
+      name: string;
+      type?: FormFieldType;
+      required?: boolean;
+      defaultValue?: boolean;
+      shouldRender?: (values: any) => boolean;
+    }>;
+    const folderPaths = fields.find((f) => f.name === 'config.folder_paths');
+    const includeSubfolders = fields.find(
+      (f) => f.name === 'config.include_subfolders',
+    );
+
+    expect(folderPaths?.type).toBe(FormFieldType.Tag);
+    expect(folderPaths?.required).toBe(false);
+    expect(includeSubfolders?.type).toBe(FormFieldType.Switch);
+    expect(includeSubfolders?.required).toBe(false);
+    expect(includeSubfolders?.defaultValue).toBe(true);
+    expect(
+      includeSubfolders?.shouldRender?.({ config: { folder_paths: [] } }),
+    ).toBe(false);
+    expect(
+      includeSubfolders?.shouldRender?.({
+        config: { folder_paths: ['/Shared Documents/ProjectA'] },
+      }),
+    ).toBe(true);
+  });
+});

@@ -372,13 +372,19 @@ func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *g
 
 // ScheduleConnectorTasks schedules sync and optional prune tasks for a connector.
 func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
+	return dao.ScheduleConnectorTasksWithReindex(ctx, db, connectorID, false)
+}
+
+// ScheduleConnectorTasksWithReindex schedules sync and optional prune tasks;
+// when reindex is true, scheduled sync tasks run from the beginning.
+func (dao *ConnectorDAO) ScheduleConnectorTasksWithReindex(ctx context.Context, db *gorm.DB, connectorID string, reindex bool) ([]string, error) {
 	var taskIDs []string
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var connector entity.Connector
 		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
 			return err
 		}
-		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector)
+		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector, reindex)
 		if err != nil {
 			return err
 		}
@@ -412,7 +418,7 @@ func (dao *ConnectorDAO) ScheduleLocalSourceTasks(ctx context.Context, db *gorm.
 			// A scan is already running; it schedules its successor when done.
 			return nil
 		}
-		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector)
+		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector, false)
 		if err != nil {
 			return err
 		}
@@ -432,7 +438,7 @@ func localSourceScheduleStatus(status string) bool {
 		status == string(entity.TaskStatusRunning)
 }
 
-func (dao *ConnectorDAO) scheduleConnectorTasksTx(ctx context.Context, tx *gorm.DB, connector *entity.Connector) ([]string, error) {
+func (dao *ConnectorDAO) scheduleConnectorTasksTx(ctx context.Context, tx *gorm.DB, connector *entity.Connector, reindex bool) ([]string, error) {
 	taskIDs := []string{}
 	var mappings []entity.Connector2Kb
 	if err := tx.WithContext(ctx).Where("connector_id = ?", connector.ID).Find(&mappings).Error; err != nil {
@@ -448,7 +454,7 @@ func (dao *ConnectorDAO) scheduleConnectorTasksTx(ctx context.Context, tx *gorm.
 	}
 	for _, mapping := range mappings {
 		identity := identities[mapping.KbID]
-		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, mapping.KbID, connectorTaskTypeSync, false, identity)
+		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, mapping.KbID, connectorTaskTypeSync, reindex, identity)
 		if err != nil {
 			return nil, err
 		}
@@ -710,7 +716,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 			// is only reachable through the completed row it came from. Copying
 			// it here keeps a failed fetch from being dropped by the reschedule.
 			fetchRetrySet = latest.FetchRetrySet
-			if latest.PollRangeEnd != nil {
+			if !reindex && latest.PollRangeEnd != nil {
 				pollRangeEnd := latest.PollRangeEnd.Time()
 				pollRangeStart = &pollRangeEnd
 			}

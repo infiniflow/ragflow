@@ -92,6 +92,8 @@ The SharePoint data source is used to synchronize SharePoint site document libra
 - **Tenant ID**: Fill in the Microsoft Entra ID tenant ID.
 - **Client ID**: Fill in the client ID from the app registration.
 - **Client secret**: Fill in the client secret from the app registration.
+- **Folder paths (optional)**: Specify one or more SharePoint folder paths to synchronize (for example, `/Shared Documents/ProjectA`). Leave empty to synchronize the entire site.
+- **Include subfolders**: Choose whether to recursively synchronize files inside nested subfolders when folder paths are configured (enabled by default).
 - **Sync deleted files**: After this is enabled, content deleted from the external system is removed from the Dataset index.
 
 ![SharePoint](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/SharePoint.jpg)

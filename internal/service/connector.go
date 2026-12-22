@@ -1130,6 +1130,10 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 		}
 	}
 
+	reindex := req != nil && req.Config != nil &&
+		strings.EqualFold(connector.Source, "sharepoint") &&
+		!syncerconnector.SharePointScopeEqual(connector.Config, req.Config)
+
 	if len(updates) > 0 {
 		if err = s.connectorDAO.UpdateByID(ctx, dao.DB, connectorID, updates); err != nil {
 			return nil, common.CodeServerError, err
@@ -1141,7 +1145,7 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 			if err = s.cancelConnectorTasks(ctx, connectorID); err != nil {
 				return nil, common.CodeServerError, err
 			}
-			taskIDs, err := s.connectorDAO.ScheduleConnectorTasks(ctx, dao.DB, connectorID)
+			taskIDs, err := s.connectorDAO.ScheduleConnectorTasksWithReindex(ctx, dao.DB, connectorID, reindex)
 			if err != nil {
 				return nil, common.CodeServerError, err
 			}
@@ -1151,7 +1155,7 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 				return nil, common.CodeServerError, err
 			}
 		} else if isConnectorScheduleStatus(req.Status) {
-			taskIDs, err := s.connectorDAO.ScheduleConnectorTasks(ctx, dao.DB, connectorID)
+			taskIDs, err := s.connectorDAO.ScheduleConnectorTasksWithReindex(ctx, dao.DB, connectorID, reindex)
 			if err != nil {
 				return nil, common.CodeServerError, err
 			}

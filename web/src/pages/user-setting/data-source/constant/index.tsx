@@ -1357,6 +1357,27 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       required: true,
       placeholder: 'Client secret from your app registration',
     },
+    {
+      label: t('setting.dataSourceFieldFolderPaths'),
+      name: 'config.folder_paths',
+      type: FormFieldType.Tag,
+      required: false,
+      placeholder: '/Shared Documents/ProjectA',
+      tooltip: t('setting.sharepointFolderPathsTip'),
+    },
+    {
+      label: t('setting.dataSourceFieldIncludeSubfolders'),
+      name: 'config.include_subfolders',
+      type: FormFieldType.Switch,
+      required: false,
+      defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
+      tooltip: t('setting.sharepointIncludeSubfoldersTip'),
+      shouldRender: (values: any) =>
+        Array.isArray(values?.config?.folder_paths) &&
+        values.config.folder_paths.length > 0,
+    },
   ],
   [DataSourceKey.JIRA]: jiraConstant(t),
   [DataSourceKey.WEBDAV]: [
@@ -2793,6 +2814,8 @@ export const DataSourceFormDefaultValues = {
     name: '',
     source: DataSourceKey.SHAREPOINT,
     config: {
+      folder_paths: [],
+      include_subfolders: true,
       credentials: {
         site_url: '',
         tenant_id: '',
