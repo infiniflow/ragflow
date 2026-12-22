@@ -950,12 +950,6 @@ func (e *Ingestor) workerLoop(w *worker) {
 	}
 }
 
-func (e *Ingestor) executeMemoryTask(ctx context.Context, taskCtx *taskpkg.TaskContext) {
-	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, e.heartbeatInterval).WithContext(ctx)
-	hb.Start()
-	e.executeMemoryTaskWithHeartbeat(ctx, taskCtx, hb)
-}
-
 // executeMemoryTaskWithHeartbeat settles a memory handle with the heartbeat
 // that the receiving worker started before admission.
 func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat) {

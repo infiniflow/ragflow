@@ -211,6 +211,7 @@ func TestMemoryExtractionTopicSetting(t *testing.T) {
 			msg := MemoryMessage{AgentID: "agent-1", SessionID: "session-1", UserInput: "plan the export", AgentResponse: "draft it"}
 			task, record := buildMemoryTaskRecords(42, "mem-1", msg)
 			record.State = entity.MemoryTaskStateExtracted
+			record.LeaseOwner, record.LeaseExpiresAt = "", nil
 			record.Extraction = entity.JSONSlice{}
 			if err := svc.insertMemoryTask(t.Context(), task, record); err != nil {
 				t.Fatal(err)

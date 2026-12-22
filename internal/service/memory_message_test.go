@@ -199,6 +199,7 @@ func setupMemoryMessageTestDB(t *testing.T) {
 		&entity.TenantModel{},
 		&entity.Task{},
 		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 	); err != nil {
 		t.Fatalf("failed to migrate memory test tables: %v", err)
 	}
@@ -754,6 +755,10 @@ func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 	}
 	if !strings.Contains(detail, "message store is not initialized") {
 		t.Fatalf("saveAgentMessage as owner detail = %q, want message-store failure after memory lookup", detail)
+	}
+	var work entity.MemoryTask
+	if err := dao.DB.Where("memory_id = ?", "mem-owned").Take(&work).Error; err != nil || work.State != entity.MemoryTaskStateFailed || work.AttemptCount != 0 {
+		t.Fatalf("failed raw write %+v %v", work, err)
 	}
 }
 

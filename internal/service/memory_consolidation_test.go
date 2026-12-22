@@ -454,14 +454,14 @@ func TestMemoryConsolidationStateTransitions(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed owner task: %v", err)
 	}
-	acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-a", now)
+	acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-a", 1, now)
 	if err != nil || !acquired {
 		t.Fatalf("MarkRunning = %v, %v", acquired, err)
 	}
-	if acquired, err = stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-b", now); err != nil || acquired {
+	if acquired, err = stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-b", 1, now); err != nil || acquired {
 		t.Fatalf("second MarkRunning = %v, %v (must be exclusive)", acquired, err)
 	}
-	if err := stateDAO.MarkConsolidated(t.Context(), db, "mem-1", now); err != nil {
+	if err := stateDAO.Save(t.Context(), db, &entity.MemoryConsolidation{MemoryID: "mem-1", Status: entity.MemoryConsolidationIdle, ConsolidatedAt: &now}, now); err != nil {
 		t.Fatalf("MarkConsolidated: %v", err)
 	}
 	state, err = stateDAO.Get(t.Context(), db, "mem-1")
@@ -471,7 +471,7 @@ func TestMemoryConsolidationStateTransitions(t *testing.T) {
 	if state.ConsolidatedAt == nil || !state.ConsolidatedAt.Equal(now) {
 		t.Fatalf("consolidated_at = %v, want %v", state.ConsolidatedAt, now)
 	}
-	if err := stateDAO.MarkFailed(t.Context(), db, "mem-1", "boom", now); err != nil {
+	if err := stateDAO.Save(t.Context(), db, &entity.MemoryConsolidation{MemoryID: "mem-1", Status: entity.MemoryConsolidationFailed, LastError: "boom"}, now); err != nil {
 		t.Fatalf("MarkFailed: %v", err)
 	}
 	state, err = stateDAO.Get(t.Context(), db, "mem-1")
@@ -503,13 +503,13 @@ func TestListStaleFindsRecoverableStates(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-fresh", now); err != nil {
 		t.Fatalf("Request fresh: %v", err)
 	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-fresh", "task-running", now); err != nil || !acquired {
+	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-fresh", "task-running", 1, now); err != nil || !acquired {
 		t.Fatalf("MarkRunning fresh = %v, %v", acquired, err)
 	}
 	if err := stateDAO.Request(t.Context(), db, "mem-stuck", old); err != nil {
 		t.Fatalf("Request stuck: %v", err)
 	}
-	want, err := stateDAO.MarkRunning(t.Context(), db, "mem-stuck", "task-stuck", old)
+	want, err := stateDAO.MarkRunning(t.Context(), db, "mem-stuck", "task-stuck", 1, old)
 	if err != nil || !want {
 		t.Fatalf("MarkRunning stuck = %v, %v", want, err)
 	}
@@ -532,40 +532,7 @@ func TestListStaleFindsRecoverableStates(t *testing.T) {
 	}
 }
 
-// TestOwnerTaskActiveFollowsTheLease pins the liveness test the reconciler uses
-// to tell a pass that is still running from the row a dead worker left behind.
-func TestOwnerTaskActiveFollowsTheLease(t *testing.T) {
-	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	db := testutil.SetupTestDB(t, &entity.MemoryConsolidation{}, &entity.MemoryTask{})
-	stateDAO := dao.NewMemoryConsolidationDAO()
-
-	if active, err := stateDAO.OwnerTaskActive(t.Context(), db, "", now); err != nil || active {
-		t.Fatalf("OwnerTaskActive(empty) = %v, %v", active, err)
-	}
-	live := now.Add(time.Minute)
-	dead := now.Add(-time.Minute)
-	for _, task := range []*entity.MemoryTask{
-		{TaskID: "live", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate, State: entity.MemoryTaskStatePending, LeaseExpiresAt: &live, Input: entity.JSONMap{}},
-		{TaskID: "expired", MemoryID: "mem-2", Kind: entity.MemoryTaskKindConsolidate, State: entity.MemoryTaskStatePending, LeaseExpiresAt: &dead, Input: entity.JSONMap{}},
-		{TaskID: "done", MemoryID: "mem-3", Kind: entity.MemoryTaskKindConsolidate, State: entity.MemoryTaskStateCompleted, LeaseExpiresAt: &live, Input: entity.JSONMap{}},
-	} {
-		if err := db.Create(task).Error; err != nil {
-			t.Fatalf("create %s: %v", task.TaskID, err)
-		}
-	}
-	for taskID, want := range map[string]bool{"live": true, "expired": false, "done": false, "missing": false} {
-		active, err := stateDAO.OwnerTaskActive(t.Context(), db, taskID, now)
-		if err != nil {
-			t.Fatalf("OwnerTaskActive(%s): %v", taskID, err)
-		}
-		if active != want {
-			t.Fatalf("OwnerTaskActive(%s) = %v, want %v", taskID, active, want)
-		}
-	}
-}
-
-// TestMarkRunningTakesOverStalePass pins crash recovery: a running state whose
-// owning task lost its lease is taken over instead of blocking forever.
+// The same durable task keeps ownership while its worker lease is expired.
 func TestMarkRunningTakesOverStalePass(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
@@ -574,26 +541,40 @@ func TestMarkRunningTakesOverStalePass(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-1", now); err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	expired := now.Add(-time.Minute)
-	if err := db.Create(&entity.MemoryTask{
-		TaskID: "task-dead", MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate,
-		State: entity.MemoryTaskStatePending, LeaseOwner: "dead-worker", LeaseExpiresAt: &expired,
-		Input: entity.JSONMap{"memory_id": "mem-1"},
-	}).Error; err != nil {
-		t.Fatalf("seed dead task: %v", err)
-	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-dead", now); err != nil || !acquired {
-		t.Fatalf("first MarkRunning = %v, %v", acquired, err)
-	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-new", now); err != nil || !acquired {
-		t.Fatalf("takeover MarkRunning = %v, %v", acquired, err)
-	}
-	state, err := stateDAO.Get(t.Context(), db, "mem-1")
-	if err != nil || state == nil {
-		t.Fatalf("state = %+v, %v", state, err)
-	}
-	if state.OwnerTaskID != "task-new" || state.AttemptCount != 2 {
-		t.Fatalf("state after takeover = %+v", state)
+	for _, tc := range []struct {
+		owner  string
+		status entity.MemoryTaskState
+		live   bool
+		want   bool
+	}{
+		{"live", entity.MemoryTaskStatePending, true, false},
+		{"expired", entity.MemoryTaskStatePending, false, false},
+		{"done", entity.MemoryTaskStateCompleted, true, true},
+		{"missing", "", false, true},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			if tc.status != "" {
+				until := now.Add(-time.Minute)
+				if tc.live {
+					until = now.Add(time.Minute)
+				}
+				if err := db.Create(&entity.MemoryTask{TaskID: tc.owner, MemoryID: "mem-1", Kind: entity.MemoryTaskKindConsolidate,
+					State: tc.status, LeaseOwner: "owner", LeaseExpiresAt: &until, Input: entity.JSONMap{}}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := stateDAO.Save(t.Context(), db, &entity.MemoryConsolidation{MemoryID: "mem-1", Status: entity.MemoryConsolidationRunning, OwnerTaskID: tc.owner, AttemptCount: 1}, now); err != nil {
+				t.Fatal(err)
+			}
+			acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-new", 2, now)
+			if err != nil || acquired != tc.want {
+				t.Fatalf("takeover %v err %v", acquired, err)
+			}
+			state := consolidationState(t, db, "mem-1")
+			if acquired && (state.OwnerTaskID != "task-new" || state.AttemptCount != 2) {
+				t.Fatalf("takeover %+v", state)
+			}
+		})
 	}
 }
 
@@ -607,6 +588,7 @@ type consolidationDocEngine struct {
 	observations []map[string]interface{}
 	inserted     []map[string]interface{}
 	updates      []consolidationUpdate
+	afterUpdate  func()
 	// indexNames records the index every read and write addressed, so the
 	// per-memory Infinity table cannot silently regress to the shared name.
 	indexNames []string
@@ -642,6 +624,9 @@ func (e *consolidationDocEngine) InsertChunks(_ context.Context, chunks []map[st
 func (e *consolidationDocEngine) UpdateChunks(_ context.Context, condition map[string]interface{}, newValue map[string]interface{}, indexName string, _ string) error {
 	e.indexNames = append(e.indexNames, indexName)
 	e.updates = append(e.updates, consolidationUpdate{condition: condition, value: newValue})
+	if e.afterUpdate != nil {
+		e.afterUpdate()
+	}
 	if _, stamped := newValue["consolidated_at"]; stamped && !e.keepRowsAfterStamp {
 		ids, _ := condition["id"].([]string)
 		removed := make(map[string]struct{}, len(ids))
@@ -676,7 +661,7 @@ func (e *consolidationDocEngine) Search(_ context.Context, req *enginetypes.Sear
 func setupConsolidationTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := testutil.SetupTestDB(t,
-		&entity.Memory{}, &entity.User{}, &entity.MemoryTask{},
+		&entity.Memory{}, &entity.User{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.MemoryTask{},
 		&entity.MemoryConsolidation{}, &entity.Task{},
 	)
 	if err := db.Create(&entity.Memory{
@@ -996,7 +981,7 @@ func TestConsolidationFailureMarksSingleRow(t *testing.T) {
 	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
 	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error { return nil }
 	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		return "", context.DeadlineExceeded
+		return "not JSON", nil
 	}
 	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
 		t.Fatalf("seed consolidation state: %v", err)
@@ -1116,7 +1101,7 @@ func TestConsolidationTriageFailsOpen(t *testing.T) {
 }
 
 // TestVerifyMergePrefersTheFirstAcceptedCandidate pins the pair verification: the
-// first candidate the model accepts is the target, and a failed call answers keep.
+// first accepted candidate wins, and a temporary failure stops the pass.
 func TestVerifyMergePrefersTheFirstAcceptedCandidate(t *testing.T) {
 	svc := &MemoryMessageService{}
 	svc.mergeChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
@@ -1126,16 +1111,16 @@ func TestVerifyMergePrefersTheFirstAcceptedCandidate(t *testing.T) {
 		{ID: "mem-1_90", Key: "alice-employer"},
 		{ID: "mem-1_91", Key: "alice-employer-old"},
 	}
-	chosen := svc.verifyMerge(t.Context(), &CreateMemoryResponse{}, "Alice works at Acme.", candidates)
-	if chosen == nil || chosen.ID != "mem-1_90" {
+	chosen, err := svc.verifyMerge(t.Context(), &CreateMemoryResponse{}, "Alice works at Acme.", candidates)
+	if err != nil || chosen == nil || chosen.ID != "mem-1_90" {
 		t.Fatalf("chosen = %+v, want the first candidate", chosen)
 	}
 
 	svc.mergeChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
 		return "", context.DeadlineExceeded
 	}
-	if chosen := svc.verifyMerge(t.Context(), &CreateMemoryResponse{}, "text", candidates); chosen != nil {
-		t.Fatalf("a failed verification must answer keep, got %+v", chosen)
+	if chosen, err := svc.verifyMerge(t.Context(), &CreateMemoryResponse{}, "text", candidates); chosen != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("verification returned %+v, %v", chosen, err)
 	}
 }
 
@@ -1199,7 +1184,7 @@ func TestConsolidationConcurrentPassExitsWithoutWork(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed owner task: %v", err)
 	}
-	if acquired, err := dao.NewMemoryConsolidationDAO().MarkRunning(t.Context(), db, "mem-1", "task-owner", now); err != nil || !acquired {
+	if acquired, err := dao.NewMemoryConsolidationDAO().MarkRunning(t.Context(), db, "mem-1", "task-owner", 1, now); err != nil || !acquired {
 		t.Fatalf("pre-acquire state = %v, %v", acquired, err)
 	}
 	runConsolidationPass(t, svc, db, "task-second")
@@ -1593,7 +1578,7 @@ func TestReconcileMemoryConsolidationsQueuesStaleState(t *testing.T) {
 		t.Fatalf("seed active task: %v", err)
 	}
 
-	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{rows: consolidationTestRows(1)}))
 	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
 		t.Fatalf("ReconcileMemoryConsolidations: %v", err)
 	}

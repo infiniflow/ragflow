@@ -1414,11 +1414,17 @@ func TestMemoryGraphDeploymentAgainstRealES(t *testing.T) {
 			t.Fatalf("recent observations = %+v, %v", observations, err)
 		}
 		row := consolidationSourceRow{MergeGroup: group, Content: "Relevant source fact"}
-		triage := messages.recallTriageCandidates(ctx, memoryResponse, row)
+		triage, err := messages.recallTriageCandidates(ctx, memoryResponse, row)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(triage) != triageCandidateLimit || triage[0].Text != newestObservation["content"] {
 			t.Fatalf("triage candidates = %+v, want the nearest visible observations, capped at %d", triage, triageCandidateLimit)
 		}
-		augmented := messages.augmentObservationsWithRecall(ctx, memoryResponse, group, []consolidationSourceRow{row}, observations)
+		augmented, err := messages.augmentObservationsWithRecall(ctx, memoryResponse, group, []consolidationSourceRow{row}, observations)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(augmented) != 1+memoryConsolidationRecallExtra || augmented[1].Text != observation["content"] {
 			t.Fatalf("augmented observations = %+v, want all %d additional candidates", augmented, memoryConsolidationRecallExtra)
 		}

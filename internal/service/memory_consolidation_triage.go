@@ -317,15 +317,30 @@ func (s *MemoryMessageService) triageConsolidationRows(ctx context.Context, mem 
 	failures := 0
 	var chatter, restates, judged, withCandidates, newRows, changes int
 	for i, row := range rows {
+		if err := memoryTaskContextError(ctx); err != nil {
+			return nil, handled, err
+		}
 		if failures >= triagePassFailureLimit {
 			kept = append(kept, rows[i:]...)
 			return kept, handled, nil
 		}
-		candidates := s.recallTriageCandidates(ctx, mem, row)
+		candidates, err := s.recallTriageCandidates(ctx, mem, row)
+		if err != nil {
+			return nil, handled, err
+		}
 		if len(candidates) > 0 {
 			withCandidates++
 		}
+		if err := memoryTaskContextError(ctx); err != nil {
+			return nil, handled, err
+		}
 		decision, judgeErr := judge(ctx, target, row, candidates)
+		if err := memoryTaskContextError(ctx); err != nil {
+			return nil, handled, err
+		}
+		if isTemporaryConsolidationProviderError(judgeErr) {
+			return nil, handled, judgeErr
+		}
 		if judgeErr != nil {
 			failures++
 			common.Warn(fmt.Sprintf("memory: triage skipped row %s of %s: %v", row.ID, mem.ID, judgeErr))
@@ -387,7 +402,7 @@ func (s *MemoryMessageService) triageConsolidationRows(ctx context.Context, mem 
 // 0.90 cosine, and attaching a row that merely *relates* to an observation drops
 // the detail the row added. A restatement has to be a duplicate, so the recall
 // uses the same 0.90 the merge exchange dedups at.
-func (s *MemoryMessageService) recallTriageCandidates(ctx context.Context, mem *CreateMemoryResponse, row consolidationSourceRow) []consolidationObservation {
+func (s *MemoryMessageService) recallTriageCandidates(ctx context.Context, mem *CreateMemoryResponse, row consolidationSourceRow) ([]consolidationObservation, error) {
 	return s.recallObservationCandidates(ctx, mem, row.MergeGroup, row.Content, memoryConsolidationCandidateSimilarity, triageCandidateLimit, nil)
 }
 
@@ -435,7 +450,7 @@ func modelReferenceOf(mem *CreateMemoryResponse) string {
 
 // triageIsPermanentFailure reports whether retrying would be pointless: the
 // endpoint rejected the request shape, or the driver does not implement Decide at
-// all. A timeout or a 429 is transient and only counts towards the pass limit.
+// all.
 func triageIsPermanentFailure(err error) bool {
 	if err == nil {
 		return false

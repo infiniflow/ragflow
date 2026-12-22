@@ -25,7 +25,7 @@
 // task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
 // Ingestor's shared consumer + worker pool dispatches it by TaskType to
 // HandleSaveToMemoryTask (see internal/ingestion/service/handleAndExecute and
-// executeMemoryTask), which runs LLM extraction for the non-raw memory types
+// executeMemoryTaskWithHeartbeat), which runs LLM extraction for the non-raw memory types
 // configured on the memory and persists the extracted messages with source_id
 // pointing at the raw message so listMemoryMessages can aggregate them under
 // `extract`. Publishing over NATS instead of a Redis stream keeps the worker
@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ragflow/internal/common"
@@ -268,28 +269,32 @@ func (s *MemoryMessageService) HandleSaveToMemoryTask(ctx context.Context, taskI
 	if taskID == "" || leaseOwner == "" {
 		return MemoryTaskLeaveUnsettled, errors.New("memory: task id and lease owner are required")
 	}
-	if s.memoryTaskDAO == nil {
-		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
+	if s.memories == nil || s.memoryTaskDAO == nil || s.memories.db == nil {
+		return MemoryTaskLeaveUnsettled, errors.New("memory: missing task storage")
 	}
 
-	task, acquired, err := s.memoryTaskDAO.Claim(ctx, s.memories.db, taskID, leaseOwner, memoryNow(), memoryTaskLeaseTTL)
+	claim, acquired, err := s.memoryTaskDAO.Claim(ctx, s.memories.db, taskID, leaseOwner, memoryNow(), memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return s.failTaskMissingDurableState(ctx, taskID)
 		}
 		return MemoryTaskLeaveUnsettled, fmt.Errorf("memory: claim task %s: %w", taskID, err)
 	}
+	task := claim.MemoryTask
 	if !acquired {
 		switch task.State {
 		case entity.MemoryTaskStateCompleted, entity.MemoryTaskStateFailed:
 			return MemoryTaskAcknowledge, nil
-		case entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored:
+		case entity.MemoryTaskStatePreparing, entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored:
 			return MemoryTaskLeaveUnsettled, nil
 		default:
 			return MemoryTaskAcknowledge, fmt.Errorf("memory: task %s has unknown state %q", taskID, task.State)
 		}
 	}
 
+	if claim.FinalizeOnly {
+		return s.finalizeMemoryTask(ctx, task, leaseOwner)
+	}
 	return s.runClaimedMemoryTask(ctx, task, leaseOwner)
 }
 
@@ -298,18 +303,8 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	if task.LeaseExpiresAt == nil {
 		return MemoryTaskLeaveUnsettled, fmt.Errorf("memory: claimed task %s has no lease expiration", task.TaskID)
 	}
-	leaseExpiresAt := *task.LeaseExpiresAt
-	runCtx, cancel := context.WithCancel(ctx)
-	renewErr := make(chan error, 1)
-	renewDone := make(chan struct{})
-	go func() {
-		defer close(renewDone)
-		s.renewMemoryTaskLease(runCtx, cancel, task.TaskID, leaseOwner, leaseExpiresAt, renewErr)
-	}()
-	defer func() {
-		cancel()
-		<-renewDone
-	}()
+	runCtx, stop, renewErr := s.startMemoryLease(ctx, task, leaseOwner)
+	defer stop()
 
 	resumeTask := s.resumeMemoryTask
 	if s.resumeTask != nil {
@@ -332,7 +327,7 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	select {
 	case leaseErr := <-renewErr:
 		if leaseErr != nil {
-			err = leaseErr
+			err = errors.Join(err, leaseErr)
 		}
 	default:
 	}
@@ -346,29 +341,21 @@ func (s *MemoryMessageService) persistMemoryTaskFailure(ctx context.Context, tas
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), memoryTaskFailureWriteTimeout)
 	defer cancel()
 
-	var (
-		updated bool
-		err     error
-		action  string
-	)
-	now := memoryNow()
+	// The stored checkpoint can finish its SQL handoff after the final lease.
+	if task.State == entity.MemoryTaskStateStored && task.AttemptCount >= memoryTaskMaxAttempts {
+		return MemoryTaskLeaveUnsettled, runErr
+	}
 	reportedErr := runErr
-	if !errors.Is(runErr, errPermanentMemoryTask) && task.AttemptCount >= memoryTaskMaxAttempts {
+	terminal := errors.Is(runErr, errPermanentMemoryTask) || task.AttemptCount >= memoryTaskMaxAttempts
+	if !errors.Is(runErr, errPermanentMemoryTask) && terminal {
 		reportedErr = fmt.Errorf("memory: task failed after %d attempts: %w", task.AttemptCount, runErr)
 	}
-	if errors.Is(runErr, errPermanentMemoryTask) || task.AttemptCount >= memoryTaskMaxAttempts {
-		action = "mark failed"
-		updated, err = s.memoryTaskDAO.MarkFailed(persistCtx, s.memories.db, task.TaskID, leaseOwner, reportedErr.Error(), now)
-	} else {
-		action = "schedule retry"
-		nextRetryAt := now.Add(memoryTaskRetryDelay(task.AttemptCount))
-		updated, err = s.memoryTaskDAO.ScheduleRetry(persistCtx, s.memories.db, task.TaskID, leaseOwner, now, nextRetryAt, reportedErr.Error())
-	}
-	if err != nil {
+	if err := s.recordMemoryFailure(persistCtx, task, leaseOwner, reportedErr.Error(), terminal); err != nil {
+		action := "schedule retry"
+		if terminal {
+			action = "mark failed"
+		}
 		return MemoryTaskLeaveUnsettled, errors.Join(reportedErr, fmt.Errorf("memory: %s for task %s: %w", action, task.TaskID, err))
-	}
-	if !updated {
-		return MemoryTaskLeaveUnsettled, errors.Join(reportedErr, fmt.Errorf("memory: %s for task %s: lease is no longer owned by this worker", action, task.TaskID))
 	}
 	return MemoryTaskAcknowledge, reportedErr
 }
@@ -376,9 +363,6 @@ func (s *MemoryMessageService) persistMemoryTaskFailure(ctx context.Context, tas
 // failTaskMissingDurableState makes an unfinished task visible as failed
 // instead of silently acknowledging a delivery that cannot resume.
 func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, taskID string) (MemoryTaskDisposition, error) {
-	if s.taskDAO == nil {
-		s.taskDAO = dao.NewTaskDAO()
-	}
 	task, err := s.taskDAO.GetByID(ctx, s.memories.db, taskID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -426,6 +410,33 @@ func memoryTaskRetryDelay(attemptCount int) time.Duration {
 	return delay
 }
 
+type memoryLeaseKey struct{}
+
+func memoryTaskContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if expiry, ok := ctx.Value(memoryLeaseKey{}).(*atomic.Int64); ok && memoryNow().UnixNano() >= expiry.Load() {
+		return dao.ErrMemoryTaskLeaseLost
+	}
+	return nil
+}
+
+// startMemoryLease keeps both source writes and worker passes fenced.
+func (s *MemoryMessageService) startMemoryLease(ctx context.Context, task *entity.MemoryTask, owner string) (context.Context, func(), <-chan error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	expiry := &atomic.Int64{}
+	expiry.Store(task.LeaseExpiresAt.UnixNano())
+	runCtx = context.WithValue(runCtx, memoryLeaseKey{}, expiry)
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(done)
+		s.renewMemoryTaskLease(runCtx, cancel, task.TaskID, owner, *task.LeaseExpiresAt, errCh)
+	}()
+	return runCtx, func() { cancel(); <-done }, errCh
+}
+
 // renewMemoryTaskLease retries transient renewal failures while the last
 // confirmed lease has time for another attempt, and cancels execution when
 // ownership is lost or the lease is too close to expiry.
@@ -437,20 +448,19 @@ func (s *MemoryMessageService) renewMemoryTaskLease(ctx context.Context, cancel 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			renewedAt := memoryNow()
 			renewCtx, renewCancel := context.WithTimeout(ctx, memoryTaskLeaseRenewTimeout)
-			renewed, err := s.memoryTaskDAO.RenewLease(renewCtx, s.memories.db, taskID, leaseOwner, renewedAt, memoryTaskLeaseTTL)
+			expiry, err := s.memoryTaskDAO.RenewLease(renewCtx, s.memories.db, taskID, leaseOwner, memoryNow, memoryTaskLeaseTTL)
 			renewCancel()
-			if err == nil && renewed {
-				leaseExpiresAt = renewedAt.Add(memoryTaskLeaseTTL)
+			if err == nil {
+				leaseExpiresAt = expiry
+				if deadline, ok := ctx.Value(memoryLeaseKey{}).(*atomic.Int64); ok {
+					deadline.Store(expiry.UnixNano())
+				}
 				continue
 			}
-			if err != nil && memoryNow().Add(memoryTaskLeaseRenewInterval).Before(leaseExpiresAt) {
+			if !errors.Is(err, dao.ErrMemoryTaskLeaseLost) && memoryNow().Add(memoryTaskLeaseRenewInterval).Before(leaseExpiresAt) {
 				common.Warn(fmt.Sprintf("memory: renew task %s lease failed, will retry", taskID), zap.Error(err))
 				continue
-			}
-			if err == nil {
-				err = errors.New("lease is no longer owned by this worker")
 			}
 			select {
 			case errCh <- fmt.Errorf("memory: renew task %s lease: %w", taskID, err):
@@ -483,13 +493,19 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 	}
 
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := memoryTaskContextError(ctx); err != nil {
 			return err
 		}
 		switch task.State {
 		case entity.MemoryTaskStatePending:
 			if err := loadInput(); err != nil {
 				return err
+			}
+			prepared, _ := task.Input[memorySourcePreparationKey].(bool)
+			if !prepared {
+				if err := s.verifyLegacyMemorySource(ctx, task); err != nil {
+					return err
+				}
 			}
 			extraction, extractErr := s.extractMemoryTask(ctx, task, msg)
 			if extractErr != nil {
@@ -499,7 +515,7 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			if encodeErr != nil {
 				return fmt.Errorf("memory: encode task %s extraction: %w", task.TaskID, encodeErr)
 			}
-			updated, persistErr := s.memoryTaskDAO.PersistExtraction(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow(), encoded)
+			updated, persistErr := s.memoryTaskDAO.PersistExtraction(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow, encoded)
 			if persistErr != nil {
 				return fmt.Errorf("memory: persist task %s extraction: %w", task.TaskID, persistErr)
 			}
@@ -508,7 +524,7 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			}
 			task.Extraction = encoded
 			task.State = entity.MemoryTaskStateExtracted
-			_ = s.updateTaskProgress(ctx, task.TaskID, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
+			_ = s.updateTaskProgress(ctx, task, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
 
 		case entity.MemoryTaskStateExtracted:
 			if err := loadInput(); err != nil {
@@ -520,53 +536,28 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			if err := s.storeMemoryTaskExtraction(ctx, task, msg); err != nil {
 				return err
 			}
-			updated, storeErr := s.memoryTaskDAO.MarkStored(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow())
+			updated, storeErr := s.memoryTaskDAO.MarkStored(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow)
 			if storeErr != nil {
 				return fmt.Errorf("memory: mark task %s stored: %w", task.TaskID, storeErr)
 			}
 			if !updated {
-				return fmt.Errorf("memory: task %s lost its lease before storage checkpoint", task.TaskID)
+				return fmt.Errorf("memory: task %s before storage checkpoint: %w", task.TaskID, dao.ErrMemoryTaskLeaseLost)
 			}
 			task.State = entity.MemoryTaskStateStored
-			mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
-			if cfgErr == nil && s.memories.effectiveIngestConfig().WriteTopics && mem.Memory.MemoryType != dao.MemoryTypeRaw {
+			if s.memories.effectiveIngestConfig().WriteTopics {
+				mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
+				if cfgErr != nil || mem.Memory.MemoryType == dao.MemoryTypeRaw {
+					continue
+				}
 				// The session's own order is a property no fact row carries: one
 				// statement is one claim, and a question about the order the user
 				// raised things cannot be answered from claims alone. Derive it
 				// here, where the transcript is in hand and the order is known.
 				s.storeSessionTopics(ctx, mem, msg, task)
 			}
-			if len(task.Extraction) > 0 {
-				// Extraction stored rows; merge them into observations. The pass
-				// runs on its own durable task, so a failure here only delays
-				// consolidation and never fails the extraction that just stored.
-				//
-				// Whether it is safe to queue that pass now depends on the rest
-				// of the memory's extraction: a pass started while another
-				// window is still being written folds a row set that is about to
-				// change, finds more work, and is owed another pass for as long
-				// as the extraction lasts. The row is parked as waiting instead,
-				// and the extraction that stores the last window promotes it.
-				if cfgErr == nil {
-					s.requestConsolidationAfterExtraction(ctx, mem, task)
-				} else {
-					common.Warn(fmt.Sprintf("memory: skip consolidation request for %s: %v", task.MemoryID, cfgErr))
-				}
-			}
 
 		case entity.MemoryTaskStateStored:
-			progressMsg := "Message saved successfully."
-			if len(task.Extraction) == 0 {
-				progressMsg = memoryNoExtractionProgress
-			}
-			completed, completeErr := s.memoryTaskDAO.Complete(ctx, s.memories.db, task.TaskID, leaseOwner, progressMsg, memoryNow())
-			if completeErr != nil {
-				return fmt.Errorf("memory: complete task %s: %w", task.TaskID, completeErr)
-			}
-			if !completed {
-				return fmt.Errorf("memory: task %s lost its lease before completion", task.TaskID)
-			}
-			return nil
+			return s.completeExtraction(ctx, task, leaseOwner)
 
 		case entity.MemoryTaskStateCompleted, entity.MemoryTaskStateFailed:
 			return nil
@@ -707,7 +698,7 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// reference); the legacy tenant_llm_id column is no longer read.
 	llmRef := mem.LLMID
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
-	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
+	_ = s.updateTaskProgress(ctx, task, 0.15, "Prepared conversation and models.")
 
 	// The conversation is handed over as windows and each window gets its own
 	// extraction call (the compile stage is told ChunksPerBatch=1). Extraction
@@ -1078,15 +1069,13 @@ func normalizeMemoryTime(value string) (string, bool) {
 
 // updateTaskProgress stamps and persists the UI progress projection. Durable
 // execution decisions never read this value.
-func (s *MemoryMessageService) updateTaskProgress(ctx context.Context, taskID string, progress float64, msg string) error {
-	if s == nil || s.taskDAO == nil {
-		return errors.New("memory: nil task DAO")
+func (s *MemoryMessageService) updateTaskProgress(ctx context.Context, task *entity.MemoryTask, progress float64, msg string) error {
+	if s == nil || s.memoryTaskDAO == nil || task == nil || task.TaskID == "" || task.LeaseOwner == "" {
+		return errors.New("memory: missing task or lease")
 	}
-	if taskID == "" {
-		return errors.New("memory: empty task id")
-	}
-	stamped := time.Now().Format(memoryTimeLayout) + " " + msg
-	if err := s.taskDAO.UpdateProgress(ctx, s.memories.db, taskID, progress, stamped); err != nil {
+	now := memoryNow()
+	stamped := now.Format(memoryTimeLayout) + " " + msg
+	if err := s.memoryTaskDAO.UpdateProgress(ctx, s.memories.db, task.TaskID, task.LeaseOwner, memoryNow, progress, stamped); err != nil {
 		common.Warn("memory: update task progress failed", zap.Error(err))
 		return err
 	}

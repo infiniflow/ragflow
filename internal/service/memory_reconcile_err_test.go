@@ -27,14 +27,7 @@ import (
 	"ragflow/internal/ingestion/testutil"
 )
 
-// TestReconcileMemoryTasksNeverStrandsOnLookupFailure is a regression guard for
-// the dead-code removal in ReconcileMemoryTasks. The old `if err != nil {
-// continue }` after resolveMemoryTenant could never fire (resolveMemoryTenant
-// swallows lookup failures and returns a nil error) and would have stranded the
-// wake-up had the seam ever errored. This asserts the two properties that must
-// hold regardless: a lookup failure (here a deleted memory whose config cannot
-// be resolved) is a benign fallback to the default lane — the wake-up is still
-// published and no spurious reconcile error is surfaced.
+// An unresolved tenant still receives a wake-up on the default lane.
 func TestReconcileMemoryTasksNeverStrandsOnLookupFailure(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)

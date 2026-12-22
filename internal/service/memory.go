@@ -2294,15 +2294,26 @@ func memoryFusionWeights(keywordsSimilarityWeight float64) string {
 	return fmt.Sprintf("%.6g,%.6g", textWeight, vectorWeight)
 }
 
+// Preserve whether lookup failed before getting to the provider.
+type memoryQueryEmbeddingError struct{ error }
+
+func (e memoryQueryEmbeddingError) Unwrap() error { return e.error }
+
 func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question string, memory *entity.Memory, topN int, similarityThreshold float64) (*enginetypes.MatchDenseExpr, error) {
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
+	}
 	embeddingModel, err := NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, memory.TenantID), memory.EmbdID)
 	if err != nil {
 		return nil, err
 	}
 	// Query: true — the memory store is searched by question.
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
+	}
 	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil)
 	if err != nil {
-		return nil, err
+		return nil, memoryQueryEmbeddingError{err}
 	}
 	if len(embeddings) == 0 || len(embeddings[0].Embedding) == 0 {
 		return nil, errors.New("embedding response is empty")
@@ -2658,7 +2669,7 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, memoryID string, 
 	}).(map[string]interface{}), nil
 }
 
-// memoryTaskProgress reports the extraction tasks that have not reached a
+// memoryTaskProgress reports extraction and consolidation tasks without a
 // terminal state. Ingestion is asynchronous: the write returns before a worker
 // claims the task, and during that window the memory still has no facts, so a
 // client that only watches the row set concludes "settled" while the memory is

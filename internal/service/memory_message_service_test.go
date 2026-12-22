@@ -115,7 +115,7 @@ func TestQueueSaveToMemoryTaskClassifiesMemoryLookupErrors(t *testing.T) {
 // task state exists before raw storage and records a visible terminal outcome
 // when that storage cannot start.
 func TestQueueSaveToMemoryTaskMarksDurableTaskFailedWhenRawStorageFails(t *testing.T) {
-	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Memory{}, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -280,7 +280,7 @@ func TestBuildMemoryTaskRecordsShape(t *testing.T) {
 	if memoryTask.TaskID != task.ID || memoryTask.MemoryID != "mem-1" || memoryTask.SourceID != 99 {
 		t.Fatalf("memory task identity = %+v, want task %s/mem-1/99", memoryTask, task.ID)
 	}
-	if memoryTask.State != "pending" || memoryTask.Input["agent_response"] != "hello" {
+	if memoryTask.State != entity.MemoryTaskStatePreparing || memoryTask.Input["agent_response"] != "hello" {
 		t.Fatalf("memory task execution data = %+v", memoryTask)
 	}
 }

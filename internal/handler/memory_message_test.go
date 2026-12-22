@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -556,7 +557,7 @@ func TestAnswerMemoryReportsInvalidArguments(t *testing.T) {
 func TestAddMessageIngestLimits(t *testing.T) {
 	db := setupProviderHandlerTestDB(t)
 	seedProviderHandlerModel(t, db)
-	if err := db.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}); err != nil {
+	if err := db.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}, &entity.MemoryConsolidation{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.Memory{ID: "a", Name: "Memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
@@ -597,6 +598,10 @@ func TestAddMessageIngestLimits(t *testing.T) {
 			if tc.code == common.CodeServerError {
 				queued++
 			}
+			var failed int64
+			if err := db.Model(&entity.MemoryTask{}).Where("state = ? AND attempt_count = 0", entity.MemoryTaskStateFailed).Count(&failed).Error; err != nil || failed != queued {
+				t.Fatalf("failed raw writes %d, want %d: %v", failed, queued, err)
+			}
 			for _, model := range []any{&entity.Task{}, &entity.MemoryTask{}} {
 				var count int64
 				if err := db.Model(model).Count(&count).Error; err != nil || count != queued {
@@ -604,5 +609,60 @@ func TestAddMessageIngestLimits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type consolidationResetStore struct {
+	mockDocEngine
+	engineType string
+	cleared    bool
+}
+
+func (e *consolidationResetStore) GetType() string { return e.engineType }
+
+func (e *consolidationResetStore) UpdateChunks(_ context.Context, _ map[string]any, values map[string]any, _, _ string) error {
+	if engine.IsOceanBaseFamily(e.engineType) {
+		e.cleared = values["remove"] == "consolidation_failed_at"
+	} else {
+		e.cleared = values["consolidation_failed_at"] == ""
+	}
+	return nil
+}
+
+func TestMemoryConsolidationEndpointsReportInsertFailure(t *testing.T) {
+	db := setupProviderHandlerTestDB(t)
+	seedProviderHandlerModel(t, db)
+	if err := db.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}, &entity.MemoryConsolidation{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Memory{ID: "m", Name: "memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER reject_task BEFORE INSERT ON memory_task BEGIN SELECT RAISE(FAIL, 'cannot queue'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	store := &consolidationResetStore{engineType: "seekdb"}
+	h := NewMemoryHandler(service.NewMemoryService(db, store))
+	router := gin.New()
+	router.POST("/memories/:memory_id/consolidate", h.TriggerMemoryConsolidation)
+	router.POST("/memories/:memory_id/consolidation/reset", h.ResetMemoryConsolidation)
+	for _, path := range []string{"consolidate", "consolidation/reset"} {
+		req := httptest.NewRequest(http.MethodPost, "/memories/m/"+path, nil)
+		req = req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1"))
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, req)
+		resp := decodeBody(t, recorder)
+		if resp["code"] != float64(common.CodeServerError) || !strings.Contains(fmt.Sprint(resp["message"]), "cannot queue") {
+			t.Fatalf("%s: %v", path, resp)
+		}
+	}
+	if !store.cleared {
+		t.Fatal("reset never reached the row store")
+	}
+	for _, model := range []any{&entity.Task{}, &entity.MemoryTask{}, &entity.MemoryConsolidation{}} {
+		var n int64
+		if err := db.Model(model).Count(&n).Error; err != nil || n != 0 {
+			t.Fatalf("partial insert %T: %d, %v", model, n, err)
+		}
 	}
 }

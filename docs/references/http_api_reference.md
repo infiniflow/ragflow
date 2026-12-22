@@ -6661,7 +6661,7 @@ Failure
 
 **GET** `/api/v1/memories/{memory_id}/consolidation`
 
-Report the observation consolidation state of a memory. Extraction stores rows; consolidation folds those rows into observations. The response also appears as `consolidation` in the list-messages response, next to `observations`.
+Report the observation consolidation state of a memory. Consolidation folds extracted rows into observations. The response also appears as `consolidation` in the list-messages response, next to `observations`.
 
 #### Request
 
@@ -6694,21 +6694,26 @@ Success
     "data": {
         "status": "idle",
         "consolidated_at": "2026-11-28 10:00:00",
-        "attempt_count": 1,
+        "attempt_count": 0,
+        "failed_rows": 0,
         "last_error": ""
     }
 }
 ```
 
-- `status`: `idle` (every stored row has been folded), `pending` (rows await a pass), `running` (a worker holds the memory), or `failed` (the last pass failed; the durable task retries it).
-- `consolidated_at`: when the last successful pass finished, or `null` before the first pass.
-- `last_error`: the last pass's error, when `status` is `failed`.
+| Field | Meaning |
+| --- | --- |
+| `status` | `idle` means there is no pass due. `waiting` means extraction is still in progress. `pending` indicates queued work. `running` indicates an active pass. `failed` indicates a failed pass awaiting retry. `exhausted` requires new facts or a manual retry. |
+| `consolidated_at` | Time of the last successful pass, or `null` before the first success. |
+| `attempt_count` | Attempts in the current sequence, including the first attempt. Both extraction and consolidation allow up to 10 attempts. A successful pass resets this count. |
+| `failed_rows` | Rows isolated after a malformed response persisted on a single-row retry. A pass can finish with isolated rows. |
+| `last_error` | The most recent pass error, including the reason automatic retries stopped. |
 
 ### Trigger memory consolidation
 
 **POST** `/api/v1/memories/{memory_id}/consolidate`
 
-Queue one consolidation pass for a memory. Extraction queues the same pass after it stores rows, so this is the manual entry point used when a pass failed or when the current rows should be folded immediately.
+Request a pass for the current rows or restart an exhausted pass. An existing task is reused. A successful response means the request is durable. If the queue notification fails, a background scan delivers it again.
 
 #### Request
 
@@ -6739,7 +6744,7 @@ The response has the same shape as Get memory consolidation, and reports the sta
 
 **POST** `/api/v1/memories/{memory_id}/consolidation/reset`
 
-Clears the consolidation failure marks from a memory's stored rows and queues a pass. A row a pass could not merge is skipped by every later pass until it is reset, so this is the exit from "this row cannot be merged"; it is also what the messages page's *Retry failed rows* action calls.
+Clear row-level failure marks and request a pass. The *Retry failed rows* action uses this endpoint. If scheduling fails after the marks are cleared, retry the request.
 
 #### Request
 
@@ -6911,7 +6916,7 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
         "memory_id": "6c8983badede11f083f184ba59bc53c7",
         "rows": {"facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
         "tasks": {"outstanding": 0},
-        "consolidation": {"status": "idle", "attempt_count": 3, "failed_rows": 0, "last_error": ""},
+        "consolidation": {"status": "idle", "attempt_count": 0, "failed_rows": 0, "last_error": "", "consolidated_at": "2026-11-28 10:00:00"},
         "settled": true
     },
     "message": "success"
@@ -6919,9 +6924,9 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 ```
 
 - `rows`: `object`. Live row counts per family: extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
-- `tasks.outstanding`: `int`. Extraction tasks that have not reached a terminal state.
-- `consolidation.status`: `string`. One of `idle`, `pending`, `running`, `waiting`, `exhausted`. `waiting` means a pass is parked because extraction still owns rows; `exhausted` means the pass failed often enough that it is no longer scheduled and needs `POST /memories/{memory_id}/consolidation` or new input.
-- `settled`: `bool`. The server's verdict: no outstanding task and no consolidation state above. Use this rather than recomputing the rule.
+- `tasks.outstanding` counts unfinished extraction and consolidation tasks, including raw writes in progress and retries.
+- `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
+- `settled` is true when ingestion has produced output or successfully processed a live raw message, no tasks are outstanding and consolidation is idle. A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
 
 ### Retrieve Memory Facts
 

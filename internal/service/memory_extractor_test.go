@@ -402,7 +402,7 @@ func TestExtractByLLMMarksInvalidModelConfigPermanent(t *testing.T) {
 // rather than stale UI progress, determines where execution resumes.
 func TestHandleSaveToMemoryTaskResumesStoredCheckpoint(t *testing.T) {
 	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC))
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -456,7 +456,7 @@ func TestHandleSaveToMemoryTaskRetriesCompletionFromStored(t *testing.T) {
 	memoryNow = func() time.Time { return now }
 	t.Cleanup(func() { memoryNow = originalNow })
 
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -523,7 +523,7 @@ func TestHandleSaveToMemoryTaskRetriesCompletionFromStored(t *testing.T) {
 // checkpoint skips extraction even when no memory/LLM dependency is available.
 func TestHandleSaveToMemoryTaskResumesExtractedWithoutLLM(t *testing.T) {
 	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC))
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -581,7 +581,7 @@ func TestHandleSaveToMemoryTaskLeavesActiveLeaseUnsettled(t *testing.T) {
 		t.Fatalf("create memory task: %v", err)
 	}
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	if _, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-live-lease", "worker-1", now, memoryTaskLeaseTTL); err != nil || !acquired {
+	if _, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-live-lease", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts); err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
 
@@ -721,11 +721,11 @@ func TestPersistMemoryTaskFailureSchedulesRetry(t *testing.T) {
 	}
 
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry", "worker-1", now, memoryTaskLeaseTTL)
+	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
-	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed, "worker-1", errors.New("temporary failure"))
+	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed.MemoryTask, "worker-1", errors.New("temporary failure"))
 	if err == nil || disposition != MemoryTaskAcknowledge {
 		t.Fatalf("persistMemoryTaskFailure disposition=%v err=%v, want acknowledged failure", disposition, err)
 	}
@@ -753,7 +753,7 @@ func TestPersistMemoryTaskFailureSchedulesRetry(t *testing.T) {
 func TestPersistMemoryTaskFailureStopsAtMaxAttempts(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -778,11 +778,11 @@ func TestPersistMemoryTaskFailureStopsAtMaxAttempts(t *testing.T) {
 	}
 
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-max-attempts", "worker-1", now, memoryTaskLeaseTTL)
+	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-max-attempts", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
-	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed, "worker-1", errors.New("empty response from chat model"))
+	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed.MemoryTask, "worker-1", errors.New("empty response from chat model"))
 	if err == nil || disposition != MemoryTaskAcknowledge || !strings.Contains(err.Error(), "failed after 10 attempts") {
 		t.Fatalf("persistMemoryTaskFailure disposition=%v err=%v, want acknowledged terminal failure", disposition, err)
 	}
@@ -824,7 +824,7 @@ func TestPersistMemoryTaskFailureLeavesDeliveryUnsettledWhenRetryWriteFails(t *t
 	}
 
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry-write-failure", "worker-1", now, memoryTaskLeaseTTL)
+	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry-write-failure", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
@@ -838,7 +838,7 @@ func TestPersistMemoryTaskFailureLeavesDeliveryUnsettledWhenRetryWriteFails(t *t
 		t.Fatalf("create retry trigger: %v", err)
 	}
 
-	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed, "worker-1", errors.New("temporary failure"))
+	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed.MemoryTask, "worker-1", errors.New("temporary failure"))
 	if err == nil || disposition != MemoryTaskLeaveUnsettled {
 		t.Fatalf("persistMemoryTaskFailure disposition=%v err=%v, want unsettled failure", disposition, err)
 	}
@@ -1028,7 +1028,7 @@ func TestRenewMemoryTaskLeaseTimesOutNearExpiry(t *testing.T) {
 // input reaches the terminal state and updates the UI progress projection.
 func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC))
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -1094,13 +1094,16 @@ func TestMemoryTaskRetryDelay(t *testing.T) {
 // TestUpdateTaskProgressReturnsPersistenceError verifies UI projection writes
 // surface persistence failures without becoming execution checkpoints.
 func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
-	db := testutil.SetupTestDB(t, &entity.IngestionTask{})
-	cleanup := testutil.ReplaceDBForTest(t, db)
-	defer cleanup()
-
-	svc := &MemoryMessageService{taskDAO: dao.NewTaskDAO(), memories: NewMemoryService(db, nil)}
-	if err := svc.updateTaskProgress(t.Context(), "mem-task-1", 1.0, "completed"); err == nil {
-		t.Fatal("updateTaskProgress() error = nil, want persistence error")
+	db := testutil.SetupTestDB(t, &entity.MemoryTask{})
+	svc := NewMemoryMessageService(NewMemoryService(db, nil))
+	until := memoryNow().Add(time.Minute)
+	task := &entity.MemoryTask{TaskID: "mem-task-1", MemoryID: "mem-1", LeaseOwner: "test", LeaseExpiresAt: &until, Input: entity.JSONMap{}}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The lease is valid, but there is no task projection table.
+	if err := svc.updateTaskProgress(t.Context(), task, 0.5, "checkpoint"); err == nil || !strings.Contains(err.Error(), "no such table: task") {
+		t.Fatalf("updateTaskProgress error %v, want persistence error", err)
 	}
 }
 

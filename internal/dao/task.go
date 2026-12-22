@@ -56,14 +56,6 @@ func (dao *TaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entit
 	return &task, nil
 }
 
-// UpdateProgress sets the progress and progress message of a task
-func (dao *TaskDAO) UpdateProgress(ctx context.Context, db *gorm.DB, id string, progress float64, progressMsg string) error {
-	return db.WithContext(ctx).Model(&entity.Task{}).Where("id = ?", id).Updates(map[string]any{
-		"progress":     progress,
-		"progress_msg": progressMsg,
-	}).Error
-}
-
 // MarkActiveMemoryTaskFailed marks an unfinished memory task's UI projection
 // as failed without overwriting a task that completed or failed concurrently.
 func (dao *TaskDAO) MarkActiveMemoryTaskFailed(ctx context.Context, db *gorm.DB, id, progressMsg string) (bool, error) {

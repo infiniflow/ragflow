@@ -36,7 +36,7 @@ const (
 	TaskKindIngestion TaskKind = iota
 	// TaskKindMemory is an async memory-extraction task (IngestionTask nil). It
 	// shares the worker pool with ingestion tasks but
-	// runs through executeMemoryTask instead of the ingestion state machine.
+	// runs through executeMemoryTaskWithHeartbeat instead of the ingestion state machine.
 	TaskKindMemory
 )
 
