@@ -85,7 +85,7 @@ Experimente o nosso serviço na nuvem em [https://cloud.ragflow.io](https://clou
 - 2026-11-06 Lançamento do RAGFlow 1.0.0.
 - 2026-09-29 Lançamento do RAGFlow 1.0.0-rc1.
 - 2026-09-10 Adicionada a ingestão de conteúdo da Web por meio de sitemaps.
-- 2026-08-19 Lançado o Knowledge Compilation, que gera Wikis, Graphs, Trees, PageIndex, Mind Maps, Timelines e Skills nos níveis de documento e dataset.
+- 2026-08-19 Lançado o Knowledge Compilation, que gera Wikis, Graphs, Trees, PageIndex, Mind Maps e Skills nos níveis de documento e dataset.
 - 2026-08-19 Lançado o Agentic RAG com os modos de pensamento Low, Medium, High e Ultra.
 - 2026-07-02 Adicionadas a ingestão de dados do Google BigQuery e a sincronização incremental.
 
@@ -105,7 +105,7 @@ Consulte as [notas de versão completas](https://ragflow.io/docs/dev/release_not
 
 ### 🧩 **Compilação de conhecimento (Knowledge Compilation)**
 
-- Organize conteúdo de documentos e conjuntos de dados em artefatos estruturados, como Wiki, Graph, Tree, PageIndex, Mind Map, Timeline e Skills.
+- Organize conteúdo de documentos e conjuntos de dados em artefatos estruturados, como Wiki, Graph, Tree, PageIndex, Mind Map e Skills.
 - Configure modelos de compilação e regras de processamento e visualize, atualize ou gere novamente os artefatos.
 
 ### 🧠 **Recuperação agêntica (Agentic Retrieval)**
