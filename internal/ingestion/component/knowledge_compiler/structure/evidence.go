@@ -286,6 +286,7 @@ func validatePayloadEvidence(
 					"chunk_id": id,
 					"start":    start,
 					"end":      end,
+					"verified": true,
 				})
 				located = true
 				break

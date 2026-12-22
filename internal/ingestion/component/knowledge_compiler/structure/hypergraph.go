@@ -550,6 +550,7 @@ func buildHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig, p
 			"entity_type":      e.draft.rootClass,
 			"depth":            e.draft.depth,
 			"source_chunk_ids": e.chunkIDs,
+			"source_doc_ids":   []string{cfg.DocID},
 			"mention_count":    len(e.draft.facts),
 		})
 	}
@@ -567,6 +568,7 @@ func buildHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig, p
 			// match an entity's name node by equality instead of by full text.
 			"node_value":       acc.fact.val,
 			"source_chunk_ids": acc.chunks,
+			"source_doc_ids":   []string{cfg.DocID},
 			"mention_count":    len(acc.edgeIDs),
 		}
 		keyMeta := map[string]any{}

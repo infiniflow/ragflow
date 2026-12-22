@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -134,8 +135,18 @@ func (s *ChatPipelineService) agenticRag(
 	// lookup spanning both would let a knowledge-library chunk answer a citation
 	// the conversation's own documents were supposed to explain (and the reverse).
 	referenceDatasets := chatDatasetIDs(chat)
-	if len(referenceDatasets) == 0 && ontology != nil {
-		referenceDatasets = filterAuthorizedDatasetIDs(ctx, checkDatasetAccess, userID, ontology.KnowledgeDatasetIDs)
+	if ontology != nil {
+		// A knowledge-layer assertion points at a chunk in the knowledge
+		// dataset, not necessarily in the conversation's document datasets.
+		// Citation lookup therefore has to include the authorized knowledge
+		// datasets as well; otherwise the model's [ID:n] handle resolves to
+		// nothing and the reference payload is empty even though the assertion
+		// and its receipt both claimed a quotation.
+		for _, id := range filterAuthorizedDatasetIDs(ctx, checkDatasetAccess, userID, ontology.KnowledgeDatasetIDs) {
+			if !slices.Contains(referenceDatasets, id) {
+				referenceDatasets = append(referenceDatasets, id)
+			}
+		}
 	}
 
 	go func() {

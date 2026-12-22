@@ -363,11 +363,12 @@ func findActionRow(ctx context.Context, tenantID, templateID, datasetID string, 
 	if datasetID != "" {
 		scope = []string{datasetID}
 	}
-	rows, _, err := ReviewSearch(ctx, tenantID, scope, []string{"id", "kb_id", "name_kwd", "contract", "content_with_weight", "knowledge_graph_kwd"},
+	rows, _, err := ReviewSearch(ctx, tenantID, scope, []string{"id", "kb_id", "name_kwd", "contract", "content_with_weight", "type_kwd"},
 		map[string]interface{}{
 			"id":                       []string{actionID},
 			"compilation_template_ids": []string{templateID},
-			"knowledge_graph_kwd":      []string{"entity"},
+			"type_kwd":                 []string{"entity"},
+			"scope_kwd":                []string{"dataset"},
 		}, nil, 0, 1)
 	if err != nil {
 		return nil, err

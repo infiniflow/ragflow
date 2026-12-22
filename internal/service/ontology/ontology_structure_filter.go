@@ -45,12 +45,49 @@ type OntologyModelRef struct {
 // about a question is a complete request, and the row-kind pin is what keeps
 // navigation clusters, wiki pages and build markers out of the answer.
 //
-// The column is knowledge_graph_kwd rather than type_kwd on purpose: the
-// engines translate that key into `type_kwd IN (...) OR knowledge_graph_kwd IN
-// (...)`, which is the only form that also matches rows written before the
-// column was renamed.
+// type_kwd is the canonical row-kind column. The ontology branch has no
+// historical rows to stay compatible with, so the legacy knowledge_graph_kwd
+// alias is deliberately not used here.
 func OntologyAssertionKindFilter() map[string]interface{} {
-	return map[string]interface{}{"knowledge_graph_kwd": []string{"entity", "relation"}}
+	return map[string]interface{}{"type_kwd": []string{"entity", "relation"}}
+}
+
+// OntologyAssertionScopeFilter pins assertion searches to the dataset-level
+// folded rows.
+//
+// A compiled document produces both doc-level rows (provenance, document graph)
+// and one dataset-level folded row per entity/relation. Searching without the
+// scope pin returns both and counts one assertion twice; the dataset row is the
+// canonical instance and the one the UI/review/action paths also read.
+func OntologyAssertionScopeFilter() map[string]interface{} {
+	return map[string]interface{}{"scope_kwd": []string{"dataset"}}
+}
+
+// OntologyAssertionExclusionFilter removes rows that must never be returned as
+// answerable assertions: rejected review verdicts and action entities (actions
+// are listed/executed by the action layer, not cited as knowledge assertions).
+//
+// The exclusions are a list so every engine negates each clause independently;
+// a single map with two fields would be read as "exclude rows satisfying both"
+// and would let one of the two kinds through.
+func OntologyAssertionExclusionFilter() map[string]interface{} {
+	return map[string]interface{}{
+		"must_not": []interface{}{
+			map[string]interface{}{"review_status_kwd": []string{"rejected"}},
+			map[string]interface{}{"entity_type_kwd": []string{"action"}},
+		},
+	}
+}
+
+// OntologyAssertionBaseFilter combines the conditions every assertion lookup
+// carries: row kind, model scope, compiled version, canonical dataset scope and
+// the hard exclusions. Callers may add structure narrowing on top.
+func OntologyAssertionBaseFilter(templateID string, version int) map[string]interface{} {
+	base := mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(templateID))
+	base = mergeOntologyFilters(base, OntologyVersionFilter(version))
+	base = mergeOntologyFilters(base, OntologyAssertionScopeFilter())
+	base = mergeOntologyFilters(base, OntologyAssertionExclusionFilter())
+	return base
 }
 
 // OntologyScopeFilter pins a knowledge-layer search to the rows one model
@@ -281,7 +318,7 @@ func OntologyStructureFilter(declared datasetartifact.DeclaredOntology, c Ontolo
 	entity := map[string]interface{}{}
 	if types := dedupeStrings(c.EntityTypes); len(types) > 0 {
 		entity["entity_type_kwd"] = expandDeclaredClasses(types, children)
-		entity["knowledge_graph_kwd"] = []string{"entity"}
+		entity["type_kwd"] = []string{"entity"}
 	}
 	assertions := map[string]interface{}{}
 	if properties := dedupeStrings(c.Properties); len(properties) > 0 {
@@ -294,7 +331,7 @@ func OntologyStructureFilter(declared datasetartifact.DeclaredOntology, c Ontolo
 		assertions["to_type_kwd"] = expandDeclaredClasses(to, children)
 	}
 	if len(assertions) > 0 {
-		assertions["knowledge_graph_kwd"] = []string{"relation"}
+		assertions["type_kwd"] = []string{"relation"}
 	}
 
 	switch {

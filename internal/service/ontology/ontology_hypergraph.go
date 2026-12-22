@@ -104,14 +104,14 @@ var ontologyHypernodeRowFields = []string{
 // block's slots), the root it was flattened from, and the chunks it cites.
 var ontologyHyperedgeRowFields = []string{
 	"id", "content_with_weight", "name_kwd", "entity_type_kwd", "depth_int",
-	"mention_count_int", "source_chunk_ids", "doc_id", "doc_ids_kwd", "source_doc_ids",
+	"mention_count_int", "source_chunk_ids", "doc_id", "source_doc_ids",
 }
 
 // OntologyHypernodeKindFilter pins one recall leg to one half of the layer.
 // An empty role is both halves, which no leg asks for: the two halves score
 // against different text and mixing them would rank a value against a key.
 func OntologyHypernodeKindFilter(role string) map[string]interface{} {
-	filter := map[string]interface{}{"knowledge_graph_kwd": []string{"hypernode"}}
+	filter := map[string]interface{}{"type_kwd": []string{"hypernode"}}
 	if role != "" {
 		filter["node_role_kwd"] = []string{role}
 	}
@@ -120,7 +120,7 @@ func OntologyHypernodeKindFilter(role string) map[string]interface{} {
 
 // OntologyHyperedgeKindFilter pins a read to factual blocks.
 func OntologyHyperedgeKindFilter() map[string]interface{} {
-	return map[string]interface{}{"knowledge_graph_kwd": []string{"hyperedge"}}
+	return map[string]interface{}{"type_kwd": []string{"hyperedge"}}
 }
 
 // ontologyHypergraphScopeFilter returns the model and version pins every
@@ -136,7 +136,8 @@ func ontologyHypergraphScopeFilter(req *OntologyABoxRetrievalRequest, version in
 	if req == nil {
 		return nil
 	}
-	return mergeOntologyFilters(OntologyScopeFilter(req.OntologyTemplateID), OntologyVersionFilter(version))
+	scope := mergeOntologyFilters(OntologyScopeFilter(req.OntologyTemplateID), OntologyVersionFilter(version))
+	return mergeOntologyFilters(scope, map[string]interface{}{"scope_kwd": []string{"doc"}})
 }
 
 // ontologyRowReader reads raw rows by filter. It exists as a seam because the
@@ -529,9 +530,9 @@ func (s *OntologyABoxRetrievalService) promoteOntologyEntityNames(
 		return nil, nil
 	}
 	filter := mergeOntologyFilters(ontologyHypergraphScopeFilter(req, version), map[string]interface{}{
-		"knowledge_graph_kwd": []string{"hypernode"},
-		"node_role_kwd":       []string{"value"},
-		"node_value_kwd":      names,
+		"type_kwd":       []string{"hypernode"},
+		"node_role_kwd":  []string{"value"},
+		"node_value_kwd": names,
 	})
 	rows, err := s.rowReader(ctx, scope.TenantIDs[0], req.DatasetIDs, filter,
 		ontologyHypernodeRowFields, len(names)*ontologyHypergraphEdgeTopK*2)

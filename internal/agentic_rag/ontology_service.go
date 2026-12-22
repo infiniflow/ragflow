@@ -122,6 +122,13 @@ type OntologyAssertion struct {
 	// ChunkIDs are the chunks the evidence came from; DocIDs their documents.
 	ChunkIDs []string `json:"chunk_ids"`
 	DocIDs   []string `json:"doc_ids"`
+	// CitableChunkIDs is the subset of ChunkIDs whose source documents are
+	// readable in this turn's document scope. It is internal: the receipt still
+	// lists all ChunkIDs for traceability, but only these may be stamped with a
+	// [ID:n] citation handle. Nil means the check was not computed (callers that
+	// construct assertions directly); an empty non-nil slice means none are
+	// citable.
+	CitableChunkIDs []string `json:"-"`
 	// ReviewStatus is the row's governance state. Unreviewed is set when it is
 	// pending, because in the direct-answer mode a pending assertion is the
 	// whole of the evidence and that has to be visible rather than implied.

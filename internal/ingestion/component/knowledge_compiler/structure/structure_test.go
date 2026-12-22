@@ -1068,8 +1068,14 @@ func TestFilterOutOfOntologyRelationsReportsRejected(t *testing.T) {
 		t.Fatalf("kept = %d rejected = %d, want 0 / 1", len(kept), len(rejected))
 	}
 	got := rejected[0]
-	if kind, _ := got.Meta["kind"].(string); kind != "dropped_relation" {
-		t.Fatalf("kind = %q, want dropped_relation", kind)
+	if kind, _ := got.Meta["kind"].(string); kind != "held" {
+		t.Fatalf("kind = %q, want held", kind)
+	}
+	if heldKind, _ := got.Meta["held_kind"].(string); heldKind != "relation" {
+		t.Fatalf("held_kind = %q, want relation", heldKind)
+	}
+	if heldReason, _ := got.Meta["held_reason"].(string); heldReason != "schema_violation" {
+		t.Fatalf("held_reason = %q, want schema_violation", heldReason)
 	}
 	if side, _ := got.Meta["drop_side"].(string); side != "domain" {
 		t.Fatalf("drop_side = %q, want domain", side)

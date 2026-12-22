@@ -146,8 +146,8 @@ func TestOntologyABoxRetrievalAsksForEntitiesOnlyWhenThePageHasNone(t *testing.T
 	if !containsStringValue(branch, "person") {
 		t.Fatalf("entity leg filter = %#v, want the requested class", leg.Filter)
 	}
-	if kinds, _ := leg.Filter["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
-		t.Fatalf("entity leg kind pin = %#v, want [entity]", leg.Filter["knowledge_graph_kwd"])
+	if kinds, _ := leg.Filter["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
+		t.Fatalf("entity leg kind pin = %#v, want [entity]", leg.Filter["type_kwd"])
 	}
 	if leg.PageSize >= req.TopK {
 		t.Fatalf("entity leg page size = %d, want a reserved slice of top_k=%d", leg.PageSize, req.TopK)

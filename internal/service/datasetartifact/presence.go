@@ -111,9 +111,9 @@ func (s *DatasetArtifactService) hasDatasetStructureWithSourceAccess(ctx context
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter: map[string]any{
-			"knowledge_graph_kwd": []string{"entity"},
-			"scope_kwd":           []string{"dataset"},
-			"compile_kwd":         []string{types.CanonicalCompilationKind(resolved)},
+			"type_kwd":    []string{"entity"},
+			"scope_kwd":   []string{"dataset"},
+			"compile_kwd": []string{types.CanonicalCompilationKind(resolved)},
 		},
 	}
 	return s.hasReadableSourceGroup(ctx, req, canAccess)

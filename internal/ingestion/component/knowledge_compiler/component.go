@@ -719,11 +719,12 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 
 // applyStructureGraphColumns emits the structure-graph row columns shared by the
 // structure and tree variants (_struct_to_doc_storage_doc contract):
-//   - type_kwd: "entity" | "relation" | "dropped_relation" |
+//   - type_kwd: "entity" | "relation" | "held" |
 //     "hyperedge" | "hypernode"
 //   - relations: from_entity_kwd / to_entity_kwd / prop_kwd /
 //     from_type_kwd / to_type_kwd
 //   - entities: name_kwd (lowercased) / entity_type_kwd
+//   - held: held_kind_kwd / held_reason_kwd (the detail stays in content)
 //   - mention_count_int
 //
 // Keeping this in one helper prevents the two variants' storage contracts from
@@ -734,11 +735,22 @@ func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind str
 			return err
 		}
 	}
-	// A dropped assertion carries the same endpoint columns as the relation it
+	if kind == "held" {
+		if v := common.MetaString(p.Meta, "held_kind"); v != "" {
+			if err := doc.SetExtraValue("held_kind_kwd", v); err != nil {
+				return err
+			}
+		}
+		if v := common.MetaString(p.Meta, "held_reason"); v != "" {
+			if err := doc.SetExtraValue("held_reason_kwd", v); err != nil {
+				return err
+			}
+		}
+	}
+	// A held assertion carries the same endpoint columns as the relation it
 	// would have been: the quality panel lists what was rejected exactly the way
-	// it lists what survived, and the reason is in the row's content rather than
-	// in a column of its own (clog.md §2.7 (1)).
-	if kind == "relation" || kind == "dropped_relation" {
+	// it lists what survived.
+	if kind == "relation" || kind == "held" {
 		if v := common.MetaString(p.Meta, "from"); v != "" {
 			if err := doc.SetExtraValue("from_entity_kwd", v); err != nil {
 				return err

@@ -1855,8 +1855,8 @@ func (s *DatasetArtifactService) DeleteDocumentGraph(ctx context.Context, tenant
 	// derived kinds behind would leave a graph that no longer matches the
 	// document it claims to describe.
 	filter := map[string]interface{}{
-		"doc_id":              []string{documentID},
-		"knowledge_graph_kwd": []string{"entity", "relation", "dropped_relation", "hyperedge", "hypernode"},
+		"doc_id":   []string{documentID},
+		"type_kwd": []string{"entity", "relation", "held", "hyperedge", "hypernode"},
 	}
 	chunks, _, err := s.searchCompiled(ctx, tenantID, datasetID, filter, []string{"id"}, 0, 10000, nil)
 	if err != nil {
@@ -2239,6 +2239,9 @@ func KeptEvidence(v interface{}) []map[string]interface{} {
 			continue
 		}
 		if strings.TrimSpace(GraphStr(m["quote"])) == "" {
+			continue
+		}
+		if verified, ok := m["verified"].(bool); ok && !verified {
 			continue
 		}
 		kept = append(kept, m)

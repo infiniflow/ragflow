@@ -106,6 +106,7 @@ func TestReviewScopeFilter_CarriesTheReadersNarrowing(t *testing.T) {
 		"from_type_kwd":        {"component"},
 		"to_type_kwd":          {"site"},
 		"contract_missing_kwd": {"authorization"},
+		"scope_kwd":            {"dataset"},
 	}
 	for key, values := range want {
 		got, ok := scope[key].([]string)
@@ -116,8 +117,8 @@ func TestReviewScopeFilter_CarriesTheReadersNarrowing(t *testing.T) {
 	if len(scope) != len(want) {
 		t.Errorf("unexpected keys: %v", scope)
 	}
-	if empty := reviewScopeFilter(ModelAssertionReviewInput{}); len(empty) != 0 {
-		t.Errorf("an unfiltered read must not narrow anything: %v", empty)
+	if empty := reviewScopeFilter(ModelAssertionReviewInput{}); !reflect.DeepEqual(empty, map[string]interface{}{"scope_kwd": []string{"dataset"}}) {
+		t.Errorf("an unfiltered read must only pin the dataset scope: %v", empty)
 	}
 }
 
@@ -201,13 +202,13 @@ func TestReviewKindFilter_DoesNotMutateBase(t *testing.T) {
 	base := map[string]interface{}{"must_not": map[string]interface{}{"review_status_kwd": []string{"accepted", "rejected"}}}
 	entity := reviewKindFilter(base, "entity")
 	relation := reviewKindFilter(base, "relation")
-	if _, ok := base["knowledge_graph_kwd"]; ok {
+	if _, ok := base["type_kwd"]; ok {
 		t.Fatalf("base filter was mutated: %v", base)
 	}
-	if got := StringSliceValue(entity["knowledge_graph_kwd"]); !reflect.DeepEqual(got, []string{"entity"}) {
+	if got := StringSliceValue(entity["type_kwd"]); !reflect.DeepEqual(got, []string{"entity"}) {
 		t.Errorf("entity kind = %v", got)
 	}
-	if got := StringSliceValue(relation["knowledge_graph_kwd"]); !reflect.DeepEqual(got, []string{"relation"}) {
+	if got := StringSliceValue(relation["type_kwd"]); !reflect.DeepEqual(got, []string{"relation"}) {
 		t.Errorf("relation kind = %v", got)
 	}
 }

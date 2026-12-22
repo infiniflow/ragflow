@@ -328,6 +328,9 @@ func buildRows(ctx context.Context, deps common.Deps, cfg CompileConfig, nodes, 
 			// carries one, else 1 (never a synthesized constant).
 			"mention_count": mentionCountOf(s.payload),
 		}
+		if cfg.DocID != "" {
+			meta["source_doc_ids"] = []string{cfg.DocID}
+		}
 		if s.kind == "entity" {
 			if name := entityName(s.payload); name != "" {
 				meta["name"] = name
@@ -759,19 +762,20 @@ func filterOutOfOntologyRelations(prods []common.Product, parserConfig map[strin
 	return kept, rejected
 }
 
-// droppedRelation turns a rejected assertion into a row of its own
-// (kind "dropped_relation") instead of letting it vanish. It keeps the same
-// endpoint meta a relation carries, so the row lands with prop_kwd /
-// from_entity_kwd / to_entity_kwd / from_type_kwd / to_type_kwd and the quality
-// panel can list what was rejected, count it per property and point the reader
-// at the document it came from. The reason rides in the content, so no column is
-// added for it.
+// droppedRelation turns a rejected assertion into a held row (kind "held",
+// held_kind_kwd=relation, held_reason_kwd=schema_violation) instead of letting
+// it vanish. It keeps the same endpoint meta a relation carries, so the row
+// lands with prop_kwd / from_entity_kwd / to_entity_kwd / from_type_kwd /
+// to_type_kwd and the quality panel can list what was rejected, count it per
+// property and point the reader at the document it came from.
 func droppedRelation(p common.Product, side, prop, observed string, declared []string) common.Product {
-	meta := make(map[string]any, len(p.Meta)+2)
+	meta := make(map[string]any, len(p.Meta)+4)
 	for k, v := range p.Meta {
 		meta[k] = v
 	}
-	meta["kind"] = "dropped_relation"
+	meta["kind"] = "held"
+	meta["held_kind"] = "relation"
+	meta["held_reason"] = "schema_violation"
 	meta["drop_side"] = side
 	out := p
 	out.Meta = meta

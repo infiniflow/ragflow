@@ -343,10 +343,7 @@ func (s *OntologyABoxRetrievalService) Retrieve(ctx context.Context, req *Ontolo
 	// are, not how the question narrows them. Keeping them in the base also
 	// keeps them out of the echoed Filter, where they would read as constraints
 	// the caller asked for.
-	base := mergeOntologyFilters(
-		mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(req.OntologyTemplateID)),
-		OntologyVersionFilter(scopeVersion),
-	)
+	base := OntologyAssertionBaseFilter(req.OntologyTemplateID, scopeVersion)
 	var degrade *agentic_rag.OntologyDegrade
 	structureApplied := false
 	switch {
@@ -565,10 +562,7 @@ func (s *OntologyABoxRetrievalService) searchOntologyEntityRows(
 		limit = topK
 	}
 	filter := mergeOntologyFilters(
-		mergeOntologyFilters(
-			mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(req.OntologyTemplateID)),
-			OntologyVersionFilter(version),
-		),
+		OntologyAssertionBaseFilter(req.OntologyTemplateID, version),
 		OntologyStructureFilter(declared, OntologyStructureConstraints{EntityTypes: applied.EntityTypes}))
 	page, err := s.searchOntologyRows(ctx, scope, req, ontologyFilterWithSkip(filter, req.SkipUnreviewed), limit, similarity)
 	if err != nil || page == nil {
@@ -729,7 +723,10 @@ func scanOntologyCoverage(ctx context.Context, tenantID string, datasetIDs []str
 		limit = ontologyCoverageSampleLimit
 	}
 	want := strings.TrimSpace(templateID)
-	filter := mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyVersionFilter(version))
+	filter := mergeOntologyFilters(
+		mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyAssertionScopeFilter()),
+		mergeOntologyFilters(OntologyVersionFilter(version), OntologyAssertionExclusionFilter()),
+	)
 	for _, datasetID := range datasetIDs {
 		rows, total, err := datasetartifact.GraphRowSearch(ctx, tenantID, datasetID, ontologyCoverageRowFields,
 			filter, nil, 0, limit, nil)

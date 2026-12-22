@@ -178,6 +178,8 @@ var additiveChunkColumns = []columnDefinition{
 	{"review_by_kwd", "VARCHAR(256) NULL"},
 	{"review_note", "LONGTEXT NULL"},
 	{"review_at_flt", "DOUBLE NULL"},
+	{"held_kind_kwd", "VARCHAR(256) NULL"},
+	{"held_reason_kwd", "VARCHAR(256) NULL"},
 	// Hypergraph membership: the ids of the hyperedges a chunk belongs to.
 	{"hyperedge_ids", "ARRAY(VARCHAR(256)) NULL"},
 }

@@ -463,7 +463,8 @@ func (s *CompilationTemplateGovernanceService) DecideAssertions(ctx context.Cont
 			map[string]interface{}{
 				"id":                       ids,
 				"compilation_template_ids": templateIDs,
-				"knowledge_graph_kwd":      []string{"entity", "relation"},
+				"type_kwd":                 []string{"entity", "relation"},
+				"scope_kwd":                []string{"dataset"},
 			}, nil, 0, len(ids))
 		if err != nil {
 			return nil, err
@@ -589,7 +590,8 @@ func reviewCounts(ctx context.Context, tenantID, templateID string, datasetIDs [
 	} {
 		filter := cloneFilter(scope)
 		filter["compilation_template_ids"] = []string{templateID}
-		filter["knowledge_graph_kwd"] = []string{"entity", "relation"}
+		filter["type_kwd"] = []string{"entity", "relation"}
+		filter["scope_kwd"] = []string{"dataset"}
 		applyReviewStatusFilter(filter, bucket.status)
 		_, total, err := ReviewSearch(ctx, tenantID, datasetIDs, []string{"id"}, filter, nil, 0, 1)
 		if err != nil {
@@ -655,8 +657,9 @@ func reviewActionCount(ctx context.Context, tenantID, templateID string, dataset
 	}
 	filter := cloneFilter(scope)
 	filter["compilation_template_ids"] = []string{templateID}
-	filter["knowledge_graph_kwd"] = []string{"entity"}
+	filter["type_kwd"] = []string{"entity"}
 	filter["entity_type_kwd"] = []string{common.ActionEntityType}
+	filter["scope_kwd"] = []string{"dataset"}
 	applyReviewStatusFilter(filter, status)
 	if field != "" {
 		filter["contract_missing_kwd"] = []string{field}
@@ -714,7 +717,7 @@ func applyReviewStatusFilter(filter map[string]interface{}, status AssertionRevi
 // numbers side by side that describe different populations read as one claim
 // about both.
 func reviewScopeFilter(in ModelAssertionReviewInput) map[string]interface{} {
-	filter := map[string]interface{}{}
+	filter := map[string]interface{}{"scope_kwd": []string{"dataset"}}
 	if class := strings.TrimSpace(in.Class); class != "" {
 		filter["entity_type_kwd"] = []string{class}
 	}
@@ -747,7 +750,7 @@ func cloneFilter(src map[string]interface{}) map[string]interface{} {
 // reviewKindFilter pins one row kind on top of the caller's filters.
 func reviewKindFilter(base map[string]interface{}, kind string) map[string]interface{} {
 	out := cloneFilter(base)
-	out["knowledge_graph_kwd"] = []string{kind}
+	out["type_kwd"] = []string{kind}
 	return out
 }
 

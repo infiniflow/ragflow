@@ -54,7 +54,7 @@ func ontologyFieldUnion(groups ...[]string) []string {
 
 // ontologyCoverageRowFields is the minimal projection the coverage scan needs:
 // the class column of entity rows and the property column of assertion rows.
-var ontologyCoverageRowFields = []string{"type_kwd", "knowledge_graph_kwd", "entity_type_kwd", "prop_kwd", "compilation_template_ids"}
+var ontologyCoverageRowFields = []string{"type_kwd", "entity_type_kwd", "prop_kwd", "compilation_template_ids"}
 
 // buildOntologyAssertion converts one compiled row into the digest's assertion
 // form.
@@ -102,16 +102,9 @@ func buildOntologyAssertion(row map[string]interface{}) (agentic_rag.OntologyAss
 	return out, true
 }
 
-// ontologyRowKind reads a compiled row's role.
-//
-// type_kwd is the current column and knowledge_graph_kwd the pre-rename one.
-// Both are read because the filter key of the same name matches either, so a
-// reader that understood only one of them would drop rows the filter returned.
+// ontologyRowKind reads a compiled row's role from type_kwd.
 func ontologyRowKind(row map[string]interface{}) string {
-	if kind := strings.TrimSpace(common.FirstEngineString(row["type_kwd"])); kind != "" {
-		return kind
-	}
-	return strings.TrimSpace(common.FirstEngineString(row["knowledge_graph_kwd"]))
+	return strings.TrimSpace(common.FirstEngineString(row["type_kwd"]))
 }
 
 // ontologyRowAttributes reads an entity's declared datatype values. They are
@@ -152,10 +145,14 @@ func ontologyRowAttributes(raw interface{}) map[string]string {
 	return out
 }
 
-// ontologyRowDocIDs reads the documents a row came from: the single doc_id for
-// per-document rows, and the aggregated source document list for merged ones.
+// ontologyRowDocIDs reads the source documents a row came from. source_doc_ids
+// is written on both doc-level and dataset-level rows; doc_id is only a fallback
+// for a doc-level row, because on a dataset row it stores the dataset id.
 func ontologyRowDocIDs(row map[string]interface{}) []string {
-	out := datasetartifact.StringSliceValue(row["doc_id"], row["doc_ids_kwd"], row["source_doc_ids"])
+	out := datasetartifact.StringSliceValue(row["source_doc_ids"])
+	if len(out) == 0 && strings.TrimSpace(common.FirstEngineString(row["scope_kwd"])) != "dataset" {
+		out = datasetartifact.StringSliceValue(row["doc_id"])
+	}
 	return dedupeStrings(out)
 }
 
@@ -223,6 +220,7 @@ func buildOntologyDigest(
 		if !ok {
 			continue
 		}
+		assertion.CitableChunkIDs = citableOntologyChunks(assertion, documentScope)
 		out.Assertions = append(out.Assertions, assertion)
 		if assertion.ReviewStatus == string(datasetartifact.AssertionReviewUnreviewed) {
 			out.UnreviewedCount++
@@ -296,24 +294,37 @@ func countOntologyCitations(resolvable, unresolvable int, a agentic_rag.Ontology
 	if documentScope == nil {
 		return resolvable + len(chunks), unresolvable
 	}
-	if len(documentScope) == 0 {
+	if len(a.CitableChunkIDs) == 0 {
 		return resolvable, unresolvable + len(chunks)
+	}
+	return resolvable + len(a.CitableChunkIDs), unresolvable + len(chunks) - len(a.CitableChunkIDs)
+}
+
+// citableOntologyChunks returns the assertion's chunks whose documents are
+// readable in this turn's document scope. A nil scope means the turn is not
+// pinned to a document subset, so every source in the authorized datasets is
+// readable. A non-nil scope is checked at document granularity (the finest the
+// row carries).
+func citableOntologyChunks(a agentic_rag.OntologyAssertion, documentScope []string) []string {
+	if len(a.ChunkIDs) == 0 {
+		return []string{}
+	}
+	if documentScope == nil {
+		return append([]string{}, a.ChunkIDs...)
+	}
+	if len(documentScope) == 0 {
+		return []string{}
 	}
 	allowed := make(map[string]struct{}, len(documentScope))
 	for _, id := range documentScope {
 		allowed[strings.TrimSpace(id)] = struct{}{}
 	}
-	readable := false
 	for _, docID := range a.DocIDs {
 		if _, ok := allowed[strings.TrimSpace(docID)]; ok {
-			readable = true
-			break
+			return append([]string{}, a.ChunkIDs...)
 		}
 	}
-	if readable {
-		return resolvable + len(chunks), unresolvable
-	}
-	return resolvable, unresolvable + len(chunks)
+	return []string{}
 }
 
 // ontologyCoverage computes how much of the declared structure the knowledge

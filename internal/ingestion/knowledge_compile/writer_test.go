@@ -528,7 +528,7 @@ func TestWriteMergedStructureKeepsStoredClassesForClasslessBucket(t *testing.T) 
 		"compile_kwd":                   "hypergraph",
 		"compilation_template_ids":      []string{"tpl1"},
 		"compilation_template_kind_kwd": "knowledge_graph",
-		"knowledge_graph_kwd":           "relation",
+		"type_kwd":                      "relation",
 		"from_entity_kwd":               "acme corp",
 		"to_entity_kwd":                 "beta ltd",
 		"from_type_kwd":                 "organization",

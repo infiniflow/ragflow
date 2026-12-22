@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"ragflow/internal/service/datasetartifact"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -174,24 +175,33 @@ func guildOntology() datasetartifact.DeclaredOntology {
 // unnarrowed.
 func assertOntologyBaseFilter(t *testing.T, filter map[string]interface{}, templateID string, version int) {
 	t.Helper()
-	if filter["knowledge_graph_kwd"] == nil {
-		t.Fatalf("filter = %#v, want the row-kind pin", filter)
+	kinds, _ := filter["type_kwd"].([]string)
+	if len(kinds) != 2 || kinds[0] != "entity" || kinds[1] != "relation" {
+		t.Fatalf("filter = %#v, want type_kwd [entity relation]", filter)
 	}
 	ids, _ := filter["compilation_template_ids"].([]string)
 	if len(ids) != 1 || ids[0] != templateID {
 		t.Fatalf("filter = %#v, want the scope pin %q", filter, templateID)
 	}
-	wantLen := 2
+	scopes, _ := filter["scope_kwd"].([]string)
+	if len(scopes) != 1 || scopes[0] != "dataset" {
+		t.Fatalf("filter = %#v, want scope_kwd [dataset]", filter)
+	}
+	wantLen := 4
 	if version > 0 {
-		wantLen = 3
+		wantLen = 5
 		if got, _ := filter["compilation_template_version_int"].(int); got != version {
 			t.Fatalf("filter = %#v, want the version pin %d", filter, version)
 		}
 	} else if _, present := filter["compilation_template_version_int"]; present {
 		t.Fatalf("filter = %#v, want no version pin when no version was resolved", filter)
 	}
+	exclusions, ok := filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("filter = %#v, want rejected and action exclusions", filter)
+	}
 	if len(filter) != wantLen {
-		t.Fatalf("filter = %#v, want exactly the row-kind, scope and version pins", filter)
+		t.Fatalf("filter = %#v, want row-kind, scope, dataset-scope, exclusions and version pins", filter)
 	}
 }
 
@@ -349,7 +359,7 @@ func TestOntologyABoxRetrievalDerivesCandidateConstraintsFromTheQuestion(t *test
 	if !result.StructureApplied || result.Digest.EvidenceLevel != agentic_rag.OntologyEvidenceStructured {
 		t.Fatalf("result = %#v, want a structured retrieval", result)
 	}
-	if result.Filter["prop_kwd"] == nil || result.Filter["knowledge_graph_kwd"] != nil {
+	if result.Filter["prop_kwd"] == nil || result.Filter["type_kwd"] != nil {
 		t.Fatalf("filter echo = %#v, want only the narrowing", result.Filter)
 	}
 }
@@ -380,7 +390,7 @@ func TestOntologyABoxRetrievalAppliesAndEchoesTheExpandedStructure(t *testing.T)
 			t.Fatalf("entity_type_kwd = %v, want %s among the expanded classes", classes, want)
 		}
 	}
-	if kinds, _ := issued.Filter["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
+	if kinds, _ := issued.Filter["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
 		t.Fatalf("kind pin = %v, want the constraint's own kind", kinds)
 	}
 	if issued.PageSize != 5 {
@@ -392,7 +402,7 @@ func TestOntologyABoxRetrievalAppliesAndEchoesTheExpandedStructure(t *testing.T)
 	if result.Digest.EvidenceLevel != agentic_rag.OntologyEvidenceStructured {
 		t.Fatalf("evidence level = %q, want %q", result.Digest.EvidenceLevel, agentic_rag.OntologyEvidenceStructured)
 	}
-	if result.Filter["entity_type_kwd"] == nil || result.Filter["knowledge_graph_kwd"] != nil {
+	if result.Filter["entity_type_kwd"] == nil || result.Filter["type_kwd"] != nil {
 		t.Fatalf("filter echo = %#v, want the expansion and not the kind pin", result.Filter)
 	}
 	if result.SuggestedConstraints.EntityTypes != nil {
@@ -412,9 +422,9 @@ func TestOntologyABoxRetrievalProjectsTheRowsTheDigestReads(t *testing.T) {
 	}
 	projected := svc.searcher.calls[0].SelectFields
 	for _, want := range []string{
-		"content_with_weight", "attr", "source_chunk_ids", "source_doc_ids", "doc_ids_kwd",
+		"content_with_weight", "attr", "source_chunk_ids", "source_doc_ids",
 		"name_kwd", "entity_type_kwd", "prop_kwd", "from_entity_kwd", "to_entity_kwd",
-		"review_status_kwd", "compilation_template_ids", "type_kwd", "knowledge_graph_kwd",
+		"review_status_kwd", "compilation_template_ids", "type_kwd", "scope_kwd",
 	} {
 		if !containsStringValue(projected, want) {
 			t.Fatalf("projection = %v, want %s among the requested columns", projected, want)
@@ -540,7 +550,7 @@ func TestOntologyABoxRetrievalProjectsRowsIntoTheDigest(t *testing.T) {
 			"review_status_kwd":    "unreviewed",
 			"source_chunk_ids":     []string{"c1"},
 			"doc_id":               "doc-1",
-			"doc_ids_kwd":          []string{"doc-1"},
+			"source_doc_ids":       []string{"doc-1"},
 			"content_with_weight":  `{"name":"Ada","evidence":[{"quote":"Ada leads the guild.","chunk_id":"c2"}]}`,
 			"mention_count_int":    2,
 			"compilation_template": "tpl-1",
@@ -616,7 +626,7 @@ func TestOntologyABoxRetrievalCountsUnreadableQuotations(t *testing.T) {
 		"name_kwd":            "ada",
 		"source_chunk_ids":    []string{"c1"},
 		"doc_id":              "doc-1",
-		"doc_ids_kwd":         []string{"doc-1"},
+		"source_doc_ids":      []string{"doc-1"},
 		"content_with_weight": `{"name":"Ada"}`,
 	}}
 	svc := newOntologyTestService(guildScope(), nil, nil,
@@ -718,8 +728,9 @@ func TestOntologyABoxRetrievalExcludesUnreviewedWhenAsked(t *testing.T) {
 	if len(statuses) != 1 || statuses[0] != string(datasetartifact.AssertionReviewAccepted) {
 		t.Fatalf("must = %#v, want only the accepted status selectable", must)
 	}
-	if _, excluded := svc.searcher.calls[0].Filter["must_not"]; excluded {
-		t.Fatalf("filter = %#v, want the accepted selection, not an exclusion list", svc.searcher.calls[0].Filter)
+	exclusions, ok := svc.searcher.calls[0].Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("filter = %#v, want the rejected and action exclusions alongside the accepted selection", svc.searcher.calls[0].Filter)
 	}
 }
 
@@ -770,6 +781,50 @@ func TestOntologyABoxRetrievalRefusesWhenUnwired(t *testing.T) {
 	}
 	if _, err := svc.Retrieve(context.Background(), nil); err == nil {
 		t.Fatal("expected a nil request to be refused")
+	}
+}
+
+// A dataset-level row stores the dataset id in doc_id (the storage shard), so
+// ontologyRowDocIDs must read source_doc_ids and never leak that dataset id as
+// a document citation. A doc-level row has no source_doc_ids and falls back to
+// doc_id.
+func TestOntologyRowDocIDsUsesSourceDocsAndSkipsDatasetShard(t *testing.T) {
+	datasetRow := map[string]interface{}{
+		"scope_kwd":      "dataset",
+		"doc_id":         "kb-1",
+		"source_doc_ids": []string{"doc-1", "doc-2"},
+	}
+	if got := ontologyRowDocIDs(datasetRow); !reflect.DeepEqual(got, []string{"doc-1", "doc-2"}) {
+		t.Fatalf("dataset doc ids = %v, want [doc-1 doc-2]", got)
+	}
+	docRow := map[string]interface{}{
+		"scope_kwd": "doc",
+		"doc_id":    "doc-3",
+	}
+	if got := ontologyRowDocIDs(docRow); !reflect.DeepEqual(got, []string{"doc-3"}) {
+		t.Fatalf("doc row doc ids = %v, want [doc-3]", got)
+	}
+}
+
+// A rejected assertion is excluded by the base filter, and action entities are
+// not assertions. The exclusions are a list so every engine negates each clause
+// independently.
+func TestOntologyAssertionBaseFilterExcludesRejectedAndActions(t *testing.T) {
+	filter := OntologyAssertionBaseFilter("tpl-1", 2)
+	exclusions, ok := filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("must_not = %#v, want rejected and action exclusions", filter["must_not"])
+	}
+	first, _ := exclusions[0].(map[string]interface{})
+	second, _ := exclusions[1].(map[string]interface{})
+	if !reflect.DeepEqual(first["review_status_kwd"], []string{"rejected"}) {
+		t.Fatalf("first exclusion = %#v, want rejected", first)
+	}
+	if !reflect.DeepEqual(second["entity_type_kwd"], []string{"action"}) {
+		t.Fatalf("second exclusion = %#v, want action", second)
+	}
+	if got := filter["scope_kwd"]; !reflect.DeepEqual(got, []string{"dataset"}) {
+		t.Fatalf("scope_kwd = %#v, want [dataset]", got)
 	}
 }
 

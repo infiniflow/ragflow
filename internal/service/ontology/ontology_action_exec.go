@@ -66,12 +66,13 @@ func LoadCompiledAction(ctx context.Context, db *gorm.DB, tenantID, templateID s
 		return nil, nil
 	}
 	rows, _, err := datasetartifact.ReviewSearch(ctx, tenantID, datasetIDs,
-		[]string{"id", "kb_id", "name_kwd", "entity_type_kwd", "contract", "attr", "content_with_weight", "source_chunk_ids"},
+		[]string{"id", "kb_id", "name_kwd", "entity_type_kwd", "contract", "attr", "content_with_weight", "source_chunk_ids", "source_doc_ids", "scope_kwd"},
 		map[string]interface{}{
 			"name_kwd":                 []string{actionName},
 			"compilation_template_ids": []string{templateID},
-			"knowledge_graph_kwd":      []string{"entity"},
+			"type_kwd":                 []string{"entity"},
 			"entity_type_kwd":          []string{common.ActionEntityType},
+			"scope_kwd":                []string{"dataset"},
 		}, nil, 0, 1)
 	if err != nil {
 		return nil, err
@@ -152,8 +153,9 @@ func (s *ActionBindingService) ListModelActions(ctx context.Context, db *gorm.DB
 		[]string{"id", "kb_id", "name_kwd", "contract", "content_with_weight", "review_status_kwd", "scope_kwd", "attr"},
 		map[string]interface{}{
 			"compilation_template_ids": []string{templateID},
-			"knowledge_graph_kwd":      []string{"entity"},
+			"type_kwd":                 []string{"entity"},
 			"entity_type_kwd":          []string{common.ActionEntityType},
+			"scope_kwd":                []string{"dataset"},
 		}, nil, 0, 500)
 	if err != nil {
 		return nil, err
@@ -596,8 +598,9 @@ func (s *ActionBindingService) BackfillActionContracts(ctx context.Context, db *
 		[]string{"id", "kb_id", "contract", "contract_missing_kwd"},
 		map[string]interface{}{
 			"compilation_template_ids": []string{templateID},
-			"knowledge_graph_kwd":      []string{"entity"},
+			"type_kwd":                 []string{"entity"},
 			"entity_type_kwd":          []string{common.ActionEntityType},
+			"scope_kwd":                []string{"dataset"},
 		}, nil, 0, 1000)
 	if err != nil {
 		return 0, err

@@ -209,9 +209,9 @@ func TestCompilationPresenceProbesMatchViewFilters(t *testing.T) {
 	}
 	wantStructureFilter := func(kind string) map[string]any {
 		return map[string]any{
-			"knowledge_graph_kwd": []string{"entity"},
-			"scope_kwd":           []string{"dataset"},
-			"compile_kwd":         []string{kind},
+			"type_kwd":    []string{"entity"},
+			"scope_kwd":   []string{"dataset"},
+			"compile_kwd": []string{kind},
 		}
 	}
 	if graphReq == nil || !reflect.DeepEqual(graphReq.Filter, wantStructureFilter("graph")) {

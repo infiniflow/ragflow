@@ -462,8 +462,8 @@ func TestOntologyInstanceFilter(t *testing.T) {
 	if len(base) != 1 {
 		t.Fatalf("unscoped filter = %v, want only the row kind", base)
 	}
-	if kinds, _ := base["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
-		t.Fatalf("row kind = %v", base["knowledge_graph_kwd"])
+	if kinds, _ := base["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
+		t.Fatalf("row kind = %v", base["type_kwd"])
 	}
 
 	narrowed := ontologyInstanceFilter("relation", "tpl-1", "doc-1")

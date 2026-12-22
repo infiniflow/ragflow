@@ -352,16 +352,15 @@ func (s *OntologyTraversalService) readHop(
 	ctx context.Context, tenantID string, datasetIDs, frontier []string, limit int,
 	templateID string, version int,
 ) ([]map[string]interface{}, error) {
-	// Only assertions: an entity row has no endpoints to follow, and a
-	// dropped_relation row is one the declaration already refused. The scope
-	// and version pins are the same ones the knowledge search applies: one
-	// dataset may hold rows from several models or several compiled versions,
-	// and a walk that read another model's edge would return a path this model
-	// never declared.
+	// Only canonical dataset-level relation rows: an entity row has no endpoints
+	// to follow, a held row is one the declaration already refused, and doc-level
+	// rows would duplicate every edge. The scope, version, dataset-scope and
+	// exclusion pins are the same ones the knowledge search applies.
 	base := mergeOntologyFilters(
-		mergeOntologyFilters(map[string]interface{}{"knowledge_graph_kwd": []string{"relation"}}, OntologyScopeFilter(templateID)),
-		OntologyVersionFilter(version),
+		mergeOntologyFilters(map[string]interface{}{"type_kwd": []string{"relation"}}, OntologyScopeFilter(templateID)),
+		mergeOntologyFilters(OntologyVersionFilter(version), OntologyAssertionScopeFilter()),
 	)
+	base = mergeOntologyFilters(base, OntologyAssertionExclusionFilter())
 	out := make([]map[string]interface{}, 0, limit)
 	for _, direction := range []string{"from_entity_kwd", "to_entity_kwd"} {
 		filter := mergeOntologyFilters(base, map[string]interface{}{direction: frontier})

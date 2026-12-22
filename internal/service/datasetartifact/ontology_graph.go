@@ -1073,15 +1073,14 @@ func (s *DatasetArtifactService) buildOntologyGraph(
 // payload the size of a view (§2.7 (1b)).
 const ontologyDroppedSampleLimit = 50
 
-// countDroppedRelations counts the assertions the declared domain / range
-// rejected and returns a page of them. They are ordinary rows — kind
-// "dropped_relation", written by the compiler so a rejection left a trace
-// instead of disappearing (ontology.md §8 (18)) — so this is one scan, the same
-// shape as every other count on this page.
+// countDroppedRelations counts the held rows the compiler kept for rejected
+// assertions (type_kwd=held, held_kind_kwd/held_reason_kwd) and returns a page
+// of them. The legacy dropped_relation kind is no longer written by the
+// ontology compiler; the branch has no historical rows to stay compatible with.
 func countDroppedRelations(
 	ctx context.Context, tenantID, datasetID string, baseFilter map[string]interface{},
 ) (total int, samples []OntologyDroppedRelation, truncated bool, err error) {
-	filter := withKnowledgeGraphKWD(baseFilter, []string{"dropped_relation"})
+	filter := withKnowledgeGraphKWD(baseFilter, []string{"held"})
 	_, totalCount, err := GraphRowSearch(ctx, tenantID, datasetID, []string{"id"}, filter, nil, 0, 1, nil)
 	if err != nil {
 		return 0, nil, false, err
@@ -1091,21 +1090,28 @@ func countDroppedRelations(
 	}
 	rows, _, err := GraphRowSearch(ctx, tenantID, datasetID,
 		[]string{"prop_kwd", "from_entity_kwd", "to_entity_kwd", "from_type_kwd", "to_type_kwd",
-			"content_with_weight", "doc_id", "drop_side"},
+			"content_with_weight", "doc_id", "held_kind_kwd", "held_reason_kwd"},
 		filter, nil, 0, ontologyDroppedSampleLimit, nil)
 	if err != nil {
 		return 0, nil, false, err
 	}
 	for _, row := range rows {
+		reason := strings.TrimSpace(common.FirstEngineString(row["held_reason_kwd"]))
+		detail := strings.TrimSpace(common.FirstEngineString(row["content_with_weight"]))
+		if reason != "" && detail != "" && !strings.Contains(detail, reason) {
+			reason = reason + ": " + detail
+		} else if reason == "" {
+			reason = detail
+		}
 		samples = append(samples, OntologyDroppedRelation{
 			Property: strings.TrimSpace(common.FirstEngineString(row["prop_kwd"])),
 			From:     strings.TrimSpace(common.FirstEngineString(row["from_entity_kwd"])),
 			To:       strings.TrimSpace(common.FirstEngineString(row["to_entity_kwd"])),
 			FromType: strings.TrimSpace(common.FirstEngineString(row["from_type_kwd"])),
 			ToType:   strings.TrimSpace(common.FirstEngineString(row["to_type_kwd"])),
-			Reason:   strings.TrimSpace(common.FirstEngineString(row["content_with_weight"])),
+			Reason:   reason,
 			DocID:    strings.TrimSpace(common.FirstEngineString(row["doc_id"])),
-			Side:     strings.TrimSpace(common.FirstEngineString(row["drop_side"])),
+			Side:     strings.TrimSpace(common.FirstEngineString(row["held_kind_kwd"])),
 		})
 	}
 	return int(totalCount), samples, int(totalCount) > len(samples), nil
@@ -1400,13 +1406,15 @@ func mergeOntologyProperties(declared declaredOntology, counts map[string]int) [
 	return out
 }
 
-// withKnowledgeGraphKWD clones a filter and pins the row-kind discriminator.
+// withKnowledgeGraphKWD clones a filter and pins the row-kind discriminator
+// (type_kwd; the legacy knowledge_graph_kwd alias is not written by ontology
+// rows).
 func withKnowledgeGraphKWD(filter map[string]interface{}, kinds []string) map[string]interface{} {
 	out := make(map[string]interface{}, len(filter)+1)
 	for k, v := range filter {
 		out[k] = v
 	}
-	out["knowledge_graph_kwd"] = kinds
+	out["type_kwd"] = kinds
 	return out
 }
 
@@ -1634,7 +1642,7 @@ func ontologyDrilldownPage(offset, limit int) (int, int) {
 // uses compilation_template_ids (what the writer stamps) rather than the
 // template's kind, so two ontology templates in one dataset stay separable.
 func ontologyInstanceFilter(kind, templateID, documentID string) map[string]interface{} {
-	filter := map[string]interface{}{"knowledge_graph_kwd": []string{kind}}
+	filter := map[string]interface{}{"type_kwd": []string{kind}}
 	if templateID != "" {
 		filter["compilation_template_ids"] = []string{templateID}
 	}

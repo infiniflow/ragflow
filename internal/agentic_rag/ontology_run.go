@@ -687,11 +687,23 @@ func renderOntologyAssertion(n int, a OntologyAssertion, reg *EvidenceRegistry) 
 // gets no handle: a citation the reference builder cannot resolve is worse than
 // no citation at all.
 func ontologyCitationRef(a OntologyAssertion, reg *EvidenceRegistry) string {
-	if reg == nil || len(a.ChunkIDs) == 0 {
+	if reg == nil {
 		return ""
 	}
-	if n := reg.Stamp(a.ChunkIDs[0]); n >= 0 {
-		return fmt.Sprintf("[ID:%d]", n)
+	// CitableChunkIDs is the readability-filtered subset computed by the digest.
+	// Nil means it was not computed (a caller built the assertion directly), so
+	// fall back to ChunkIDs; an empty non-nil slice means none are readable.
+	chunks := a.CitableChunkIDs
+	if chunks == nil {
+		chunks = a.ChunkIDs
+	}
+	for _, chunkID := range chunks {
+		if strings.TrimSpace(chunkID) == "" {
+			continue
+		}
+		if n := reg.Stamp(chunkID); n >= 0 {
+			return fmt.Sprintf("[ID:%d]", n)
+		}
 	}
 	return ""
 }

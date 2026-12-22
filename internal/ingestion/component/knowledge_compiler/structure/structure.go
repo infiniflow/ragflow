@@ -385,7 +385,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	prods, rejectedRelations := filterOutOfOntologyRelations(prods, parserConfig)
 	if len(rejectedRelations) > 0 {
 		runtime.ReportProgressMessage(ctx, "Compiler", fmt.Sprintf(
-			"%s-template: %d relation(s) rejected by the declared domain/range, kept as dropped_relation rows",
+			"%s-template: %d relation(s) rejected by the declared domain/range, kept as held rows",
 			compileType, len(rejectedRelations)))
 	}
 	prods = append(prods, rejectedRelations...)

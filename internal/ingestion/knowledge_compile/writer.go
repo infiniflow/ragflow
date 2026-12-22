@@ -766,8 +766,8 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			IndexNames: []string{baseName},
 			KbIDs:      []string{kb},
 			SelectFields: []string{
-				"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
-				"type_kwd", "knowledge_graph_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
+				"id", "compile_kwd", "compilation_template_ids",
+				"type_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
 				"prop_kwd", "from_type_kwd", "to_type_kwd",
 				"content_with_weight", "kc_payload", "source_doc_ids", "source_chunk_ids",
 				// The stored attributes are folded in below: a batch that
@@ -779,10 +779,10 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 				"contract",
 			},
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         compileKinds,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":       kb,
+				"scope_kwd":   "dataset",
+				"compile_kwd": compileKinds,
+				"type_kwd":    []string{"entity", "relation"},
 			},
 			Offset: offset,
 			Limit:  pageSize,
@@ -992,10 +992,7 @@ func structureRowClassless(row map[string]interface{}) bool {
 }
 
 func structureRowType(row map[string]interface{}) string {
-	if value := structureString(row["type_kwd"]); value != "" {
-		return value
-	}
-	return structureString(row["knowledge_graph_kwd"])
+	return structureString(row["type_kwd"])
 }
 
 func structureRowPayload(row map[string]interface{}) map[string]interface{} {
@@ -1069,9 +1066,9 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			// is the kind-agnostic predicate: it selects those rows whichever
 			// template produced them.
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":     kb,
+				"scope_kwd": "dataset",
+				"type_kwd":  []string{"entity", "relation"},
 			},
 			Offset: offset,
 			Limit:  pageSize,
@@ -1127,10 +1124,10 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			KbIDs:        []string{kb},
 			SelectFields: []string{"id"},
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         ckwd,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":       kb,
+				"scope_kwd":   "dataset",
+				"compile_kwd": ckwd,
+				"type_kwd":    []string{"entity", "relation"},
 			},
 			Limit: 1,
 		})
@@ -1141,10 +1138,10 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			continue // still has entity/relation rows; keep the marker
 		}
 		markerFilter := map[string]interface{}{
-			"kb_id":               kb,
-			"scope_kwd":           "dataset",
-			"compile_kwd":         ckwd,
-			"knowledge_graph_kwd": "kg_build_meta",
+			"kb_id":       kb,
+			"scope_kwd":   "dataset",
+			"compile_kwd": ckwd,
+			"type_kwd":    "kg_build_meta",
 		}
 		// The marker is a dataset-level row too: name it before it goes.
 		markerIDs := w.datasetArtifactIDs(ctx, tenant, kb, markerFilter)
@@ -1962,9 +1959,9 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 			// Major). kg_build_meta (the build marker) is deleted together with the
 			// entity/relation rows.
 			structureFilter := map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"knowledge_graph_kwd": []string{"entity", "relation", "kg_build_meta"},
+				"kb_id":     kb,
+				"scope_kwd": "dataset",
+				"type_kwd":  []string{"entity", "relation", "kg_build_meta"},
 			}
 			// These are dataset-level artifacts: their retraction has to reach the
 			// history, or a restore of a later version hands them back.

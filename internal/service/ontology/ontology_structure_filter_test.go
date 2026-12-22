@@ -45,8 +45,8 @@ func TestOntologyStructureFilterExpandsDeclaredDescendants(t *testing.T) {
 		t.Fatalf("entity_type_kwd = %#v, want a string slice", filter["entity_type_kwd"])
 	}
 	assertSameStrings(t, got, []string{"agent", "person", "organization"})
-	if kinds, _ := filter["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
-		t.Fatalf("knowledge_graph_kwd = %#v, want [entity]", filter["knowledge_graph_kwd"])
+	if kinds, _ := filter["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
+		t.Fatalf("type_kwd = %#v, want [entity]", filter["type_kwd"])
 	}
 }
 
@@ -80,8 +80,8 @@ func TestOntologyStructureFilterPinsRowKinds(t *testing.T) {
 	if !ok {
 		t.Fatalf("entity branch = %#v", branches[0])
 	}
-	if kinds, _ := entity["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
-		t.Fatalf("entity branch kind pin = %#v, want [entity]", entity["knowledge_graph_kwd"])
+	if kinds, _ := entity["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "entity" {
+		t.Fatalf("entity branch kind pin = %#v, want [entity]", entity["type_kwd"])
 	}
 	if classes, _ := entity["entity_type_kwd"].([]string); len(classes) != 1 || classes[0] != "person" {
 		t.Fatalf("entity_type_kwd = %#v, want [person]", entity["entity_type_kwd"])
@@ -94,8 +94,8 @@ func TestOntologyStructureFilterPinsRowKinds(t *testing.T) {
 	if !ok {
 		t.Fatalf("assertion branch = %#v", branches[1])
 	}
-	if kinds, _ := assertions["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "relation" {
-		t.Fatalf("assertion branch kind pin = %#v, want [relation]", assertions["knowledge_graph_kwd"])
+	if kinds, _ := assertions["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "relation" {
+		t.Fatalf("assertion branch kind pin = %#v, want [relation]", assertions["type_kwd"])
 	}
 	if props, _ := assertions["prop_kwd"].([]string); len(props) != 1 || props[0] != "member_of" {
 		t.Fatalf("prop_kwd = %#v, want [member_of]", assertions["prop_kwd"])
@@ -151,8 +151,8 @@ func TestOntologyStructureFilterExpandsEndpointSides(t *testing.T) {
 
 	assertSameStrings(t, filter["from_type_kwd"].([]string), []string{"agent", "person"})
 	assertSameStrings(t, filter["to_type_kwd"].([]string), []string{"agent", "person"})
-	if kinds, _ := filter["knowledge_graph_kwd"].([]string); len(kinds) != 1 || kinds[0] != "relation" {
-		t.Fatalf("knowledge_graph_kwd = %#v, want [relation]", filter["knowledge_graph_kwd"])
+	if kinds, _ := filter["type_kwd"].([]string); len(kinds) != 1 || kinds[0] != "relation" {
+		t.Fatalf("type_kwd = %#v, want [relation]", filter["type_kwd"])
 	}
 }
 
