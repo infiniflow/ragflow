@@ -113,7 +113,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
-	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	req.Email = common.NormalizeEmail(req.Email)
 	if !common.IsValidEmail(req.Email) {
 		return nil, common.CodeOperatingError, fmt.Errorf("invalid email address: %s", req.Email)
 	}

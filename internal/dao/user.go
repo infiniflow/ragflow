@@ -19,11 +19,13 @@ package dao
 import (
 	"context"
 	"fmt"
-	"ragflow/internal/entity"
 	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
 )
 
 // UserDAO user data access object
@@ -36,6 +38,7 @@ func NewUserDAO() *UserDAO {
 
 // Create user
 func (dao *UserDAO) Create(ctx context.Context, db *gorm.DB, user *entity.User) error {
+	user.Email = common.NormalizeEmail(user.Email)
 	return db.WithContext(ctx).Create(user).Error
 }
 
@@ -100,7 +103,7 @@ func (dao *UserDAO) GetNicknamesByIDs(ctx context.Context, db *gorm.DB, ids []st
 // GetByEmail get user by email
 func (dao *UserDAO) GetByEmail(ctx context.Context, db *gorm.DB, email string) (*entity.User, error) {
 	var user entity.User
-	query := db.WithContext(ctx).Where("email = ?", email)
+	query := db.WithContext(ctx).Where("LOWER(email) = ?", common.NormalizeEmail(email))
 	err := query.First(&user).Error
 	if err != nil {
 		return nil, err
@@ -120,6 +123,7 @@ func (dao *UserDAO) GetByAccessToken(ctx context.Context, db *gorm.DB, token str
 
 // Update update user
 func (dao *UserDAO) Update(ctx context.Context, db *gorm.DB, user *entity.User) error {
+	user.Email = common.NormalizeEmail(user.Email)
 	return db.WithContext(ctx).Save(user).Error
 }
 
@@ -216,6 +220,6 @@ func (dao *UserDAO) HardDelete(ctx context.Context, db *gorm.DB, id string) erro
 // ListByEmail returns all users matching the given email address.
 func (dao *UserDAO) ListByEmail(ctx context.Context, db *gorm.DB, email string) ([]*entity.User, error) {
 	var users []*entity.User
-	err := db.WithContext(ctx).Where("email = ?", email).Find(&users).Error
+	err := db.WithContext(ctx).Where("LOWER(email) = ?", common.NormalizeEmail(email)).Find(&users).Error
 	return users, err
 }

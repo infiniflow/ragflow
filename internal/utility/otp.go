@@ -25,6 +25,8 @@ import (
 	"math/big"
 	"strings"
 	"time"
+
+	"ragflow/internal/common"
 )
 
 // Forgot-password constants — match api/utils/web_utils.py.
@@ -48,7 +50,7 @@ const captchaAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 // the leading “email = (email or "").strip().lower()“ in Python's
 // otp_keys helper.
 func normalizeEmail(email string) string {
-	return strings.ToLower(strings.TrimSpace(email))
+	return common.NormalizeEmail(email)
 }
 
 // CaptchaIDRedisKey returns the Redis key that holds the active captcha

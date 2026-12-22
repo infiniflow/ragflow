@@ -23,11 +23,11 @@ import (
 	"errors"
 	"testing"
 
-	"ragflow/internal/dao"
-	"ragflow/internal/entity"
-
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 )
 
 func TestCreateUserAfterCreateRollback(t *testing.T) {
@@ -67,5 +67,28 @@ func TestCreateUserAfterCreateRollback(t *testing.T) {
 		if err := db.Model(model).Count(&count).Error; err != nil || count != 0 {
 			t.Errorf("%T after rollback = %d, %v", model, count, err)
 		}
+	}
+}
+
+func TestCreateUserNormalizesEmail(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []any{&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.File{}}
+	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	user := &entity.User{ID: "user", Email: "  Alice@Example.COM ", Nickname: "alice"}
+	if _, err := CreateUser(context.Background(), db,
+		user,
+		&entity.Tenant{ID: "user"},
+		&entity.UserTenant{ID: "membership", UserID: "user", TenantID: "user", Role: "owner"},
+		&entity.File{ID: "root", ParentID: "root", UserID: "user", TenantID: "user", CreatedBy: "user", Name: "/", Type: "folder"},
+		dao.NewTenantDAO(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if user.Email != "alice@example.com" {
+		t.Fatalf("created email = %q, want normalized value", user.Email)
 	}
 }
