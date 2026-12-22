@@ -31,7 +31,7 @@ func CreateUser(ctx context.Context, db *gorm.DB, user *entity.User, tenant *ent
 		if err := tx.Create(user).Error; err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
-		if err := tenantDAO.Create(ctx, tx, tenant); err != nil {
+		if err := tenantDAO.CreateInTx(ctx, tx, tenant); err != nil {
 			return fmt.Errorf("failed to create tenant: %w", err)
 		}
 		if err := tx.Create(userTenant).Error; err != nil {
