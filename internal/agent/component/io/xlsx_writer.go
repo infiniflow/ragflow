@@ -31,6 +31,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -181,18 +182,31 @@ func parseMarkdownTables(content string) []xlsxTable {
 }
 
 // sanitizeSheetName clamps a title to Excel's sheet-name rules
-// (max 31 characters, no / \ * ? [ ] :) and falls back to "Table_N".
+// (max 31 characters, no / \ * ? [ ] :, no single quote at either end)
+// and falls back to "Table_N".
 func sanitizeSheetName(title string, index int) string {
 	name := title
 	if name == "" {
 		name = fmt.Sprintf("Table_%d", index+1)
 	}
-	if runes := []rune(name); len(runes) > 31 {
-		name = string(runes[:31])
-	}
+	name = truncateSheetName(name, excelize.MaxSheetNameLength)
 	name = strings.NewReplacer("/", "_", "\\", "_", "*", "", "?", "", "[", "", "]", "", ":", "").Replace(name)
+	name = strings.Trim(name, "'")
 	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("Table_%d", index+1)
+	}
+	return name
+}
+
+// truncateSheetName cuts name to at most limit UTF-16 code units, the unit
+// in which Excel and Excelize count the sheet-name limit: an emoji takes two.
+func truncateSheetName(name string, limit int) string {
+	units := 0
+	for i, r := range name {
+		units += utf16.RuneLen(r)
+		if units > limit {
+			return name[:i]
+		}
 	}
 	return name
 }
@@ -212,25 +226,18 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 	for _, t := range tables {
 		name := t.sheetName
 		// Ensure unique sheet names: on collision append _1, _2, ...
-		// to the original name, truncating it in characters so the
-		// final name stays within the 31-character limit. Keys are
+		// to the original name, truncating it so the final name
+		// stays within the 31-character limit. Keys are
 		// lowercased because Excel and Excelize resolve sheet names
 		// case-insensitively: with a case-sensitive map, "Report"
 		// followed by "report" would alias to the same sheet and the
 		// second table would overwrite the first.
 		key := strings.ToLower(name)
-		original := []rune(name)
+		original := name
 		for counter := 1; used[key]; counter++ {
 			suffix := "_" + strconv.Itoa(counter)
-			trim := 31 - len(suffix)
-			if trim < 1 {
-				trim = 1
-			}
-			base := original
-			if len(base) > trim {
-				base = base[:trim]
-			}
-			name = string(base) + suffix
+			trim := max(excelize.MaxSheetNameLength-len(suffix), 1)
+			name = truncateSheetName(original, trim) + suffix
 			key = strings.ToLower(name)
 		}
 		used[key] = true
