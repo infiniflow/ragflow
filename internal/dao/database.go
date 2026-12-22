@@ -1079,9 +1079,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
 	}
-	if err = addColumnIfNotExists(ctx, db, "canvas_template", "parser_ids", "LONGTEXT NULL"); err != nil {
-		return fmt.Errorf("seed canvas templates: failed to ensure canvas_template.parser_ids column: %w", err)
-	}
 	return nil
 }
 

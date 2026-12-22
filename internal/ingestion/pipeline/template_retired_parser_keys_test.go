@@ -129,9 +129,8 @@ func assertNoRetiredFamilyKeys(t *testing.T, ref, cpnID, family string, setup ma
 }
 
 // TestAgentTemplatesCarryNoRetiredParserFamilyKeys extends the pin to the
-// seeded canvas templates under internal/agent/templates. The dao seeder
-// copies their DSL verbatim into the canvas_template table, so a baked key
-// there reaches live canvases. compiler.json is a bare DSL fixture without
+// embedded agent templates, whose DSL is copied into live canvases.
+// compiler.json is a bare DSL fixture without
 // the metadata wrapper, so the "dsl" key is optional.
 func TestAgentTemplatesCarryNoRetiredParserFamilyKeys(t *testing.T) {
 	dir := filepath.Join("..", "..", "agent", "templates")

@@ -18,7 +18,6 @@ package migration
 
 import (
 	"context"
-	"fmt"
 
 	"gorm.io/gorm"
 
@@ -26,11 +25,5 @@ import (
 )
 
 func migrateLegacy(ctx context.Context, db *gorm.DB) error {
-	if err := dao.MigrateLegacy(ctx, db); err != nil {
-		return err
-	}
-	if err := seedCanvasTemplatesFromDisk(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
-	}
-	return nil
+	return dao.MigrateLegacy(ctx, db)
 }
