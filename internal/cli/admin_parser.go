@@ -128,15 +128,15 @@ func (p *Parser) parseAdminListCommands() (*Command, error) {
 		return p.parseAdminListModels()
 	case TokenUser:
 		return p.parseAdminListUserCommand()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseAdminListIngestors()
-	case TokenSyncers:
+	case TokenSyncer:
 		return p.parseAdminListSyncers()
 	case TokenDeepDoc:
 		return p.parseAdminListDeepDocs()
 	case TokenIngestion:
 		return p.parseAdminListIngestionTasks()
-	case TokenAPIS:
+	case TokenAPI:
 		return p.parseAdminListAPIClients()
 	case TokenFeatures:
 		return p.parseAdminListFeatures()
@@ -2328,14 +2328,118 @@ func (p *Parser) parseAdminAddCommand() (*Command, error) {
 	p.nextToken() // consume ADD
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseAddAPIServer()
-	case TokenAdmin:
-		return p.parseAddAdminServer()
+		return p.parseAdminAddAPIServer()
+	case TokenIngestor:
+		return p.parseAdminAddIngestor()
+	case TokenSyncer:
+		return p.parseAdminAddSyncer()
 	case TokenProvider:
 		return p.parseAdminAddModelProvider()
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
+}
+
+// syntax: ADD API 'abc' HOST '127.0.0.1:9333';
+func (p *Parser) parseAdminAddAPIServer() (*Command, error) {
+	p.nextToken() // consume API
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_add_api_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: add ingestor 'abc' host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseAdminAddIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_add_ingestor_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: add syncer 'abc' host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseAdminAddSyncer() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("admin_add_syncer_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
 }
 
 // ADD PROVIDER <name>
@@ -2412,9 +2516,11 @@ func (p *Parser) parseAdminDeleteCommands() (*Command, error) {
 	p.nextToken() // consume DELETE
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseAPIDeleteAPIServer()
-	case TokenAdmin:
-		return p.parseAPIDeleteAdminServer()
+		return p.parseAdminDeleteAPIServer()
+	case TokenIngestor:
+		return p.parseAdminDeleteIngestorClient()
+	case TokenSyncer:
+		return p.parseAdminDeleteSyncerClient()
 	case TokenProvider:
 		return p.parseAdminDeleteProvider()
 	case TokenSoft:
@@ -2422,6 +2528,69 @@ func (p *Parser) parseAdminDeleteCommands() (*Command, error) {
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
+}
+
+// syntax: delete api 'abc'
+func (p *Parser) parseAdminDeleteAPIServer() (*Command, error) {
+	p.nextToken() // consume API
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("admin_delete_api_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete ingestor 'abc'
+func (p *Parser) parseAdminDeleteIngestorClient() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("admin_delete_ingestor_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete syncer 'abc'
+func (p *Parser) parseAdminDeleteSyncerClient() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("admin_delete_syncer_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
 }
 
 // DELETE PROVIDER <name> command
