@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -115,9 +116,20 @@ func TestAskService_EmptyResult(t *testing.T) {
 }
 
 func TestAskService_StreamingFlow(t *testing.T) {
+	for _, key := range []string{"positions", "position_int"} {
+		t.Run(key, func(t *testing.T) {
+			testAskServiceStreamingFlow(t, key)
+		})
+	}
+}
+
+func testAskServiceStreamingFlow(t *testing.T, key string) {
 	ret := &fakeRetriever{result: &RetrievalTestResponse{
 		Chunks: []map[string]interface{}{
-			{"id": "c1", "content_with_weight": "test chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"},
+			{
+				"id": "c1", "content_with_weight": "test chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1",
+				key: [][]float64{{2, 0, 0, 0, 0}},
+			},
 		},
 		DocAggs: []map[string]interface{}{{"doc_id": "d1", "count": 1}},
 	}}
@@ -132,8 +144,18 @@ func TestAskService_StreamingFlow(t *testing.T) {
 		}
 		if d.Kind == AskDeltaFinal {
 			hasFinal = true
-			if d.Refs == nil {
-				t.Error("Final delta should have Refs")
+			data, err := json.Marshal(d.Refs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var refs struct {
+				Chunks []map[string]json.RawMessage `json:"chunks"`
+			}
+			if err := json.Unmarshal(data, &refs); err != nil {
+				t.Fatal(err)
+			}
+			if len(refs.Chunks) != 1 || string(refs.Chunks[0]["positions"]) != `[[2,0,0,0,0]]` {
+				t.Errorf("expected page 2 coordinates in final reference, got %s", data)
 			}
 		}
 	}
