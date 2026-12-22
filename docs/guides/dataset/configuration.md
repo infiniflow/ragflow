@@ -92,6 +92,8 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**Youtu-Parsing-Omni (whole-page OCR and document parsing).** Serve the checkpoint with [Tencent's vLLM instructions](https://github.com/TencentCloudADP/youtu-parsing/tree/main/youtu_parsing_omni) on its OpenAI-compatible endpoint (for example, `http://ocr:8000/v1`, reachable from RAGFlow) and restrict the server's `DATA_ROOT` to the media directory it may read. Under **Model providers**, add a **Youtu-Parsing-Omni** instance with that base URL, then select its `Youtu-Parsing-Omni` model as the PDF or image OCR parser. RAGFlow sends each page image with the document task prompt, enables parsing mode, and converts the returned JSON layout, OTSL tables, and LaTeX formulas into searchable text with page layout blocks. Youtu-Parsing is distributed under Tencent's Youtu-Parsing license, which is not intended for use within the European Union; review the upstream model card before deployment.
+
 ##### Table Parsing
 
 Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.

@@ -57,6 +57,7 @@ const ImageOcrProviders = [
   'GiteeAI',
   'ZHIPU-AI',
   'XiaomiOCR',
+  'Youtu-Parsing-Omni',
 ];
 const DeepDocProvider = 'DeepDoc';
 const DeepDocBuiltIn = 'deepdoc';

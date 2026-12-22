@@ -47,6 +47,15 @@ func tenantPDFParserEngine(provider string) string {
 	return ""
 }
 
+func isYoutuParsingOmniMethod(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "youtu-parsing-omni", "youtu_parsing_omni", "youtu":
+		return true
+	default:
+		return false
+	}
+}
+
 var errStalePDFLayout = errors.New("parser: deleted layout model for plain text")
 
 // maybeDispatchTenantPDFParser resolves an explicit model at execution time.
@@ -60,6 +69,14 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 			return parser.ParseResult{}, true, fmt.Errorf("parser: XiaomiOCR requires layout_recognizer")
 		}
 		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "XiaomiOCR", setup)
+		return res, true, err
+	}
+	if isYoutuParsingOmniMethod(method) {
+		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+		if selector == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: Youtu-Parsing-Omni requires layout_recognizer")
+		}
+		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "Youtu-Parsing-Omni", setup)
 		return res, true, err
 	}
 	selector, selected := resolvePDFVisionModelID(setup)

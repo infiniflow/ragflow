@@ -1,0 +1,18 @@
+{
+  "name": "Youtu-Parsing-Omni",
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "url_hint": "http://host.docker.internal:8000/v1",
+  "class": "local",
+  "models": [
+    {
+      "name": "Youtu-Parsing-Omni",
+      "max_tokens": 32768,
+      "model_types": [
+        "ocr"
+      ]
+    }
+  ]
+}
