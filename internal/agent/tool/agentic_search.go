@@ -132,16 +132,14 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 	}
 
 	// Narrow chunks to keyword-bearing sentences.
-	if args.Keywords != "" {
-		chunks = narrowByKeywords(chunks, args.Keywords)
-	}
+	chunks, originals := narrowByKeywords(chunks, args.Keywords)
 	result, err := marshalSearchResult(chunks)
 	if err != nil {
 		return jsonChunksEmpty(), nil
 	}
 	// Ground only the passages that survived keyword filtering and serialization.
 	if evidence, _ := ctx.Value(searchEvidenceKey{}).(*SearchEvidence); evidence != nil {
-		evidence.add(chunks)
+		evidence.add(chunks, originals)
 	}
 	return string(result), nil
 }
@@ -153,7 +151,12 @@ type searchEvidenceKey struct{}
 type SearchEvidence struct {
 	mu     sync.Mutex
 	chunks []RetrievalChunk
-	byID   map[string]int
+	byID   map[string]searchHit
+}
+
+type searchHit struct {
+	index    int
+	original string
 }
 
 // WithSearchEvidence binds the current Agent's collector. A nil collector
@@ -162,26 +165,38 @@ func WithSearchEvidence(ctx context.Context, evidence *SearchEvidence) context.C
 	return context.WithValue(ctx, searchEvidenceKey{}, evidence)
 }
 
-func (e *SearchEvidence) add(chunks []RetrievalChunk) {
+func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.byID == nil {
-		e.byID = make(map[string]int)
+		e.byID = make(map[string]searchHit)
 	}
-	for _, c := range chunks {
+	for i, c := range chunks {
 		c.ID = strings.TrimSpace(c.ID)
 		c.Content += c.ImageEvidence
 		if c.ID == "" || strings.TrimSpace(c.Content) == "" {
 			continue
 		}
-		if i, ok := e.byID[c.ID]; ok {
-			// Different keyword searches can return different excerpts of one chunk.
-			if !strings.Contains(e.chunks[i].Content, c.Content) {
-				e.chunks[i].Content += "\n" + c.Content
+		original := c.Content
+		if originals != nil {
+			original = originals[i]
+		}
+		if hit, ok := e.byID[c.ID]; ok {
+			// Compare before highlighting. Image descriptions can differ
+			// between queries even when the chunk ID is identical.
+			existing := &e.chunks[hit.index]
+			if hit.original == c.Content {
+				existing.Content = c.Content
+			} else if existing.Content != original && !strings.Contains(existing.Content, c.Content) {
+				existing.Content += "\n" + c.Content
+				if hit.original != original {
+					hit.original = ""
+					e.byID[c.ID] = hit
+				}
 			}
 			continue
 		}
-		e.byID[c.ID] = len(e.chunks)
+		e.byID[c.ID] = searchHit{index: len(e.chunks), original: original}
 		e.chunks = append(e.chunks, c)
 	}
 }
@@ -202,21 +217,24 @@ func (e *SearchEvidence) Publish(state *runtime.CanvasState, cited map[string]bo
 		}
 	}
 	if len(selected) > 0 {
-		state.SetRetrievalReferences(referenceChunksFromRetrieval(selected), referenceDocAggsFromRetrieval(selected))
+		state.SetAgenticSearchReferences(referenceChunksFromRetrieval(selected), referenceDocAggsFromRetrieval(selected))
 	}
 }
 
 // narrowByKeywords narrows each chunk to keyword-bearing sentences (+/-1
-// neighbour) and drops keyword-less chunks.
-func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk {
+// neighbour) and drops keyword-less chunks. When narrowing, keep the matching
+// original text for deduplication only. It is never added to the tool output.
+func narrowByKeywords(chunks []RetrievalChunk, keywords string) ([]RetrievalChunk, []string) {
 	kwds := splitKeywords(keywords)
 	if len(kwds) == 0 {
-		return chunks
+		return chunks, nil
 	}
 	seen := map[string]struct{}{}
 	out := make([]RetrievalChunk, 0, len(chunks))
+	var originals []string
 	for _, c := range chunks {
-		nc, ok := narrowContent(c.Content+c.ImageEvidence, kwds)
+		original := c.Content + c.ImageEvidence
+		nc, ok := narrowContent(original, kwds)
 		if !ok {
 			continue
 		}
@@ -225,11 +243,12 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk
 			continue
 		}
 		seen[hash] = struct{}{}
+		originals = append(originals, original)
 		c.Content = nc
 		c.ImageEvidence = ""
 		out = append(out, c)
 	}
-	return out
+	return out, originals
 }
 
 // splitKeywords normalizes a keyword string into a list of terms. When fewer

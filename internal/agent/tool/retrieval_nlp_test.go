@@ -717,7 +717,7 @@ func TestImageDescriptionAgent(t *testing.T) {
 	c := translateChunk(map[string]any{"chunk_id": "p", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}, "image_refs": []entity.ChunkImageRef{{ImageID: "kb-A", MatchRank: 1}}})
 	out := renderChunks([]RetrievalChunk{c}, "ERR_10086")
 	refs := referenceChunksFromRetrieval([]RetrievalChunk{c})
-	narrowed := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
+	narrowed, _ := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
 	result, err := marshalSearchResult(narrowed)
 	if err != nil {
 		t.Fatal(err)

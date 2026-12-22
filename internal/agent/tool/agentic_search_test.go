@@ -266,6 +266,48 @@ func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
 	if ref["content"] != content+image || ref["content_with_weight"] != content+image {
 		t.Errorf("unfiltered reference missing image evidence: %v", ref)
 	}
+
+	for _, keywords := range [][]string{{"shuttle", ""}, {"", "shuttle"}} {
+		hits := &SearchEvidence{}
+		for _, keyword := range keywords {
+			run(hits, keyword)
+		}
+		if got := hits.Chunks(); len(got) != 1 || got[0].Content != content+image {
+			t.Errorf("searches %q should keep the full passage once, got %v", keywords, got)
+		}
+	}
+
+	// A different query may return the same chunk without matching its image.
+	hits := &SearchEvidence{}
+	run(hits, "gate")
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c1", Content: content}}})
+	run(hits, "")
+	if got := hits.Chunks(); len(got) != 1 || !strings.Contains(got[0].Content, "*Gate* 7") || !strings.Contains(got[0].Content, content) {
+		t.Errorf("lost query-specific image evidence: %v", got)
+	}
+}
+
+func TestAgenticSearchReferencesAcrossInvocations(t *testing.T) {
+	state := runtime.NewCanvasState("run", "session")
+	publish := func(content string) {
+		evidence := &SearchEvidence{}
+		evidence.add([]RetrievalChunk{{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content}}, nil)
+		evidence.Publish(state, map[string]bool{"c1": true})
+	}
+	const shuttle = "...Take the *shuttle*...."
+	const ferry = "...Board the *ferry*...."
+	publish(shuttle)
+	first := state.GetRetrievalChunks()
+	publish(ferry)
+	publish(shuttle)
+	if len(first) != 1 || first[0]["content"] != shuttle {
+		t.Errorf("earlier snapshot changed: %v", first)
+	}
+	chunks := state.GetRetrievalChunks()
+	want := shuttle + "\n" + ferry
+	if len(chunks) != 1 || chunks[0]["content"] != want || chunks[0]["content_with_weight"] != want {
+		t.Errorf("cited excerpts across invocations = %v", chunks)
+	}
 }
 
 func TestAgenticSearchTenantContext(t *testing.T) {
@@ -320,7 +362,7 @@ func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {
 		{ID: "c2", Content: "unrelated content entirely."},
 		{ID: "c3", Content: "alpha talks about beta in detail here."}, // dup of c1
 	}
-	out := narrowByKeywords(chunks, "beta")
+	out, _ := narrowByKeywords(chunks, "beta")
 	if len(out) != 1 {
 		t.Fatalf("narrowed chunks = %d, want 1 (drops keywordless + dedups)", len(out))
 	}
