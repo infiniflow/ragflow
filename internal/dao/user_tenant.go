@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // UserTenantDAO user tenant data access object
@@ -62,12 +63,22 @@ func decisionDefaultsForInstances(ctx context.Context, db *gorm.DB, tenantID str
 		Where("tenant_id = ? AND decision_id IN (?)", tenantID, modelIDs)
 }
 
-// HasJoinedDecisionDefaultForInstances reports whether a joined member uses a model on these instances.
+// HasJoinedDecisionDefaultForInstances locks every matching membership in the
+// deletion transaction, including invitations, so none can join before cleanup.
 func (dao *UserTenantDAO) HasJoinedDecisionDefaultForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) (bool, error) {
-	result := decisionDefaultsForInstances(ctx, db, tenantID, instanceIDs).
-		Where("status = ?", entity.TenantMembershipStatusJoined).
-		Select("decision_id").Limit(1).Find(&entity.UserTenant{})
-	return result.RowsAffected > 0, result.Error
+	var matches []struct{ Status *string }
+	err := decisionDefaultsForInstances(ctx, db, tenantID, instanceIDs).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("status").Order("id").Find(&matches).Error
+	if err != nil {
+		return false, err
+	}
+	for _, match := range matches {
+		if match.Status != nil && *match.Status == entity.TenantMembershipStatusJoined {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ClearInactiveDecisionDefaultsForInstances prevents a rejoin from restoring a deleted model.
