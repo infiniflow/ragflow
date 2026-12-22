@@ -82,6 +82,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
+	modes = append(modes, editionServerModes()...)
 	modeFlags := make([]*bool, len(modes))
 	for i, mode := range modes {
 		modeFlags[i] = app.Flag(mode, fmt.Sprintf("Enable %s mode", mode)).Bool()
@@ -487,6 +488,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeChatter:
 		return runChatterServer(ctx, serverType, arguments)
 	default:
+		if handled, err := runEditionMode(ctx, cancel, serverName, serverType, arguments); handled {
+			return err
+		}
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
 	}
 }

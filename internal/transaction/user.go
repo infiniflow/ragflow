@@ -22,16 +22,18 @@ import (
 
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
-func CreateUser(ctx context.Context, db *gorm.DB, user *entity.User, tenant *entity.Tenant, userTenant *entity.UserTenant, rootFile *entity.File, tenantDAO *dao.TenantDAO) (*entity.User, error) {
+func CreateUser(ctx context.Context, db *gorm.DB, user *entity.User, tenant *entity.Tenant, userTenant *entity.UserTenant, rootFile *entity.File, tenantDAO *dao.TenantDAO, afterCreate func(*gorm.DB) error) (*entity.User, error) {
+	user.Email = common.NormalizeEmail(user.Email)
 	txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(user).Error; err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
-		if err := tenantDAO.Create(ctx, tx, tenant); err != nil {
+		if err := tenantDAO.CreateInTx(ctx, tx, tenant); err != nil {
 			return fmt.Errorf("failed to create tenant: %w", err)
 		}
 		if err := tx.Create(userTenant).Error; err != nil {
@@ -39,6 +41,9 @@ func CreateUser(ctx context.Context, db *gorm.DB, user *entity.User, tenant *ent
 		}
 		if err := tx.Create(rootFile).Error; err != nil {
 			return fmt.Errorf("failed to create root folder: %w", err)
+		}
+		if afterCreate != nil {
+			return afterCreate(tx)
 		}
 		return nil
 	})

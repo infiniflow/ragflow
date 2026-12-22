@@ -292,7 +292,7 @@ func TestMessageReferencePersistenceAndProjection(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, options := range []ConversationHistoryOptions{
+			for _, options := range []entity.ConversationHistoryOptions{
 				{},
 				{IncludeUsage: true, IncludeElapsedMs: true},
 				{IncludeReference: true},

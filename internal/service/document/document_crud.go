@@ -547,6 +547,15 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 // file path matches deleteDocumentFull. The doc_deleted event is published
 // from inside deleteDocEngineData; no separate PublishDeleted is needed here.
 func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID string) error {
+	return s.removeDocumentKeepFile(ctx, docID, false)
+}
+
+// RemoveLinkedDocument retires document links atomically while retaining its file.
+func (s *DocumentService) RemoveLinkedDocument(ctx context.Context, docID string) error {
+	return s.removeDocumentKeepFile(ctx, docID, true)
+}
+
+func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID string, dropMappings bool) error {
 	doc, kb, err := s.resolveDocAndKB(ctx, docID)
 	if err != nil {
 		return err
@@ -577,13 +586,10 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 		common.Warn(fmt.Sprintf("RemoveDocumentKeepFile: failed to delete tasks for %s: %v", docID, delErr))
 	}
 	// The row and the version commit first, exactly as in the full removal, and the
-	// engine is cleaned up behind them. The difference from that path is only where
-	// the cleanup stops: the mappings stay, because the caller removes them
-	// separately and this path keeps the file row and blob alive.
+	// engine is cleaned up behind them. File Manager removes mappings with the
+	// document; other callers retain them. Both paths keep the file and blob alive.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// The mappings stay: the caller is expected to remove them separately, and
-		// this path keeps the file row and blob alive.
-		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, false); delErr != nil {
+		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, dropMappings); delErr != nil {
 			return delErr
 		}
 		return recordDeleteVersionTx(ctx, tx, kb.ID, version,

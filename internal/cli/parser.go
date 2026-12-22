@@ -278,6 +278,28 @@ func (p *Parser) parseSyncerCommand() (*Command, error) {
 	}
 }
 
+func (p *Parser) parseDeepDocCommand() (*Command, error) {
+
+	switch p.curToken.Type {
+	case TokenLogin:
+		return p.parseDeepDocLoginUser()
+	case TokenLogout:
+		return p.parseDeepDocLogout()
+	case TokenPing:
+		return p.parseDeepDocPingServer()
+	case TokenList:
+		return p.parseDeepDocListCommands()
+	case TokenShow:
+		return p.parseDeepDocShowCommands()
+	case TokenSet:
+		return p.parseDeepDocSetCommands()
+	case TokenUse:
+		return p.parseDeepDocUseCommands()
+	default:
+		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
+	}
+}
+
 func (p *Parser) parseCommand(cliMode CommandLineMode) (*Command, error) {
 	if p.curToken.Type != TokenIdentifier && !isKeyword(p.curToken.Type) {
 		return nil, fmt.Errorf("expected command, got %s", p.curToken.Value)
@@ -292,6 +314,8 @@ func (p *Parser) parseCommand(cliMode CommandLineMode) (*Command, error) {
 		return p.parseIngestorCommand()
 	case SyncerMode:
 		return p.parseSyncerCommand()
+	case DeepDocMode:
+		return p.parseDeepDocCommand()
 	case CommandMode:
 		return p.parseSingleCommand()
 	default:
