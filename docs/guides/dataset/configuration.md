@@ -92,6 +92,8 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**Sangfor-OCR (whole-page OCR).** Sangfor-OCR is an Apache-2.0 MinerU2.5-Pro derivative served through the OpenAI-compatible vLLM server described in the [Sangfor-OCR deployment guide](https://github.com/sg56442/Sangfor-OCR/blob/main/docs/SERVING.md) (vLLM 0.8.5, `--served-model-name` is the name you select in RAGFlow). Under **Model providers**, add a **Sangfor-OCR** instance with the server's base URL (for example, `http://host.docker.internal:8000/v1`). The driver sends each rendered PDF page or image to `/chat/completions` using the model's Text Recognition prompt and indexes the returned Markdown, including OTSL tables and LaTeX formulas. It supports PDFs with optional page ranges and standalone PNG/JPEG images; an API key is optional when the endpoint has no authentication. The integration uses whole-page recognition rather than the upstream engine's multi-stage layout/crop post-processing, so complex pages may parse less accurately than the engine's reference pipeline.
+
 ##### Table Parsing
 
 Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.

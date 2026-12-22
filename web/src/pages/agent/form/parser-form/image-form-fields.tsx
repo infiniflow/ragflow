@@ -48,6 +48,7 @@ const ImageOcrProviders = [
   'PaddleOCR',
   'PaddleOCR.local',
   'MiniCPM-OCR',
+  'Sangfor-OCR',
   'Mistral',
   'Mistral OCR',
   'SoMark',

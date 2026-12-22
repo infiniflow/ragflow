@@ -77,7 +77,7 @@ func (m *xiaomiOCRModel) OCRFile(ctx context.Context, model *string, content []b
 
 	var total TokenUsage
 	recognize := func(page image.Image) (string, error) {
-		imageURL, err := xiaomiOCRImageURL(page)
+		imageURL, err := ocrImageDataURL(page, xiaomiOCRMaxEdge)
 		if err != nil {
 			return "", err
 		}
@@ -116,10 +116,10 @@ func (m *xiaomiOCRModel) OCRFile(ctx context.Context, model *string, content []b
 	return result, nil
 }
 
-func xiaomiOCRImageURL(src image.Image) (string, error) {
+func ocrImageDataURL(src image.Image, maxEdge int) (string, error) {
 	size := src.Bounds().Size()
-	if edge := max(size.X, size.Y); edge > xiaomiOCRMaxEdge {
-		dst := image.NewRGBA(image.Rect(0, 0, max(1, size.X*xiaomiOCRMaxEdge/edge), max(1, size.Y*xiaomiOCRMaxEdge/edge)))
+	if edge := max(size.X, size.Y); edge > maxEdge {
+		dst := image.NewRGBA(image.Rect(0, 0, max(1, size.X*maxEdge/edge), max(1, size.Y*maxEdge/edge)))
 		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 		src = dst
 	}

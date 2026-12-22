@@ -24,6 +24,10 @@ import (
 	"image"
 )
 
-func xiaomiOCRPDF(context.Context, []byte, *OCRConfig, func(image.Image) (string, error)) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("XiaomiOCR PDF rendering requires cgo")
+func xiaomiOCRPDF(ctx context.Context, content []byte, options *OCRConfig, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return ocrVisionPDF(ctx, "XiaomiOCR", xiaomiOCRMaxEdge, content, options, recognize)
+}
+
+func ocrVisionPDF(_ context.Context, provider string, _ int, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return nil, fmt.Errorf("%s PDF rendering requires cgo", provider)
 }
