@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -138,18 +140,70 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 		return jsonChunksEmpty(), nil
 	}
 	// Ground only the passages that survived keyword filtering and serialization.
-	if state, err := runtime.GetStateFromContext(ctx); err == nil && len(chunks) > 0 {
-		if local := runtime.SubAgentSearch(ctx); local != nil {
-			state = local
-		}
-		refs := referenceChunksFromRetrieval(chunks)
-		for i, c := range chunks {
-			text := c.Content + c.ImageEvidence
-			refs[i]["content"], refs[i]["content_with_weight"] = text, text
-		}
-		state.SetAgenticSearchReferences(refs, referenceDocAggsFromRetrieval(chunks))
+	if evidence, _ := ctx.Value(searchEvidenceKey{}).(*SearchEvidence); evidence != nil {
+		evidence.add(chunks)
 	}
 	return string(result), nil
+}
+
+type searchEvidenceKey struct{}
+
+// SearchEvidence collects candidates from parallel search calls in one Agent
+// invocation. Only cited passages belong in the shared canvas references.
+type SearchEvidence struct {
+	mu     sync.Mutex
+	chunks []RetrievalChunk
+	byID   map[string]int
+}
+
+// WithSearchEvidence binds the current Agent's collector. A nil collector
+// prevents a nested Agent from contributing to its caller's candidates.
+func WithSearchEvidence(ctx context.Context, evidence *SearchEvidence) context.Context {
+	return context.WithValue(ctx, searchEvidenceKey{}, evidence)
+}
+
+func (e *SearchEvidence) add(chunks []RetrievalChunk) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.byID == nil {
+		e.byID = make(map[string]int)
+	}
+	for _, c := range chunks {
+		c.ID = strings.TrimSpace(c.ID)
+		c.Content += c.ImageEvidence
+		if c.ID == "" || strings.TrimSpace(c.Content) == "" {
+			continue
+		}
+		if i, ok := e.byID[c.ID]; ok {
+			// Different keyword searches can return different excerpts of one chunk.
+			if !strings.Contains(e.chunks[i].Content, c.Content) {
+				e.chunks[i].Content += "\n" + c.Content
+			}
+			continue
+		}
+		e.byID[c.ID] = len(e.chunks)
+		e.chunks = append(e.chunks, c)
+	}
+}
+
+// Chunks returns the passages in first-hit order.
+func (e *SearchEvidence) Chunks() []RetrievalChunk {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.chunks)
+}
+
+// Publish records just the selected chunks and derives document counts from them.
+func (e *SearchEvidence) Publish(state *runtime.CanvasState, cited map[string]bool) {
+	var selected []RetrievalChunk
+	for _, c := range e.Chunks() {
+		if cited[c.ID] {
+			selected = append(selected, c)
+		}
+	}
+	if len(selected) > 0 {
+		state.SetRetrievalReferences(referenceChunksFromRetrieval(selected), referenceDocAggsFromRetrieval(selected))
+	}
 }
 
 // narrowByKeywords narrows each chunk to keyword-bearing sentences (+/-1

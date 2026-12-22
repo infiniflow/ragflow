@@ -175,7 +175,8 @@ func TestAgenticSearchReferences(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			state := runtime.NewCanvasState("run", "session")
 			search := NewAgenticSearchTool(mode)
-			out, err := search.InvokableRun(runtime.WithState(ctx, state), args)
+			evidence := &SearchEvidence{}
+			out, err := search.InvokableRun(WithSearchEvidence(runtime.WithState(ctx, state), evidence), args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,6 +188,10 @@ func TestAgenticSearchReferences(t *testing.T) {
 			if len(result.Chunks) != 1 || result.Chunks[0]["id"] != "c1" || result.Chunks[0]["content"] != want {
 				t.Fatalf("tool output = %s", out)
 			}
+			if hits := evidence.Chunks(); len(hits) != 1 || hits[0].ID != "c1" {
+				t.Fatalf("grounding candidates = %v", hits)
+			}
+			evidence.Publish(state, map[string]bool{"c1": true})
 			chunks := state.GetRetrievalChunks()
 			if len(chunks) != 1 || chunks[0]["id"] != "c1" || chunks[0]["dataset_id"] != "kb" || chunks[0]["content"] != want {
 				t.Errorf("reference chunks = %v", chunks)
@@ -203,7 +208,8 @@ func TestAgenticSearchReferences(t *testing.T) {
 
 	search := NewAgenticSearchTool(toolHybridSearch)
 	state := runtime.NewCanvasState("run", "session")
-	ctx = runtime.WithState(ctx, state)
+	evidence := &SearchEvidence{}
+	ctx = WithSearchEvidence(runtime.WithState(ctx, state), evidence)
 	const noMatch = `{"query":"schedule","kb_ids":["kb"],"keywords":"rail"}`
 	if out, err := search.InvokableRun(ctx, noMatch); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
 		t.Fatalf("no match: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
@@ -211,6 +217,9 @@ func TestAgenticSearchReferences(t *testing.T) {
 	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c4", DocumentID: "d4", DocumentName: "Invalid", Score: math.NaN()}}})
 	if out, err := search.InvokableRun(ctx, `{"query":"schedule","kb_ids":["kb"]}`); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
 		t.Fatalf("invalid score: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
+	}
+	if hits := evidence.Chunks(); len(hits) != 0 {
+		t.Errorf("unexpected grounding candidates = %v", hits)
 	}
 }
 
@@ -223,22 +232,23 @@ func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
 		ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content, ImageEvidence: image,
 	}}})
 	search := NewAgenticSearchTool(toolHybridSearch)
-	run := func(state *runtime.CanvasState, keyword string) {
+	run := func(evidence *SearchEvidence, keyword string) {
 		t.Helper()
-		ctx := runtime.WithState(t.Context(), state)
+		ctx := WithSearchEvidence(permission.WithIdentity(t.Context(), "user", "tenant"), evidence)
 		if _, err := search.InvokableRun(ctx, `{"query":"route","kb_ids":["kb"],"keywords":"`+keyword+`"}`); err != nil {
 			t.Fatal(err)
 		}
 	}
 	state := runtime.NewCanvasState("run", "session")
-	state.SeedIdentity("user", "tenant")
-	run(state, "shuttle")
-	first := state.GetRetrievalChunks()[0]
-	run(state, "ferry")
-	run(state, "shuttle")
-	if first["content"] != "...Take the *shuttle*. Stop here...." {
-		t.Errorf("first snapshot changed: %v", first["content"])
+	evidence := &SearchEvidence{}
+	run(evidence, "shuttle")
+	first := evidence.Chunks()
+	run(evidence, "ferry")
+	run(evidence, "shuttle")
+	if len(first) != 1 || first[0].Content != "...Take the *shuttle*. Stop here...." {
+		t.Errorf("first snapshot changed: %v", first)
 	}
+	evidence.Publish(state, map[string]bool{"c1": true})
 	chunks := state.GetRetrievalChunks()
 	if len(chunks) != 1 || chunks[0]["id"] != "c1" {
 		t.Fatalf("expected a single reference for c1, got %v", chunks)
@@ -249,8 +259,9 @@ func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
 	}
 
 	unfiltered := runtime.NewCanvasState("other", "session")
-	unfiltered.SeedIdentity("user", "tenant")
-	run(unfiltered, "")
+	evidence = &SearchEvidence{}
+	run(evidence, "")
+	evidence.Publish(unfiltered, map[string]bool{"c1": true})
 	ref := unfiltered.GetRetrievalChunks()[0]
 	if ref["content"] != content+image || ref["content_with_weight"] != content+image {
 		t.Errorf("unfiltered reference missing image evidence: %v", ref)

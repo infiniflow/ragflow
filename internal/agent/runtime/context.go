@@ -192,20 +192,6 @@ func WithState(ctx context.Context, s *CanvasState) context.Context {
 	return context.WithValue(ctx, stateCtxKey{}, s)
 }
 
-type subAgentSearchKey struct{}
-
-// WithSubAgentSearch isolates a child tool's search hits while leaving the
-// canvas variables and identity available through the original state.
-func WithSubAgentSearch(ctx context.Context) context.Context {
-	return context.WithValue(ctx, subAgentSearchKey{}, &CanvasState{})
-}
-
-// SubAgentSearch returns the child-local retrieval state, or nil at the root.
-func SubAgentSearch(ctx context.Context) *CanvasState {
-	state, _ := ctx.Value(subAgentSearchKey{}).(*CanvasState)
-	return state
-}
-
 type componentDebugCtxKey struct{}
 
 // WithComponentDebug marks a single-component debug run, where the submitted

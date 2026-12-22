@@ -1488,34 +1488,80 @@ func TestAgent_CanvasSubAgentToolNamesAreUniqueAfterNormalization(t *testing.T) 
 	}
 }
 
-func TestSubAgentSearchReferencesStayLocal(t *testing.T) {
+func TestAgenticSearchCitationScope(t *testing.T) {
 	previous := agenttool.GetRetrievalService()
 	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
 	agenttool.SetRetrievalService(&fakeAgentRetrievalService{chunks: []agenttool.RetrievalChunk{
-		{ID: "child", DocumentID: "doc", DocumentName: "Guide", Content: "child passage"},
+		{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: "Shuttle schedule"},
+		{ID: "c2", DocumentID: "d1", DocumentName: "Guide", Content: "Shuttle fares"},
+		{ID: "c3", DocumentID: "d2", DocumentName: "Map", Content: "Shuttle stops"},
+		{ID: "c4", DocumentID: "d3", DocumentName: "Child", Content: "Ferry schedule"},
 	}})
-	state := runtime.NewCanvasState("run", "session")
-	state.SeedIdentity("user", "tenant")
-	state.SetRetrievalReferences([]map[string]any{{"id": "parent", "content": "parent passage"}}, nil)
-	ctx := runtime.WithState(t.Context(), state)
-	withAgentRunner(t, func(child context.Context, _ AgentParam) (*schema.Message, error) {
-		search := agenttool.NewAgenticSearchTool("hybrid_search")
-		out, err := search.InvokableRun(child, `{"query":"route","kb_ids":["kb"]}`)
-		if err != nil || !strings.Contains(out, "child passage") {
-			t.Fatalf("child search = %q, err = %v", out, err)
-		}
-		sources := limitCitationSources(chunksFromState(child), 1)
-		if len(sources) != 1 || sources[0].ID != "child" || sources[0].Content != "child passage" {
-			t.Errorf("child grounding should prioritize its own search result, got %v", sources)
-		}
-		return &schema.Message{Role: schema.Assistant, Content: "child answer"}, nil
-	})
-	child := &subAgentTool{spec: SubAgentTool{Name: "child", Param: AgentParam{ModelID: "stub", MaxRounds: 1}}}
-	if out, err := child.InvokableRun(ctx, `{"user_prompt":"route"}`); err != nil || out != "child answer" {
-		t.Fatalf("child answer = %q, err = %v", out, err)
-	}
-	if sources := chunksFromState(ctx); len(sources) != 1 || sources[0].ID != "parent" || len(state.GetRetrievalDocAggs()) != 0 {
-		t.Errorf("unexpected parent references: %v", state.GetRetrievalReference())
+	for _, tc := range []struct {
+		name   string
+		cite   bool
+		answer string
+	}{
+		{"disabled", false, "answer"},
+		{"no marker", true, "answer"},
+		{"selected", true, "answer [ID:c1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{tc.answer}}}
+			prev := getDefaultChatInvoker()
+			t.Cleanup(func() { SetDefaultChatInvoker(prev) })
+			SetDefaultChatInvoker(inv)
+			state := runtime.NewCanvasState("run", "session")
+			state.SeedIdentity("user", "tenant")
+			withAgentRunner(t, func(ctx context.Context, _ AgentParam) (*schema.Message, error) {
+				keyword := "shuttle"
+				if subAgentDepth(ctx) > 0 {
+					keyword = "ferry"
+				}
+				search := agenttool.NewAgenticSearchTool("hybrid_search")
+				out, err := search.InvokableRun(ctx, `{"query":"route","kb_ids":["kb"],"keywords":"`+keyword+`"}`)
+				if err != nil || !strings.Contains(strings.ToLower(out), keyword) {
+					t.Fatalf("search = %q, err = %v", out, err)
+				}
+				if subAgentDepth(ctx) > 0 {
+					if sources := chunksFromState(ctx); len(sources) != 0 {
+						t.Errorf("unexpected child grounding sources: %v", sources)
+					}
+					return &schema.Message{Role: schema.Assistant, Content: "child answer"}, nil
+				}
+				child := &subAgentTool{spec: SubAgentTool{Name: "child", Param: AgentParam{ModelID: "stub", MaxRounds: 1, Cite: true}}}
+				if got, err := child.InvokableRun(ctx, `{"user_prompt":"route"}`); err != nil || got != "child answer" {
+					t.Errorf("child answer = %q, err = %v", got, err)
+				}
+				return &schema.Message{Role: schema.Assistant, Content: "answer"}, nil
+			})
+			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: tc.cite})
+			out, err := c.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"user_prompt": "route"})
+			if err != nil || out["content"] != tc.answer {
+				t.Fatalf("answer = %v, err = %v", out, err)
+			}
+			if tc.cite {
+				if inv.calls != 1 || len(inv.lastReq.Messages) == 0 {
+					t.Fatalf("expected only parent grounding, got %d calls", inv.calls)
+				}
+				prompt := inv.lastReq.Messages[0].Content
+				if !strings.Contains(prompt, "ID: c1") || !strings.Contains(prompt, "ID: c3") || strings.Contains(prompt, "ID: c4") {
+					t.Errorf("unexpected parent grounding prompt: %s", prompt)
+				}
+			} else if inv.calls != 0 {
+				t.Errorf("unexpected grounding calls: %d", inv.calls)
+			}
+			if tc.answer == "answer" {
+				if refs := state.GetRetrievalReference(); refs != nil {
+					t.Errorf("uncited references = %v", refs)
+				}
+				return
+			}
+			chunks, docs := state.GetRetrievalChunks(), state.GetRetrievalDocAggs()
+			if len(chunks) != 1 || chunks[0]["id"] != "c1" || len(docs) != 1 || docs["d1"]["count"] != 1 {
+				t.Errorf("published references = %v", state.GetRetrievalReference())
+			}
+		})
 	}
 }
 
