@@ -19,8 +19,11 @@ package agentic_rag
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+
+	"ragflow/internal/tokenizer"
 )
 
 // fakeStructureReader returns canned compiled-structure rows per document.
@@ -199,13 +202,111 @@ func TestNavigateStructureToolRespectsDatasetScope(t *testing.T) {
 // --- Pure-function tests (no engine, no reader) ---
 
 func TestQueryTermsTokenizes(t *testing.T) {
-	got := queryTerms("The 2023 Revenue, by Segment!")
-	want := []string{"the", "2023", "revenue", "by", "segment"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("queryTerms = %v, want %v", got, want)
+	for _, tt := range []struct {
+		query string
+		want  []string
+	}{
+		{"The 2023 Revenue, by Segment!", []string{"the", "2023", "revenue", "by", "segment"}},
+		{"RUNNING running TLS_01 90", []string{"running", "running", "tls_01", "90"}},
+		{"a  x", nil},
+		{"", nil},
+		{"……！？", nil},
+		{"中", nil},
+		{"café договор", []string{"café", "договор"}},
+	} {
+		if got := queryTerms(tt.query); !slices.Equal(got, tt.want) {
+			t.Errorf("queryTerms(%q) = %q, want %q", tt.query, got, tt.want)
+		}
 	}
-	if len(queryTerms("a  x")) != 0 { // sub-2-char tokens dropped
-		t.Errorf("sub-2-char tokens must be dropped")
+}
+
+func TestRenderTocDrilldownMultilingual(t *testing.T) {
+	nodes := []structureNode{
+		{name: "服务维护指南", desc: "Certificate rotation interval, 证书轮换周期"},
+		{name: "证书管理", desc: "TLS certificate rotation, 证书轮换及周期配置"},
+		{name: "证书轮换", desc: "Certificate rotation", sourceChunkIDs: []string{"rotation"}},
+		{name: "轮换周期", desc: "Rotation interval", sourceChunkIDs: []string{"period"}},
+		{name: "账号权限", desc: "Account access", sourceChunkIDs: []string{"account"}},
+		{name: "备份策略", desc: "Backup policy", sourceChunkIDs: []string{"backup"}},
+	}
+	rels := []structureRel{
+		{from: "服务维护指南", to: "证书管理", relType: "include"},
+		{from: "服务维护指南", to: "账号权限", relType: "include"},
+		{from: "服务维护指南", to: "备份策略", relType: "include"},
+		{from: "证书管理", to: "证书轮换", relType: "include"},
+		{from: "证书管理", to: "轮换周期", relType: "include"},
+	}
+	checkQueries := func(t *testing.T) {
+		if got := queryTerms("TLS证书，周期90天"); !slices.Contains(got, "tls") || !slices.Contains(got, "90") || nodeRelevance(got, "证书轮换周期", "") < 2 {
+			t.Errorf("mixed query terms should match TLS, 90 and the Chinese heading: %q", got)
+		}
+		for _, query := range []string{"证书轮换周期是多少", "TLS证书轮换周期", "certificate rotation interval"} {
+			t.Run(query, func(t *testing.T) {
+				var loaded []string
+				out := renderTocDrilldown(query, nodes, rels, func(ids []string) []chunkWithText {
+					loaded = append(loaded, ids...)
+					if slices.Contains(ids, "period") {
+						return []chunkWithText{{id: "period", text: "每90天轮换一次证书。"}}
+					}
+					return nil
+				})
+				slices.Sort(loaded)
+				t.Logf("loaded chunk IDs for %q: %v", query, loaded)
+				if !slices.Equal(loaded, []string{"period", "rotation"}) {
+					t.Errorf("loaded chunk IDs = %v, want [period rotation]; outline:\n%s", loaded, out)
+				}
+				for _, want := range []string{"证书管理", "证书轮换", "轮换周期", "[chunk period]: 每90天轮换一次证书。"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("outline missing %q:\n%s", want, out)
+					}
+				}
+				if strings.Contains(out, "账号权限") || strings.Contains(out, "备份策略") {
+					t.Errorf("outline contains unrelated branches:\n%s", out)
+				}
+			})
+		}
+		for _, query := range []string{"", "……！？", "火山喷发"} {
+			t.Run("fallback/"+query, func(t *testing.T) {
+				out := renderTocDrilldown(query, nodes, rels, func(ids []string) []chunkWithText {
+					t.Errorf("flat outline should not load chunks: %v", ids)
+					return nil
+				})
+				if want := renderOutline(nodes, rels); out != want {
+					t.Errorf("expected flat outline for %q, got:\n%s", query, out)
+				}
+			})
+		}
+		if got := queryTerms("RUNNING TLS_01 90 running"); !slices.Equal(got, []string{"running", "tls_01", "90", "running"}) {
+			t.Errorf("English terms = %q, want original lowercase words, numbers and duplicates", got)
+		}
+	}
+	if tokenizer.IsInitialized() {
+		t.Fatal("test requires an uninitialized tokenizer pool")
+	}
+	t.Run("no analyzer", checkQueries)
+	if got := queryTerms("证书轮换"); !slices.Equal(got, []string{"证书", "书轮", "轮换"}) {
+		t.Errorf("CJK fallback terms = %q, want overlapping bigrams", got)
+	}
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tokenizer.Close)
+	t.Cleanup(func() { tokenizer.SetEngineType("") })
+	for _, engine := range []string{"elasticsearch", "infinity"} {
+		t.Run(engine, func(t *testing.T) {
+			tokenizer.SetEngineType(engine)
+			checkQueries(t)
+			// A dictionary word longer than two characters distinguishes the
+			// real analyzer result from the CJK bigram fallback.
+			got := queryTerms("上海自来水来自长江")
+			t.Logf("dictionary terms: %q", got)
+			if !slices.Contains(got, "自来水") {
+				t.Errorf("expected dictionary term 自来水, got %q", got)
+			}
+			if got := queryTerms("臺灣憑證輪換"); nodeRelevance(got, "臺灣憑證", "") == 0 || nodeRelevance(got, "憑證輪換", "") == 0 {
+				t.Errorf("traditional Chinese terms must match original headings: %q", got)
+			}
+		})
 	}
 }
 

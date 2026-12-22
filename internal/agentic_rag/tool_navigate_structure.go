@@ -36,6 +36,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -46,6 +48,7 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/service/nav"
+	"ragflow/internal/tokenizer"
 )
 
 const navigateStructureToolName = "navigate_structure"
@@ -354,28 +357,63 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	return out, rels
 }
 
-// queryTerms tokenizes q into lowercase coarse word tokens ([a-z0-9_]) of
-// length >= 2 for keyword matching.
+// queryTerms returns lowercase query terms for literal matching against node
+// names and descriptions. CJK text needs segmentation even without spaces.
 func queryTerms(q string) []string {
-	if q == "" {
-		return nil
-	}
-	lower := strings.ToLower(q)
 	var out []string
-	var cur []byte
-	for i := 0; i < len(lower); i++ {
-		c := lower[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
-			cur = append(cur, c)
-			continue
+	for _, word := range strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+	}) {
+		first, _ := utf8.DecodeRuneInString(word)
+		cjk := isCJKQueryRune(first)
+		start := 0
+		// Split adjacent scripts too, e.g. TLS证书, so the English term and
+		// Chinese terms can match their respective node text.
+		for i, r := range word {
+			if nextCJK := isCJKQueryRune(r); nextCJK != cjk {
+				out = appendQueryWord(out, word[start:i], cjk)
+				start, cjk = i, nextCJK
+			}
 		}
-		if len(cur) >= 2 {
-			out = append(out, string(cur))
-		}
-		cur = cur[:0]
+		out = appendQueryWord(out, word[start:], cjk)
 	}
-	if len(cur) >= 2 {
-		out = append(out, string(cur))
+	return out
+}
+
+func isCJKQueryRune(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
+}
+
+func appendQueryWord(out []string, word string, cjk bool) []string {
+	if utf8.RuneCountInString(word) < 2 {
+		return out
+	}
+	if !cjk {
+		return append(out, word)
+	}
+	// Analyze runs the corpus tokenizer for every document engine. The
+	// resulting terms must occur literally in the query for nodeRelevance.
+	before := len(out)
+	if tokens, err := tokenizer.Analyze(word); err == nil {
+		for _, token := range tokens {
+			if !strings.Contains(word, token.Text) {
+				// The analyzer normalized the spelling, for example from
+				// traditional to simplified Chinese. Fall back to literal terms.
+				out = out[:before]
+				break
+			}
+			if utf8.RuneCountInString(token.Text) >= 2 {
+				out = append(out, token.Text)
+			}
+		}
+	}
+	if len(out) == before {
+		// A query can still match a short heading when the analyzer is not
+		// available or returns no usable terms.
+		runes := []rune(word)
+		for i := 0; i+1 < len(runes); i++ {
+			out = append(out, string(runes[i:i+2]))
+		}
 	}
 	return out
 }
