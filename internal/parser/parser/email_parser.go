@@ -438,8 +438,14 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 			raw, _ := io.ReadAll(part)
 			raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
 
+			filename := attachmentFilename(part)
+			// Re-parsing picks the parser by extension, and a forwarded mail is
+			// often named after its subject.
+			if partMedia == "message/rfc822" && utility.GetFileType(filename) != utility.FileTypeEMAIL {
+				filename += ".eml"
+			}
 			attachments = append(attachments, map[string]any{
-				"filename": attachmentFilename(part),
+				"filename": filename,
 				"payload":  decodeMailPayload(raw, partParams["charset"]),
 				// raw preserves the byte-exact decoded-CTE bytes so the
 				// re-chunk step re-parses the original attachment instead of
@@ -530,8 +536,6 @@ func attachmentFilename(part *multipart.Part) string {
 		if name, ok := params["name"]; ok {
 			return decodeHeaderWord(name)
 		}
-		// Forwarded mails often carry no name, and the attachment is picked
-		// for re-parsing by its extension.
 		if mediaType == "message/rfc822" {
 			return "attachment.eml"
 		}
