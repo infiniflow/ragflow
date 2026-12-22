@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-const anySearchCatalogBody = `{"code":0,"message":"success","request_id":"rid-cat","data":{"topology_version":9,"domains":[{"domain":"code","sub_domains":[{"sub_domain":"code.doc","params":{"library":{"required":true}}}]}]}}`
+const anySearchCatalogBody = `{"code":0,"message":"success","request_id":"0000000000000000000000000000000b","data":{"topology_version":9,"domains":[{"domain":"code","sub_domains":[{"sub_domain":"code.doc","params":{"library":{"required":true}}}]}]}}`
 
 func decodeAnySearchDiscoverEnvelope(t *testing.T, out string) anySearchDiscoverEnvelope {
 	t.Helper()
@@ -45,7 +45,7 @@ func TestAnySearchDiscover_ListsDomainsAnonymously(t *testing.T) {
 			t.Fatalf("%s: %v", args, err)
 		}
 		env := decodeAnySearchDiscoverEnvelope(t, out)
-		if env.Error != "" || len(env.Domains) != 1 || env.RequestID != "rid-cat" {
+		if env.Error != "" || len(env.Domains) != 1 || env.RequestID != "0000000000000000000000000000000b" {
 			t.Errorf("%s: envelope = %+v", args, env)
 		}
 		seen := rec.all()
@@ -116,11 +116,11 @@ func TestAnySearchDiscover_ResponseStrictnessAndVendorErrors(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		{"vendor 400", 400, `{"code":-1,"message":"Unknown domain: nope.","request_id":"rid-d"}`, "HTTP 400: Unknown domain: nope. (request_id rid-d)"},
-		{"business failure on 200", 200, `{"code":7,"message":"denied","request_id":"rid-7","data":{}}`, "business error 7: denied (request_id rid-7)"},
+		{"vendor 400", 400, `{"code":-1,"message":"Unknown domain: nope.","request_id":"0000000000000000000000000000000f"}`, "HTTP 400: Unknown domain: nope. (request_id 0000000000000000000000000000000f)"},
+		{"business failure on 200", 200, `{"code":7,"message":"denied","request_id":"00000000000000000000000000000014","data":{}}`, "business error 7: denied (request_id 00000000000000000000000000000014)"},
 		{"missing code", 200, `{"data":{"domains":[]}}`, "missing business status"},
 		{"missing data", 200, `{"code":0}`, "missing data"},
-		{"domains not an array", 200, `{"code":0,"request_id":"rid-x","data":{"domains":{}}}`, "invalid domain catalog"},
+		{"domains not an array", 200, `{"code":0,"request_id":"0000000000000000000000000000000e","data":{"domains":{}}}`, "invalid domain catalog"},
 		{"invalid JSON", 200, `nope`, "invalid JSON"},
 	}
 	for _, tc := range cases {
@@ -143,16 +143,32 @@ func TestAnySearchDiscover_ResponseStrictnessAndVendorErrors(t *testing.T) {
 func TestAnySearchDiscover_RejectedCatalogKeepsRequestID(t *testing.T) {
 	for _, domains := range []string{`{}`, `[{"pad":"` + strings.Repeat("x", anySearchDiscoverMaxBytes+1) + `"}]`} {
 		helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-			writeAnySearch(w, 200, `{"code":0,"request_id":"rid-rejected","data":{"domains":`+domains+`}}`)
+			writeAnySearch(w, 200, `{"code":0,"request_id":"00000000000000000000000000000002","data":{"domains":`+domains+`}}`)
 		})
 		out, err := NewAnySearchDiscoverToolWith(helper, "").InvokableRun(t.Context(), `{}`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		env := decodeAnySearchDiscoverEnvelope(t, out)
-		if env.Error == "" || env.RequestID != "rid-rejected" || env.Domains == nil || len(env.Domains) != 0 {
+		if env.Error == "" || env.RequestID != "00000000000000000000000000000002" || env.Domains == nil || len(env.Domains) != 0 {
 			t.Errorf("rejected catalog lost its request ID or empty domain list: %.300s", out)
 		}
+	}
+}
+
+func TestAnySearchDiscover_RequestIDFallsBackToHeader(t *testing.T) {
+	const headerID = "85b8d42e94bd4392bf590c3017437a82"
+	helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		w.Header().Set("X-Request-ID", headerID)
+		writeAnySearch(w, http.StatusBadRequest, `{"code":-1,"message":"Unknown domain","request_id":"not-an-id"}`)
+	})
+	out, err := NewAnySearchDiscoverToolWith(helper, "").InvokableRun(t.Context(), `{"domains":["code"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := decodeAnySearchDiscoverEnvelope(t, out)
+	if result.RequestID != headerID || !strings.Contains(result.Error, "HTTP 400: Unknown domain") {
+		t.Fatalf("expected a header ID and vendor diagnostic, got %+v", result)
 	}
 }
 
@@ -234,7 +250,7 @@ func TestAnySearchDiscover_OversizedCatalogIsRejectedNotTruncated(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-				writeAnySearch(w, 200, `{"code":0,"request_id":"rid-big","data":{"domains":[{"domain":"x","pad":"`+strings.Repeat("a", anySearchDiscoverMaxBytes+1)+`"}]}}`)
+				writeAnySearch(w, 200, `{"code":0,"request_id":"0000000000000000000000000000000a","data":{"domains":[{"domain":"x","pad":"`+strings.Repeat("a", anySearchDiscoverMaxBytes+1)+`"}]}}`)
 			})
 			out, err := NewAnySearchDiscoverToolWith(helper, "").InvokableRun(t.Context(), tc.args)
 			if err != nil {

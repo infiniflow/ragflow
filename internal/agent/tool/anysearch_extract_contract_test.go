@@ -55,7 +55,7 @@ func TestAnySearchExtractFormatContracts(t *testing.T) {
 	for _, name := range []string{"pdf", "docx", "xlsx", "png", "mp3", "mp4", "zip", "oversized-json", "oversized-markdown"} {
 		t.Run("vendor-rejection/"+name, func(t *testing.T) {
 			helper, recorder := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-				writeAnySearch(w, http.StatusUnprocessableEntity, `{"code":422,"message":"unsupported or oversized document","request_id":"rid-format"}`)
+				writeAnySearch(w, http.StatusUnprocessableEntity, `{"code":422,"message":"unsupported or oversized document","request_id":"00000000000000000000000000000004"}`)
 			})
 			extract := NewAnySearchExtractToolWith(helper, "")
 			out, env := runAnySearchExtract(t, extract, anySearchExtractCall("https://example.com/"+name))
@@ -64,7 +64,7 @@ func TestAnySearchExtractFormatContracts(t *testing.T) {
 				t.Fatal(err)
 			}
 			chunks, docs := extract.BuildReferences(t.Context(), decoded)
-			if len(recorder.all()) != 1 || !strings.Contains(env.Error, "HTTP 422") || env.RequestID != "rid-format" || env.Content != "" || len(chunks) != 0 || len(docs) != 0 {
+			if len(recorder.all()) != 1 || !strings.Contains(env.Error, "HTTP 422") || env.RequestID != "00000000000000000000000000000004" || env.Content != "" || len(chunks) != 0 || len(docs) != 0 {
 				t.Fatalf("vendor failure became evidence: %s", out)
 			}
 		})

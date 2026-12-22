@@ -171,7 +171,7 @@ func TestAnySearchCatalogContractCases(t *testing.T) {
 				handler := anySearchOK(results)
 				if tc.UpstreamError {
 					handler = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-						writeAnySearch(w, http.StatusBadRequest, `{"code":400,"message":"contract probe rejected","request_id":"contract-case-id"}`)
+						writeAnySearch(w, http.StatusBadRequest, `{"code":400,"message":"contract probe rejected","request_id":"00000000000000000000000000000001"}`)
 					}
 				}
 				helper, recorder := anySearchTestServer(t, handler)
@@ -214,7 +214,7 @@ func TestAnySearchCatalogContractCases(t *testing.T) {
 				decoded := decodeAnySearchBody(t, []byte(out))
 				chunks, docs := search.BuildReferences(t.Context(), decoded)
 				if tc.UpstreamError {
-					if !strings.Contains(env.Error, "contract probe rejected") || record.Error == "" || record.RequestID != "contract-case-id" || len(record.Results) != 0 || len(chunks) != 0 || len(docs) != 0 {
+					if !strings.Contains(env.Error, "contract probe rejected") || record.Error == "" || record.RequestID != "00000000000000000000000000000001" || len(record.Results) != 0 || len(chunks) != 0 || len(docs) != 0 {
 						t.Fatalf("upstream error became success or lost diagnostics: %s", out)
 					}
 					return
@@ -223,7 +223,7 @@ func TestAnySearchCatalogContractCases(t *testing.T) {
 				if err := json.Unmarshal([]byte(results), &want); err != nil {
 					t.Fatal(err)
 				}
-				if env.Error != "" || record.Error != "" || record.RequestID != "rid-ok" || mustJSON(t, record.Results) != mustJSON(t, want) || len(chunks) != 1 || len(docs) != 1 {
+				if env.Error != "" || record.Error != "" || record.RequestID != "0000000000000000000000000000000d" || mustJSON(t, record.Results) != mustJSON(t, want) || len(chunks) != 1 || len(docs) != 1 {
 					t.Fatalf("delivered result/reference: %s chunks=%v docs=%v", out, chunks, docs)
 				}
 				if chunks[0]["content"] != "Contract result text" || chunks[0]["url"] != "https://example.com/contract" {
