@@ -718,25 +718,23 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, removal prepa
 	// this delete can put the document back, and the chunks it restores are read
 	// from that history. The removed-document cleanup drops both when the owner
 	// deletes the removal row.
-	if len(removal.variants) == 0 {
-		if err := s.deleteDocumentAllMetadataInKB(ctx, docID, kbID); err != nil {
-			return err
+	if len(removal.variants) > 0 {
+		// Notify the dataset-level post-processing consumer that this document's
+		// source + per-doc compiled chunks are gone. The consumer removes the
+		// dataset-scoped merged products and triggers incremental re-dedup. Best-
+		// effort, non-fatal: the synchronous deletion above already removed the
+		// source/per-doc chunks, so the consumer only owns merged-product cleanup.
+		// Bound the publish with a timeout so a stalled scheduler (MySQL/NATS) can
+		// never block the document delete, which already succeeded above.
+		pubCtx, pubCancel := context.WithTimeout(ctx, 15*time.Second)
+		if err := knowledge_compile.PublishDeleted(pubCtx, tenantID, kbID, docID, removal.variants, removal.taskTypes); err != nil {
+			common.Warn(fmt.Sprintf("deleteDocEngineData: publish doc_deleted for %s failed: %v", docID, err))
 		}
-		return nil
+		pubCancel()
 	}
-	// Notify the dataset-level post-processing consumer that this document's
-	// source + per-doc compiled chunks are gone. The consumer removes the
-	// dataset-scoped merged products and triggers incremental re-dedup. Best-
-	// effort, non-fatal: the synchronous deletion above already removed the
-	// source/per-doc chunks, so the consumer only owns merged-product cleanup.
-	// Bound the publish with a timeout so a stalled scheduler (MySQL/NATS) can
-	// never block the document delete, which already succeeded above.
-	pubCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if err := knowledge_compile.PublishDeleted(pubCtx, tenantID, kbID, docID, removal.variants, removal.taskTypes); err != nil {
-		common.Warn(fmt.Sprintf("deleteDocEngineData: publish doc_deleted for %s failed: %v", docID, err))
-	}
-	if err := s.deleteDocumentAllMetadataInKB(ctx, docID, kbID); err != nil {
+	metaCtx, metaCancel := context.WithTimeout(ctx, cleanupBatchTimeout)
+	defer metaCancel()
+	if err := s.deleteDocumentAllMetadataInKB(metaCtx, docID, kbID); err != nil {
 		return err
 	}
 	return nil
