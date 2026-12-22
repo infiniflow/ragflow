@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/server"
@@ -153,7 +154,9 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, req CreateMCPServerReq
 	variables := safeJSONMap(req.Variables)
 	delete(variables, "tools")
 
-	tools, err := fetchMCPTools(ctx, req.URL, req.ServerType, headers, variables, req.Timeout)
+	// The address comes from the request, not from a stored server, so ambient
+	// request-scoped headers must not follow it.
+	tools, err := fetchMCPTools(forwardheaders.Detach(ctx), req.URL, req.ServerType, headers, variables, req.Timeout)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
@@ -212,6 +215,16 @@ func optionalFloat64(req UpdateMCPServerRequest, key string, defaultValue float6
 		return defaultValue, fmt.Errorf("%s must be a number", key)
 	}
 	return value, nil
+}
+
+// mcpRefreshContext keeps request-scoped headers only when the refresh targets
+// the stored address. A URL supplied by the request can point anywhere, so the
+// headers that identify the caller must not follow it.
+func mcpRefreshContext(ctx context.Context, urlProvided bool) context.Context {
+	if urlProvided {
+		return forwardheaders.Detach(ctx)
+	}
+	return ctx
 }
 
 func fetchMCPTools(ctx context.Context, url, serverType string, headers, variables entity.JSONMap, timeoutSeconds float64) (map[string]interface{}, error) {
@@ -446,7 +459,7 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, mcpID string, req Upda
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
-		tools, err := fetchMCPTools(ctx, serverURL, serverType, headers, variables, timeoutSeconds)
+		tools, err := fetchMCPTools(mcpRefreshContext(ctx, serverURLProvided), serverURL, serverType, headers, variables, timeoutSeconds)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}

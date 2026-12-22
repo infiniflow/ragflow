@@ -161,13 +161,27 @@ func With(ctx context.Context, headers map[string]string) context.Context {
 	return context.WithValue(ctx, contextKey{}, stored)
 }
 
-// From returns the headers stored on ctx, or nil when there are none.
+// From returns the headers stored on ctx, or nil when there are none or the
+// context was detached.
 func From(ctx context.Context) map[string]string {
 	if ctx == nil {
 		return nil
 	}
 	headers, _ := ctx.Value(contextKey{}).(map[string]string)
 	return headers
+}
+
+// detached marks a context whose headers must not be forwarded.
+type detached struct{}
+
+// Detach returns ctx carrying a marker that stops forwarding. A call site whose
+// destination comes from the caller rather than from stored configuration uses
+// it so request-scoped identity never follows an address the caller chose.
+func Detach(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, contextKey{}, detached{})
 }
 
 // Merge copies forwarded headers into dst, skipping every name dst already

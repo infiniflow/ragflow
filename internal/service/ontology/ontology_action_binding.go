@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/server"
 
 	"gorm.io/gorm"
@@ -156,7 +157,7 @@ func (s *ActionBindingService) ModelMCPTools(ctx context.Context, db *gorm.DB, t
 	if err != nil {
 		return nil, err
 	}
-	return mcpclient.FetchTools(ctx, mcpclient.FetchOptions{
+	return mcpclient.FetchTools(forwardTarget(target, ctx), mcpclient.FetchOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,
@@ -164,6 +165,16 @@ func (s *ActionBindingService) ModelMCPTools(ctx context.Context, db *gorm.DB, t
 		Timeout:           10 * time.Second,
 		AllowPrivateHosts: server.MCPAllowPrivateHosts(),
 	})
+}
+
+// forwardTarget keeps request-scoped identity only for an address this tenant
+// registered. A raw address is chosen by the caller, so ambient headers must not
+// follow it.
+func forwardTarget(target *mcpTarget, ctx context.Context) context.Context {
+	if target != nil && target.Registered {
+		return ctx
+	}
+	return forwardheaders.Detach(ctx)
 }
 
 // effectiveMCPServer is the address a binding actually dials: its own when it
@@ -277,7 +288,7 @@ func (s *ActionBindingService) fetchServerTools(ctx context.Context, db *gorm.DB
 	if err != nil {
 		return nil, err
 	}
-	tools, err := mcpclient.FetchTools(ctx, mcpclient.FetchOptions{
+	tools, err := mcpclient.FetchTools(forwardTarget(target, ctx), mcpclient.FetchOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,

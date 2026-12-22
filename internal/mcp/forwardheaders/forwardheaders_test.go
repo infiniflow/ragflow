@@ -131,6 +131,25 @@ func TestWithFromRoundTrip(t *testing.T) {
 	}
 }
 
+// TestDetachStopsForwarding checks that a call site which owns the destination
+// can veto forwarding even when the request context carries headers.
+func TestDetachStopsForwarding(t *testing.T) {
+	ctx := With(context.Background(), map[string]string{"X-Request-Id": "req-1"})
+
+	if got := From(Detach(ctx)); got != nil {
+		t.Fatalf("From(Detach(ctx))=%v, want nil", got)
+	}
+	if got := Merge(nil, From(Detach(ctx))); got != nil {
+		t.Fatalf("merge after detach=%v, want nil", got)
+	}
+	if got := From(ctx); len(got) != 1 {
+		t.Fatalf("Detach must not mutate its input, From()=%v", got)
+	}
+	if Detach(nil) != nil {
+		t.Fatal("Detach(nil) must be nil")
+	}
+}
+
 // TestMergeKeepsConfiguredHeaders checks that an explicitly configured MCP
 // header is never overwritten by a forwarded one.
 func TestMergeKeepsConfiguredHeaders(t *testing.T) {
