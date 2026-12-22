@@ -270,8 +270,10 @@ func TestVersion19UpgradeRepairsAllRuntimeSchema(t *testing.T) {
 			t.Fatalf("prepare legacy schema: %v", err)
 		}
 	}
-	if err := recordVersion(db, 19, "Backfill memory facts type"); err != nil {
-		t.Fatalf("record version 19: %v", err)
+	for id := 0; id <= 19; id++ {
+		if err := recordVersion(db, id, "Completed migration through version 19"); err != nil {
+			t.Fatalf("record migration %d: %v", id, err)
+		}
 	}
 
 	needed, err := NeedsMigration(ctx, db, false)
