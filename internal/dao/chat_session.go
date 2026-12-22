@@ -90,12 +90,7 @@ func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm
 
 // Create creates a new chat session
 func (dao *ChatSessionDAO) Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(conv).Error; err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, conversationMessageTable, conv.ID, conv.Message)
-	})
+	return db.WithContext(ctx).Create(conv).Error
 }
 
 // UpdateByID updates a chat session by ID

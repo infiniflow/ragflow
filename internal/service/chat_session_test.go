@@ -647,7 +647,7 @@ func TestListChatSessions_Success(t *testing.T) {
 	store.dialogExists["tenant-1|chat-1"] = true
 
 	svc := &ChatSessionService{
-		chatSessionDAO:    dao.NewChatSessionDAO(),
+		chatSessionDAO:    NewChatSessionHistoryStore(),
 		permissionChecker: store,
 		pipeline:          &fakePipeline{},
 	}

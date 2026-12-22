@@ -47,7 +47,7 @@ import (
 // completion paths. It stays stateless — it does not own the LLM or
 // canvas runner; it just sequences them.
 type BotService struct {
-	chatDAO      *dao.ChatSessionDAO
+	chatDAO      *ChatSessionHistoryStore
 	canvasDAO    *dao.UserCanvasDAO
 	agentService *AgentService
 	pipeline     chatPipelineRunner
@@ -57,7 +57,7 @@ type BotService struct {
 // AgentbotCompletion and is nullable in unit tests.
 func NewBotService(agentSvc *AgentService) *BotService {
 	return &BotService{
-		chatDAO:      dao.NewChatSessionDAO(),
+		chatDAO:      NewChatSessionHistoryStore(),
 		canvasDAO:    dao.NewUserCanvasDAO(),
 		agentService: agentSvc,
 		pipeline:     NewChatPipelineService(),

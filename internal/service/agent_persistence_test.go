@@ -41,7 +41,7 @@ func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = originalDB })
 
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-update-failure",
 		DialogID: "canvas-update-failure",
 		UserID:   "user-1",
@@ -167,7 +167,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = originalDB })
 
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-think",
 		DialogID: "canvas-think",
 		UserID:   "user-1",
