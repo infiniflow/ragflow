@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"strconv"
 	"strings"
 	"sync"
@@ -795,7 +796,7 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	blob := []byte(joined)
 
 	snippet := strings.TrimSpace(strings.ReplaceAll(joined, "\n", " "))
-	if cut := truncateRunes(snippet, 50); cut != snippet {
+	if cut := common.TruncateRunes(snippet, 50); cut != snippet {
 		snippet = strings.TrimRight(cut, " ") + "..."
 	}
 	semanticIdentifier := fmt.Sprintf("%s: %s", channel.DisplayName, snippet)

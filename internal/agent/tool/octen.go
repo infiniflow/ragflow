@@ -25,6 +25,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"ragflow/internal/common"
 	"regexp"
 	"slices"
 	"strconv"
@@ -34,7 +35,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/utility"
 )
 
 const octenToolName = "octen_search"
@@ -237,7 +237,7 @@ func (o *OctenTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 
 	count := octenMaxResultsArg(args.MaxResults, o.defaults.TopN)
 	body, err := json.Marshal(octenRequestBody{
-		Query:     utility.TruncateRunes(query, 500), // the API rejects queries over 500 characters
+		Query:     common.TruncateRunes(query, 500), // the API rejects queries over 500 characters
 		Count:     count,
 		Highlight: octenHighlightOption{Enable: true},
 		TimeRange: timeRange,
@@ -430,7 +430,7 @@ func buildOctenReferences(envelope map[string]any) ([]map[string]any, []map[stri
 		if !ok {
 			continue
 		}
-		content := utility.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["highlight"])), " "), 10000)
+		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["highlight"])), " "), 10000)
 		if content == "" {
 			continue
 		}

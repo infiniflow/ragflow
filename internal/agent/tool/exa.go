@@ -30,7 +30,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"ragflow/internal/utility"
+	"ragflow/internal/common"
 )
 
 const exaToolName = "exa_search"
@@ -425,7 +425,7 @@ func exaResultContent(result map[string]any) string {
 			}
 		}
 	}
-	return utility.TruncateRunes(strings.Join(passages, "\n...\n"), 10000)
+	return common.TruncateRunes(strings.Join(passages, "\n...\n"), 10000)
 }
 
 // exaPassage tidies one passage while keeping its line breaks. Exa returns
