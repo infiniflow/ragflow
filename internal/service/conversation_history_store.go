@@ -18,12 +18,12 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/transaction"
 )
 
 const (
@@ -39,11 +39,8 @@ func NewChatSessionHistoryStore() *ChatSessionHistoryStore {
 }
 
 func (s *ChatSessionHistoryStore) Create(ctx context.Context, db *gorm.DB, row *entity.ChatSession) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.ChatSessionDAO.Create(ctx, tx, row); err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, conversationMessageTable, row.ID, row.Message)
+	return transaction.CreateChatSessionHistory(ctx, db, s.ChatSessionDAO, row, func() ([]entity.ConversationMessage, error) {
+		return entity.ParseConversationHistory(row.ID, row.Message)
 	})
 }
 
@@ -55,18 +52,7 @@ func NewAPIConversationHistoryStore() *APIConversationHistoryStore {
 }
 
 func (s *APIConversationHistoryStore) Create(ctx context.Context, db *gorm.DB, row *entity.API4Conversation) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.API4ConversationDAO.Create(ctx, tx, row); err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, apiConversationMessageTable, row.ID, row.Message)
+	return transaction.CreateAPIConversationHistory(ctx, db, s.API4ConversationDAO, row, func() ([]entity.ConversationMessage, error) {
+		return entity.ParseConversationHistory(row.ID, row.Message)
 	})
-}
-
-func createHistory(ctx context.Context, db *gorm.DB, table, id string, raw json.RawMessage) error {
-	rows, err := entity.ParseConversationHistory(id, raw)
-	if err != nil {
-		return err
-	}
-	return dao.InsertConversationMessages(ctx, db, table, rows)
 }
