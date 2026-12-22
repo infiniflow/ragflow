@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { graphEditEnabled } from '@/ee/constants/feature-flags';
 import { useFetchDocumentStructureGraph } from '@/hooks/use-document-request';
 import { act, renderHook } from '@testing-library/react';
 import { useGraphEntitySearch } from './use-graph-entity-search';
@@ -26,7 +27,14 @@ const mockFetchDocumentStructureGraph = jest.mocked(
   useFetchDocumentStructureGraph,
 );
 
-function setupHook(entities: Array<Record<string, unknown>>) {
+function setupHook(
+  entities: Array<Record<string, unknown>>,
+  onNodeClick?: (node: {
+    id: string;
+    name?: string;
+    source_chunk_ids?: string[];
+  }) => void,
+) {
   mockFetchDocumentStructureGraph.mockReturnValue({
     data: {
       templates: [
@@ -42,7 +50,7 @@ function setupHook(entities: Array<Record<string, unknown>>) {
     loading: false,
   } as never);
 
-  return renderHook(() => useGraphEntitySearch());
+  return renderHook(() => useGraphEntitySearch(onNodeClick));
 }
 
 describe('useGraphEntitySearch handleNoMatchEnter', () => {
@@ -141,6 +149,57 @@ describe('useGraphEntitySearch handleSelectEntity', () => {
     expect(result.current.highlightNodeId).toBeNull();
     expect(result.current.graphSelectValue).toBe('');
     expect(mockFetchDocumentStructureGraph).toHaveBeenLastCalledWith('');
+  });
+});
+
+describe('useGraphEntitySearch without source chunks', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('forwards an empty chunk scope when clicking an entity without source chunks only in enterprise', () => {
+    const onNodeClick = jest.fn();
+    const { result } = setupHook(
+      [{ id: 'e1', name: 'manual entity' }],
+      onNodeClick,
+    );
+
+    act(() => {
+      result.current.handleNodeClick({ id: 'e1', name: 'manual entity' });
+    });
+
+    expect(result.current.highlightNodeId).toBe('manual entity');
+    if (graphEditEnabled) {
+      expect(onNodeClick).toHaveBeenCalledWith({
+        id: 'e1',
+        name: 'manual entity',
+        source_chunk_ids: [],
+      });
+    } else {
+      expect(onNodeClick).not.toHaveBeenCalled();
+    }
+  });
+
+  it('forwards an empty chunk scope when selecting an entity without source chunks only in enterprise', () => {
+    const onNodeClick = jest.fn();
+    const { result } = setupHook(
+      [{ id: 'e1', name: 'manual entity' }],
+      onNodeClick,
+    );
+
+    act(() => {
+      result.current.handleSelectEntity('manual entity');
+    });
+
+    if (graphEditEnabled) {
+      expect(onNodeClick).toHaveBeenCalledWith({
+        id: 'e1',
+        name: 'manual entity',
+        source_chunk_ids: [],
+      });
+    } else {
+      expect(onNodeClick).not.toHaveBeenCalled();
+    }
   });
 });
 

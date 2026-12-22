@@ -100,11 +100,9 @@ func structureBatchCap() int {
 //  1. MAP — per-batch two-stage (node → edge) extraction, parallel across
 //     batches, results kept in batch order (mirrors _run_chunked_pipeline).
 //  2. DEDUP — sequential LLM-judged merge in batch order, grouped by
-//     relation endpoints, then a relation-rewrite pass for entity aliases
-//     (mirrors _struct_local_dedup).
+//     normalized relation triple, then a relation-rewrite pass for entity
+//     aliases (mirrors _struct_local_dedup).
 //  3. KIND POST-PROCESSING — chain validation and kind-specific cleanup.
-//  4. GRAPH — one compact {"entities","relations"} summary row (mirrors
-//     _struct_rebuild_graph_json).
 //
 // It never writes ES; the downstream writer persists the returned products.
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {

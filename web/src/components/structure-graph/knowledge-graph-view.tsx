@@ -23,10 +23,12 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal/modal';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { type IStructureGraphTemplate } from '@/interfaces/database/document-structure';
+import { cn } from '@/lib/utils';
 import { Maximize2, Minimize2 } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  type ClickableEdge,
   type ClickableNode,
   RepresentationRenderer,
 } from './representation-renderer';
@@ -45,6 +47,13 @@ type KnowledgeGraphViewProps = {
   onSelectEntity: (name: string) => void;
   onSearch: (keywords: string) => void;
   onNodeClick?: (node: ClickableNode) => void;
+  onEdgeClick?: (edge: ClickableEdge) => void;
+  /** Subtle helper text rendered under the search-entity selector. */
+  canvasHint?: ReactNode;
+  /** Extra actions rendered on a row below the search-entity selector. */
+  toolbarActions?: ReactNode;
+  /** Actions rendered in the trailing cluster next to the entity count/expand. */
+  toolbarTrailingActions?: ReactNode;
 };
 
 export function KnowledgeGraphView({
@@ -57,6 +66,10 @@ export function KnowledgeGraphView({
   onSelectEntity,
   onSearch,
   onNodeClick,
+  onEdgeClick,
+  canvasHint,
+  toolbarActions,
+  toolbarTrailingActions,
 }: KnowledgeGraphViewProps) {
   const { t } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
@@ -69,13 +82,30 @@ export function KnowledgeGraphView({
     ? t('knowledgeCompilation.minimizeGraph')
     : t('knowledgeCompilation.expandGraph');
 
+  // Only the enterprise graph editor supplies secondary toolbar content. Put
+  // it on its own row beneath the search field so buttons and hints do not
+  // overlap the search field on narrow panes; the community layout stays flex.
+  const hasToolbarMiddle = Boolean(toolbarActions || canvasHint);
+
   const graphContent = (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
-        className="flex items-center gap-3 px-4 pt-4"
+        className={cn(
+          'px-4 pt-4',
+          hasToolbarMiddle
+            ? 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2'
+            : 'flex items-center gap-3',
+        )}
         data-testid="graph-toolbar"
       >
-        <div className="min-w-0 max-w-60 flex-1">
+        <div
+          className={cn(
+            'min-w-0',
+            hasToolbarMiddle
+              ? 'col-start-1 row-start-1 max-w-60'
+              : 'max-w-60 flex-1',
+          )}
+        >
           <SelectWithSearch
             options={entityOptions}
             value={searchValue}
@@ -88,7 +118,25 @@ export function KnowledgeGraphView({
             disableAutoSelectOnEnter
           />
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        {hasToolbarMiddle && (
+          <div className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-2">
+            {toolbarActions}
+            {canvasHint && (
+              <div className="min-w-0 max-w-64 whitespace-pre-line text-xs leading-snug text-text-secondary">
+                {canvasHint}
+              </div>
+            )}
+          </div>
+        )}
+        <div
+          className={cn(
+            'flex min-w-0 items-center gap-2',
+            hasToolbarMiddle
+              ? 'col-start-2 row-start-1 justify-end'
+              : 'ml-auto shrink-0',
+          )}
+        >
+          {toolbarTrailingActions}
           {totalEntities !== undefined && returnedEntities !== undefined && (
             <GraphEntityCount
               totalEntities={totalEntities}
@@ -116,6 +164,7 @@ export function KnowledgeGraphView({
       <RepresentationRenderer
         template={template}
         onNodeClick={onNodeClick}
+        onEdgeClick={onEdgeClick}
         highlightNodeId={highlightNodeId}
       />
     </div>

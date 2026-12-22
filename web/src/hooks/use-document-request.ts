@@ -1083,11 +1083,24 @@ export function useDeleteDocumentStructureGraph() {
   } = useMutation({
     mutationKey: [DocumentStructureApiAction.DeleteDocumentStructureGraph],
     mutationFn: async (templateId: string) => {
+      const cached = queryClient.getQueryData<{ version?: number } | null>(
+        DocumentStructureKeys.graph(datasetId, documentId),
+      );
+      let expectedVersion = cached?.version;
+      if (expectedVersion === undefined) {
+        const { data: graphData } =
+          await documentStructureService.getDocumentStructureGraph(
+            datasetId,
+            documentId,
+          );
+        expectedVersion = graphData?.data?.version;
+      }
       const { data } =
         await documentStructureService.deleteDocumentStructureGraph(
           datasetId,
           documentId,
           templateId,
+          expectedVersion,
         );
       if (data.code === 0) {
         message.success(i18n.t('message.deleted'));

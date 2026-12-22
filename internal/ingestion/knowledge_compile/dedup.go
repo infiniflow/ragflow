@@ -157,10 +157,14 @@ func (x *llmDeduper) DecideBatch(ctx context.Context, groups []MergeGroup) ([]Me
 		for ci := range structGroups[gi].Candidates {
 			idx := len(inputs)
 			pairIndexOf[gi][ci] = idx
+			existingProduct := structGroups[gi].Existing
+			incomingProduct := structGroups[gi].Candidates[ci]
 			inputs = append(inputs, structure.MergePairInput{
-				Index:    idx,
-				Existing: structGroups[gi].Existing.Content,
-				Incoming: structGroups[gi].Candidates[ci].Content,
+				Index:           idx,
+				Existing:        existingProduct.Content,
+				Incoming:        incomingProduct.Content,
+				ExistingProduct: &existingProduct,
+				IncomingProduct: &incomingProduct,
 			})
 		}
 	}

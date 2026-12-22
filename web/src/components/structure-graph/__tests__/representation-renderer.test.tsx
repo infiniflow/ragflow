@@ -16,6 +16,7 @@
 
 import { render } from '@testing-library/react';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { graphEditEnabled } from '@/ee/constants/feature-flags';
 import { RepresentationRenderer } from '../representation-renderer';
 
 const mockGraphRender = jest.fn();
@@ -79,4 +80,25 @@ describe('KnowledgeGraph styling scope', () => {
       expect(props.getNodeLabel).toBeUndefined();
     },
   );
+
+  it('forwards a node click without source chunks only when graph editing is enabled', () => {
+    const onNodeClick = jest.fn();
+    render(
+      <RepresentationRenderer template={Template} onNodeClick={onNodeClick} />,
+    );
+    const props = mockGraphRender.mock.calls.at(-1)![0];
+
+    props.onNodeClick({ slug: 'Ada', name: 'Ada' });
+
+    if (graphEditEnabled) {
+      expect(onNodeClick).toHaveBeenCalledWith({
+        id: 'Ada',
+        name: 'Ada',
+        source_chunk_ids: [],
+        description: undefined,
+      });
+    } else {
+      expect(onNodeClick).not.toHaveBeenCalled();
+    }
+  });
 });

@@ -71,6 +71,18 @@ type documentWikiPageReader interface {
 	LoadDocumentWikiPagesBySlugs(ctx context.Context, tenant, kb string, slugs []string) ([]kccommon.Product, error)
 }
 
+// structureDocProductReader is an optional Reader extension used by the
+// dataset-level structure reconcile path. It returns every current
+// document-level structure entity/relation product of the dataset (restricted
+// to templateIDs when non-empty) so the consumer can rebuild the affected
+// dataset rows from all contributing documents, including retracting
+// identities a document no longer contributes. Passing nil templateIDs loads
+// every template, which is needed when a legacy scope without template ids is
+// touched.
+type structureDocProductReader interface {
+	LoadStructureDocProducts(ctx context.Context, tenant, kb string, templateIDs []string) ([]kccommon.Product, error)
+}
+
 // enabledDocumentIDs returns the documents that may contribute to dataset-level
 // Wiki products. Wiki staging rows intentionally keep available_int=0 even when
 // their document is disabled, so availability alone cannot identify active
@@ -373,6 +385,55 @@ func (r engineReader) loadDocProductsBatch(ctx context.Context, tenant, kb strin
 		return nil, false, err
 	}
 	return local, overflow, nil
+}
+
+// structureDocSelectFields are the columns needed to reconstruct a
+// document-level structure product (including its embedding so the dataset
+// bucket can re-fold vectors).
+var structureDocSelectFields = append(append([]string(nil), compiledSelectFields...), "q_*_vec")
+
+// LoadStructureDocProducts loads every current document-level structure
+// entity/relation row of the dataset. When templateIDs is non-empty the engine
+// query is restricted to those compilation templates; an empty list loads all
+// templates so legacy rows without compilation_template_ids can be seen.
+func (r engineReader) LoadStructureDocProducts(ctx context.Context, tenant, kb string, templateIDs []string) ([]kccommon.Product, error) {
+	if r.eng == nil {
+		return nil, errEngineNotConfigured
+	}
+	filter := map[string]interface{}{
+		"scope_kwd":           "doc",
+		"knowledge_graph_kwd": []string{"entity", "relation"},
+	}
+	if len(templateIDs) > 0 {
+		filter["compilation_template_ids"] = templateIDs
+	}
+	var out []kccommon.Product
+	req := &types.SearchRequest{
+		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenant)},
+		KbIDs:        []string{kb},
+		Filter:       filter,
+		SelectFields: structureDocSelectFields,
+		Limit:        loadDocProductsLimit,
+	}
+	err := pageThrough(ctx, r.eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
+		for _, c := range chunks {
+			if _, ok := c["compile_kwd"]; !ok || types.IsNavigationRow(c) {
+				continue
+			}
+			variant, verr := KwdToVariant(asString(c["compile_kwd"]))
+			if verr != nil || (variant != kccommon.VariantStructure && variant != kccommon.VariantMindmap) {
+				continue
+			}
+			if p, ok := productFromChunkMap(c, tenant, variant); ok {
+				out = append(out, p)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // docIDInterfaceSlice converts a string doc_id list into the []interface{} form

@@ -40,7 +40,7 @@ const (
 )
 
 var graphEntityFields = []string{"id", "content_with_weight", "name_kwd", "mention_count_int", "source_chunk_ids", "doc_id", "doc_ids_kwd", "source_doc_ids", "scope_kwd"}
-var graphRelationFields = []string{"id", "content_with_weight", "from_entity_kwd", "to_entity_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids", "scope_kwd"}
+var graphRelationFields = []string{"id", "content_with_weight", "from_entity_kwd", "to_entity_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids", "source_chunk_ids", "scope_kwd"}
 var graphAllFields = []string{
 	"id", "content_with_weight", "name_kwd", "mention_count_int", "source_chunk_ids",
 	"from_entity_kwd", "to_entity_kwd", "type_kwd", "knowledge_graph_kwd", "doc_id", "doc_ids_kwd", "source_doc_ids", "scope_kwd",
@@ -66,6 +66,7 @@ type DocumentStructureGraphTemplate struct {
 type DocumentStructureGraphResponse struct {
 	TotalEntities    int                              `json:"total_entities"`
 	ReturnedEntities int                              `json:"returned_entities"`
+	Version          int64                            `json:"version"`
 	Templates        []DocumentStructureGraphTemplate `json:"templates"`
 }
 
@@ -206,6 +207,9 @@ func projectEntity(row map[string]interface{}) StructureGraphNode {
 		"type":             typ,
 		"description":      desc,
 	}
+	if id := strings.TrimSpace(common.FirstEngineString(row["id"])); id != "" {
+		node["id"] = id
+	}
 	if mc, ok := graphMentionCount(row); ok {
 		node["mention_count"] = mc
 	}
@@ -290,21 +294,42 @@ func projectRelation(row map[string]interface{}) StructureGraphRelation {
 		}
 	}
 	typ := "related"
+	desc := ""
 	if payload != nil {
 		if v, ok := payload["type"].(string); ok && strings.TrimSpace(v) != "" {
 			typ = strings.TrimSpace(v)
 		}
+		for _, k := range []string{"description", "definition_excerpt"} {
+			if v, ok := payload[k].(string); ok && strings.TrimSpace(v) != "" {
+				desc = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	withDescription := func(out StructureGraphRelation) StructureGraphRelation {
+		if desc != "" {
+			out["description"] = desc
+		}
+		return out
 	}
 	if src == "" || tgt == "" || graphIsInvalidSentinel(src) || graphIsInvalidSentinel(tgt) {
 		// Fall back to the authoritative *_entity_kwd columns.
 		fallbackSrc := strings.TrimSpace(common.FirstEngineString(row["from_entity_kwd"]))
 		fallbackTgt := strings.TrimSpace(common.FirstEngineString(row["to_entity_kwd"]))
 		if fallbackSrc != "" && fallbackTgt != "" {
-			return StructureGraphRelation{"from": fallbackSrc, "to": fallbackTgt, "type": typ, "source_doc_ids": graphSourceDocIDs(payload, row)}
+			out := withDescription(StructureGraphRelation{"from": fallbackSrc, "to": fallbackTgt, "type": typ, "source_doc_ids": graphSourceDocIDs(payload, row), "source_chunk_ids": graphSourceChunkIDs(payload, row)})
+			if id := strings.TrimSpace(common.FirstEngineString(row["id"])); id != "" {
+				out["id"] = id
+			}
+			return out
 		}
 		return nil
 	}
-	return StructureGraphRelation{"from": src, "to": tgt, "type": typ, "source_doc_ids": graphSourceDocIDs(payload, row)}
+	out := withDescription(StructureGraphRelation{"from": src, "to": tgt, "type": typ, "source_doc_ids": graphSourceDocIDs(payload, row), "source_chunk_ids": graphSourceChunkIDs(payload, row)})
+	if id := strings.TrimSpace(common.FirstEngineString(row["id"])); id != "" {
+		out["id"] = id
+	}
+	return out
 }
 
 func graphSourceDocIDs(payload, row map[string]interface{}) []string {
@@ -751,6 +776,11 @@ func (s *DatasetArtifactService) GetDocumentGraph(ctx context.Context, in Docume
 	templateMeta := map[string]map[string]interface{}{}
 
 	resp := &DocumentStructureGraphResponse{Templates: []DocumentStructureGraphTemplate{}}
+	version, err := documentGraphEditVersion(ctx, in.TenantID, in.DatasetID)
+	if err != nil {
+		return nil, err
+	}
+	resp.Version = version
 	entityCountFilter := map[string]interface{}{
 		"doc_id":              []string{in.DocumentID},
 		"knowledge_graph_kwd": []string{"entity"},

@@ -90,6 +90,39 @@ describe('KnowledgeGraphView', () => {
     );
   });
 
+  it('places toolbar actions and hint below the search row when supplied', () => {
+    render(
+      <TooltipProvider>
+        <KnowledgeGraphView
+          template={Template}
+          entityOptions={[]}
+          searchValue=""
+          highlightNodeId={null}
+          totalEntities={20}
+          returnedEntities={12}
+          onSelectEntity={jest.fn()}
+          onSearch={jest.fn()}
+          toolbarActions={<button type="button">Add entity</button>}
+          canvasHint="double-click hint"
+        />
+      </TooltipProvider>,
+    );
+
+    const toolbar = screen.getByTestId('graph-toolbar');
+    const searchRow = screen.getByTestId('entity-search').parentElement!;
+    const trailing = toolbar.lastElementChild;
+    const secondary = screen.getByRole('button', {
+      name: 'Add entity',
+    }).parentElement!;
+
+    expect(toolbar).toHaveClass('grid');
+    expect(searchRow).toHaveClass('row-start-1');
+    expect(trailing).toHaveClass('col-start-2', 'row-start-1', 'justify-end');
+    expect(secondary).toHaveClass('col-span-2', 'row-start-2');
+    expect(secondary).toContainElement(screen.getByText('double-click hint'));
+    expect(trailing).toContainElement(screen.getByTestId('graph-entity-count'));
+  });
+
   it('forwards node clicks to the consuming page', () => {
     const onNodeClick = jest.fn();
     renderGraphView(onNodeClick);

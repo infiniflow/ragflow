@@ -75,22 +75,23 @@ const (
 	// varchar(16) column exactly. A longer spelling would need a migration.
 	DatasetVersionKindDocumentEnable  = "document_enable"
 	DatasetVersionKindDocumentDisable = "document_disable"
-	// DatasetVersionKindArtifactEdit is an edit of a compiled wiki page: a
-	// wiki_page entry in the document engine with no document row, keeping its
-	// own history in the file commit chain. It needs a version of its own so a
+	// DatasetVersionKindArtifactEdit is a hand edit of a compiled artifact (a
+	// wiki page or a dataset graph): it has no document row and keeps its own
+	// history in the file commit chain. It needs a version of its own so a
 	// hand edit can be restored like a document.
 	DatasetVersionKindArtifactEdit = "artifact_edit"
-	// DatasetVersionKindArtifactRegen is a regeneration of compiled wiki pages:
-	// the compiler rewrote the bodies of pages it derives from the dataset's
-	// chunks. Like a hand edit it moves pages and nothing else - no document row
-	// and no chunk is touched - so it is its own kind rather than a parse, and
-	// the change set names the pages whose commit chain gained a version. The
-	// entry is written only when at least one page actually changed, so a compile
-	// that regenerated identical bodies leaves the timeline alone.
+	// DatasetVersionKindArtifactRegen is a regeneration of compiled artifacts
+	// (wiki pages, graphs, structure rows): the compiler rewrote what it
+	// derives from the dataset's chunks. Like a hand edit it moves artifacts and
+	// nothing else - no document row and no chunk is touched - so it is its own
+	// kind rather than a parse, and the change set names the artifacts whose
+	// commit chain gained a version. The entry is written only when at least one
+	// artifact actually changed, so a compile that regenerated identical bodies
+	// leaves the timeline alone.
 	//
-	// Its actor is DatasetVersionSystemActor: nobody hand-edited the pages, and the
-	// change that scheduled the rebuild has a version of its own that already names
-	// its author (see DatasetVersion.SourceVersion).
+	// Its actor is DatasetVersionSystemActor: nobody hand-edited the artifacts,
+	// and the change that scheduled the rebuild has a version of its own that
+	// already names its author (see DatasetVersion.SourceVersion).
 	DatasetVersionKindArtifactRegen = "artifact_regen"
 	// DatasetVersionSystemActor is the actor a version carries when no user wrote
 	// it. The timeline renders it as "System" instead of the raw id.

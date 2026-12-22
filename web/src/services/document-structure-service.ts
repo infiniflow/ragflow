@@ -44,9 +44,10 @@ export const deleteDocumentStructureGraph = (
   datasetId: string,
   documentId: string,
   templateId: string,
+  expectedVersion?: number,
 ) =>
   request.delete(api.documentStructureGraph(datasetId, documentId), {
-    data: { template_id: templateId },
+    data: { template_id: templateId, expected_version: expectedVersion },
   });
 
 const documentStructureService = {
