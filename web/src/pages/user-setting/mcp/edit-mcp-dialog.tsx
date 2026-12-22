@@ -122,13 +122,13 @@ export function EditMcpDialog({
 
   const handlePresetChange = useCallback(
     (value: string) => {
-      if (value !== presetId) {
-        // Each provider needs its own token, so never carry one over.
-        form.setValue('authorization_token', '');
-      }
       setPresetId(value);
       const next = getMcpServerPreset(value);
       if (next) {
+        if (form.getValues('url') !== next.url) {
+          // The token was entered for another address, so never carry it over.
+          form.setValue('authorization_token', '');
+        }
         form.setValue('name', next.name, { shouldValidate: true });
         form.setValue('url', next.url, { shouldValidate: true });
         form.setValue('server_type', next.server_type, {
@@ -137,7 +137,7 @@ export function EditMcpDialog({
         setFieldChanged(true);
       }
     },
-    [form, presetId],
+    [form],
   );
 
   const handleOk = async (values: z.infer<typeof FormSchema>) => {
