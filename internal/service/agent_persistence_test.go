@@ -185,7 +185,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 		t.Fatalf("persist: %v", err)
 	}
 
-	conv, err := dao.NewAPI4ConversationDAO().GetByID(t.Context(), testDB, "session-think", dao.ConversationHistoryOptions{IncludeReference: true})
+	conv, err := dao.NewAPI4ConversationDAO().GetByID(t.Context(), testDB, "session-think", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("reload session: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 			t.Fatalf("concurrent run: %v", err)
 		}
 	}
-	conv, err = dao.NewAPI4ConversationDAO().GetByID(ctx, testDB, "session-think", dao.ConversationHistoryOptions{IncludeReference: true})
+	conv, err = dao.NewAPI4ConversationDAO().GetByID(ctx, testDB, "session-think", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatal(err)
 	}
