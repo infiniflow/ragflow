@@ -48,7 +48,7 @@ func isMinerUProvider(provider string) bool {
 func isScopeExternalOCRProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "nace", "minicpm-ocr", "paddleocr", "paddleocr.local",
-		"somark", "opendataloader", "unlimited-ocr", "unlimited-ocr-2",
+		"somark", "oxr", "opendataloader", "unlimited-ocr", "unlimited-ocr-2",
 		"mistral ocr", "monkeyocr", "monkeyocrv2":
 		return true
 	}

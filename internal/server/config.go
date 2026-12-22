@@ -340,6 +340,7 @@ var sensitiveConfigKeys = map[string]struct{}{
 	"open_dataloader_api_key": {},
 	"paddle_ocr_access_token": {},
 	"somark_api_key":          {},
+	"oxr_api_key":             {},
 	"tcad_api_key":            {},
 	"docling_api_key":         {},
 	"mineru_api_key":          {},

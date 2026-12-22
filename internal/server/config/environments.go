@@ -89,6 +89,9 @@ type Environments struct {
 	SOMarkEnableTableImage            bool   `mapstructure:"somark_enable_table_image"`         // SOMARK_ENABLE_TABLE_IMAGE
 	SOMarkEnableImageUnderstanding    bool   `mapstructure:"somark_enable_image_understanding"` // SOMARK_ENABLE_IMAGE_UNDERSTANDING
 	SOMarkKeepHeaderFooter            bool   `mapstructure:"somark_keep_header_footer"`         // SOMARK_KEEP_HEADER_FOOTER
+	OXRBaseURL                        string `mapstructure:"oxr_base_url"`                      // OXR_BASE_URL
+	OXRAPIKey                         string `mapstructure:"oxr_api_key"`                       // OXR_API_KEY
+	OXRKeepHeaderFooter               bool   `mapstructure:"oxr_keep_header_footer"`            // OXR_KEEP_HEADER_FOOTER
 	TCADPAPIServerURL                 string `mapstructure:"tcad_api_server"`                   // TCAD_API_SERVER
 	TCADPAPIKey                       string `mapstructure:"tcad_api_key"`                      // TCAD_API_KEY
 	TEIModel                          string `mapstructure:"tei_model"`                         // TEI_MODEL
@@ -468,6 +471,21 @@ func (c *Config) GetEnvironments() error {
 		c.environments.SOMarkKeepHeaderFooter = strings.ToLower(SOMarkKeepHeaderFooterStr) == "true"
 	}
 
+	OXRBaseURLStr := common.GetEnv(common.EnvOXRBaseURL)
+	if OXRBaseURLStr != "" {
+		c.environments.OXRBaseURL = OXRBaseURLStr
+	}
+
+	OXRAPIKeyStr := common.GetEnv(common.EnvOXRAPIKey)
+	if OXRAPIKeyStr != "" {
+		c.environments.OXRAPIKey = OXRAPIKeyStr
+	}
+
+	OXRKeepHeaderFooterStr := common.GetEnv(common.EnvOXRKeepHeaderFooter)
+	if OXRKeepHeaderFooterStr != "" {
+		c.environments.OXRKeepHeaderFooter = strings.ToLower(OXRKeepHeaderFooterStr) == "true"
+	}
+
 	TCADPAPIServerURLStr := common.GetEnv(common.EnvTCADPAPIServerURL)
 	if TCADPAPIServerURLStr != "" {
 		c.environments.TCADPAPIServerURL = TCADPAPIServerURLStr
@@ -757,6 +775,18 @@ func (c *Config) GetSOMarkEnableImageUnderstanding() bool {
 
 func (c *Config) GetSOMarkKeepHeaderFooter() bool {
 	return c.environments.SOMarkKeepHeaderFooter
+}
+
+func (c *Config) GetOXRBaseURL() string {
+	return c.environments.OXRBaseURL
+}
+
+func (c *Config) GetOXRAPIKey() string {
+	return c.environments.OXRAPIKey
+}
+
+func (c *Config) GetOXRKeepHeaderFooter() bool {
+	return c.environments.OXRKeepHeaderFooter
 }
 
 func (c *Config) GetTCADPAPIServerURL() string {

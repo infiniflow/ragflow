@@ -108,6 +108,7 @@ const svgIcons = [
   LLMFactory.Avian,
   LLMFactory.RAGcon,
   LLMFactory.SoMark,
+  LLMFactory.Oxr,
   LLMFactory.NewAPI,
   LLMFactory.DaoXE,
   LLMFactory.Astraflow,

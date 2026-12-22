@@ -3140,6 +3140,18 @@ func defaultIsPaddleOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenantID,
 var resolveSoMarkModelForDispatch = defaultResolveSoMarkModelForDispatch
 
 func defaultResolveSoMarkModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+	return defaultResolveDocumentParseModelForDispatch(ctx, db, tenantID, modelID, "SoMark")
+}
+
+// resolveOXRModelForDispatch resolves the OCR model used by the OXR PDF
+// dispatch, including bare tenant UUIDs and composite selectors.
+var resolveOXRModelForDispatch = defaultResolveOXRModelForDispatch
+
+func defaultResolveOXRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+	return defaultResolveDocumentParseModelForDispatch(ctx, db, tenantID, modelID, "OXR")
+}
+
+func defaultResolveDocumentParseModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID, providerName string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	modelID = strings.TrimSpace(modelID)
 	if modelID != "" && !strings.Contains(modelID, "@") {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
@@ -3154,7 +3166,7 @@ func defaultResolveSoMarkModelForDispatch(ctx context.Context, db *gorm.DB, tena
 		driver, modelName, _, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		return driver, modelName, "", apiConfig, err
 	}
-	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "SoMark")
+	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, providerName)
 	return driver, modelName, memberID, apiConfig, err
 }
 
@@ -3167,6 +3179,24 @@ func defaultResolveSoMarkModelForDispatch(ctx context.Context, db *gorm.DB, tena
 var isSoMarkLayoutModelID = defaultIsSoMarkLayoutModelID
 
 func defaultIsSoMarkLayoutModelID(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
+	return defaultIsDocumentParseLayoutModelID(ctx, db, tenantID, selector, "somark", defaultResolveDocumentParseModelForDispatch, "SoMark")
+}
+
+// isOXRLayoutModelID reports whether selector resolves to an active OCR model
+// driven by the OXR provider.
+var isOXRLayoutModelID = defaultIsOXRLayoutModelID
+
+func defaultIsOXRLayoutModelID(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
+	return defaultIsDocumentParseLayoutModelID(ctx, db, tenantID, selector, "oxr", defaultResolveDocumentParseModelForDispatch, "OXR")
+}
+
+func defaultIsDocumentParseLayoutModelID(
+	ctx context.Context,
+	db *gorm.DB,
+	tenantID, selector, driverName string,
+	resolve func(context.Context, *gorm.DB, string, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error),
+	providerName string,
+) bool {
 	selector = strings.TrimSpace(selector)
 	if db == nil {
 		return false
@@ -3174,17 +3204,28 @@ func defaultIsSoMarkLayoutModelID(ctx context.Context, db *gorm.DB, tenantID, se
 	if selector == "" || strings.Contains(selector, "@") {
 		return false
 	}
-	driver, _, _, _, err := defaultResolveSoMarkModelForDispatch(ctx, db, tenantID, selector)
+	driver, _, _, _, err := resolve(ctx, db, tenantID, selector, providerName)
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(driver.Name(), "somark")
+	return strings.EqualFold(driver.Name(), driverName)
 }
 
 // errNoSoMarkInstance marks the fall-through case: no tenant SoMark instance
 // was resolvable for an empty selector, so the caller proceeds to the
 // setup/env-driven parser path.
 var errNoSoMarkInstance = errors.New("no tenant SoMark instance")
+
+// errNoOXRInstance is the OXR counterpart of errNoSoMarkInstance.
+var errNoOXRInstance = errors.New("no tenant OXR instance")
+
+type documentParsePDFEngine struct {
+	providerName string
+	driverName   string
+	parseMethod  string
+	noInstance   error
+	resolve      func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error)
+}
 
 // dispatchSoMarkPDF runs the SoMark parser path with the tenant model
 // provider instance's endpoint and key overriding the parser setup/env
@@ -3202,16 +3243,59 @@ func dispatchSoMarkPDF(
 	setup schema.ParserSetup,
 	modelID string,
 ) (parser.ParseResult, bool, error) {
+	return dispatchDocumentParsePDF(ctx, db, filename, binary, tenantID, setup, modelID, documentParsePDFEngine{
+		providerName: "SoMark",
+		driverName:   "somark",
+		parseMethod:  "somark",
+		noInstance:   errNoSoMarkInstance,
+		resolve: func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+			return resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
+		},
+	})
+}
+
+// dispatchOXRPDF runs the OXR parser path with the tenant model provider
+// instance's endpoint and key overriding the parser setup/env configuration.
+func dispatchOXRPDF(
+	ctx context.Context,
+	db *gorm.DB,
+	filename string,
+	binary []byte,
+	tenantID string,
+	setup schema.ParserSetup,
+	modelID string,
+) (parser.ParseResult, bool, error) {
+	return dispatchDocumentParsePDF(ctx, db, filename, binary, tenantID, setup, modelID, documentParsePDFEngine{
+		providerName: "OXR",
+		driverName:   "oxr",
+		parseMethod:  "oxr",
+		noInstance:   errNoOXRInstance,
+		resolve: func(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+			return resolveOXRModelForDispatch(ctx, db, tenantID, modelID)
+		},
+	})
+}
+
+func dispatchDocumentParsePDF(
+	ctx context.Context,
+	db *gorm.DB,
+	filename string,
+	binary []byte,
+	tenantID string,
+	setup schema.ParserSetup,
+	modelID string,
+	engine documentParsePDFEngine,
+) (parser.ParseResult, bool, error) {
 	// Group failover: resolution and parser configuration run once per
 	// attempt and their errors are terminal; only the parse invocation
 	// failure flips a gp- reference's current member inactive and replays.
 	// Resolution failure for an empty selector still falls through to the
 	// setup/env-driven parser path (handled=false).
-	type soMarkTarget struct {
+	type documentParseTarget struct {
 		parser *parser.PDFParser
-		// modelName: the SoMark model (a gp- member when modelID is a gp-
-		// group) the parser was configured against; the flip retires exactly
-		// this member, never a re-picked one.
+		// modelName: the model (a gp- member when modelID is a gp- group) the
+		// parser was configured against; the flip retires exactly this member,
+		// never a re-picked one.
 		modelName string
 		modelID   string
 		// fromGroup: the invocation actually targeted the resolved group
@@ -3221,52 +3305,61 @@ func dispatchSoMarkPDF(
 		// any member's health — such attempts must not retire anyone.
 		fromGroup bool
 	}
-	resolveTarget := func(ctx context.Context) (*soMarkTarget, error) {
-		driver, modelName, resolvedModelID, apiConfig, err := resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
+	resolveTarget := func(ctx context.Context) (*documentParseTarget, error) {
+		driver, modelName, resolvedModelID, apiConfig, err := engine.resolve(ctx, db, tenantID, modelID)
 		if err != nil {
 			if strings.TrimSpace(modelID) != "" {
-				return nil, fmt.Errorf("parser: resolve selected SoMark model %q: %w", modelID, err)
+				return nil, fmt.Errorf("parser: resolve selected %s model %q: %w", engine.providerName, modelID, err)
 			}
-			// No tenant SoMark instance (or unresolvable selector): let the
+			// No tenant instance (or unresolvable selector): let the
 			// setup/env-driven parser path handle the request.
-			return nil, errNoSoMarkInstance
+			return nil, engine.noInstance
 		}
-		if !strings.EqualFold(driver.Name(), "somark") {
+		if !strings.EqualFold(driver.Name(), engine.driverName) {
 			return nil, fmt.Errorf(
-				"parser: SoMark requires a SoMark OCR model; found %q. Please add a SoMark OCR model to your tenant", driver.Name())
+				"parser: %s requires a %s OCR model; found %q. Please add a %s OCR model to your tenant",
+				engine.providerName, engine.providerName, driver.Name(), engine.providerName)
 		}
 
 		p := parser.NewPDFParser()
 		p.ConfigureFromSetup(setup)
-		p.ParseMethod = "somark"
+		p.ParseMethod = engine.parseMethod
 		memberURL := ""
-		if somarkDriver, ok := driver.(interface {
+		if baseURLDriver, ok := driver.(interface {
 			GetBaseURL(*modelModule.APIConfig) (string, error)
 		}); ok {
-			if baseURL, berr := somarkDriver.GetBaseURL(apiConfig); berr == nil && strings.TrimSpace(baseURL) != "" {
+			if baseURL, berr := baseURLDriver.GetBaseURL(apiConfig); berr == nil && strings.TrimSpace(baseURL) != "" {
 				memberURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-				p.SoMarkBaseURL = memberURL
+				if engine.parseMethod == "oxr" {
+					p.OXRBaseURL = memberURL
+				} else {
+					p.SoMarkBaseURL = memberURL
+				}
 			}
 		}
 		if apiConfig != nil {
 			if apiConfig.ApiKey != nil && strings.TrimSpace(*apiConfig.ApiKey) != "" {
-				p.SoMarkAPIKey = strings.TrimSpace(*apiConfig.ApiKey)
+				if engine.parseMethod == "oxr" {
+					p.OXRAPIKey = strings.TrimSpace(*apiConfig.ApiKey)
+				} else {
+					p.SoMarkAPIKey = strings.TrimSpace(*apiConfig.ApiKey)
+				}
 			}
 		}
 		_, refIsGroup := common.ParseGroupModelRef(modelID)
-		return &soMarkTarget{parser: p, modelName: modelName, modelID: resolvedModelID, fromGroup: refIsGroup && memberURL != ""}, nil
+		return &documentParseTarget{parser: p, modelName: modelName, modelID: resolvedModelID, fromGroup: refIsGroup && memberURL != ""}, nil
 	}
 
 	var result parser.ParseResult
 	// Only flip while the failed invocation actually targeted the resolved
 	// group member's endpoint; a fallback to the setup/environment URL says
 	// nothing about any member's health.
-	var attemptTarget *soMarkTarget
+	var attemptTarget *documentParseTarget
 	failoverCanRetry := func(err error) bool {
 		return attemptTarget != nil && attemptTarget.fromGroup
 	}
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelID,
-		func(ctx context.Context) (*soMarkTarget, error) {
+		func(ctx context.Context) (*documentParseTarget, error) {
 			attemptTarget = nil
 			target, rerr := resolveTarget(ctx)
 			if rerr == nil {
@@ -3274,15 +3367,15 @@ func dispatchSoMarkPDF(
 			}
 			return target, rerr
 		}, nil,
-		func(ctx context.Context, target *soMarkTarget) error {
+		func(ctx context.Context, target *documentParseTarget) error {
 			res := target.parser.ParseWithResult(ctx, filename, binary)
 			if res.Err != nil {
 				return res.Err
 			}
 			result = res
 			return nil
-		}, func(t *soMarkTarget) string { return t.modelID }, failoverCanRetry)
-	if err == errNoSoMarkInstance {
+		}, func(t *documentParseTarget) string { return t.modelID }, failoverCanRetry)
+	if err == engine.noInstance {
 		return parser.ParseResult{}, false, nil
 	}
 	if err != nil {

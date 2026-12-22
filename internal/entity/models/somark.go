@@ -46,10 +46,18 @@ import (
 // /v1/file/ocr route).
 type SoMarkModel struct {
 	baseModel BaseModel
+	// provider distinguishes the SoMark and OXR catalog providers, which
+	// share the same asynchronous document parsing protocol.
+	provider string
 }
 
 func NewSoMarkModel(baseURL map[string]string, urlSuffix URLSuffix) *SoMarkModel {
+	return newSoMarkModel("somark", baseURL, urlSuffix)
+}
+
+func newSoMarkModel(provider string, baseURL map[string]string, urlSuffix URLSuffix) *SoMarkModel {
 	return &SoMarkModel{
+		provider: provider,
 		baseModel: BaseModel{
 			BaseURL:          baseURL,
 			URLSuffix:        urlSuffix,
@@ -59,12 +67,33 @@ func NewSoMarkModel(baseURL map[string]string, urlSuffix URLSuffix) *SoMarkModel
 	}
 }
 
+func (s *SoMarkModel) isOXR() bool {
+	return strings.EqualFold(s.provider, "oxr")
+}
+
+func (s *SoMarkModel) displayName() string {
+	if s.isOXR() {
+		return "OXR"
+	}
+	return "SoMark"
+}
+
+func (s *SoMarkModel) logName() string {
+	if s.isOXR() {
+		return "oxr"
+	}
+	return "somark"
+}
+
 func (s *SoMarkModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewSoMarkModel(baseURL, s.baseModel.URLSuffix)
 }
 
 func (s *SoMarkModel) Name() string {
-	return "somark"
+	if strings.TrimSpace(s.provider) == "" {
+		return "somark"
+	}
+	return s.provider
 }
 
 // GetBaseURL resolves the configured region when an instance has no custom URL.
@@ -195,64 +224,72 @@ func soMarkFormFileName(content []byte) string {
 func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, content []byte, apiKey string) (string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
+	name := s.displayName()
 	part, err := writer.CreateFormFile("file", soMarkFormFileName(content))
 	if err != nil {
-		return "", fmt.Errorf("SoMark create file: %w", err)
+		return "", fmt.Errorf("%s create file: %w", name, err)
 	}
 	if _, err := part.Write(content); err != nil {
-		return "", fmt.Errorf("SoMark write file: %w", err)
+		return "", fmt.Errorf("%s write file: %w", name, err)
 	}
 	_ = writer.WriteField("output_formats", "json")
-	elementFormats, _ := json.Marshal(map[string]any{
-		"image":   "url",
-		"formula": "latex",
-		"table":   "html",
-		"cs":      "image",
-	})
-	featureConfig, _ := json.Marshal(map[string]any{
-		"enable_text_cross_page":         false,
-		"enable_table_cross_page":        false,
-		"enable_title_level_recognition": true,
-		"enable_inline_image":            true,
-		"enable_table_image":             true,
-		"enable_image_understanding":     true,
-		"keep_header_footer":             false,
-	})
-	_ = writer.WriteField("element_formats", string(elementFormats))
-	_ = writer.WriteField("feature_config", string(featureConfig))
+	if s.isOXR() {
+		// OXR supports only keep_header_footer from feature_config and ignores
+		// the SoMark-only switches with a warning, so send the supported subset.
+		featureConfig, _ := json.Marshal(map[string]any{"keep_header_footer": false})
+		_ = writer.WriteField("feature_config", string(featureConfig))
+	} else {
+		elementFormats, _ := json.Marshal(map[string]any{
+			"image":   "url",
+			"formula": "latex",
+			"table":   "html",
+			"cs":      "image",
+		})
+		featureConfig, _ := json.Marshal(map[string]any{
+			"enable_text_cross_page":         false,
+			"enable_table_cross_page":        false,
+			"enable_title_level_recognition": true,
+			"enable_inline_image":            true,
+			"enable_table_image":             true,
+			"enable_image_understanding":     true,
+			"keep_header_footer":             false,
+		})
+		_ = writer.WriteField("element_formats", string(elementFormats))
+		_ = writer.WriteField("feature_config", string(featureConfig))
+	}
 	if strings.TrimSpace(apiKey) != "" {
 		_ = writer.WriteField("api_key", apiKey)
 	}
 	if err = writer.Close(); err != nil {
-		return "", fmt.Errorf("SoMark finalize form: %w", err)
+		return "", fmt.Errorf("%s finalize form: %w", name, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, submitURL, &body)
 	if err != nil {
-		return "", fmt.Errorf("SoMark request: %w", err)
+		return "", fmt.Errorf("%s request: %w", name, err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := s.baseModel.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("SoMark submit: %w", err)
+		return "", fmt.Errorf("%s submit: %w", name, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("SoMark read submit: %w", err)
+		return "", fmt.Errorf("%s read submit: %w", name, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("SoMark submit failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
+		return "", fmt.Errorf("%s submit failed with status %d: %s", name, resp.StatusCode, soMarkErrorBody(raw))
 	}
 	var payload soMarkSubmitResponse
 	if err = json.Unmarshal(raw, &payload); err != nil {
-		return "", fmt.Errorf("SoMark decode submit: %w", err)
+		return "", fmt.Errorf("%s decode submit: %w", name, err)
 	}
 	if payload.Code != 0 {
 		return "", soMarkBusinessError(payload.Code)
 	}
 	taskID := payload.taskID()
 	if taskID == "" {
-		return "", fmt.Errorf("SoMark submit returned no task_id")
+		return "", fmt.Errorf("%s submit returned no task_id", name)
 	}
 	return taskID, nil
 }
@@ -264,6 +301,7 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 	pollInterval := 2 * time.Second
 	const pollMultiplier = 1.5
 	maxPollInterval := 15 * time.Second
+	name := s.displayName()
 
 	for attempt := 1; ; attempt++ {
 		form := url.Values{"task_id": {taskID}}
@@ -272,24 +310,24 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, strings.NewReader(form.Encode()))
 		if err != nil {
-			return nil, fmt.Errorf("SoMark poll request: %w", err)
+			return nil, fmt.Errorf("%s poll request: %w", name, err)
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp, err := s.baseModel.httpClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("SoMark poll: %w", err)
+			return nil, fmt.Errorf("%s poll: %w", name, err)
 		}
 		raw, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("SoMark read poll: %w", readErr)
+			return nil, fmt.Errorf("%s read poll: %w", name, readErr)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("SoMark poll failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
+			return nil, fmt.Errorf("%s poll failed with status %d: %s", name, resp.StatusCode, soMarkErrorBody(raw))
 		}
 		var payload soMarkPollResponse
 		if err = json.Unmarshal(raw, &payload); err != nil {
-			return nil, fmt.Errorf("SoMark decode poll: %w", err)
+			return nil, fmt.Errorf("%s decode poll: %w", name, err)
 		}
 		if payload.Code != 0 {
 			return nil, soMarkBusinessError(payload.Code)
@@ -297,17 +335,17 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 		switch strings.ToUpper(strings.TrimSpace(payload.Data.Status)) {
 		case "SUCCESS":
 			if payload.Data.Result == nil {
-				return nil, fmt.Errorf("SoMark task %s SUCCESS without result", taskID)
+				return nil, fmt.Errorf("%s task %s SUCCESS without result", name, taskID)
 			}
 			return payload.Data.Result, nil
 		case "FAILED", "ERROR":
 			if message := payload.taskFailureMessage(); message != "" {
-				return nil, fmt.Errorf("SoMark task %s failed with status=%s: %s", taskID, payload.Data.Status, message)
+				return nil, fmt.Errorf("%s task %s failed with status=%s: %s", name, taskID, payload.Data.Status, message)
 			}
-			return nil, fmt.Errorf("SoMark task %s failed with status=%s; no task error details were returned", taskID, payload.Data.Status)
+			return nil, fmt.Errorf("%s task %s failed with status=%s; no task error details were returned", name, taskID, payload.Data.Status)
 		}
 
-		common.Debug("somark poll: in progress",
+		common.Debug(s.logName()+" poll: in progress",
 			zap.String("task_id", taskID),
 			zap.Int("attempt", attempt),
 			zap.String("status", payload.Data.Status),
@@ -316,7 +354,7 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 		select {
 		case <-time.After(pollInterval):
 		case <-ctx.Done():
-			common.Error("somark poll: context done while waiting",
+			common.Error(s.logName()+" poll: context done while waiting",
 				ctx.Err(),
 				zap.String("task_id", taskID),
 				zap.Int("attempt", attempt),
@@ -335,6 +373,27 @@ func soMarkErrorBody(raw []byte) string {
 	return string(raw)
 }
 
+// normalizeSoMarkBlockType folds OXR's case-sensitive element names onto the
+// shared SoMark block vocabulary used by the markdown mapping.
+func normalizeSoMarkBlockType(raw string) string {
+	switch normalized := strings.ToLower(strings.TrimSpace(raw)); normalized {
+	case "page-header":
+		return "header"
+	case "page-footer":
+		return "footer"
+	case "picture":
+		return "figure"
+	case "formula", "chemical equation":
+		return "equation"
+	case "chemical structure":
+		return "cs"
+	case "code block", "caption", "footnote":
+		return "text"
+	default:
+		return normalized
+	}
+}
+
 // soMarkMarkdown flattens the parsed block structure into markdown: titles
 // become ATX headings at their recognized level, tables keep their HTML,
 // figures fall back to a placeholder caption, and everything else passes its
@@ -343,6 +402,11 @@ func soMarkMarkdown(result map[string]any) string {
 	outputs, _ := result["outputs"].(map[string]any)
 	jsonPayload, _ := outputs["json"].(map[string]any)
 	pages, _ := jsonPayload["pages"].([]any)
+	if len(pages) == 0 {
+		if markdown, ok := outputs["markdown"].(string); ok {
+			return strings.TrimSpace(markdown)
+		}
+	}
 	var markdown strings.Builder
 	for _, pageRaw := range pages {
 		page, ok := pageRaw.(map[string]any)
@@ -355,9 +419,9 @@ func soMarkMarkdown(result map[string]any) string {
 			if !ok {
 				continue
 			}
-			blockType := strings.ToLower(strings.TrimSpace(soMarkStringValue(block["type"])))
+			blockType := normalizeSoMarkBlockType(soMarkStringValue(block["type"]))
 			switch blockType {
-			case "cate", "cate_item", "blank":
+			case "cate", "cate_item", "blank", "header", "footer":
 				continue
 			}
 			content := strings.TrimSpace(soMarkStringValue(block["content"]))
@@ -411,7 +475,7 @@ func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []
 	if len(content) == 0 {
 		// The SoMark API has no fetch-by-URL mode; the parser path uploads
 		// the file bytes directly.
-		return nil, fmt.Errorf("SoMark requires file content")
+		return nil, fmt.Errorf("%s requires file content", s.displayName())
 	}
 
 	apiKey := ""
@@ -437,23 +501,23 @@ func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []
 	if modelName != nil {
 		modelNameValue = *modelName
 	}
-	common.Info("somark submit: sending task",
+	common.Info(s.logName()+" submit: sending task",
 		zap.String("driver", s.Name()),
 		zap.String("model", modelNameValue),
 		zap.Int("content_bytes", len(content)))
 
 	taskID, err := s.soMarkSubmit(ctx, submitURL, content, apiKey)
 	if err != nil {
-		common.Error("somark submit: request failed", err, zap.String("driver", s.Name()))
+		common.Error(s.logName()+" submit: request failed", err, zap.String("driver", s.Name()))
 		return nil, err
 	}
-	common.Info("somark submit: ok",
+	common.Info(s.logName()+" submit: ok",
 		zap.String("driver", s.Name()),
 		zap.String("task_id", taskID))
 
 	result, err := s.soMarkPoll(ctx, pollURL, taskID, apiKey)
 	if err != nil {
-		common.Error("somark poll: failed", err, zap.String("task_id", taskID))
+		common.Error(s.logName()+" poll: failed", err, zap.String("task_id", taskID))
 		return nil, err
 	}
 
@@ -462,7 +526,7 @@ func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []
 	// any non-error response), so an empty extraction is returned as-is
 	// rather than as an error.
 	text := soMarkMarkdown(result)
-	common.Info("somark result: parsed",
+	common.Info(s.logName()+" result: parsed",
 		zap.String("task_id", taskID),
 		zap.Int("text_len", len(text)))
 	return &OCRFileResponse{Text: &text}, nil

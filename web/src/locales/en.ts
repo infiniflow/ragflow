@@ -2785,6 +2785,15 @@ Example: Virtual Hosted Style`,
             'Vision Language Model with LMDeploy Engine (Experimental)',
         },
       },
+      oxr: {
+        baseUrl: 'Base URL',
+        baseUrlMessage: 'Please input the Base URL',
+        baseUrlPlaceholder:
+          'Use https://free-oxr.somark.ai/api/v1 for the OXR free API, https://free-oxr.somark.cn/api/v1 for the China mirror, or your self-hosted OXR service Base URL (ending with /api/v1)',
+        apiKey: 'API Key',
+        apiKeyPlaceholder:
+          'Optional for the OXR free API (any placeholder is accepted); set if your self-hosted OXR service requires one',
+      },
       somark: {
         modelNameMessage: 'Please input your model name',
         baseUrl: 'Base URL',

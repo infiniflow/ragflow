@@ -174,6 +174,21 @@ var dedicatedBackends = []pdfBackend{
 		soft:             true,
 		dispatch:         runSoMark,
 	},
+	{
+		name: "oxr",
+		match: func(s backendSelector) bool {
+			return s.methodLower() == "oxr" ||
+				selectorNamesParser(s.layoutLower(), true, parserPrefix("oxr"))
+		},
+		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
+			return isOXRLayoutModelID(ctx, db, tenantID, selector)
+		},
+		probeNeedsTenant: true,
+		tenantPolicy:     tenantSkip,
+		refMode:          refUUIDOrComposite,
+		soft:             true,
+		dispatch:         runOXR,
+	},
 }
 
 type dedicatedSelection struct {
@@ -262,6 +277,10 @@ func runPaddleOCR(a dispatchArgs) (parser.ParseResult, bool, error) {
 
 func runSoMark(a dispatchArgs) (parser.ParseResult, bool, error) {
 	return dispatchSoMarkPDF(a.ctx, a.db, a.filename, a.binary, a.tenantID, a.setup, a.modelRef)
+}
+
+func runOXR(a dispatchArgs) (parser.ParseResult, bool, error) {
+	return dispatchOXRPDF(a.ctx, a.db, a.filename, a.binary, a.tenantID, a.setup, a.modelRef)
 }
 
 type visionKind uint8

@@ -1,0 +1,19 @@
+{
+  "name": "OXR",
+  "url": {
+    "default": "https://free-oxr.somark.ai/api/v1"
+  },
+  "url_suffix": {
+    "ocr": "parse/async",
+    "tasks": "parse/async_check"
+  },
+  "class": "oxr",
+  "models": [
+    {
+      "name": "OXR-1.0",
+      "model_types": [
+        "ocr"
+      ]
+    }
+  ]
+}

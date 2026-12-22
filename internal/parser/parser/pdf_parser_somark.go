@@ -57,6 +57,10 @@ const (
 // variable only so tests can shorten it; production code never mutates it.
 var soMarkPollInterval = 2 * time.Second
 
+// oxrPollInterval is the delay between /parse/async_check polls for OXR. OXR
+// documents a 3-5 second poll cadence. Tests shorten it directly.
+var oxrPollInterval = 3 * time.Second
+
 // parsePDFWithSoMark submits a PDF and converts the task result into parser
 // output. Explicit tenant configuration never borrows a global endpoint or key.
 func parsePDFWithSoMark(ctx context.Context, filename string, data []byte, parser *PDFParser) ParseResult {
@@ -97,52 +101,70 @@ func parsePDFWithSoMark(ctx context.Context, filename string, data []byte, parse
 // soMarkSubmit uploads a PDF with the supplied credentials and parser options,
 // applying environment defaults only when no tenant instance was selected.
 func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, parser *PDFParser, apiKey string) (string, error) {
+	return documentSubmit(ctx, "SoMark", baseURL, filename, data, parser, apiKey)
+}
+
+// oxrSubmit uploads a PDF to OXR's SoMark-compatible /parse/async endpoint.
+func oxrSubmit(ctx context.Context, baseURL, filename string, data []byte, parser *PDFParser, apiKey string) (string, error) {
+	return documentSubmit(ctx, "OXR", baseURL, filename, data, parser, apiKey)
+}
+
+// documentSubmit uploads a PDF with the supplied credentials and parser options,
+// applying environment defaults only when no tenant instance was selected.
+func documentSubmit(ctx context.Context, provider, baseURL, filename string, data []byte, parser *PDFParser, apiKey string) (string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", filename)
 	if err != nil {
-		return "", fmt.Errorf("parser: SoMark create file: %w", err)
+		return "", fmt.Errorf("parser: %s create file: %w", provider, err)
 	}
 	if _, err := part.Write(data); err != nil {
-		return "", fmt.Errorf("parser: SoMark write file: %w", err)
+		return "", fmt.Errorf("parser: %s write file: %w", provider, err)
 	}
 	_ = writer.WriteField("output_formats", "json")
-	elementFormats := utility.MustJSON(map[string]any{
-		"image":   parser.envOrDefault(common.EnvSOMarkImageFormat, parser.SoMarkImageFormat, "url"),
-		"formula": parser.envOrDefault(common.EnvSOMarkFormulaFormat, parser.SoMarkFormulaFormat, "latex"),
-		"table":   parser.envOrDefault(common.EnvSOMarkTableFormat, parser.SoMarkTableFormat, "html"),
-		"cs":      parser.envOrDefault(common.EnvSOMarkCSFormat, parser.SoMarkCSFormat, "image"),
-	})
-	featureConfig := utility.MustJSON(map[string]any{
-		"enable_text_cross_page":         parser.envOrBool(common.EnvSOMarkEnableTextCrossPage, parser.SoMarkEnableTextCrossPage),
-		"enable_table_cross_page":        parser.envOrBool(common.EnvSOMarkEnableTableCrossPage, parser.SoMarkEnableTableCrossPage),
-		"enable_title_level_recognition": parser.envOrBool(common.EnvSOMarkEnableTitleLevelRecognition, parser.SoMarkEnableTitleLevelRecognition),
-		"enable_inline_image":            parser.envOrBool(common.EnvSOMarkEnableInlineImage, parser.SoMarkEnableInlineImage),
-		"enable_table_image":             parser.envOrBool(common.EnvSOMarkEnableTableImage, parser.SoMarkEnableTableImage),
-		"enable_image_understanding":     parser.envOrBool(common.EnvSOMarkEnableImageUnderstanding, parser.SoMarkEnableImageUnderstanding),
-		"keep_header_footer":             parser.envOrBool(common.EnvSOMarkKeepHeaderFooter, parser.SoMarkKeepHeaderFooter),
-	})
-	_ = writer.WriteField("element_formats", elementFormats)
-	_ = writer.WriteField("feature_config", featureConfig)
+	if provider == "OXR" {
+		featureConfig := utility.MustJSON(map[string]any{
+			"keep_header_footer": parser.envOrBool(common.EnvOXRKeepHeaderFooter, parser.OXRKeepHeaderFooter),
+		})
+		_ = writer.WriteField("feature_config", featureConfig)
+	} else {
+		elementFormats := utility.MustJSON(map[string]any{
+			"image":   parser.envOrDefault(common.EnvSOMarkImageFormat, parser.SoMarkImageFormat, "url"),
+			"formula": parser.envOrDefault(common.EnvSOMarkFormulaFormat, parser.SoMarkFormulaFormat, "latex"),
+			"table":   parser.envOrDefault(common.EnvSOMarkTableFormat, parser.SoMarkTableFormat, "html"),
+			"cs":      parser.envOrDefault(common.EnvSOMarkCSFormat, parser.SoMarkCSFormat, "image"),
+		})
+		featureConfig := utility.MustJSON(map[string]any{
+			"enable_text_cross_page":         parser.envOrBool(common.EnvSOMarkEnableTextCrossPage, parser.SoMarkEnableTextCrossPage),
+			"enable_table_cross_page":        parser.envOrBool(common.EnvSOMarkEnableTableCrossPage, parser.SoMarkEnableTableCrossPage),
+			"enable_title_level_recognition": parser.envOrBool(common.EnvSOMarkEnableTitleLevelRecognition, parser.SoMarkEnableTitleLevelRecognition),
+			"enable_inline_image":            parser.envOrBool(common.EnvSOMarkEnableInlineImage, parser.SoMarkEnableInlineImage),
+			"enable_table_image":             parser.envOrBool(common.EnvSOMarkEnableTableImage, parser.SoMarkEnableTableImage),
+			"enable_image_understanding":     parser.envOrBool(common.EnvSOMarkEnableImageUnderstanding, parser.SoMarkEnableImageUnderstanding),
+			"keep_header_footer":             parser.envOrBool(common.EnvSOMarkKeepHeaderFooter, parser.SoMarkKeepHeaderFooter),
+		})
+		_ = writer.WriteField("element_formats", elementFormats)
+		_ = writer.WriteField("feature_config", featureConfig)
+	}
 	if apiKey != "" {
 		_ = writer.WriteField("api_key", apiKey)
 	}
 	if err = writer.Close(); err != nil {
-		return "", fmt.Errorf("parser: SoMark finalize form: %w", err)
+		return "", fmt.Errorf("parser: %s finalize form: %w", provider, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async", &body)
 	if err != nil {
-		return "", fmt.Errorf("parser: SoMark request: %w", err)
+		return "", fmt.Errorf("parser: %s request: %w", provider, err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := common.GetSSRFHTTPClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("parser: SoMark submit: %w", err)
+		return "", fmt.Errorf("parser: %s submit: %w", provider, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("parser: SoMark read submit: %w", err)
+		return "", fmt.Errorf("parser: %s read submit: %w", provider, err)
 	}
 	var payload struct {
 		Code    int    `json:"code"`
@@ -152,13 +174,13 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		} `json:"data"`
 	}
 	if err = json.Unmarshal(raw, &payload); err != nil {
-		return "", fmt.Errorf("parser: SoMark decode submit: %w", err)
+		return "", fmt.Errorf("parser: %s decode submit: %w", provider, err)
 	}
 	if payload.Code != 0 {
-		return "", fmt.Errorf("parser: SoMark submit business error code=%d message=%s", payload.Code, payload.Message)
+		return "", fmt.Errorf("parser: %s submit business error code=%d message=%s", provider, payload.Code, payload.Message)
 	}
 	if payload.Data.TaskID == "" {
-		return "", fmt.Errorf("parser: SoMark submit returned no task_id")
+		return "", fmt.Errorf("parser: %s submit returned no task_id", provider)
 	}
 	return payload.Data.TaskID, nil
 }
@@ -167,7 +189,15 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 // SOMARK_POLL_TIMEOUT degrades to the default: a typo must not disable the
 // timeout or silently turn it into zero.
 func soMarkPollTimeout() time.Duration {
-	raw := strings.TrimSpace(common.GetEnv(common.EnvSOMarkPollTimeout))
+	return documentPollTimeout(common.EnvSOMarkPollTimeout)
+}
+
+func oxrPollTimeout() time.Duration {
+	return documentPollTimeout(common.EnvOXRPollTimeout)
+}
+
+func documentPollTimeout(envKey string) time.Duration {
+	raw := strings.TrimSpace(common.GetEnv(envKey))
 	if raw == "" {
 		return defaultSoMarkPollTimeout
 	}
@@ -234,16 +264,24 @@ func soMarkTerminalError(err error) error  { return &soMarkPollError{err: err} }
 // the deadline expires, or ctx is cancelled. SoMark submission is asynchronous
 // (POST /parse/async), so a single check almost never sees SUCCESS.
 func soMarkPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string]any, error) {
+	return documentPoll(ctx, "SoMark", baseURL, taskID, apiKey, soMarkPollTimeout(), soMarkPollInterval)
+}
+
+func oxrPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string]any, error) {
+	return documentPoll(ctx, "OXR", baseURL, taskID, apiKey, oxrPollTimeout(), oxrPollInterval)
+}
+
+func documentPoll(ctx context.Context, provider, baseURL, taskID, apiKey string, timeout, interval time.Duration) (map[string]any, error) {
 	// context.WithTimeout yields the earlier of this budget and a caller
 	// deadline, so a tighter caller context is honoured as-is.
-	pollCtx, cancel := context.WithTimeout(ctx, soMarkPollTimeout())
+	pollCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	wait := func() error {
 		select {
 		case <-pollCtx.Done():
 			return pollCtx.Err()
-		case <-time.After(soMarkPollInterval):
+		case <-time.After(interval):
 			return nil
 		}
 	}
@@ -251,13 +289,13 @@ func soMarkPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string
 	// The task is queued by definition right after submit, so an immediate
 	// check would spend a request on a status that cannot have moved yet.
 	if err := wait(); err != nil {
-		return nil, soMarkPollDeadlineError(taskID, "", err)
+		return nil, documentPollDeadlineError(provider, taskID, "", err)
 	}
 
 	failures := 0
 	lastStatus := ""
 	for {
-		result, status, err := soMarkPollOnce(pollCtx, baseURL, taskID, apiKey)
+		result, status, err := documentPollOnce(pollCtx, provider, baseURL, taskID, apiKey)
 		if err != nil {
 			var pollErr *soMarkPollError
 			if !errors.As(err, &pollErr) || !pollErr.transient {
@@ -266,13 +304,13 @@ func soMarkPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string
 				// the last status) instead of the raw transport error, so
 				// callers see the same wording as the wait-path timeout.
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-					return nil, soMarkPollDeadlineError(taskID, lastStatus, pollCtx.Err())
+					return nil, documentPollDeadlineError(provider, taskID, lastStatus, pollCtx.Err())
 				}
 				return nil, err
 			}
 			failures++
 			if failures >= maxSoMarkPollFailures {
-				return nil, fmt.Errorf("parser: SoMark task %s: %w (after %d consecutive transient failures)", taskID, err, failures)
+				return nil, fmt.Errorf("parser: %s task %s: %w (after %d consecutive transient failures)", provider, taskID, err, failures)
 			}
 		} else {
 			failures = 0
@@ -282,57 +320,65 @@ func soMarkPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string
 			}
 		}
 		if err := wait(); err != nil {
-			return nil, soMarkPollDeadlineError(taskID, lastStatus, err)
+			return nil, documentPollDeadlineError(provider, taskID, lastStatus, err)
 		}
 	}
 }
 
 // soMarkPollDeadlineError distinguishes a cancelled poll from one that ran out
-// of budget, so the caller can tell "user went away" from "SoMark too slow".
+// of budget, so the caller can tell "user went away" from "service too slow".
 func soMarkPollDeadlineError(taskID, lastStatus string, err error) error {
+	return documentPollDeadlineError("SoMark", taskID, lastStatus, err)
+}
+
+func documentPollDeadlineError(provider, taskID, lastStatus string, err error) error {
 	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("parser: SoMark task %s cancelled (last status=%q): %w", taskID, lastStatus, err)
+		return fmt.Errorf("parser: %s task %s cancelled (last status=%q): %w", provider, taskID, lastStatus, err)
 	}
-	return fmt.Errorf("parser: SoMark task %s timed out (last status=%q): %w", taskID, lastStatus, err)
+	return fmt.Errorf("parser: %s task %s timed out (last status=%q): %w", provider, taskID, lastStatus, err)
 }
 
 // soMarkPollOnce performs a single /parse/async_check. On success it returns
 // the result map; while the task is in progress it returns the raw status and
 // a nil result. Errors say whether they are transient (retry) or terminal.
 func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result map[string]any, status string, err error) {
+	return documentPollOnce(ctx, "SoMark", baseURL, taskID, apiKey)
+}
+
+func documentPollOnce(ctx context.Context, provider, baseURL, taskID, apiKey string) (result map[string]any, status string, err error) {
 	form := url.Values{"task_id": {taskID}}
 	if apiKey != "" {
 		form.Set("api_key", apiKey)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async_check", strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll request: %w", err))
+		return nil, "", soMarkTerminalError(fmt.Errorf("parser: %s poll request: %w", provider, err))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := common.GetSSRFHTTPClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The caller's context, not the network, ended the request.
-			return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll: %w", err))
+			return nil, "", soMarkTerminalError(fmt.Errorf("parser: %s poll: %w", provider, err))
 		}
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll: %w", err))
+		return nil, "", soMarkTransientError(fmt.Errorf("parser: %s poll: %w", provider, err))
 	}
 	defer resp.Body.Close()
 	// Classify the status before touching the body: a permanent 4xx must fail
 	// fast even when the server stalls or truncates the body, and a read error
 	// on a known 4xx must not be retried as a transport blip.
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll: HTTP %d", resp.StatusCode))
+		return nil, "", soMarkTransientError(fmt.Errorf("parser: %s poll: HTTP %d", provider, resp.StatusCode))
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll: HTTP %d", resp.StatusCode))
+		return nil, "", soMarkTerminalError(fmt.Errorf("parser: %s poll: HTTP %d", provider, resp.StatusCode))
 	}
 	raw, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
 		if ctx.Err() != nil {
-			return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark read poll: %w", readErr))
+			return nil, "", soMarkTerminalError(fmt.Errorf("parser: %s read poll: %w", provider, readErr))
 		}
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark read poll: %w", readErr))
+		return nil, "", soMarkTransientError(fmt.Errorf("parser: %s read poll: %w", provider, readErr))
 	}
 	var payload struct {
 		Code    int            `json:"code"`
@@ -340,10 +386,10 @@ func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result
 		Data    map[string]any `json:"data"`
 	}
 	if err = json.Unmarshal(raw, &payload); err != nil {
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark decode poll: %w", err))
+		return nil, "", soMarkTransientError(fmt.Errorf("parser: %s decode poll: %w", provider, err))
 	}
 	if payload.Code != 0 {
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll business error code=%d message=%s", payload.Code, payload.Message))
+		return nil, "", soMarkTransientError(fmt.Errorf("parser: %s poll business error code=%d message=%s", provider, payload.Code, payload.Message))
 	}
 	status, _ = payload.Data["status"].(string)
 	switch classifySoMarkStatus(status) {
@@ -351,23 +397,29 @@ func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result
 		result, _ = payload.Data["result"].(map[string]any)
 		if result == nil {
 			// A SUCCESS without result is a service hiccup worth another poll.
-			return nil, status, soMarkTransientError(fmt.Errorf("parser: SoMark SUCCESS without result"))
+			return nil, status, soMarkTransientError(fmt.Errorf("parser: %s SUCCESS without result", provider))
 		}
 		return result, status, nil
 	case soMarkStatusInProgress:
 		return nil, status, nil
 	case soMarkStatusFailed:
-		return nil, status, soMarkTerminalError(fmt.Errorf("parser: SoMark task %s failed status=%s", taskID, status))
+		return nil, status, soMarkTerminalError(fmt.Errorf("parser: %s task %s failed status=%s", provider, taskID, status))
 	default:
-		return nil, status, soMarkTerminalError(fmt.Errorf("parser: SoMark task %s returned unknown status %q", taskID, status))
+		return nil, status, soMarkTerminalError(fmt.Errorf("parser: %s task %s returned unknown status %q", provider, taskID, status))
 	}
 }
 
-// soMarkItems converts the task result into parse items. SoMark reports boxes
-// as [x0, top, x1, bottom] in the pixel space of its own page render
-// (page["page_size"]), with the corners in no fixed order; pageSizes holds the
-// source PDF's page sizes in points, indexed by zero-based page.
+// soMarkItems converts a SoMark task result into parse items.
 func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bool, pageSizes [][2]float64) ([]map[string]any, int, []string) {
+	return documentParseItems("SoMark", ctx, result, keepHeaderFooter, pageSizes)
+}
+
+// documentParseItems converts a parsed task result into parse items. SoMark
+// and OXR report boxes as [x0, top, x1, bottom] in the pixel space of the
+// service's own page render (page["page_size"]), with the corners in no fixed
+// order; pageSizes holds the source PDF's page sizes in points, indexed by
+// zero-based page.
+func documentParseItems(provider string, ctx context.Context, result map[string]any, keepHeaderFooter bool, pageSizes [][2]float64) ([]map[string]any, int, []string) {
 	outputs, _ := result["outputs"].(map[string]any)
 	jsonPayload, _ := outputs["json"].(map[string]any)
 	pages, _ := jsonPayload["pages"].([]any)
@@ -390,7 +442,7 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 	}
 
 	baseOpts := ExternalBlockOptions{
-		Provider:          "SoMark",
+		Provider:          provider,
 		PageSizes:         pointsByPage,
 		BleedTolerance:    0.1,
 		ReorderEdges:      true,
@@ -583,12 +635,34 @@ func soMarkInheritedPageValue(page pdfreader.Page, key string) pdfreader.Value {
 	return pdfreader.Value{}
 }
 
+// normalizeDocumentBlockType folds OXR's case-sensitive element names onto the
+// shared SoMark block vocabulary. OXR uses names such as Title, Text,
+// Page-header, Page-footer, Picture, Formula and Chemical Structure.
+func normalizeDocumentBlockType(raw string) string {
+	switch normalized := strings.ToLower(strings.TrimSpace(raw)); normalized {
+	case "page-header":
+		return "header"
+	case "page-footer":
+		return "footer"
+	case "picture":
+		return "figure"
+	case "formula", "chemical equation":
+		return "equation"
+	case "chemical structure":
+		return "cs"
+	case "code block", "caption", "footnote":
+		return "text"
+	default:
+		return normalized
+	}
+}
+
 // soMarkBlock reads one block. Catalog and blank blocks are dropped, as are
 // running headers and footers unless keepHeaderFooter is set. A table's
 // content is an HTML or Markdown fragment, so the Markdown parser splits it
 // into items here.
 func soMarkBlock(ctx context.Context, raw map[string]any, keepHeaderFooter bool, state *htmlWalkState) (ExternalBlock, bool, []string) {
-	blockType := strings.ToLower(strings.TrimSpace(stringValue(raw["type"])))
+	blockType := normalizeDocumentBlockType(stringValue(raw["type"]))
 	switch blockType {
 	case "cate", "cate_item", "blank":
 		return ExternalBlock{}, false, nil
@@ -601,6 +675,8 @@ func soMarkBlock(ctx context.Context, raw map[string]any, keepHeaderFooter bool,
 	switch blockType {
 	case "figure", "cs", "qrcode", "stamp":
 		block.Type = ExternalBlockFigure
+	case "formula", "equation":
+		block.Type = ExternalBlockEquation
 	case "table":
 		if strings.TrimSpace(block.Text) == "" {
 			return ExternalBlock{}, false, nil
@@ -618,8 +694,6 @@ func soMarkBlock(ctx context.Context, raw map[string]any, keepHeaderFooter bool,
 		}
 		block.Items = items
 		return block, true, parsed.Warnings
-	case "equation":
-		block.Type = ExternalBlockEquation
 	case "title":
 		block.Type = ExternalBlockTitle
 		block.HeadingLevel = int(numberValue(raw["title_level"]))

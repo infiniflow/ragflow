@@ -839,6 +839,52 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
     }),
   },
 
+  // ============ OXR ============
+  [LLMFactory.Oxr]: {
+    llmFactory: LLMFactory.Oxr,
+    title: 'OXR',
+    fields: [
+      {
+        name: 'instance_name',
+        label: 'instanceName',
+        type: FormFieldType.Text,
+        required: true,
+        placeholder: 'instanceNameMessage',
+        tooltip: 'instanceNameTip',
+        validation: { message: 'instanceNameMessage' },
+      },
+      {
+        name: 'api_key',
+        label: 'oxr.apiKey',
+        type: FormFieldType.Password,
+        required: false,
+        placeholder: 'oxr.apiKeyPlaceholder',
+        shouldRender: 'hideWhenInstanceExists',
+      },
+      {
+        name: 'base_url',
+        label: 'oxr.baseUrl',
+        type: 'inputSelect',
+        required: true,
+        placeholder: 'oxr.baseUrlPlaceholder',
+        shouldRender: 'hideWhenInstanceExists',
+        validation: { message: 'oxr.baseUrlMessage' },
+      },
+    ],
+    verifyTransform: (values) => ({
+      apiKey: values.api_key ?? '',
+      baseUrl: values.base_url,
+      modelInfo: [],
+    }),
+    submitTransform: (values) => ({
+      instance_name: values.instance_name,
+      llm_factory: LLMFactory.Oxr,
+      api_key: values.api_key ?? '',
+      base_url: values.base_url,
+      model_info: [],
+    }),
+  },
+
   // ============ Unlimited-OCR-2 ============
   [LLMFactory.UnlimitedOCR]: {
     llmFactory: LLMFactory.UnlimitedOCR,

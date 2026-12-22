@@ -143,6 +143,7 @@ var supportedPDFParseMethods = map[string]struct{}{
 	"docling":        {},
 	"opendataloader": {},
 	"somark":         {},
+	"oxr":            {},
 	"tcadp":          {},
 }
 
@@ -212,6 +213,9 @@ type PDFParser struct {
 	SoMarkEnableTableImage            bool
 	SoMarkEnableImageUnderstanding    bool
 	SoMarkKeepHeaderFooter            bool
+	OXRBaseURL                        string
+	OXRAPIKey                         string
+	OXRKeepHeaderFooter               bool
 	TCADPAPIServer                    string
 	TCADPAPIKey                       string
 	TCADPTableResultType              string
@@ -235,6 +239,7 @@ func NewPDFParser() *PDFParser {
 		SoMarkEnableInlineImage:        true,
 		SoMarkEnableTableImage:         true,
 		SoMarkEnableImageUnderstanding: true,
+		OXRBaseURL:                     "https://free-oxr.somark.ai/api/v1",
 		TCADPTableResultType:           "1",
 		TCADPMarkdownImageResponseType: "1",
 	}
@@ -359,6 +364,15 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["somark_keep_header_footer"].(bool); ok {
 		p.SoMarkKeepHeaderFooter = v
 	}
+	if v, ok := setup["oxr_base_url"].(string); ok && v != "" {
+		p.OXRBaseURL = v
+	}
+	if v, ok := setup["oxr_api_key"].(string); ok {
+		p.OXRAPIKey = v
+	}
+	if v, ok := setup["oxr_keep_header_footer"].(bool); ok {
+		p.OXRKeepHeaderFooter = v
+	}
 	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v
 	}
@@ -410,6 +424,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"tcadp parser":    "tcadp",
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
+	"oxr":             "oxr",
 	"xiaomiocr":       "xiaomiocr",
 }
 
@@ -440,6 +455,8 @@ func normalizePDFParseMethod(raw string) string {
 		return "paddleocr"
 	case strings.HasSuffix(method, "@somark"):
 		return "somark"
+	case strings.HasSuffix(method, "@oxr"):
+		return "oxr"
 	case strings.HasSuffix(method, "@opendataloader"):
 		return "opendataloader"
 	}
@@ -454,7 +471,7 @@ func (p *PDFParser) validateParseMethod() error {
 	if _, ok := supportedPDFParseMethods[method]; ok {
 		return nil
 	}
-	return fmt.Errorf("parser: unsupported PDF parse_method %q (standalone PDFParser supports: deepdoc, plain_text, mineru, docling, opendataloader, somark, tcadp; tenant-resolved custom IMAGE2TEXT/VLM model names are not supported in the parser layer)", p.ParseMethod)
+	return fmt.Errorf("parser: unsupported PDF parse_method %q (standalone PDFParser supports: deepdoc, plain_text, mineru, docling, opendataloader, somark, oxr, tcadp; tenant-resolved custom IMAGE2TEXT/VLM model names are not supported in the parser layer)", p.ParseMethod)
 }
 
 // ParseWithResult parses a PDF into a ParseResult, dispatching on the
@@ -494,6 +511,8 @@ func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data [
 		return parsePDFWithOpenDataLoader(ctx, filename, data, p)
 	case "somark":
 		return parsePDFWithSoMark(ctx, filename, data, p)
+	case "oxr":
+		return parsePDFWithOXR(ctx, filename, data, p)
 	case "tcadp":
 		return parsePDFWithTCADP(ctx, filename, data, p)
 	}
