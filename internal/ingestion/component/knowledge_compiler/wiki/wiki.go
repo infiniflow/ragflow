@@ -294,7 +294,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			texts[i] = p.Content
 		}
 		runtime.ReportProgressMessage(ctx, "Compiler", fmt.Sprintf("Wiki EMBEDDING Started: products=%d", len(texts)))
-		vectors, err := deps.Embed.Encode(ctx, texts)
+		vectors, acceptedTexts, modelID, err := common.EncodeWithProvenance(ctx, deps.Embed, texts)
 		if err != nil {
 			runtime.ReportProgressMessage(ctx, "Compiler", fmt.Sprintf("[ERROR] Wiki EMBEDDING Failed: products=%d error=%s", len(texts), common.CompactError(err)))
 			return common.Outputs{}, err
@@ -308,6 +308,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		if err := assignWikiProductVectors(products, vectors); err != nil {
 			return common.Outputs{}, err
 		}
+		assignWikiProductProvenance(products, acceptedTexts, modelID)
 	}
 	deps.Progress.Sub(4, 6).Report(ctx, 1)
 	store := common.NewMemStore()
@@ -354,9 +355,20 @@ func assignWikiProductVectors(products []common.Product, vectors [][]float32) er
 	}
 	for i := range products {
 		products[i].Vector = vectors[i]
-		products[i].EmbeddedText = products[i].Content
 	}
 	return nil
+}
+
+func assignWikiProductProvenance(products []common.Product, acceptedTexts []string, modelID string) {
+	if modelID == "" {
+		return
+	}
+	for i := range products {
+		if len(products[i].Vector) > 0 && i < len(acceptedTexts) && acceptedTexts[i] != "" {
+			products[i].EmbeddedModel = modelID
+			products[i].EmbeddedText = acceptedTexts[i]
+		}
+	}
 }
 
 // runKey returns a stable identity for this wiki run's log lines. In a

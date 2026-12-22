@@ -1163,12 +1163,13 @@ func hasEmbeddingVector(row map[string]any) bool {
 // model/text mismatch, non-finite element, or ambiguous vector column fails
 // closed so Tokenizer falls back to encoding normally.
 func precomputedContentVector(ck schema.ChunkDoc, embdID, trunc string) ([]float64, bool) {
-	if strings.TrimSpace(embdID) == "" || trunc == "" || len(ck.Extra) == 0 {
+	trimmedEmbdID := strings.TrimSpace(embdID)
+	if trimmedEmbdID == "" || strings.HasPrefix(trimmedEmbdID, common.GroupModelRefPrefix) || trunc == "" || len(ck.Extra) == 0 {
 		return nil, false
 	}
 	provModel, okM := ck.GetExtraString(schema.PrecomputedVectorModelKey)
 	provText, okT := ck.GetExtraString(schema.PrecomputedVectorTextKey)
-	if !okM || !okT || strings.TrimSpace(provModel) != strings.TrimSpace(embdID) || provText != trunc {
+	if !okM || !okT || strings.TrimSpace(provModel) != trimmedEmbdID || provText != trunc {
 		return nil, false
 	}
 	var (

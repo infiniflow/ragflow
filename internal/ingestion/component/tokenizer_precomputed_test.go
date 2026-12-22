@@ -186,3 +186,20 @@ func TestExportAndClearTokenizerChunksStripsProvenanceWithoutEmbedding(t *testin
 		t.Fatalf("provenance key %s leaked in full_text-only mode", schema.PrecomputedVectorTextKey)
 	}
 }
+
+func TestEmbedChunks_RejectsPrecomputedVectorForModelGroupRef(t *testing.T) {
+	groupRef := "gp-embed-group-1"
+	comp, stub := withStubEmbedderEmbdID(t, 4, &groupRef)
+	comp.param.Fields = []string{"text"}
+	comp.param.FilenameEmbdWeight = 0.1
+
+	doc := chunkWithPrecomputedVec("c-group", "same text", groupRef, "same text", []float64{9, 9, 9, 9})
+	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", []schema.ChunkDoc{doc}, nil); err != nil {
+		t.Fatalf("embedChunks: %v", err)
+	}
+	// Group failover references do not pin a single embedding member, so
+	// Tokenizer must still call Encode for both title and chunk content.
+	if got := stub.calls.Load(); got != 2 {
+		t.Fatalf("expected 2 embedder calls (title + content fallback) for gp- ref, got %d", got)
+	}
+}
