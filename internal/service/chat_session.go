@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 	"ragflow/internal/storage"
 	"regexp"
 	"strings"
@@ -45,12 +46,12 @@ import (
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
 
 type chatSessionStore interface {
-	GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
-	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetByID(ctx context.Context, db *gorm.DB, id string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error)
 	Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error
 	UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error
 	DeleteByID(ctx context.Context, db *gorm.DB, id string) error
-	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
+	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...historycodec.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
 	GetDialogByID(ctx context.Context, db *gorm.DB, chatID string) (*entity.Chat, error)
 }
 
@@ -136,7 +137,7 @@ type ChatSessionPayload struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...historycodec.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		_, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, normalizedErr
@@ -184,7 +185,7 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessi
 }
 
 // GetSession returns one chat session after ownership validation.
-func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...entity.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
+func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...historycodec.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
@@ -318,7 +319,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 				code, normalizedErr := permissionresponse.NormalizeHidden(err)
 				return nil, "", code, normalizedErr
 			}
-			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, entity.ConversationHistoryOptions{NoHistory: true})
+			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, historycodec.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
@@ -1004,8 +1005,8 @@ func floatValue(value interface{}) (float64, bool) {
 	return common.ToFloat(value)
 }
 
-func sessionHistoryOptions(options ...entity.ConversationHistoryOptions) entity.ConversationHistoryOptions {
-	var result entity.ConversationHistoryOptions
+func sessionHistoryOptions(options ...historycodec.ConversationHistoryOptions) historycodec.ConversationHistoryOptions {
+	var result historycodec.ConversationHistoryOptions
 	if len(options) > 0 {
 		result = options[0]
 	}
@@ -1014,7 +1015,7 @@ func sessionHistoryOptions(options ...entity.ConversationHistoryOptions) entity.
 	return result
 }
 
-func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...entity.ConversationHistoryOptions) *ChatSessionPayload {
+func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...historycodec.ConversationHistoryOptions) *ChatSessionPayload {
 	var avatar *string
 	if includeAvatar {
 		value := ""
@@ -1213,7 +1214,7 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 
 		if sessionID != "" {
-			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, entity.ConversationHistoryOptions{NoHistory: true})
+			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, historycodec.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return fail(common.NewCodedError(common.CodeDataError, "Session not found!"))
 			}

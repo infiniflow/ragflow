@@ -190,7 +190,7 @@ func claimChatTurn(ctx context.Context, db *gorm.DB, update ConversationHistoryU
 		return err
 	}
 	if update.History != nil {
-		rows, err := dao.ReadConversationHistory(ctx, db, conversationMessageTable, []string{turn.SessionID}, entity.ConversationHistoryOptions{})
+		rows, err := dao.ReadConversationHistory(ctx, db, conversationMessageTable, []string{turn.SessionID}, dao.ConversationHistoryProjection{})
 		if err != nil {
 			return err
 		}
