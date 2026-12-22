@@ -100,10 +100,5 @@ func (s *Service) FinalizeParseHoldPages(ctx context.Context, holdID string, par
 	return false, nil
 }
 
-// ChargeParsedDocument meters a parsed DeepDOC PDF.
-func (s *Service) ChargeParsedDocument(ctx context.Context, tenantID, docID, runKey string, pageCount int64, deepdoc bool) error {
-	return nil
-}
-
 // ReleaseDocumentHold releases a document's uncommitted parse hold.
 func (s *Service) ReleaseDocumentHold(ctx context.Context, docID string) error { return nil }
