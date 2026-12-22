@@ -17,6 +17,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -61,6 +62,39 @@ func main() {
 			}
 		}
 	}
+	// Only exact renames of colliding IDs may repair an already-invalid history.
+	repaired := make(map[string]bool)
+	baseNames := make(map[string]map[string]bool)
+	for file := range baseFiles {
+		version := versionName.FindStringSubmatch(path.Base(file))[1]
+		if baseNames[version] == nil {
+			baseNames[version] = make(map[string]bool)
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(path.Base(file), ".go"), "_ee_stub"), "_ee")
+		baseNames[version][name] = true
+	}
+	if len(os.Args) == 2 {
+		renames, renameErr := exec.Command("git", "diff", "--name-status", "--find-renames=100%", os.Args[1], "--", migrationDir).Output()
+		if renameErr != nil {
+			fmt.Fprintln(os.Stderr, renameErr)
+			os.Exit(1)
+		}
+		for _, line := range strings.Split(string(renames), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 || fields[0] != "R100" || !baseFiles[fields[1]] {
+				continue
+			}
+			version := versionName.FindStringSubmatch(path.Base(fields[1]))[1]
+			if len(baseNames[version]) < 2 {
+				continue
+			}
+			before, err := exec.Command("git", "show", os.Args[1]+":"+fields[1]).Output()
+			after, readErr := os.ReadFile(fields[2])
+			if err == nil && readErr == nil && bytes.Equal(before, after) {
+				repaired[fields[1]] = true
+			}
+		}
+	}
 	failed := false
 	fail := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -71,7 +105,7 @@ func main() {
 		// Adding a migration raises the version the runner records, and an
 		// assertion that pinned the old number has to move with it. The version
 		// checks below skip _test.go for the same reason.
-		if baseFiles[file] && !strings.HasSuffix(file, "_test.go") {
+		if baseFiles[file] && !repaired[file] && !strings.HasSuffix(file, "_test.go") {
 			fail("%s: add a new migration version to change a published migration", file)
 		}
 	}
@@ -163,7 +197,7 @@ func main() {
 		}
 	}
 	for file := range baseFiles {
-		if _, err := os.Stat(file); os.IsNotExist(err) {
+		if _, err := os.Stat(file); os.IsNotExist(err) && !repaired[file] {
 			fail("%s: published migration files must remain in the history", file)
 		}
 	}

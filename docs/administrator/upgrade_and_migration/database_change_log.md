@@ -19,6 +19,9 @@ implementation is `internal/migration/runner.go`.
 | `000021` | Create enterprise dataset availability settings | Explicit migration runner; community no-op |
 | `000022` | Create enterprise per-user dataset expiry caps | Explicit migration runner; community no-op |
 | `000023` | Bind generated file-manager folders to datasets | Explicit migration runner |
+| `000025` | Add compilation template lifecycle columns | Explicit migration runner |
+| `000026` | Add ontology schema | Explicit migration runner |
+| `000027` | Reserve external directory synchronization schema | Community no-op |
 
 Versions 21–23 belong to this dataset build; version 20 is the upstream memory
 schema prerequisite. Deploy a cumulative build retaining every previously
@@ -68,3 +71,15 @@ Migration 23 also creates `idx_file_dataset_id`. Already-applied pre-release
 migration 23 databases need explicit index verification before rollout; this
 review does not migrate a live stack. Large-tenant query-plan/load validation
 and cross-replica move races are not claimed by local package checks.
+
+## Correcting merged migration collisions
+
+Compilation lifecycle, ontology, and directory synchronization previously collided
+with dataset IDs 21 and 22. They now use 25, 26, and 27; dataset IDs 21–23
+remain unchanged and 24 is reserved for the separate bot feature. The migration
+bodies are unchanged. The checker permits exact renames only when the base
+contains different migrations sharing an ID; normal history remains immutable.
+
+Before upgrading a deployment that applied a colliding build, back up the database
+and inspect `database_version` summaries against the schema. This source correction
+does not reinterpret or rewrite ambiguous existing ledger entries.
