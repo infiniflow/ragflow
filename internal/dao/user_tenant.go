@@ -55,15 +55,26 @@ func (dao *UserTenantDAO) Update(ctx context.Context, db *gorm.DB, userTenant *e
 	return db.WithContext(ctx).Save(userTenant).Error
 }
 
-// HasDecisionDefaultForInstances reports whether a tenant member has selected
-// a model on any of the instances as their default Decision Model.
-func (dao *UserTenantDAO) HasDecisionDefaultForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) (bool, error) {
+func decisionDefaultsForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) *gorm.DB {
 	modelIDs := db.WithContext(ctx).Model(&entity.TenantModel{}).
 		Select("id").Where("instance_id IN ?", instanceIDs)
-	result := db.WithContext(ctx).Select("decision_id").
-		Where("tenant_id = ? AND decision_id IN (?)", tenantID, modelIDs).
-		Limit(1).Find(&entity.UserTenant{})
+	return db.WithContext(ctx).Model(&entity.UserTenant{}).
+		Where("tenant_id = ? AND decision_id IN (?)", tenantID, modelIDs)
+}
+
+// HasJoinedDecisionDefaultForInstances reports whether a joined member uses a model on these instances.
+func (dao *UserTenantDAO) HasJoinedDecisionDefaultForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) (bool, error) {
+	result := decisionDefaultsForInstances(ctx, db, tenantID, instanceIDs).
+		Where("status = ?", entity.TenantMembershipStatusJoined).
+		Select("decision_id").Limit(1).Find(&entity.UserTenant{})
 	return result.RowsAffected > 0, result.Error
+}
+
+// ClearInactiveDecisionDefaultsForInstances prevents a rejoin from restoring a deleted model.
+func (dao *UserTenantDAO) ClearInactiveDecisionDefaultsForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) error {
+	return decisionDefaultsForInstances(ctx, db, tenantID, instanceIDs).
+		Where("(status <> ? OR status IS NULL)", entity.TenantMembershipStatusJoined).
+		Updates(map[string]any{"decision_id": "", "tenant_decision_id": nil}).Error
 }
 
 // GetByUserID gets active user tenant relationships by user ID with context.
