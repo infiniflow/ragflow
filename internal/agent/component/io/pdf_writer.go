@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -314,11 +315,13 @@ func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64
 		maxWidth := 0.0
 		for _, row := range rows {
 			if column < len(row) {
-				measured, err := pdfCellTextWidth(pdf, fonts, row[column], fontSize)
-				if err != nil {
-					return fmt.Errorf("PDF: measure table cell: %w", err)
+				for _, line := range splitLines(row[column]) {
+					measured, err := pdfCellTextWidth(pdf, fonts, line, fontSize)
+					if err != nil {
+						return fmt.Errorf("PDF: measure table cell: %w", err)
+					}
+					maxWidth = max(maxWidth, measured)
 				}
-				maxWidth = max(maxWidth, measured)
 			}
 		}
 		cellWidths[column] = maxWidth + 16
@@ -335,15 +338,17 @@ func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64
 		rowLines := 1
 		for column := 0; column < columns; column++ {
 			if column < len(row) {
-				lines, err := wrapPDFText(pdf, fonts, row[column], fontSize, cellWidths[column]-16)
-				if err != nil {
-					return fmt.Errorf("PDF: wrap table cell: %w", err)
+				for _, line := range splitLines(row[column]) {
+					lines, err := wrapPDFText(pdf, fonts, line, fontSize, cellWidths[column]-16)
+					if err != nil {
+						return fmt.Errorf("PDF: wrap table cell: %w", err)
+					}
+					if len(lines) == 0 {
+						lines = []string{""}
+					}
+					wrapped[column] = append(wrapped[column], lines...)
 				}
-				if len(lines) == 0 {
-					lines = []string{""}
-				}
-				wrapped[column] = lines
-				rowLines = max(rowLines, len(lines))
+				rowLines = max(rowLines, len(wrapped[column]))
 			}
 		}
 		rowHeight := float64(rowLines)*lineHeight + 8
@@ -402,6 +407,10 @@ func sumPDFWidths(widths []float64) float64 {
 	return total
 }
 
+// htmlLineBreakRe matches a <br> tag. Models write it inside Markdown table
+// cells, where a real newline would end the row.
+var htmlLineBreakRe = regexp.MustCompile(`(?i)^<br\s*/?>$`)
+
 func inlinePDFText(node ast.Node, source []byte) string {
 	var text strings.Builder
 	_ = ast.Walk(node, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -416,6 +425,17 @@ func inlinePDFText(node ast.Node, source []byte) string {
 			}
 		case *ast.String:
 			text.Write(n.Text(source))
+		case *ast.RawHTML:
+			tag := n.Segments.At(0)
+			if !htmlLineBreakRe.Match(tag.Value(source)) {
+				break
+			}
+			// A <br> at the end of a source line is one break, not two: the
+			// line's own soft break already adds it.
+			if next, ok := n.NextSibling().(*ast.Text); ok && next.Segment.IsEmpty() && next.SoftLineBreak() {
+				break
+			}
+			text.WriteByte('\n')
 		}
 		return ast.WalkContinue, nil
 	})

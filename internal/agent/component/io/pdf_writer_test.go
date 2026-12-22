@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -329,6 +330,61 @@ func TestWritePDF_RendersMarkdownHeadings(t *testing.T) {
 	}
 	if heights["TitleMarker"] <= heights["BodyMarker"] || heights["SectionMarker"] <= heights["BodyMarker"] {
 		t.Fatalf("heading heights = title %.2f section %.2f body %.2f", heights["TitleMarker"], heights["SectionMarker"], heights["BodyMarker"])
+	}
+}
+
+func TestInlinePDFText_LineBreakTags(t *testing.T) {
+	cases := []struct {
+		name, markdown, want string
+	}{
+		{"br", "one<br>two", "one\ntwo"},
+		{"self-closing", "one<br/>two<br />three", "one\ntwo\nthree"},
+		{"upper case", "one<BR>two", "one\ntwo"},
+		{"two in a row", "one<br><br>two", "one\n\ntwo"},
+		{"at the end of a source line", "one<br>\ntwo", "one\ntwo"},
+		{"inside emphasis", "**one<br>two**", "one\ntwo"},
+		{"heading", "# one<br>two", "one\ntwo"},
+		{"other tags", "H<sub>2</sub>O", "H2O"},
+		{"code span", "use `<br>` here", "use <br> here"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := markdownPDFBlocks(tc.markdown, 12)
+			if len(blocks) != 1 || blocks[0].text != tc.want {
+				t.Fatalf("blocks = %+v, want one block with text %q", blocks, tc.want)
+			}
+		})
+	}
+}
+
+func TestWritePDF_TableCellLineBreaks(t *testing.T) {
+	requirePDFLatinFont(t)
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext not available")
+	}
+
+	content := "| Task | Steps |\n|---|---|\n| Setup | 1. Install<br>2. Configure<br>3. Run |\n| Next | done |\n"
+	out, err := WritePDF(content, PDFOptions{})
+	if err != nil {
+		t.Fatalf("WritePDF: %v", err)
+	}
+	pdfPath := filepath.Join(t.TempDir(), "breaks.pdf")
+	if err := os.WriteFile(pdfPath, out, 0o600); err != nil {
+		t.Fatalf("WriteFile pdf: %v", err)
+	}
+	extracted, err := exec.Command("pdftotext", "-layout", pdfPath, "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("pdftotext: %v: %s", err, extracted)
+	}
+	var got []string
+	for _, line := range strings.Split(string(extracted), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			got = append(got, strings.Join(fields, " "))
+		}
+	}
+	want := []string{"Task Steps", "Setup 1. Install", "2. Configure", "3. Run", "Next done"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PDF lines = %q, want %q", got, want)
 	}
 }
 

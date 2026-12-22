@@ -114,6 +114,8 @@ type docxList struct {
 var tmplFuncs = template.FuncMap{
 	"xml": func(s string) string { return html.EscapeString(s) },
 	"pt":  func(i int) string { return fmt.Sprintf("%d", i*2) }, // OOXML uses half-points for w:sz
+	// Word shows a newline inside w:t as a space, so cell lines are joined with w:br.
+	"lines": splitLines,
 }
 
 // WriteDOCX renders the supplied content to a DOCX byte stream.
