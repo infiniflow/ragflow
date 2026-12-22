@@ -97,7 +97,7 @@ func RetainDocumentIDs(kbID, connectorID string, sourceIDs []string) map[string]
 // AddRetainDocumentID adds all known document ID schemes for one source ID so
 // that documents imported by older Python releases are not pruned.
 func AddRetainDocumentID(retain map[string]struct{}, kbID, connectorID, sourceID string) {
-	retain[Hash128(sourceID)] = struct{}{}                        // Python v0.25.1 and earlier
-	retain[Hash128(connectorID+":"+sourceID)] = struct{}{}        // Go / Python v0.27.1 legacy
-	retain[Hash128(kbID+":"+connectorID+":"+sourceID)] = struct{}{} // current
+	retain[Hash128(sourceID)] = struct{}{}
+	retain[Hash128(connectorID+":"+sourceID)] = struct{}{}
+	retain[Hash128(kbID+":"+connectorID+":"+sourceID)] = struct{}{}
 }
