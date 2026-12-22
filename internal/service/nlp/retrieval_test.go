@@ -331,6 +331,40 @@ func TestRetrievalDebugAllDropped(t *testing.T) {
 	}
 }
 
+func TestRetrievalKeepsDebugForEmptyImageResults(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "orphan", "doc_id": "doc-1", "kb_id": "kb-1", "_score": 0.9,
+			"extra": map[string]any{"source_image_id": "image-1"}},
+	}}
+	threshold, weight := 0.5, 1.0
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	for _, debug := range []bool{false, true} {
+		req := RetrievalRequest{
+			Question: "alpha", TenantIDs: []string{"tenant-1"}, Debug: debug,
+			SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
+		}
+		got, err := svc.Retrieval(t.Context(), &req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Total != 0 || len(got.Chunks) != 0 || len(got.DocAggs) != 0 {
+			t.Fatal("expected empty retrieval")
+		}
+		if debug {
+			if !reflect.DeepEqual(got.Debug, NewRetrievalDebug(threshold, weight)) {
+				t.Fatalf("missing or nonempty diagnostics: %+v", got.Debug)
+			}
+		} else if got.Debug != nil {
+			t.Fatal("diagnostics should remain opt-in")
+		}
+	}
+}
+
 func TestRetrievalRejectsPageBeyondCandidateWindow(t *testing.T) {
 	oldQueryBuilder := globalQueryBuilder
 	globalQueryBuilder = NewQueryBuilder()
