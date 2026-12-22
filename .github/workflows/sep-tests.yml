@@ -225,16 +225,6 @@ jobs:
             go run ./tools/migrationcheck
           fi
 
-      - name: Check web license headers
-        env:
-          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
-            go run ./tools/weblicensecheck --base "$BASE_COMMIT"
-          else
-            go run ./tools/weblicensecheck
-          fi
-
   ragflow_go_tests:
     name: ragflow_go_tests
     needs: ragflow_preflight

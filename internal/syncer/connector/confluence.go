@@ -908,7 +908,7 @@ func confluenceHTMLText(raw string) string {
 			}
 		}
 		if node.Type == xhtml.TextNode {
-			text := strings.TrimSpace(html.UnescapeString(node.Data))
+			text := strings.TrimSpace(node.Data)
 			if text != "" {
 				if buffer.Len() > 0 {
 					buffer.WriteByte(' ')
