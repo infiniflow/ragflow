@@ -100,5 +100,11 @@ func (s *Service) FinalizeParseHoldPages(ctx context.Context, holdID string, par
 	return false, nil
 }
 
+// ChargeParsedDocument meters a completed DeepDOC PDF for callers that still
+// use the pre-hold billing entry point. CE billing remains disabled.
+func (s *Service) ChargeParsedDocument(ctx context.Context, tenantID, docID, runKey string, pageCount int64, deepdoc bool) error {
+	return nil
+}
+
 // ReleaseDocumentHold releases a document's uncommitted parse hold.
 func (s *Service) ReleaseDocumentHold(ctx context.Context, docID string) error { return nil }
