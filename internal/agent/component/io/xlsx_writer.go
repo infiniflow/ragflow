@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -189,8 +190,11 @@ func sanitizeSheetName(title string, index int) string {
 	if name == "" {
 		name = fmt.Sprintf("Table_%d", index+1)
 	}
-	name = truncateSheetName(name, excelize.MaxSheetNameLength)
+	if runes := []rune(name); len(runes) > excelize.MaxSheetNameLength {
+		name = string(runes[:excelize.MaxSheetNameLength])
+	}
 	name = strings.NewReplacer("/", "_", "\\", "_", "*", "", "?", "", "[", "", "]", "", ":", "").Replace(name)
+	name = truncateSheetName(name, excelize.MaxSheetNameLength)
 	name = strings.Trim(name, "'")
 	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("Table_%d", index+1)
@@ -222,26 +226,30 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 	if len(tables) == 0 {
 		tables = []xlsxTable{{sheetName: "Data", rows: [][]any{{content}}}}
 	}
-	used := make(map[string]bool)
-	for _, t := range tables {
+	var used []string
+	for i, t := range tables {
 		name := t.sheetName
 		// Ensure unique sheet names: on collision append _1, _2, ...
 		// to the original name, truncating it so the final name
-		// stays within the 31-character limit. Keys are
-		// lowercased because Excel and Excelize resolve sheet names
-		// case-insensitively: with a case-sensitive map, "Report"
-		// followed by "report" would alias to the same sheet and the
-		// second table would overwrite the first.
-		key := strings.ToLower(name)
+		// stays within the 31-character limit. Names are compared
+		// with EqualFold because Excelize resolves sheet names that
+		// way: otherwise "Report" followed by "report" would alias to
+		// the same sheet and the second table would overwrite the
+		// first.
 		original := name
-		for counter := 1; used[key]; counter++ {
+		for counter := 1; slices.ContainsFunc(used, func(u string) bool { return strings.EqualFold(u, name) }); counter++ {
 			suffix := "_" + strconv.Itoa(counter)
 			trim := max(excelize.MaxSheetNameLength-len(suffix), 1)
 			name = truncateSheetName(original, trim) + suffix
-			key = strings.ToLower(name)
 		}
-		used[key] = true
-		if _, err := f.NewSheet(name); err != nil {
+		used = append(used, name)
+		if i == 0 {
+			// Reuse the default sheet. Deleting it at the end would
+			// drop a table that is itself named "Sheet1".
+			if err := f.SetSheetName("Sheet1", name); err != nil {
+				return nil, fmt.Errorf("xlsx: rename default sheet to %q: %w", name, err)
+			}
+		} else if _, err := f.NewSheet(name); err != nil {
 			return nil, fmt.Errorf("xlsx: new sheet %q: %w", name, err)
 		}
 
@@ -262,10 +270,6 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 			}
 			row++
 		}
-	}
-	// Drop the default sheet; the workbook always has real sheets here.
-	if err := f.DeleteSheet("Sheet1"); err != nil {
-		return nil, fmt.Errorf("xlsx: delete default sheet: %w", err)
 	}
 
 	var buf bytes.Buffer

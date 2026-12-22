@@ -17,6 +17,7 @@
 package io
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -143,12 +144,16 @@ func TestWriteXLSX_SheetNameFollowsExcelRules(t *testing.T) {
 		{"quote at the cut", []string{"## 123456789012345678901234567890's shops"}, []string{"123456789012345678901234567890"}},
 		{"only quotes", []string{"## ''"}, []string{"Table_1"}},
 		{"quote inside", []string{"## O'Brien"}, []string{"O'Brien"}},
+		{"removed characters don't count", []string{"## " + strings.Repeat("😀", 10) + strings.Repeat("*", 12) + "ABCDEFGHI"}, []string{strings.Repeat("😀", 10) + "ABCDEFGHI"}},
+		{"names equal under case folding", []string{"## 'Σ'", "## ς"}, []string{"Σ", "ς_1"}},
+		{"default sheet name first", []string{"## 'Sheet1'", "## Report"}, []string{"Sheet1", "Report"}},
+		{"default sheet name last", []string{"## Report", "## sheet1"}, []string{"Report", "sheet1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var content strings.Builder
-			for _, title := range tc.titles {
-				content.WriteString(title + "\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n")
+			for i, title := range tc.titles {
+				fmt.Fprintf(&content, "%s\n\n| A | B |\n|---|---|\n| 1 | table %d |\n\n", title, i)
 			}
 			payload, err := WriteXLSX(content.String(), XLSXOptions{})
 			if err != nil {
@@ -164,9 +169,10 @@ func TestWriteXLSX_SheetNameFollowsExcelRules(t *testing.T) {
 			if !slices.Equal(sheets, tc.want) {
 				t.Fatalf("sheets = %q, want %q", sheets, tc.want)
 			}
-			for _, sheet := range sheets {
-				if v, err := f.GetCellValue(sheet, "B2"); err != nil || v != "2" {
-					t.Errorf("%s!B2 = %q (%v), want 2", sheet, v, err)
+			for i, sheet := range sheets {
+				want := fmt.Sprintf("table %d", i)
+				if v, err := f.GetCellValue(sheet, "B2"); err != nil || v != want {
+					t.Errorf("%s!B2 = %q (%v), want %q", sheet, v, err, want)
 				}
 			}
 		})
