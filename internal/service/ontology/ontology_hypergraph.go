@@ -123,6 +123,22 @@ func OntologyHyperedgeKindFilter() map[string]interface{} {
 	return map[string]interface{}{"knowledge_graph_kwd": []string{"hyperedge"}}
 }
 
+// ontologyHypergraphScopeFilter returns the model and version pins every
+// hypergraph read carries.
+//
+// Hypernode and hyperedge rows are compiled per model and per version, and a
+// dataset may hold rows from several models or several compiled versions. The
+// assertion path already pins both (OntologyScopeFilter / OntologyVersionFilter);
+// without the same pins here a slot or block from another model could be
+// recalled and assembled into this model's answer, which is a false attribution
+// rather than a ranking error.
+func ontologyHypergraphScopeFilter(req *OntologyABoxRetrievalRequest, version int) map[string]interface{} {
+	if req == nil {
+		return nil
+	}
+	return mergeOntologyFilters(OntologyScopeFilter(req.OntologyTemplateID), OntologyVersionFilter(version))
+}
+
 // ontologyRowReader reads raw rows by filter. It exists as a seam because the
 // assembly stages need rows the retrieval service does not return (a block by
 // id, the blocks a name belongs to), and a unit test must be able to answer
@@ -195,6 +211,7 @@ func (s *OntologyABoxRetrievalService) buildOntologyHypergraph(
 	scope ontologyABoxScope,
 	req *OntologyABoxRetrievalRequest,
 	assertionRows []map[string]interface{},
+	version int,
 ) *agentic_rag.OntologyHypergraph {
 	if !req.HypergraphRecall {
 		return nil
@@ -205,12 +222,12 @@ func (s *OntologyABoxRetrievalService) buildOntologyHypergraph(
 	// marks the coverage as partial: the slot set the numbers are computed over
 	// is then smaller than it should be, and saying so is what stops "no block
 	// covered this" from being read as "the corpus lacks it".
-	keyHits, err := s.recallOntologyHypernodes(ctx, scope, req, "key", ontologyHypergraphNodeTopK, ontologyHypergraphKeySimilarity)
+	keyHits, err := s.recallOntologyHypernodes(ctx, scope, req, "key", ontologyHypergraphNodeTopK, ontologyHypergraphKeySimilarity, version)
 	if err != nil {
 		partial = true
 		common.WarnCtx(ctx, "ontology hypergraph: key leg failed", zap.Error(err))
 	}
-	valueHits, err := s.recallOntologyHypernodes(ctx, scope, req, "value", ontologyHypergraphNodeTopK, ontologyHypergraphValueSimilarity)
+	valueHits, err := s.recallOntologyHypernodes(ctx, scope, req, "value", ontologyHypergraphNodeTopK, ontologyHypergraphValueSimilarity, version)
 	if err != nil {
 		partial = true
 		common.WarnCtx(ctx, "ontology hypergraph: value leg failed", zap.Error(err))
@@ -223,7 +240,7 @@ func (s *OntologyABoxRetrievalService) buildOntologyHypergraph(
 	// hyperedge of its own; its name node is the only way in. This runs before
 	// selection because those blocks are chosen by the same coverage, not
 	// appended afterwards.
-	if promoted, promoteErr := s.promoteOntologyEntityNames(ctx, scope, req, assertionRows); promoteErr != nil {
+	if promoted, promoteErr := s.promoteOntologyEntityNames(ctx, scope, req, assertionRows, version); promoteErr != nil {
 		partial = true
 		common.WarnCtx(ctx, "ontology hypergraph: entity promotion failed", zap.Error(promoteErr))
 	} else {
@@ -271,7 +288,7 @@ func (s *OntologyABoxRetrievalService) buildOntologyHypergraph(
 	}
 
 	// S7 — the blocks themselves, then the original text they point at.
-	edges := s.loadOntologyHyperedgeBlocks(ctx, scope, req, selection)
+	edges := s.loadOntologyHyperedgeBlocks(ctx, scope, req, selection, version)
 	chunks := s.loadOntologyHyperedgeChunks(ctx, scope, req, edges)
 
 	// S8 — coverage, exactly over what was recalled and selected.
@@ -300,8 +317,9 @@ func (s *OntologyABoxRetrievalService) recallOntologyHypernodes(
 	role string,
 	topK int,
 	similarity float64,
+	version int,
 ) ([]ontologyHypernodeHit, error) {
-	filter := OntologyHypernodeKindFilter(role)
+	filter := mergeOntologyFilters(ontologyHypergraphScopeFilter(req, version), OntologyHypernodeKindFilter(role))
 	page, err := s.searcher.Retrieval(ctx, &nlp.RetrievalRequest{
 		TenantIDs:             scope.TenantIDs,
 		Question:              req.Question,
@@ -480,6 +498,7 @@ func (s *OntologyABoxRetrievalService) promoteOntologyEntityNames(
 	scope ontologyABoxScope,
 	req *OntologyABoxRetrievalRequest,
 	assertionRows []map[string]interface{},
+	version int,
 ) ([]ontologyHypernodeHit, error) {
 	if s.rowReader == nil {
 		// Without a row reader there is no way to look up a name node; the
@@ -509,11 +528,11 @@ func (s *OntologyABoxRetrievalService) promoteOntologyEntityNames(
 	if len(names) == 0 {
 		return nil, nil
 	}
-	filter := map[string]interface{}{
+	filter := mergeOntologyFilters(ontologyHypergraphScopeFilter(req, version), map[string]interface{}{
 		"knowledge_graph_kwd": []string{"hypernode"},
 		"node_role_kwd":       []string{"value"},
 		"node_value_kwd":      names,
-	}
+	})
 	rows, err := s.rowReader(ctx, scope.TenantIDs[0], req.DatasetIDs, filter,
 		ontologyHypernodeRowFields, len(names)*ontologyHypergraphEdgeTopK*2)
 	if err != nil {
@@ -663,11 +682,12 @@ func (s *OntologyABoxRetrievalService) loadOntologyHyperedgeBlocks(
 	scope ontologyABoxScope,
 	req *OntologyABoxRetrievalRequest,
 	selection ontologyHyperedgeSelection,
+	version int,
 ) []agentic_rag.OntologyHyperedge {
 	if s.rowReader == nil {
 		return []agentic_rag.OntologyHyperedge{}
 	}
-	filter := OntologyHyperedgeKindFilter()
+	filter := mergeOntologyFilters(ontologyHypergraphScopeFilter(req, version), OntologyHyperedgeKindFilter())
 	filter["id"] = selection.edgeIDs
 	rows, err := s.rowReader(ctx, scope.TenantIDs[0], req.DatasetIDs, filter,
 		ontologyHyperedgeRowFields, len(selection.edgeIDs))

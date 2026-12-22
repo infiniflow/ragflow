@@ -37,4 +37,6 @@ export interface IOntologyRetrievalRequestBody {
   /** Absent counts every assertion's quotations as readable. */
   document_scope?: string[];
   skip_unreviewed?: boolean;
+  /** Adds the compiled hyperedge/fact-block section to the digest. */
+  hypergraph_recall?: boolean;
 }

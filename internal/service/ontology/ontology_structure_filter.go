@@ -77,6 +77,23 @@ func OntologyScopeFilter(templateID string) map[string]interface{} {
 	return map[string]interface{}{"compilation_template_ids": []string{id}}
 }
 
+// OntologyVersionFilter pins a knowledge-layer search to the rows one published
+// model version compiled.
+//
+// The scope pin alone is not enough: after v2 is published, documents that were
+// not recompiled keep their v1 rows, and a receipt that names v2 while citing
+// v1 assertions would attribute an old declaration's statements to the new one.
+// The compiled rows carry the version they were written under, so the search
+// asks for exactly that version. A zero version means no version was resolved
+// (an unreadable or unpublished model), which yields no condition: the rows are
+// then graded schema-free and cannot be attributed to a model version anyway.
+func OntologyVersionFilter(version int) map[string]interface{} {
+	if version <= 0 {
+		return nil
+	}
+	return map[string]interface{}{"compilation_template_version_int": version}
+}
+
 // OntologyStructureConstraints is the structural narrowing a caller asks of a
 // retrieval: which classes the compiled entities must be typed with, which
 // object properties the assertions must use, and which endpoint classes those

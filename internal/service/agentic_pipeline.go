@@ -64,10 +64,10 @@ func resolveChatAgenticTemplate(chat *entity.Chat, kwargs map[string]interface{}
 // agenticRag drives ONE conversation turn through the smart-reasoning agent
 // (internal/agentic_rag): an eino-ADK ReAct explorer whose toolset is the
 // corpus itself (grep / lexical / semantic locate, list_chunks deep read).
-// Dispatched from AsyncChat before the retrieval phases when the request names
-// kwargs["agent_mode"] or asks for reasoning level reasoningLevelAgentic - the
-// agent runs its own retrieval, so the pipeline's search and generation phases
-// do not apply.
+// Dispatched from AsyncChat before the retrieval phases when the request asks
+// for reasoning level reasoningLevelAgentic or the dialog binds a knowledge
+// layer - the agent runs its own retrieval, so the pipeline's search and
+// generation phases do not apply.
 //
 // The streamed shape matches the naive pipeline's: thinking deltas framed by
 // StartToThink/EndToThink, and exactly one Final result carrying the answer
@@ -105,12 +105,12 @@ func (s *ChatPipelineService) agenticRag(
 	// wins and is still validated strictly, so a bad id from a direct API
 	// caller fails loudly rather than silently running a different agent.
 	//
-	// AsyncChat dispatches here with a KB scope or, for a dialog with none, with
-	// a bound knowledge layer. The citation lookup is kb_id-bounded in both
-	// cases: the conversation's own datasets when it has any, the binding's
-	// knowledge datasets otherwise (see referenceDatasets below). An
-	// unconfigured turn is never dispatched here, so the lookup is never left
-	// without a scope.
+	// AsyncChat dispatches here for an agentic reasoning level or whenever the
+	// dialog binds a knowledge layer (with or without a KB scope). The citation
+	// lookup is kb_id-bounded in both cases: the conversation's own datasets
+	// when it has any, the binding's knowledge datasets otherwise (see
+	// referenceDatasets below). An unconfigured turn is never dispatched here,
+	// so the lookup is never left without a scope.
 	// The template was resolved once above and travels into the run, so the id
 	// that selects the knowledge binding is the same id the run executes.
 	mode := tmpl.ID

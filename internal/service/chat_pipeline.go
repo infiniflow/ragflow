@@ -418,13 +418,16 @@ func (s *ChatPipelineService) AsyncChat(
 	// instead of trusting every citation path to defend itself; grep_chunks and
 	// fetchChunksByIDs each refuse an empty scope for the same reason.
 	//
-	// The bound knowledge layer is the second thing that makes a turn
-	// agentic-eligible, because a turn with a knowledge layer and no documents
-	// has exactly one way to be answered: the agent, answering from the compiled
-	// assertions. Its citations are scoped to the knowledge datasets: the
-	// reference lookup starts from the conversation's datasets and falls back to
-	// the binding's when there are none, so an ontology-only turn still resolves
-	// against the chunks its assertions were compiled from.
+	// A bound knowledge layer is a scope in its own right, so it replaces the
+	// knowledge-base requirement: a turn with a knowledge layer has exactly one
+	// way to be answered — the agent, reading the compiled assertions before the
+	// document loop (guide mode with KBs, direct mode without). The naive
+	// pipeline never reads the knowledge layer, so letting a turn with a bound
+	// layer fall through to it would make the setting silently do nothing. Its
+	// citations are scoped to the knowledge datasets: the reference lookup starts
+	// from the conversation's datasets and falls back to the binding's when there
+	// are none, so an ontology-only turn still resolves against the chunks its
+	// assertions were compiled from.
 	ontology := serviceontology.OntologyBindingFor(kwargs, chat.PromptConfig, agenticTemplateIDFor(kwargs))
 	level := resolveReasoningLevel(kwargs, map[string]interface{}(chat.PromptConfig))
 	selectedEngine := selectAgenticEngine(level, hasKBs, ontology != nil)
@@ -5727,6 +5730,9 @@ const (
 // knowledge-base requirement: a turn with a knowledge layer and no documents
 // has exactly one way to be answered, and its citations resolve against the
 // binding's datasets (see referenceDatasets) rather than an empty kb_id term.
+// The same holds when the dialog also has KBs: the knowledge layer is read in
+// guide mode, and the naive pipeline never reads it — so a bound layer always
+// selects mode 5, regardless of the reasoning level or the KB scope.
 //
 // mode 8 is deliberately exempt from that gate: Codex is a general assistant
 // that can converse without a KB, and its MCP retrieval tools return an error on
@@ -5736,7 +5742,7 @@ func selectAgenticEngine(level int, hasKBs, hasKnowledgeLayer bool) agenticEngin
 	if level == reasoningLevelCodex {
 		return engineCodex
 	}
-	if hasKnowledgeLayer && !hasKBs {
+	if hasKnowledgeLayer {
 		return engineAgenticRAG
 	}
 	if !hasKBs {

@@ -1322,6 +1322,10 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       knowledgeLayerModeOff: 'Off',
       knowledgeLayerModeHint:
         'Follow the template: the default declared on the agentic template decides. On: this assistant overrides it. Off: it does not apply even when the template declares one.',
+      knowledgeLayerAgenticHint:
+        'When the knowledge layer is on, the turn runs in agentic mode: even with the Naive reasoning level, the agent executes it (it calls tools and attaches a knowledge-layer receipt).',
+      knowledgeLayerActiveHint:
+        'Knowledge layer is on · this turn runs in agentic mode',
       knowledgeLayerModel: 'Ontology model',
       knowledgeLayerModelPlaceholder: 'Select a model',
       knowledgeLayerModelEmpty:
@@ -1337,6 +1341,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       knowledgeLayerKnowledgeScope: 'Knowledge datasets',
       knowledgeLayerKnowledgeScopeTip:
         'The datasets that hold the compiled rows. They are usually not the conversation datasets above: the rows are written there and read only from there.',
+      knowledgeLayerHypergraph: 'Hypergraph recall',
+      knowledgeLayerHypergraphTip:
+        'Also assemble the compiled factual blocks (hyperedge / hypernode rows) into each lookup. It gives multi-hop questions a block of facts from one place, at extra retrieval cost; it needs documents compiled after the hypergraph layer existed.',
       ontologyModelRequired:
         'Select an ontology model: without one this layer does not apply',
       ontologyKnowledgeScopeRequired:
@@ -1366,6 +1373,10 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         'Constraints derived from the question: {{constraints}}',
       ontologyPreviewNoAssertion:
         'No assertion in the knowledge scope matched. That is a coverage gap, not a statement that nothing exists.',
+      ontologyHypergraphSummary:
+        'Factual blocks: {{blocks}} · node coverage {{percent}}%',
+      ontologyHypergraphNoBlocks: 'No factual block was assembled',
+      ontologyHypergraphChunks: '{{count}} source chunks',
       ontologyEvidenceStructured: 'Structured',
       ontologyEvidenceSchemaFree: 'Schema-free',
       ontologyEvidenceNone: 'No evidence',

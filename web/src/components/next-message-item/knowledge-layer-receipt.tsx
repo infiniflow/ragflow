@@ -19,6 +19,7 @@
 import { Collapse } from '@/components/collapse';
 import { OntologyAssertionRow } from '@/components/ontology-assertion-row';
 import { OntologyEvidenceBadge } from '@/components/ontology-evidence-badge';
+import { OntologyHypergraphSummary } from '@/components/ontology-hypergraph-summary';
 import { IOntologyReceipt } from '@/interfaces/database/ontology-retrieval';
 import { ontologyEvidenceHint } from '@/utils/ontology-evidence';
 import { useTranslation } from 'react-i18next';
@@ -114,6 +115,7 @@ export function KnowledgeLayerReceipt({
               })}
             </p>
           )}
+          <OntologyHypergraphSummary hypergraph={receipt.hypergraph} />
         </div>
       </Collapse>
     </div>

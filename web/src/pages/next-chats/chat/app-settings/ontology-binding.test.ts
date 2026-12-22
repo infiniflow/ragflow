@@ -16,6 +16,7 @@
 
 import {
   OntologyOverrideMode,
+  ontologyBindingActive,
   ontologyBindingIssues,
   ontologyBindingPayload,
   ontologyOverrideMode,
@@ -39,6 +40,43 @@ describe('ontologyOverrideMode', () => {
     expect(ontologyOverrideMode({ model_id: 'tpl-1' })).toBe(
       OntologyOverrideMode.On,
     );
+  });
+});
+
+describe('ontologyBindingActive', () => {
+  it('requires an enabled, complete binding', () => {
+    expect(ontologyBindingActive(null)).toBe(false);
+    expect(ontologyBindingActive({ enabled: false })).toBe(false);
+    expect(ontologyBindingActive({ enabled: true, model_id: 'tpl-1' })).toBe(
+      false,
+    );
+    expect(
+      ontologyBindingActive({
+        enabled: true,
+        model_id: ' ',
+        knowledge_dataset_ids: ['kb-1'],
+      }),
+    ).toBe(false);
+    expect(
+      ontologyBindingActive({
+        enabled: true,
+        model_id: 'tpl-1',
+        knowledge_dataset_ids: [],
+      }),
+    ).toBe(false);
+    expect(
+      ontologyBindingActive({
+        enabled: true,
+        model_id: 'tpl-1',
+        knowledge_dataset_ids: ['kb-1'],
+      }),
+    ).toBe(true);
+    expect(
+      ontologyBindingActive({
+        model_id: 'tpl-1',
+        knowledge_dataset_ids: ['kb-1'],
+      }),
+    ).toBe(true);
   });
 });
 
@@ -74,6 +112,23 @@ describe('ontologyBindingPayload', () => {
       model_id: 'tpl-1',
       model_version: 2,
       knowledge_dataset_ids: ['kb-1'],
+    });
+  });
+
+  it('keeps the hypergraph flag when the mode is rewritten', () => {
+    expect(
+      ontologyBindingPayload(OntologyOverrideMode.On, {
+        modelId: 'tpl-1',
+        modelVersion: 2,
+        knowledgeDatasetIds: ['kb-1'],
+        hypergraphRecall: true,
+      }),
+    ).toEqual({
+      enabled: true,
+      model_id: 'tpl-1',
+      model_version: 2,
+      knowledge_dataset_ids: ['kb-1'],
+      hypergraph_recall: true,
     });
   });
 

@@ -27,6 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import {
   ontologyModelStatusLabel,
   useFetchOntologyModelVersions,
@@ -125,8 +126,20 @@ export function KnowledgeLayer({ prefix = '' }: KnowledgeLayerProps) {
           modelId: binding?.model_id,
           modelVersion: binding?.model_version,
           knowledgeDatasetIds: binding?.knowledge_dataset_ids,
+          hypergraphRecall: binding?.hypergraph_recall,
         }),
       );
+    },
+    [binding, writeBinding],
+  );
+
+  const handleHypergraphChange = useCallback(
+    (checked: boolean) => {
+      writeBinding({
+        ...(binding ?? {}),
+        enabled: true,
+        hypergraph_recall: checked,
+      });
     },
     [binding, writeBinding],
   );
@@ -187,6 +200,11 @@ export function KnowledgeLayer({ prefix = '' }: KnowledgeLayerProps) {
         <p className="text-xs text-text-secondary">
           {t('chat.knowledgeLayerModeHint')}
         </p>
+        {mode !== OntologyOverrideMode.Off && (
+          <p className="rounded-md border border-border-button bg-bg-base px-3 py-2 text-xs text-text-secondary">
+            {t('chat.knowledgeLayerAgenticHint')}
+          </p>
+        )}
       </div>
 
       {mode === OntologyOverrideMode.On && (
@@ -244,10 +262,25 @@ export function KnowledgeLayer({ prefix = '' }: KnowledgeLayerProps) {
             allowEmptyDatasets
           />
 
+          <div className="flex items-start justify-between gap-3 rounded-md border border-border-button px-3 py-2">
+            <div className="space-y-0.5">
+              <FormLabel>{t('chat.knowledgeLayerHypergraph')}</FormLabel>
+              <p className="text-xs text-text-secondary">
+                {t('chat.knowledgeLayerHypergraphTip')}
+              </p>
+            </div>
+            <Switch
+              checked={Boolean(binding?.hypergraph_recall)}
+              onCheckedChange={handleHypergraphChange}
+              aria-label={t('chat.knowledgeLayerHypergraph')}
+            />
+          </div>
+
           <OntologyPreview
             modelId={binding?.model_id}
             modelVersion={binding?.model_version}
             knowledgeDatasetIds={binding?.knowledge_dataset_ids}
+            hypergraphRecall={binding?.hypergraph_recall}
           />
         </>
       )}

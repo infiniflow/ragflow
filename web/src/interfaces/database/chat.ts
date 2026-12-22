@@ -45,6 +45,8 @@ export interface IOntologyBinding {
   model_version?: number;
   knowledge_dataset_ids?: string[];
   enabled?: boolean;
+  /** Adds the compiled hyperedge/fact-block section to each knowledge lookup. */
+  hypergraph_recall?: boolean;
 }
 
 export interface AgenticRagOverride {

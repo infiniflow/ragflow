@@ -39,6 +39,8 @@ export type OntologyBindingFields = {
   modelId?: string;
   modelVersion?: number;
   knowledgeDatasetIds?: string[];
+  /** Adds the compiled hyperedge/fact-block section to each lookup. */
+  hypergraphRecall?: boolean;
 };
 
 export type OntologyBindingIssue = {
@@ -71,6 +73,27 @@ export function ontologyOverrideMode(
 }
 
 /**
+ * Whether this assistant's own binding is complete enough to activate the
+ * knowledge layer.
+ *
+ * It mirrors the server's `OntologyRunConfig.Enabled()`: `enabled: false` is
+ * off, and both a model id and at least one knowledge dataset are required.
+ * A partial payload is not a binding — the server resolves it to nil — so the
+ * UI must not claim the knowledge layer is running either.
+ */
+export function ontologyBindingActive(
+  binding?: IOntologyBinding | null,
+): boolean {
+  if (!binding || binding.enabled === false) {
+    return false;
+  }
+  return (
+    Boolean(binding.model_id?.trim()) &&
+    Boolean(binding.knowledge_dataset_ids?.length)
+  );
+}
+
+/**
  * Builds the value to store for a mode.
  *
  * Inherit returns null rather than failing to write a key, because the server
@@ -96,6 +119,11 @@ export function ontologyBindingPayload(
     model_id: (fields.modelId ?? '').trim(),
     model_version: fields.modelVersion ?? OntologyVersionFollowPublished,
     knowledge_dataset_ids: fields.knowledgeDatasetIds ?? [],
+    // Omitted when undefined so an existing binding without the flag keeps its
+    // default (off); once toggled, the boolean is stored explicitly.
+    ...(fields.hypergraphRecall === undefined
+      ? {}
+      : { hypergraph_recall: fields.hypergraphRecall }),
   };
 }
 

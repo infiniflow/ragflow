@@ -192,7 +192,7 @@ type ontologyStructureLoader func(ctx context.Context, tenantID, templateID stri
 // another model are counted separately rather than folded in: a foreign row that
 // happens to carry a same-named class would otherwise report the model as
 // covering a class it never declared an instance of.
-type ontologyCoverageScanner func(ctx context.Context, tenantID string, datasetIDs []string, templateID string, limit int) (ontologyCoverageSample, error)
+type ontologyCoverageScanner func(ctx context.Context, tenantID string, datasetIDs []string, templateID string, version int, limit int) (ontologyCoverageSample, error)
 
 // ontologyCoverageSample is one bounded read of the knowledge scope's type
 // columns.
@@ -307,6 +307,14 @@ func (s *OntologyABoxRetrievalService) Retrieve(ctx context.Context, req *Ontolo
 	// leave the reader unable to tell which model answered.
 	declared, ref, modelErr := s.structureLoader(ctx, tenantID, req.OntologyTemplateID, req.OntologyVersion)
 	out.Model = ref
+	// Rows compiled under another published version are a different
+	// declaration's assertions, so they cannot be cited as this version's. A
+	// model that could not be read has no version to pin to; those rows are
+	// schema-free and carry no model attribution anyway.
+	scopeVersion := 0
+	if modelErr == nil {
+		scopeVersion = ref.Version
+	}
 
 	constraints := OntologyStructureConstraints{
 		EntityTypes: req.EntityTypes,
@@ -330,11 +338,15 @@ func (s *OntologyABoxRetrievalService) Retrieve(ctx context.Context, req *Ontolo
 	// knowledge scope may also hold navigation clusters, wiki pages and build
 	// markers, and none of them is a fact the model states.
 	//
-	// The scope pin is part of the base, not part of the narrowing: it says which
-	// model's rows these are, not how the question narrows them. Keeping it in the
-	// base also keeps it out of the echoed Filter, where it would read as a
-	// constraint the caller asked for.
-	base := mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(req.OntologyTemplateID))
+	// The scope and version pins are part of the base, not part of the
+	// narrowing: they say which model's rows and which compiled version these
+	// are, not how the question narrows them. Keeping them in the base also
+	// keeps them out of the echoed Filter, where they would read as constraints
+	// the caller asked for.
+	base := mergeOntologyFilters(
+		mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(req.OntologyTemplateID)),
+		OntologyVersionFilter(scopeVersion),
+	)
 	var degrade *agentic_rag.OntologyDegrade
 	structureApplied := false
 	switch {
@@ -396,7 +408,7 @@ func (s *OntologyABoxRetrievalService) Retrieve(ctx context.Context, req *Ontolo
 	// a page whose ranking worked, and re-asking would only re-rank it.
 	if len(effective.EntityTypes) > 0 &&
 		!ontologyPageCarriesEntityClasses(out.Chunks, expandDeclaredClasses(effective.EntityTypes, declaredChildren(declared))) {
-		if extra := s.searchOntologyEntityRows(ctx, scope, req, declared, effective, topK, similarity); len(extra) > 0 {
+		if extra := s.searchOntologyEntityRows(ctx, scope, req, declared, effective, topK, similarity, scopeVersion); len(extra) > 0 {
 			out.Chunks = mergeOntologyChunkPages(out.Chunks, extra, topK)
 			if int64(len(out.Chunks)) > out.Total {
 				out.Total = int64(len(out.Chunks))
@@ -413,7 +425,7 @@ func (s *OntologyABoxRetrievalService) Retrieve(ctx context.Context, req *Ontolo
 	// attached after the digest because it also *narrows* it: an assertion whose
 	// endpoints both appear inside one assembled block is no longer a separate
 	// fact, and the counts that follow are recomputed over what is left.
-	if hg := s.buildOntologyHypergraph(ctx, scope, req, out.Chunks); hg != nil {
+	if hg := s.buildOntologyHypergraph(ctx, scope, req, out.Chunks, scopeVersion); hg != nil {
 		applyOntologyHypergraph(digest, hg, req.DocumentScope)
 	}
 	if digest.Degrade == nil && len(digest.Assertions) > 0 &&
@@ -427,7 +439,7 @@ func (s *OntologyABoxRetrievalService) Retrieve(ctx context.Context, req *Ontolo
 				"so their quotations cannot be cited",
 		}
 	}
-	if coverage, foreign, sampled, covErr := s.scanCoverage(ctx, tenantID, req.DatasetIDs, declared, req.OntologyTemplateID); covErr != nil {
+	if coverage, foreign, sampled, covErr := s.scanCoverage(ctx, tenantID, req.DatasetIDs, declared, req.OntologyTemplateID, scopeVersion); covErr != nil {
 		// A coverage scan that fails is reported as unknown rather than as
 		// empty: "we could not sample" and "nothing is there" are different
 		// facts, and only one of them is about the corpus.
@@ -543,6 +555,7 @@ func (s *OntologyABoxRetrievalService) searchOntologyEntityRows(
 	applied OntologyStructureConstraints,
 	topK int,
 	similarity float64,
+	version int,
 ) []map[string]interface{} {
 	limit := topK/2 + 1
 	if limit < 3 {
@@ -552,7 +565,10 @@ func (s *OntologyABoxRetrievalService) searchOntologyEntityRows(
 		limit = topK
 	}
 	filter := mergeOntologyFilters(
-		mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(req.OntologyTemplateID)),
+		mergeOntologyFilters(
+			mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyScopeFilter(req.OntologyTemplateID)),
+			OntologyVersionFilter(version),
+		),
 		OntologyStructureFilter(declared, OntologyStructureConstraints{EntityTypes: applied.EntityTypes}))
 	page, err := s.searchOntologyRows(ctx, scope, req, ontologyFilterWithSkip(filter, req.SkipUnreviewed), limit, similarity)
 	if err != nil || page == nil {
@@ -666,11 +682,11 @@ func describeOntologyConstraints(c OntologyStructureConstraints) string {
 // scanCoverage samples the knowledge scope and turns the sample into the
 // declared-structure coverage the digest reports, together with the rows the
 // scope holds that belong to other models.
-func (s *OntologyABoxRetrievalService) scanCoverage(ctx context.Context, tenantID string, datasetIDs []string, declared datasetartifact.DeclaredOntology, templateID string) (agentic_rag.OntologyCoverage, map[string]int, int, error) {
+func (s *OntologyABoxRetrievalService) scanCoverage(ctx context.Context, tenantID string, datasetIDs []string, declared datasetartifact.DeclaredOntology, templateID string, version int) (agentic_rag.OntologyCoverage, map[string]int, int, error) {
 	if s.coverageScanner == nil {
 		return agentic_rag.OntologyCoverage{}, nil, 0, fmt.Errorf("coverage scan is not wired")
 	}
-	sample, err := s.coverageScanner(ctx, tenantID, datasetIDs, templateID, ontologyCoverageSampleLimit)
+	sample, err := s.coverageScanner(ctx, tenantID, datasetIDs, templateID, version, ontologyCoverageSampleLimit)
 	if err != nil {
 		return agentic_rag.OntologyCoverage{}, nil, 0, err
 	}
@@ -703,7 +719,7 @@ func firstDegrade(existing, fallback *agentic_rag.OntologyDegrade) *agentic_rag.
 // classes or properties: the coverage answers "what has THIS model produced",
 // and folding a foreign row in would report a class the model never declared an
 // instance of — the very confusion the scope pin removes from search.
-func scanOntologyCoverage(ctx context.Context, tenantID string, datasetIDs []string, templateID string, limit int) (ontologyCoverageSample, error) {
+func scanOntologyCoverage(ctx context.Context, tenantID string, datasetIDs []string, templateID string, version int, limit int) (ontologyCoverageSample, error) {
 	sample := ontologyCoverageSample{
 		Classes:    map[string]bool{},
 		Properties: map[string]bool{},
@@ -713,9 +729,10 @@ func scanOntologyCoverage(ctx context.Context, tenantID string, datasetIDs []str
 		limit = ontologyCoverageSampleLimit
 	}
 	want := strings.TrimSpace(templateID)
+	filter := mergeOntologyFilters(OntologyAssertionKindFilter(), OntologyVersionFilter(version))
 	for _, datasetID := range datasetIDs {
 		rows, total, err := datasetartifact.GraphRowSearch(ctx, tenantID, datasetID, ontologyCoverageRowFields,
-			OntologyAssertionKindFilter(), nil, 0, limit, nil)
+			filter, nil, 0, limit, nil)
 		if err != nil {
 			return sample, err
 		}

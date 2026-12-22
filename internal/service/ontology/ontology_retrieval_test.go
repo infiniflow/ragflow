@@ -70,11 +70,12 @@ type fakeOntologyCoverage struct {
 
 	datasetIDs []string
 	templateID string
+	version    int
 	limit      int
 }
 
-func (f *fakeOntologyCoverage) scan(_ context.Context, _ string, datasetIDs []string, templateID string, limit int) (ontologyCoverageSample, error) {
-	f.datasetIDs, f.templateID, f.limit = datasetIDs, templateID, limit
+func (f *fakeOntologyCoverage) scan(_ context.Context, _ string, datasetIDs []string, templateID string, version int, limit int) (ontologyCoverageSample, error) {
+	f.datasetIDs, f.templateID, f.version, f.limit = datasetIDs, templateID, version, limit
 	if f.err != nil {
 		return ontologyCoverageSample{}, f.err
 	}
@@ -165,11 +166,13 @@ func guildOntology() datasetartifact.DeclaredOntology {
 	}
 }
 
-// assertOntologyBaseFilter checks the two conditions every knowledge-layer
-// search carries: the row-kind pin that makes "the compiled rows" mean
-// assertions, and the scope pin that makes them THIS model's assertions. Neither
-// narrows the question, so both are present even when the search is unnarrowed.
-func assertOntologyBaseFilter(t *testing.T, filter map[string]interface{}, templateID string) {
+// assertOntologyBaseFilter checks the conditions every knowledge-layer search
+// carries: the row-kind pin that makes "the compiled rows" mean assertions, the
+// scope pin that makes them THIS model's assertions, and — when a version was
+// resolved — the version pin that makes them THIS compiled version's rows.
+// None of them narrows the question, so all are present even when the search is
+// unnarrowed.
+func assertOntologyBaseFilter(t *testing.T, filter map[string]interface{}, templateID string, version int) {
 	t.Helper()
 	if filter["knowledge_graph_kwd"] == nil {
 		t.Fatalf("filter = %#v, want the row-kind pin", filter)
@@ -178,8 +181,17 @@ func assertOntologyBaseFilter(t *testing.T, filter map[string]interface{}, templ
 	if len(ids) != 1 || ids[0] != templateID {
 		t.Fatalf("filter = %#v, want the scope pin %q", filter, templateID)
 	}
-	if len(filter) != 2 {
-		t.Fatalf("filter = %#v, want exactly the row-kind pin and the scope pin", filter)
+	wantLen := 2
+	if version > 0 {
+		wantLen = 3
+		if got, _ := filter["compilation_template_version_int"].(int); got != version {
+			t.Fatalf("filter = %#v, want the version pin %d", filter, version)
+		}
+	} else if _, present := filter["compilation_template_version_int"]; present {
+		t.Fatalf("filter = %#v, want no version pin when no version was resolved", filter)
+	}
+	if len(filter) != wantLen {
+		t.Fatalf("filter = %#v, want exactly the row-kind, scope and version pins", filter)
 	}
 }
 
@@ -204,6 +216,9 @@ func TestOntologyABoxRetrievalReportsForeignModelRows(t *testing.T) {
 	if coverage.templateID != "tpl-1" {
 		t.Fatalf("coverage scanned with model %q, want the bound model", coverage.templateID)
 	}
+	if coverage.version != 3 {
+		t.Fatalf("coverage scanned version %d, want the resolved model version 3", coverage.version)
+	}
 	if result.ScopeSampledRows != 11 {
 		t.Fatalf("sampled rows = %d, want 11", result.ScopeSampledRows)
 	}
@@ -225,6 +240,12 @@ func TestOntologyScopeFilterIsEmptyWithoutAModel(t *testing.T) {
 	ids, _ := got["compilation_template_ids"].([]string)
 	if len(ids) != 1 || ids[0] != "tpl-9" {
 		t.Fatalf("filter = %#v, want the model pinned", got)
+	}
+	if got := OntologyVersionFilter(0); got != nil {
+		t.Fatalf("version filter = %#v, want none for an unresolved version", got)
+	}
+	if got := OntologyVersionFilter(4); got["compilation_template_version_int"] != 4 {
+		t.Fatalf("version filter = %#v, want version 4 pinned", got)
 	}
 }
 
@@ -266,7 +287,7 @@ func TestOntologyABoxRetrievalSearchesWithoutAConstraint(t *testing.T) {
 		t.Fatalf("engine calls = %d, want the unnarrowed search issued once", svc.searcher.callCount())
 	}
 	issued := svc.searcher.calls[0]
-	assertOntologyBaseFilter(t, issued.Filter, validOntologyABoxRequest().OntologyTemplateID)
+	assertOntologyBaseFilter(t, issued.Filter, validOntologyABoxRequest().OntologyTemplateID, 3)
 	if result.StructureApplied {
 		t.Fatalf("result = %#v, want no narrowing applied", result)
 	}
@@ -423,7 +444,7 @@ func TestOntologyABoxRetrievalGradesSchemaFreeWhenTheStructureMatchesNothing(t *
 	if svc.searcher.calls[0].Filter["entity_type_kwd"] == nil {
 		t.Fatal("the first attempt must carry the narrowing")
 	}
-	assertOntologyBaseFilter(t, svc.searcher.calls[1].Filter, req.OntologyTemplateID)
+	assertOntologyBaseFilter(t, svc.searcher.calls[1].Filter, req.OntologyTemplateID, 0)
 	if result.StructureApplied || result.DegradeCode != OntologyABoxDegradeNoMatch {
 		t.Fatalf("result = %#v, want a no_match degrade", result)
 	}
@@ -485,7 +506,7 @@ func TestOntologyABoxRetrievalDegradesWhenTheModelCannotBeRead(t *testing.T) {
 	if svc.searcher.callCount() != 1 {
 		t.Fatalf("engine calls = %d, want the unfiltered search still issued", svc.searcher.callCount())
 	}
-	assertOntologyBaseFilter(t, svc.searcher.calls[0].Filter, req.OntologyTemplateID)
+	assertOntologyBaseFilter(t, svc.searcher.calls[0].Filter, req.OntologyTemplateID, 0)
 	if result.StructureApplied || result.DegradeCode != OntologyABoxDegradeNoModel {
 		t.Fatalf("result = %#v, want a no_model degrade", result)
 	}

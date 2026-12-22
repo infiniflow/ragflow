@@ -132,6 +132,32 @@ func traversalRequest(starts ...string) *OntologyTraversalRequest {
 	}
 }
 
+// Every hop read carries the same model and version pins the knowledge search
+// uses: one dataset may hold rows from several models or compiled versions, and a
+// walk that read another model's edge would return a path this model never
+// declared.
+func TestOntologyTraversalPinsModelScopeAndVersion(t *testing.T) {
+	rows := &fakeTraversalRows{rows: []map[string]interface{}{
+		assertionRow("uses", "Paper A", "paper", "Model M", "model"),
+	}}
+	svc, _ := newTraversalService(traversalOntology(), rows.read)
+	if _, err := svc.Traverse(context.Background(), traversalRequest("Paper A")); err != nil {
+		t.Fatalf("traverse: %v", err)
+	}
+	if len(rows.filters) == 0 {
+		t.Fatal("the walk issued no read")
+	}
+	for _, filter := range rows.filters {
+		ids, _ := filter["compilation_template_ids"].([]string)
+		if len(ids) != 1 || ids[0] != "tpl-1" {
+			t.Fatalf("filter = %#v, want the scope pin tpl-1", filter)
+		}
+		if got, _ := filter["compilation_template_version_int"].(int); got != 2 {
+			t.Fatalf("filter = %#v, want the version pin 2", filter)
+		}
+	}
+}
+
 // The whole point of the walk: the second hop starts from an entity the question
 // never named, so no similarity ranking would ever have reached it.
 func TestOntologyTraversalReachesTheUnnamedMiddleEntity(t *testing.T) {

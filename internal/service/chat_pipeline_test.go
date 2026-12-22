@@ -2383,10 +2383,13 @@ func TestSelectAgenticEngine(t *testing.T) {
 		{"below the ladder", -1, true, false, ""},
 		// A bound knowledge layer replaces the corpus scope: the turn has exactly
 		// one way to be answered, so mode 5 runs even with no KB and even when the
-		// request asked for nothing.
+		// request asked for nothing. With KBs it runs in guide mode; the naive
+		// pipeline never reads the layer, so falling through would make the
+		// setting silently ineffective.
 		{"knowledge layer without KBs", reasoningLevelAgentic, false, true, engineAgenticRAG},
 		{"knowledge layer without KBs and no level", 0, false, true, engineAgenticRAG},
-		{"knowledge layer with KBs and no level", 0, true, true, ""},
+		{"knowledge layer with KBs and no level", 0, true, true, engineAgenticRAG},
+		{"knowledge layer with KBs and a harness depth", 3, true, true, engineAgenticRAG},
 		// Codex still wins: the knowledge layer does not override an explicit
 		// mode-8 request.
 		{"knowledge layer with codex level", reasoningLevelCodex, false, true, engineCodex},

@@ -1212,6 +1212,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       knowledgeLayerModeOff: '关闭',
       knowledgeLayerModeHint:
         '跟随模板：由智能模板声明的默认值决定；开启：本助手的设置覆盖模板；关闭：即使模板声明了也不生效。',
+      knowledgeLayerAgenticHint:
+        '知识层开启时会在 agentic 模式下运行：即使推理级别是 Naive，这一轮也会由 agent 执行（会调用工具并生成知识层回执）。',
+      knowledgeLayerActiveHint: '知识层已开启 · 本轮按 agentic 模式运行',
       knowledgeLayerModel: '本体模型',
       knowledgeLayerModelPlaceholder: '选择本体模型',
       knowledgeLayerModelEmpty:
@@ -1226,6 +1229,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       knowledgeLayerKnowledgeScope: '知识库',
       knowledgeLayerKnowledgeScopeTip:
         '选择承载编译结果的数据集。它通常不同于上面的会话数据集：编译行写在这里，检索也只读这里。',
+      knowledgeLayerHypergraph: '超图召回（事实块）',
+      knowledgeLayerHypergraphTip:
+        '把编译好的事实块（hyperedge / hypernode 行）也组装进每次知识检索。它能让多跳问题拿到来自同一处的一组事实，但会增加检索开销；需要文档在超图层产出之后重新编译。',
       ontologyModelRequired: '请选择本体模型：缺少模型时知识层不会生效',
       ontologyKnowledgeScopeRequired:
         '请选择至少一个知识库：缺少知识库时知识层不会生效',
@@ -1251,6 +1257,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyPreviewSuggested: '由问题推导出的约束：{{constraints}}',
       ontologyPreviewNoAssertion:
         '知识库里没有匹配的断言。这是覆盖缺口，而不是“不存在”。',
+      ontologyHypergraphSummary:
+        '事实块：{{blocks}} 个 · 节点覆盖 {{percent}}%',
+      ontologyHypergraphNoBlocks: '没有组装出事实块',
+      ontologyHypergraphChunks: '原文块 {{count}} 个',
       ontologyEvidenceStructured: '结构性证据',
       ontologyEvidenceSchemaFree: '无结构约束',
       ontologyEvidenceNone: '无证据',

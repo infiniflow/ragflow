@@ -18,6 +18,7 @@
 
 import { OntologyAssertionRow } from '@/components/ontology-assertion-row';
 import { OntologyEvidenceBadge } from '@/components/ontology-evidence-badge';
+import { OntologyHypergraphSummary } from '@/components/ontology-hypergraph-summary';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -33,6 +34,7 @@ type OntologyPreviewProps = {
   modelId?: string;
   modelVersion?: number;
   knowledgeDatasetIds?: string[];
+  hypergraphRecall?: boolean;
 };
 
 /**
@@ -48,6 +50,7 @@ export function OntologyPreview({
   modelId,
   modelVersion,
   knowledgeDatasetIds,
+  hypergraphRecall,
 }: OntologyPreviewProps) {
   const { t } = useTranslation();
   const [question, setQuestion] = useState('');
@@ -70,9 +73,11 @@ export function OntologyPreview({
       question: question.trim(),
       ontology_template_id: modelId,
       ontology_version: modelVersion ?? 0,
+      hypergraph_recall: Boolean(hypergraphRecall),
     });
   }, [
     canRun,
+    hypergraphRecall,
     knowledgeDatasetIds,
     modelId,
     modelVersion,
@@ -147,7 +152,7 @@ function OntologyReceipt({
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <OntologyEvidenceBadge level={result.evidence_level} />
         <span className="text-text-primary">
-          {t('chat.ontologyPreviewMatched', { count: result.total })}
+          {t('chat.ontologyPreviewMatched', { total: result.total })}
         </span>
         <span className="text-text-disabled">
           {t('chat.ontologyPreviewModel', {
@@ -192,7 +197,7 @@ function OntologyReceipt({
       {Boolean(digest?.unreviewed_count) && (
         <p className="text-xs text-text-disabled">
           {t('chat.ontologyPreviewUnreviewed', {
-            count: digest?.unreviewed_count ?? 0,
+            rows: digest?.unreviewed_count ?? 0,
           })}
         </p>
       )}
@@ -211,6 +216,7 @@ function OntologyReceipt({
           })}
         </p>
       )}
+      <OntologyHypergraphSummary hypergraph={digest?.hypergraph} />
       {Boolean(
         suggested?.entity_types?.length ||
         suggested?.properties?.length ||

@@ -91,6 +91,51 @@ export interface IOntologyDegrade {
   reason: string;
 }
 
+/** One `path: value` row inside a factual block. */
+export interface IOntologyHypergraphFact {
+  path: string;
+  value: string;
+}
+
+/** One selected factual block (a hyperedge row). */
+export interface IOntologyHyperedge {
+  row_id: string;
+  root: string;
+  root_type: string;
+  depth: number;
+  facts: IOntologyHypergraphFact[];
+  covered_nodes: number;
+  chunk_ids: string[];
+  doc_ids: string[];
+}
+
+/** One original chunk behind a factual block. */
+export interface IOntologyHypergraphChunk {
+  chunk_id: string;
+  doc_id: string;
+  doc_name: string;
+  content: string;
+  covered_nodes: number;
+}
+
+export interface IOntologyHypergraphCoverage {
+  hit_nodes: number;
+  covered_nodes: number;
+  orphan_hits: number;
+  node_coverage: number;
+  slot_coverage: number;
+  sufficient: boolean;
+  partial: boolean;
+}
+
+/** The compiled hyperedge layer's contribution to one knowledge lookup. */
+export interface IOntologyHypergraph {
+  edges: IOntologyHyperedge[];
+  chunks: IOntologyHypergraphChunk[];
+  coverage: IOntologyHypergraphCoverage;
+  degrade?: IOntologyDegrade | null;
+}
+
 export interface IOntologyDigest {
   model: IOntologyModelRef;
   assertions: IOntologyAssertion[];
@@ -104,6 +149,8 @@ export interface IOntologyDigest {
   degrade: IOntologyDegrade | null;
   unreviewed_count: number;
   total: number;
+  /** Present only when hypergraph recall was asked for. */
+  hypergraph?: IOntologyHypergraph | null;
 }
 
 export interface IOntologyConstraints {
@@ -144,6 +191,8 @@ export interface IOntologyReceipt {
   degrade?: IOntologyDegrade | null;
   /** Present only when the turn carried rows. */
   assertions?: IOntologyAssertion[] | null;
+  /** Present only when hypergraph recall was on for the turn. */
+  hypergraph?: IOntologyHypergraph | null;
 }
 
 export interface IOntologyReceiptCoverage {

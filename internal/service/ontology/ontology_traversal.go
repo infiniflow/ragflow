@@ -238,6 +238,7 @@ func (s *OntologyTraversalService) Traverse(ctx context.Context, req *OntologyTr
 
 	declared, ref, modelErr := s.structureLoader(ctx, tenantID, req.OntologyTemplateID, req.OntologyVersion)
 	out.Model = ref
+	scopeVersion := 0
 	if modelErr != nil {
 		// The walk still runs: the assertions are real whether or not the model
 		// that declared them can be read, and refusing would make a broken model
@@ -245,6 +246,8 @@ func (s *OntologyTraversalService) Traverse(ctx context.Context, req *OntologyTr
 		out.DegradeCode = OntologyABoxDegradeNoModel
 		out.DegradeReason = modelErr.Error()
 		declared = datasetartifact.DeclaredOntology{Classes: map[string]datasetartifact.DeclaredClass{}, Props: map[string]datasetartifact.DeclaredProperty{}}
+	} else {
+		scopeVersion = ref.Version
 	}
 
 	allowProps := dedupeStrings(req.AllowProperties)
@@ -272,7 +275,7 @@ func (s *OntologyTraversalService) Traverse(ctx context.Context, req *OntologyTr
 		next := make([]string, 0, len(frontier))
 		seenNext := make(map[string]bool, len(frontier))
 		for _, batch := range batchStrings(frontier, ontologyTraversalFrontierBatch) {
-			rows, err := s.readHop(ctx, tenantID, req.DatasetIDs, batch, maxRows)
+			rows, err := s.readHop(ctx, tenantID, req.DatasetIDs, batch, maxRows, req.OntologyTemplateID, scopeVersion)
 			if err != nil {
 				return nil, err
 			}
@@ -347,10 +350,18 @@ func (s *OntologyTraversalService) Traverse(ctx context.Context, req *OntologyTr
 // direction, from every dataset in the knowledge scope.
 func (s *OntologyTraversalService) readHop(
 	ctx context.Context, tenantID string, datasetIDs, frontier []string, limit int,
+	templateID string, version int,
 ) ([]map[string]interface{}, error) {
 	// Only assertions: an entity row has no endpoints to follow, and a
-	// dropped_relation row is one the declaration already refused.
-	base := map[string]interface{}{"knowledge_graph_kwd": []string{"relation"}}
+	// dropped_relation row is one the declaration already refused. The scope
+	// and version pins are the same ones the knowledge search applies: one
+	// dataset may hold rows from several models or several compiled versions,
+	// and a walk that read another model's edge would return a path this model
+	// never declared.
+	base := mergeOntologyFilters(
+		mergeOntologyFilters(map[string]interface{}{"knowledge_graph_kwd": []string{"relation"}}, OntologyScopeFilter(templateID)),
+		OntologyVersionFilter(version),
+	)
 	out := make([]map[string]interface{}, 0, limit)
 	for _, direction := range []string{"from_entity_kwd", "to_entity_kwd"} {
 		filter := mergeOntologyFilters(base, map[string]interface{}{direction: frontier})

@@ -300,6 +300,57 @@ func TestOntologyHypergraphCoverageGatesOnCoverageAndOrphans(t *testing.T) {
 
 // ---- end to end through Retrieve ----
 
+// The hypergraph read side carries the same model and version pins as the
+// assertion search: a dataset may hold rows from several models or compiled
+// versions, and a block from another model must never be assembled into this
+// model's answer.
+func TestOntologyHypergraphPinsModelScopeAndVersion(t *testing.T) {
+	rows := &fakeOntologyRowReader{edges: map[string]map[string]interface{}{
+		"e1": ontologyHyperedgeRow("e1", `{"person name": "ada"}`, "c1"),
+	}}
+	base, reader, _ := newHypergraphTestService(rows, &fakeOntologyChunkReader{rows: map[string]map[string]interface{}{
+		"c1": {"chunk_id": "c1", "doc_id": "doc-1", "docnm_kwd": "ada.md", "content_with_weight": "Ada led the guild."},
+	}},
+		&nlp.RetrievalResult{Chunks: []map[string]interface{}{entityRow()}, Total: 1},
+		&nlp.RetrievalResult{Chunks: []map[string]interface{}{
+			ontologyHypernodeRow("k1", "key", "person:name", "name", "ada", []interface{}{"e1"}, 0.8),
+		}, Total: 1},
+		&nlp.RetrievalResult{Chunks: []map[string]interface{}{
+			ontologyHypernodeRow("v1", "value", "person:name", "name", "ada", []interface{}{"e1"}, 0.7),
+		}, Total: 1},
+	)
+
+	req := validOntologyABoxRequest()
+	req.HypergraphRecall = true
+	if _, err := base.svc.Retrieve(context.Background(), req); err != nil {
+		t.Fatalf("retrieve: %v", err)
+	}
+	if len(base.searcher.calls) < 3 {
+		t.Fatalf("engine calls = %d, want the assertion search plus two hypernode legs", len(base.searcher.calls))
+	}
+	for _, call := range base.searcher.calls[1:] {
+		ids, _ := call.Filter["compilation_template_ids"].([]string)
+		if len(ids) != 1 || ids[0] != req.OntologyTemplateID {
+			t.Fatalf("hypernode leg filter = %#v, want the scope pin %s", call.Filter, req.OntologyTemplateID)
+		}
+		if got, _ := call.Filter["compilation_template_version_int"].(int); got != 3 {
+			t.Fatalf("hypernode leg filter = %#v, want the version pin 3", call.Filter)
+		}
+	}
+	if len(reader.filters) == 0 {
+		t.Fatal("the block read issued no filter")
+	}
+	for _, filter := range reader.filters {
+		ids, _ := filter["compilation_template_ids"].([]string)
+		if len(ids) != 1 || ids[0] != req.OntologyTemplateID {
+			t.Fatalf("row read filter = %#v, want the scope pin %s", filter, req.OntologyTemplateID)
+		}
+		if got, _ := filter["compilation_template_version_int"].(int); got != 3 {
+			t.Fatalf("row read filter = %#v, want the version pin 3", filter)
+		}
+	}
+}
+
 // With the switch on, the digest carries the assembled blocks, the original
 // chunks behind them and the coverage they explain; the assertion path and its
 // filter are untouched.
