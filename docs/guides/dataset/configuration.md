@@ -92,6 +92,8 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**OvisOCR3 (whole-page OCR).** Serve `ATH-MaaS/OvisOCR3` through an OpenAI-compatible server such as vLLM (`vllm serve ATH-MaaS/OvisOCR3`). Under **Model providers**, add an **OvisOCR3** instance with the inference server's OpenAI-compatible base URL (for example, `http://ocr:8000/v1`, reachable from RAGFlow) and an API key when the server requires one. Select the served `ATH-MaaS/OvisOCR3` model as the PDF parsing method in the dataset or pipeline Parser. RAGFlow sends one page image per request using OvisOCR3's document Markdown prompt, then indexes the returned Markdown, LaTeX formulas, and HTML tables with their source page numbers. The same instance can be selected for image OCR.
+
 ##### Table Parsing
 
 Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.
