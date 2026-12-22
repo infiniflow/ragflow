@@ -114,6 +114,23 @@ func TestListMessagesSkipsAckedGaps(t *testing.T) {
 		}
 	}
 
+	// Ack publishes asynchronously. Wait for JetStream to remove the three
+	// messages so the listing actually encounters the intended gap.
+	for {
+		info, err := queue.streams[defaultTier()].Info(ctx)
+		if err != nil {
+			t.Fatalf("stream info after ACKs: %v", err)
+		}
+		if info.State.Msgs == 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("stream holds %d messages after ACKs, want 2: %v", info.State.Msgs, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
 	messages, err := queue.ListMessages("ingestion", false)
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
