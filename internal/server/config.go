@@ -19,6 +19,8 @@ package server
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 	"strings"
@@ -45,9 +47,16 @@ func Init(configPath string) error {
 	if configPath != "" {
 		v.SetConfigFile(configPath)
 	} else {
-		// Try to load service_conf.yaml from conf directory first
+		// Try to load service_conf.yaml from conf directory first. The desktop
+		// shell runs the sidecar with a data-dir cwd and points RAGFLOW_CONF_DIR
+		// at the bundled conf directory (Resources/conf on macOS), so honour it
+		// before the cwd-relative and system locations.
 		v.SetConfigName("service_conf")
 		v.SetConfigType("yaml")
+		if confDir := strings.TrimSpace(os.Getenv(common.EnvRAGFlowConfDir)); confDir != "" {
+			v.AddConfigPath(confDir)
+			v.AddConfigPath(filepath.Join(confDir, "conf"))
+		}
 		v.AddConfigPath("./conf")
 		v.AddConfigPath(".")
 		v.AddConfigPath("/etc/ragflow/")

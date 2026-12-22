@@ -53,6 +53,7 @@ const Menus = [
       Operator.SearchApiSearch,
       Operator.TinyFishSearch,
       Operator.OctenSearch,
+      Operator.ExaSearch,
       Operator.SpecStreamSearch,
       Operator.SpecStreamExtract,
       Operator.AnySearchSearch,

@@ -196,3 +196,24 @@ it('keeps the expanded table in a scroll container', () => {
   fireEvent(details, new Event('toggle'));
   expect(screen.getByRole('cell').textContent).toBe('excerpt');
 });
+
+it('prioritizes the matched image in chat without reordering the original references', () => {
+  jest
+    .mocked(useAuthenticatedImageUrl)
+    .mockImplementation((url) => ({ src: url || '', status: 'ready' }));
+  const refs = [
+    { image_id: 'a', text_offset: 0 },
+    { image_id: 'b', text_offset: 2, match_rank: 2 },
+    { image_id: 'c', text_offset: 3, match_rank: 1 },
+  ];
+  const chunks = [
+    { id: 'chunk', document_id: 'doc', image_refs: refs },
+  ] as import('@/interfaces/database/chat').IReferenceChunk[];
+  render(
+    <ReferenceImageList referenceChunks={chunks} messageContent="see [ID:0]" />,
+  );
+  expect(
+    screen.getAllByRole('img').map((img) => img.getAttribute('src')),
+  ).toEqual(['/image/c', '/image/b', '/image/a']);
+  expect(refs[0].image_id).toBe('a');
+});

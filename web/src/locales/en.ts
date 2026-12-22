@@ -869,7 +869,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         'Use the default image handling for this chunker. Reparse existing documents to apply changes.',
       imageReferences: 'Image references',
       imageReferencesDescription:
-        'Show images with their surrounding text in retrieval results and chat citations. Reparse existing documents to apply changes.',
+        'Show images with their surrounding text in retrieval results and chat citations. Vision model descriptions are searchable as separate child chunks. Reparse existing documents to apply changes.',
       builtInSuffix: 'Built in',
       builtInBadge: 'Built in',
       builtInPipelines: 'Built-in pipelines',
@@ -1215,6 +1215,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      imageDescription: 'Image description',
       documentFigure: 'Document figure',
       figureUnavailable: 'Image unavailable',
       fullFigureContent: 'Show full chunk',
@@ -1430,6 +1431,24 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         not_found: 'Request not found',
         check: 'Check status',
         retry: 'Retry',
+        writing: 'Writing response',
+        waitingInput: 'Waiting for your reply',
+        retrieved: 'Retrieved sources',
+        runningTool: 'Running {{tool}}',
+        toolSemanticSearch: 'Semantic search',
+        toolKeywordSearch: 'Keyword search',
+        toolGrepChunks: 'Grep chunks',
+        toolListChunks: 'List chunks',
+        toolWebSearch: 'Web search',
+        scrollToBottom: 'Scroll to bottom',
+        generating: 'Generating',
+        timeline: 'Timeline',
+        timelineSearchPlaceholder: 'Search questions...',
+        timelineNoMatch: 'No matching questions',
+        editMessage: 'Edit and resend',
+        editMessageHint: 'Enter to send · Esc to cancel',
+        jumpToTop: 'Jump to top',
+        jumpToBottom: 'Jump to latest',
       },
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
@@ -1502,9 +1521,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       howUseId: 'How to use chat ID?',
       description: 'Description of assistant',
       descriptionPlaceholder: "I'm a chat assistant.",
-      useKnowledgeGraph: 'Use knowledge graph',
-      useKnowledgeGraphTip:
-        'Whether to use knowledge graph(s) in the specified dataset(s) during retrieval for multi-hop question answering. When enabled, this would involve iterative searches across entity, relationship, and community report chunks, greatly increasing retrieval time.',
       keyword: 'Keyword analysis',
       keywordTip: `Use LLM to analyze user's questions, extract keywords which will be emphasize during the relevance computation. Works well with lengthy queries but will increase response time.`,
       languageTip:
@@ -3333,6 +3349,8 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'Complete all data operation entries before running',
       invokeVariablesIncomplete:
         'Complete all variable mappings before running',
+      invokeUrlMissing: 'Enter a URL before running',
+      invokeUrlInvalid: 'Enter a valid URL before running',
       addField: 'Add option',
       addMessage: 'Add message',
       loop: 'Loop',
@@ -3607,6 +3625,22 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      exaSearch: 'Exa',
+      exaSearchDescription:
+        'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',
+      exaSearchType: 'Search type',
+      exaSearchTypeTip:
+        'Auto balances quality and speed. Lite is a faster, lower-cost search for interactive agents.',
+      exaSearchTypeAuto: 'Auto',
+      exaSearchTypeLite: 'Lite',
+      exaIncludeDomains: 'Include domains',
+      exaIncludeDomainsTip:
+        'Only return results from these domains. An entry can be a domain, a domain with a path, or a wildcard subdomain such as *.example.com. Separate several domains with semicolons.',
+      exaExcludeDomains: 'Exclude domains',
+      exaExcludeDomainsTip:
+        'Never return results from these domains. Separate several domains with semicolons.',
+      exaDomainPlaceholder: 'example.com',
+      exaApiKeyTip: 'Required. Create an API Key at dashboard.exa.ai.',
       octenSearch: 'Octen',
       octenSearchDescription:
         'Search the live web with the Octen Web Search API. Each result carries a title, URL, an excerpt relevant to the query and, when known, a publication date. Requires an API Key.',
@@ -4025,6 +4059,25 @@ Best for: Documents with flowing, contextually connected content — such as boo
       input: 'Input',
       output: 'Output',
       parameter: 'Parameter',
+      invokeParamsHint:
+        'Keys are parameter names and values accept any JSON value. Reference an upstream variable with {"$ref": "variable"}.',
+      invokeParamsQueryHint:
+        'GET and DELETE append these parameters to the URL as query parameters.',
+      invokeParamsBodyHint:
+        'POST and PUT send these parameters as the JSON request body.',
+      invokeParamsInvalidJson: 'Parameters must be valid JSON.',
+      invokeParamsNotObject:
+        'Parameters must be a JSON object keyed by parameter name.',
+      invokeParamsBlankKey: 'Parameter name cannot be empty.',
+      invokeParamsNullValue: 'Value cannot be null.',
+      invokeParamsEmptyValue: 'Value cannot be an empty string.',
+      invokeParamsInvalidRef:
+        'A reference must be written as {"$ref": "variable"} with a non-empty variable name.',
+      invokeParamsInvalidRefType:
+        'The reference type must be "string" or "object".',
+      invokeParamsKeyDuplicate: 'Parameter name already exists.',
+      invokeParamsNameRequired: 'Enter a parameter name.',
+      invokeParamsRefRequired: 'Select a variable to reference.',
       howUseId: 'How to use agent ID?',
       content: 'Content',
       operationResults: 'Operation results',
@@ -4677,6 +4730,7 @@ Important structured information may include: names, dates, locations, events, k
       selectLocalePlaceholder: 'Select a locale',
     },
     language: {
+      portuguese: 'Portuguese',
       english: 'English',
       chinese: 'Chinese',
       spanish: 'Spanish',

@@ -123,13 +123,28 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 
 	// Keep IDs assigned by streamed crop uploads or title-family processing.
 	// Assign the rest before upload so the index and object storage use the same ID.
+	var grouped []map[string]any
+	start := 0
 	seenPageIDs := make(map[string]int)
 	for i, ck := range chunks {
 		figures, _ := ck[schema.ChunkFiguresKey].([]schema.ChunkFigure)
 		delete(ck, schema.ChunkFiguresKey)
 		if len(figures) > 0 {
-			if err := uploadFigures(ctx, chunks[i:], kbID, docID, figures); err != nil {
+			// A configured parent carries the figures once, on its first child.
+			end := i + 1
+			if identity := ck[schema.ParentImageIdentityKey]; identity != nil {
+				for end < len(chunks) && chunks[end][schema.ParentImageIdentityKey] == identity {
+					end++
+				}
+			}
+			children, err := uploadFigures(ctx, chunks[i:end], kbID, docID, figures)
+			if err != nil {
 				return nil, err
+			}
+			if len(children) > 0 {
+				grouped = append(grouped, chunks[start:end]...)
+				grouped = append(grouped, children...)
+				start = end
 			}
 		}
 		delete(ck, "media_omitted")
@@ -173,6 +188,9 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		}
 	}
 
+	if grouped != nil {
+		out["chunks"] = append(grouped, chunks[start:]...)
+	}
 	return out, nil
 }
 

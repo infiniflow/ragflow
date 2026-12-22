@@ -248,8 +248,8 @@ func (d ChunkDoc) wireMapErr() (map[string]any, error) {
 		return nil, err
 	}
 	for k, raw := range d.Extra {
-		// ck_type is a retired parser key (#21259); a stray Extra entry must
-		// not resurrect it through the wire form.
+		// ck_type is a retired parser key; a stray Extra entry must not
+		// resurrect it through the wire form.
 		if k == "ck_type" || k == "text" {
 			continue
 		}

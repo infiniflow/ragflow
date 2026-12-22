@@ -337,6 +337,9 @@ func processFile(path string, src []byte, defaultYear string, wantFix bool) (fil
 	}
 
 	if isEnterpriseGoFile(path) {
+		if !enterpriseLicenseCheckEnabled() || isEnterpriseToolFile(path) {
+			return fileResult{skipped: true}, nil
+		}
 		for _, group := range file.Comments {
 			if group == file.Doc {
 				continue

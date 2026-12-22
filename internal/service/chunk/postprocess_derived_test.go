@@ -123,6 +123,7 @@ func TestDeriveFieldsFromDSL_ContentEditReDerivesKeywords(t *testing.T) {
 		t.Fatalf("create canvas: %v", err)
 	}
 
+	var source string
 	var extractorSawKeywords []string
 	var tokenizerSawKeywords []string
 	svc := &ChunkService{
@@ -142,6 +143,7 @@ func TestDeriveFieldsFromDSL_ContentEditReDerivesKeywords(t *testing.T) {
 		},
 		postChunkDirectFunc: func(_ context.Context, req component.PostChunkDirectRequest) (map[string]any, error) {
 			ck := req.Chunks[0]
+			source = entity.SourceImageID(ck)
 			extractorSawKeywords, _ = ck["keywords"].([]string)
 			// Mirror the real Extractor skip check: only derive when absent.
 			if _, exists := ck["keywords"]; !exists {
@@ -171,5 +173,10 @@ func TestDeriveFieldsFromDSL_ContentEditReDerivesKeywords(t *testing.T) {
 	}
 	if len(tokenizerSawKeywords) != 1 || tokenizerSawKeywords[0] != "rederived-kw" {
 		t.Fatalf("Tokenizer saw keywords %q, want ['rederived-kw']", tokenizerSawKeywords)
+	}
+	existing["extra"] = map[string]any{"source_image_id": "kb-figure"}
+	d = map[string]any{"content_with_weight": "edited description"}
+	if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", d, existing); err != nil || source != "kb-figure" {
+		t.Fatalf("edited description source=%q err=%v", source, err)
 	}
 }

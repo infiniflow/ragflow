@@ -568,8 +568,8 @@ func (c *Consumer) recoverDocVariantsBatch(ctx context.Context, tenant, kb strin
 // those never enter the wiki Dedup/KNN/WriteMerged path, and within the wiki
 // variant keeps strictly page-kind products (Meta.kind == "page"). Sections are
 // a doc-level concern and must never enter the dataset-level page bucket, and
-// the deduper must not carry an implicit section-filter contract. This is the
-// per-variant product selection (review issue 2): a completed wiki-only doc whose
+// the deduper must not carry an implicit section-filter contract. This enforces
+// per-variant product selection: a completed wiki-only doc whose
 // event carried tree/structure products on a prior run must not feed stale
 // tree/structure rows into the wiki merge.
 func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product {
@@ -1686,7 +1686,7 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 		zap.Int("products", len(products)))
 	// Bucket by (template, lower(name), compile kind) for entities and
 	// (template, lower(from), lower(type), lower(to), compile kind) for relations —
-	// relations have no "name" and must not be silently dropped (review issue 3),
+	// relations have no "name" and must not be silently dropped,
 	// and the relation type + compile kind keep distinct structure kinds and
 	// distinct relation types from collapsing into one dataset row.
 	type ekey struct{ template, name, ckwd string }
@@ -1819,7 +1819,7 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 
 // appendBucket folds a structure product into a bucket: concatenates its
 // description, unions its source doc/chunk ids, and folds its vector into a true
-// element-wise running mean (review issue 13). VecCount tracks how many vectors
+// element-wise running mean. VecCount tracks how many vectors
 // have been folded so the mean is order-independent.
 func appendBucket(b *StructureBucket, p kccommon.Product) {
 	// The product's Content is the doc row's full content_with_weight JSON

@@ -58,7 +58,7 @@ import (
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
-	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
@@ -74,7 +74,6 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
 	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
 	desktop.RegisterSettingsFlag(app, args)
-	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
 	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
@@ -495,8 +494,11 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	runCtx, failCause := context.WithCancelCause(ctx)
 	fail := func(err error) {
-		cancel()
+		// Record the cause before cancelling the parent: cancelling the parent
+		// first would propagate context.Canceled into runCtx and swallow the
+		// real startup error, making the sidecar exit 0 silently.
 		failCause(err)
+		cancel()
 	}
 	defer fail(nil)
 

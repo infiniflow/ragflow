@@ -40,9 +40,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/retrievalaccount"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 // Input carries everything Run needs to spin up a one-shot ReAct conversation
@@ -200,11 +198,17 @@ const llmRetryMax = 1
 func agentModelRetryConfig() *adk.ModelRetryConfig {
 	return &adk.ModelRetryConfig{
 		MaxRetries: llmRetryMax,
-		ShouldRetry: func(_ context.Context, rc *adk.RetryContext) *adk.RetryDecision {
-			if rc.Err == nil || rc.OutputMessage != nil {
+		ShouldRetry: func(ctx context.Context, rc *adk.RetryContext) *adk.RetryDecision {
+			if rc == nil || rc.Err == nil || rc.OutputMessage != nil {
 				return nil // success, or partial output already delivered: accept as-is
 			}
-			if errors.Is(rc.Err, context.Canceled) || errors.Is(rc.Err, context.DeadlineExceeded) {
+			if ctx != nil && ctx.Err() != nil {
+				return nil // caller context already canceled or expired: fail fast
+			}
+			if errors.Is(rc.Err, context.Canceled) {
+				return nil
+			}
+			if errors.Is(rc.Err, context.DeadlineExceeded) {
 				// A send/transport-phase failure is transient even though it
 				// wraps a deadline ("failed to send request: Post ...:
 				// context deadline exceeded" is the endpoint being briefly
@@ -250,7 +254,13 @@ func agentModelRetryConfig() *adk.ModelRetryConfig {
 // alternative - treating the string as terminal - is what made concurrent runs
 // report "quota exhausted" while the plan still had headroom.
 func transientLLMError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
 	msg := err.Error()
+	if strings.Contains(msg, context.Canceled.Error()) {
+		return false
+	}
 	for _, marker := range []string{
 		"529", "overloaded_error", "429", "rate limit", "status 5",
 		// MiniMax's plan limits arrive as Chinese prose with no status code.
@@ -374,7 +384,7 @@ type chunkReadLedger struct {
 	// the browsecomp retry batch, 13 of the 20 evidence_in_hand failures had a
 	// gold-bearing document served to the run, only 6 of those cited it and 0
 	// shipped it — the difference between "read and silently dropped" and
-	// "never read", which a total (q1021: 458 chunks) cannot make. The
+	// "never read", which a raw chunk total alone cannot make. The
 	// identifiers are the raw fact; whether an uncited read chunk MATTERS is
 	// the auditor's judgement, not this ledger's.
 	deepIDs    map[string]struct{}
@@ -418,13 +428,11 @@ func (l *chunkReadLedger) AddShallow(n int) {
 // candidate.
 //
 // The unit is the QUERY, never the chunk. Counting serves per chunk made the
-// weight a function of how many chunks of one document a single result carried:
-// measured 2026-10-05 on q1093 of a ten-question run, the run's own latched
-// document reached 35 chunk-serves while every unread lead it was supposed to
-// consider stood at 2-4, so the census's top five was one document repeated and
-// the leads it exists to name never made the list. Counting distinct queries
-// drops that same document to 8 - still the loudest, because the run really did
-// ask about it eight times, but the inflation is gone.
+// weight a function of how many chunks of one document a single result carried,
+// letting a repeatedly latched document dominate the census while unread leads
+// stayed at low single digits. Counting distinct queries removes that
+// chunk-count inflation while still reflecting how many searches asked about
+// the document.
 type servedLedger struct {
 	mu   sync.Mutex
 	docs map[string]map[string]struct{} // document stem -> the distinct queries that served it
@@ -629,7 +637,7 @@ func (t *instrumentedTool) InvokableRun(ctx context.Context, args string, opts .
 		// so the mode-8 runner — which only has the MCP result text — classifies
 		// identically. It is a leaf because this package pulls in dao, which imports
 		// codexagent, so codexagent cannot import this one back.
-		acc := retrievalaccount.AccountToolOutput(name, out)
+		acc := AccountToolOutput(name, out)
 		t.docs.Add(acc.RetrievedDocs...)
 		if acc.DeepChunks > 0 {
 			t.chunks.AddDeep(acc.DeepChunks)
@@ -1319,13 +1327,11 @@ func emit(
 // detached from the run's (see context.WithoutCancel at the call site): the
 // fallback exists precisely for the case where the run's wall-clock deadline
 // expired mid-investigation, so inheriting that deadline would guarantee its
-// failure — q268 shipped a 60-char narration sentence because the final
-// synthesis call was itself killed by the budget that had just run out.
+// failure by killing the final synthesis call itself.
 //
 // A local LLM over a large evidence block can legitimately need more than the
-// default to produce its first token (#21829), so operators can raise the
-// budget with AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default
-// stays 90s.
+// default to produce its first token, so operators can raise the budget with
+// AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default stays 90s.
 var finalizeTimeout = durationFromEnv("AGENTIC_FINALIZE_TIMEOUT", 90*time.Second)
 
 // finalizeMaxTimeout caps total wall-clock time for streaming synthesis while
@@ -1335,7 +1341,7 @@ var finalizeMaxTimeout = 5 * time.Minute
 // finalizeEvidenceMaxRunes caps the evidence block handed to the synthesis
 // call. Tool outputs accumulate 4KB each; without a cap a long investigation
 // turns the prompt into a mega-message that makes thinking models deliberate
-// for minutes and blow the client timeout (observed: exactly 300s on q55).
+// for minutes and exceed the client timeout.
 //
 // It is deliberately larger than the truncation the run itself used: when the
 // token ceiling fires, this block is the ONLY thing the synthesis call can
@@ -1348,8 +1354,8 @@ const finalizeEvidenceMaxRunes = 40000
 // evidence that was already retrieved and, only if it produced an answer, its
 // verification. Both are non-streaming and need a fraction of the loop's budget -
 // and a hung provider must not eat the turn. AGENTIC_CLAIM_ANSWER_TIMEOUT
-// raises it for a provider that legitimately needs longer than the 90s
-// default to start answering (#21829).
+// raises it for a provider that legitimately needs longer than the 90s default
+// to start answering.
 var claimAnswerTimeout = durationFromEnv("AGENTIC_CLAIM_ANSWER_TIMEOUT", 90*time.Second)
 
 // durationFromEnv parses one Go-duration environment variable, falling back to
@@ -1386,13 +1392,13 @@ func synthModelFor(in Input) *models.EinoChatModel {
 //
 // One call produces it, and the sufficiency judgement is made afterwards, by
 // claimVerifyPrompt, on the answer itself. Judging the page BEFORE answering was
-// measured and rejected: with no answer to commit to, the model answered "is the
-// page enough?" too harshly, refusing five questions whose facts were all on the
-// page (gap_overlap 0.86-1.00), and a refusal is what feeds the loop - q142 cost
-// 12.6k as an answer and 590,139 after a refusal, for the same 4 points. An
-// answer is also the only thing that exposes the failure this corpus produces
-// (the film's release year given as the year of the award), because a page can
-// hold the wrong-looking claim without the answer using it.
+// measured and rejected: with no answer to commit to, the model judged
+// sufficiency too harshly, refusing questions whose facts were all on the page
+// (gap_overlap 0.86-1.00), and a refusal is what feeds an expensive extra
+// investigation loop. An answer is also the only thing that exposes subtle
+// entity-attribute conflations (e.g. a film's release year given as the year of
+// an award), because a page can hold the wrong-looking claim without the answer
+// using it.
 //
 // It carries the rules the loop would otherwise hold in its system prompt: every
 // fact line must be traceable to the claim it came from via its [ID:n] handle
@@ -1890,7 +1896,7 @@ func truncateForLog(s string, max int) string {
 // cut mid-rune into invalid UTF-8. The ellipsis is caller-visible and only
 // appears when truncation actually happened.
 func truncateRunes(s string, max int) string {
-	if truncated := utility.TruncateRunes(s, max); truncated != s {
+	if truncated := common.TruncateRunes(s, max); truncated != s {
 		return truncated + "..."
 	}
 	return s

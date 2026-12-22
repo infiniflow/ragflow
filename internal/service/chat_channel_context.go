@@ -53,7 +53,7 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 	if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatChannel, ID: execution.ChannelID}, permission.OperationUse); err != nil {
 		return ctx, "", err
 	}
-	channel, err := dao.NewChatChannel().GetByID(ctx, dao.DB, execution.ChannelID)
+	channel, err := dao.NewChatChannelDAO().GetByID(ctx, dao.DB, execution.ChannelID)
 	if err != nil {
 		return ctx, "", err
 	}
