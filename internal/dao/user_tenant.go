@@ -55,14 +55,15 @@ func (dao *UserTenantDAO) Update(ctx context.Context, db *gorm.DB, userTenant *e
 	return db.WithContext(ctx).Save(userTenant).Error
 }
 
-// ClearDecisionDefaultsForInstances clears both fields of a membership's decision
-// selection when its authoritative decision_id references a model being removed.
-func (dao *UserTenantDAO) ClearDecisionDefaultsForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) error {
+// HasDecisionDefaultForInstances reports whether a tenant member has selected
+// a model on any of the instances as their default Decision Model.
+func (dao *UserTenantDAO) HasDecisionDefaultForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) (bool, error) {
 	modelIDs := db.WithContext(ctx).Model(&entity.TenantModel{}).
 		Select("id").Where("instance_id IN ?", instanceIDs)
-	return db.WithContext(ctx).Model(&entity.UserTenant{}).
+	result := db.WithContext(ctx).Select("decision_id").
 		Where("tenant_id = ? AND decision_id IN (?)", tenantID, modelIDs).
-		Updates(map[string]any{"decision_id": "", "tenant_decision_id": nil}).Error
+		Limit(1).Find(&entity.UserTenant{})
+	return result.RowsAffected > 0, result.Error
 }
 
 // GetByUserID gets active user tenant relationships by user ID with context.
