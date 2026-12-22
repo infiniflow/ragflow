@@ -972,6 +972,10 @@ func chunksFromState(ctx context.Context) []prompts.CitationSource {
 		return nil
 	}
 	raw := state.GetRetrievalChunks()
+	if local := runtime.SubAgentSearch(ctx); local != nil {
+		// The grounding budget may only have room for the first source.
+		raw = append(local.GetRetrievalChunks(), raw...)
+	}
 	if len(raw) == 0 {
 		return nil
 	}
@@ -1221,6 +1225,7 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 
 	ctx = context.WithValue(ctx, subAgentDepthKey{}, depth+1)
 	ctx = runtime.WithoutAgentMessageEmission(ctx)
+	ctx = runtime.WithSubAgentSearch(ctx)
 
 	inputs := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {

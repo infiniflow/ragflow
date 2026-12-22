@@ -139,7 +139,15 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 	}
 	// Ground only the passages that survived keyword filtering and serialization.
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && len(chunks) > 0 {
-		state.SetRetrievalReferences(referenceChunksFromRetrieval(chunks), referenceDocAggsFromRetrieval(chunks))
+		if local := runtime.SubAgentSearch(ctx); local != nil {
+			state = local
+		}
+		refs := referenceChunksFromRetrieval(chunks)
+		for i, c := range chunks {
+			text := c.Content + c.ImageEvidence
+			refs[i]["content"], refs[i]["content_with_weight"] = text, text
+		}
+		state.SetAgenticSearchReferences(refs, referenceDocAggsFromRetrieval(chunks))
 	}
 	return string(result), nil
 }

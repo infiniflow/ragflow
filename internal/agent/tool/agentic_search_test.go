@@ -214,6 +214,49 @@ func TestAgenticSearchReferences(t *testing.T) {
 	}
 }
 
+func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
+	previous := GetRetrievalService()
+	t.Cleanup(func() { SetRetrievalService(previous) })
+	const content = "Take the shuttle. Stop here. Unrelated text. Turn left. Board the ferry."
+	const image = "\nImage: Gate 7"
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{
+		ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content, ImageEvidence: image,
+	}}})
+	search := NewAgenticSearchTool(toolHybridSearch)
+	run := func(state *runtime.CanvasState, keyword string) {
+		t.Helper()
+		ctx := runtime.WithState(t.Context(), state)
+		if _, err := search.InvokableRun(ctx, `{"query":"route","kb_ids":["kb"],"keywords":"`+keyword+`"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := runtime.NewCanvasState("run", "session")
+	state.SeedIdentity("user", "tenant")
+	run(state, "shuttle")
+	first := state.GetRetrievalChunks()[0]
+	run(state, "ferry")
+	run(state, "shuttle")
+	if first["content"] != "...Take the *shuttle*. Stop here...." {
+		t.Errorf("first snapshot changed: %v", first["content"])
+	}
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["id"] != "c1" {
+		t.Fatalf("expected a single reference for c1, got %v", chunks)
+	}
+	text := chunks[0]["content"].(string)
+	if strings.Count(text, "shuttle") != 1 || strings.Count(text, "ferry") != 1 || strings.Contains(text, "Unrelated") || chunks[0]["content_with_weight"] != text {
+		t.Errorf("unexpected merged excerpts: %q", text)
+	}
+
+	unfiltered := runtime.NewCanvasState("other", "session")
+	unfiltered.SeedIdentity("user", "tenant")
+	run(unfiltered, "")
+	ref := unfiltered.GetRetrievalChunks()[0]
+	if ref["content"] != content+image || ref["content_with_weight"] != content+image {
+		t.Errorf("unfiltered reference missing image evidence: %v", ref)
+	}
+}
+
 func TestAgenticSearchTenantContext(t *testing.T) {
 	previous := GetRetrievalService()
 	t.Cleanup(func() { SetRetrievalService(previous) })

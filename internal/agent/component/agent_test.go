@@ -1488,6 +1488,37 @@ func TestAgent_CanvasSubAgentToolNamesAreUniqueAfterNormalization(t *testing.T) 
 	}
 }
 
+func TestSubAgentSearchReferencesStayLocal(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
+	agenttool.SetRetrievalService(&fakeAgentRetrievalService{chunks: []agenttool.RetrievalChunk{
+		{ID: "child", DocumentID: "doc", DocumentName: "Guide", Content: "child passage"},
+	}})
+	state := runtime.NewCanvasState("run", "session")
+	state.SeedIdentity("user", "tenant")
+	state.SetRetrievalReferences([]map[string]any{{"id": "parent", "content": "parent passage"}}, nil)
+	ctx := runtime.WithState(t.Context(), state)
+	withAgentRunner(t, func(child context.Context, _ AgentParam) (*schema.Message, error) {
+		search := agenttool.NewAgenticSearchTool("hybrid_search")
+		out, err := search.InvokableRun(child, `{"query":"route","kb_ids":["kb"]}`)
+		if err != nil || !strings.Contains(out, "child passage") {
+			t.Fatalf("child search = %q, err = %v", out, err)
+		}
+		sources := limitCitationSources(chunksFromState(child), 1)
+		if len(sources) != 1 || sources[0].ID != "child" || sources[0].Content != "child passage" {
+			t.Errorf("child grounding should prioritize its own search result, got %v", sources)
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "child answer"}, nil
+	})
+	child := &subAgentTool{spec: SubAgentTool{Name: "child", Param: AgentParam{ModelID: "stub", MaxRounds: 1}}}
+	if out, err := child.InvokableRun(ctx, `{"user_prompt":"route"}`); err != nil || out != "child answer" {
+		t.Fatalf("child answer = %q, err = %v", out, err)
+	}
+	if sources := chunksFromState(ctx); len(sources) != 1 || sources[0].ID != "parent" || len(state.GetRetrievalDocAggs()) != 0 {
+		t.Errorf("unexpected parent references: %v", state.GetRetrievalReference())
+	}
+}
+
 func TestAgent_SubAgentToolInvokableRunCallsChildAgent(t *testing.T) {
 	var got AgentParam
 	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
