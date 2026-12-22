@@ -99,8 +99,6 @@ func (dao *ChatSessionDAO) UpdateByID(ctx context.Context, db *gorm.DB, id strin
 		updates = make(map[string]interface{})
 	}
 
-	historyUpdate, targeted := updates["history_update"].(ConversationHistoryUpdate)
-	delete(updates, "history_update")
 	for key := range updates {
 		switch key {
 		case "message", "Message", "messages", "Messages", "reference", "Reference":
@@ -112,25 +110,22 @@ func (dao *ChatSessionDAO) UpdateByID(ctx context.Context, db *gorm.DB, id strin
 	updates["update_time"] = now.UnixMilli()
 	updates["update_date"] = now.Truncate(time.Second)
 
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates)
-		if result.Error != nil {
-			return result.Error
+	tx := db.WithContext(ctx)
+
+	result := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		var count int64
+		if err := tx.Model(&entity.ChatSession{}).Where("id = ?", id).Count(&count).Error; err != nil {
+			return err
 		}
-		if result.RowsAffected == 0 {
-			var count int64
-			if err := tx.Model(&entity.ChatSession{}).Where("id = ?", id).Count(&count).Error; err != nil {
-				return err
-			}
-			if count == 0 {
-				return gorm.ErrRecordNotFound
-			}
+		if count == 0 {
+			return gorm.ErrRecordNotFound
 		}
-		if targeted {
-			return updateConversationHistory(ctx, tx, conversationMessageTable, id, historyUpdate)
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // DeleteByID deletes a chat session by ID (hard delete)
