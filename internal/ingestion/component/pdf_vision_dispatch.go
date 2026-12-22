@@ -1845,6 +1845,11 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		return "XiaomiOCR"
 	case "nace":
 		return "Nace"
+	case "radeon cloud":
+		if strings.Contains(selector, "@") && !modelModule.IsRadeonOCRModelReference(selector) {
+			return ""
+		}
+		return "Radeon Cloud"
 	default:
 		return ""
 	}
@@ -1853,7 +1858,7 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "Nace", "Mistral OCR", "Radeon Cloud":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)

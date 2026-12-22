@@ -12,6 +12,12 @@
       "model_types": [
         "ocr"
       ]
+    },
+    {
+      "name": "MinerU2.5-Pro",
+      "model_types": [
+        "ocr"
+      ]
     }
   ]
 }

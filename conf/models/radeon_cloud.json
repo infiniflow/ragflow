@@ -6,8 +6,16 @@
   },
   "url_suffix": {
     "chat": "chat/completions",
-    "models": "models"
+    "models": "models",
+    "ocr": "ocr"
   },
   "class": "radeon-cloud",
-  "models": []
+  "models": [
+    {
+      "name": "MinerU2.5-Pro",
+      "model_types": [
+        "ocr"
+      ]
+    }
+  ]
 }
