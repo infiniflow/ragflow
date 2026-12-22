@@ -20,7 +20,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/cli/filesystem"
 )
@@ -92,4 +94,53 @@ func (p *recordingFileProvider) Search(_ context.Context, _ string, opts *filesy
 }
 func (p *recordingFileProvider) Cat(context.Context, string) ([]byte, error) {
 	return nil, nil
+}
+
+func TestPrintFilesystemSearchTruncatesByRune(t *testing.T) {
+	const fullPath = "datasets/kb"
+	const fullContent = "ok"
+	tests := []struct {
+		name        string
+		content     string
+		path        string
+		wantContent string
+		wantPath    string
+	}{
+		{"CJK content over 70 bytes but under 70 runes", strings.Repeat("中", 24), fullPath, strings.Repeat("中", 24), fullPath},
+		{"CJK content at the limit", strings.Repeat("中", 70), fullPath, strings.Repeat("中", 70), fullPath},
+		{"CJK content over the limit", strings.Repeat("中", 71), fullPath, strings.Repeat("中", 67) + "...", fullPath},
+		{"CJK path at the limit", fullContent, strings.Repeat("库", 50), fullContent, strings.Repeat("库", 50)},
+		{"CJK path over the limit", fullContent, strings.Repeat("库", 51), fullContent, strings.Repeat("库", 47) + "..."},
+		{"ASCII at the limits", strings.Repeat("a", 70), strings.Repeat("b", 50), strings.Repeat("a", 70), strings.Repeat("b", 50)},
+		{"ASCII over the limits", strings.Repeat("a", 71), strings.Repeat("b", 51), strings.Repeat("a", 67) + "...", strings.Repeat("b", 47) + "..."},
+	}
+	formats := []struct {
+		format OutputFormat
+		row    string
+	}{
+		{OutputFormatPlain, "%-70s  %-50s  %-10s\n"},
+		{OutputFormatTable, "| %-70s | %-50s | %-10s |\n"},
+	}
+	for _, tc := range tests {
+		for _, f := range formats {
+			t.Run(fmt.Sprintf("%s/%s", tc.name, f.format), func(t *testing.T) {
+				result := &filesystem.Result{
+					Nodes: []*filesystem.Node{{Name: tc.content, Path: "/" + tc.path}},
+					Total: 1,
+				}
+				output, panicValue := capturePrintOut(t, func() {
+					(&CLI{}).printFilesystemResult(result, filesystem.CommandSearch, f.format, 0)
+				})
+				if panicValue != nil {
+					t.Fatalf("printFilesystemResult panicked: %v", panicValue)
+				}
+				if !utf8.ValidString(output) {
+					t.Errorf("output is not valid UTF-8: %q", output)
+				}
+				if want := fmt.Sprintf(f.row, tc.wantContent, tc.wantPath, "-"); !strings.Contains(output, want) {
+					t.Errorf("output = %q, want row %q", output, want)
+				}
+			})
+		}
+	}
 }
