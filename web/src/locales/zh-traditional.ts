@@ -24,7 +24,7 @@ export default {
       total: '總共',
       rename: '重命名',
       name: '名稱',
-      save: '保持',
+      save: '儲存',
       namePlaceholder: '請輸入名稱',
       nameSlashError: '名稱不能包含 "/"',
       next: '下一步',
@@ -197,7 +197,7 @@ export default {
       topKTip: `與 Rerank 模型配合使用，用於設定傳給 Rerank 模型的文本塊數量。`,
       delimiter: `文字分段標識符`,
       delimiterTip:
-        '支援多字元作為分隔符，多字元用兩個反引號 \\`\\` 分隔符包裹。若配置成：\\n`##`; 系統將首先使用換行符、兩個#號以及分號先對文本進行分割，隨後再對分得的小文本塊按照「建议文本块大小」設定的大小進行拼裝。在设置文本分段標識符之前，請確保您已理解上述文本分段切片機制。',
+        '支援多字元作為分隔符，多字元用兩個反引號 \\`\\` 分隔符包裹。若配置成：\\n`##`; 系統將首先使用換行符、兩個#號以及分號先對文本進行分割，隨後再對分得的小文本塊按照「建議文本塊大小」設定的大小進行拼裝。在設置文本分段標識符之前，請確保您已理解上述文本分段切片機制。',
       enableChildrenDelimiter: '子文本塊用於檢索',
       childrenDelimiter: '文字分段標識符',
       childrenDelimiterTip:
@@ -273,7 +273,7 @@ export default {
       chinese: '中文',
       embeddingModelPlaceholder: '請選擇嵌入模型',
       chunkMethodPlaceholder: '請選擇分塊方法',
-      save: '保持',
+      save: '儲存',
       me: '只有我',
       team: '團隊',
       cancel: '取消',
@@ -340,7 +340,7 @@ export default {
         您只需與<i>'ragflow'</i>交談即可列出所有符合資格的候選人。
         </p>
           `,
-      table: `支援<p><b>XLSX</b>和<b>csv/txt</b>格式文件。</p><p>以下是一些提示： <ul> <li>对于Csv或Txt文件，列之间的分隔符为 <em><b>tab</b></em>。</li> <li>第一行必须是列标题。</li> <li>列标题必须是有意义的术语，以便我们的大語言模型能够理解。列举一些同义词时最好使用斜杠<i>'/'</i>来分隔，甚至更好使用方括号枚举值，例如 <i>“性別/性別（男性，女性）”</i>.<p>以下是标题的一些示例：<ol> <li>供应商/供货商<b>'tab'</b>顏色（黃色、紅色、棕色）<b>'tab'</b>性別（男、女）<b>'tab'</B>尺码（m、l、xl、xxl）</li> <li>姓名/名字<b>'tab'</b>電話/手機/微信<b>'tab'</b>最高学历（高中，职高，硕士，本科，博士，初中，中技，中专，专科，专升本，mpa，mba，emba）</li> </ol> </p> </li> <li>表中的每一行都将被视为一个块。</li> </ul>`,
+      table: `支援<p><b>XLSX</b>和<b>csv/txt</b>格式文件。</p><p>以下是一些提示： <ul> <li>對於Csv或Txt文件，列之間的分隔符為 <em><b>tab</b></em>。</li> <li>第一行必須是列標題。</li> <li>列標題必須是有意義的術語，以便我們的大語言模型能夠理解。列舉一些同義詞時最好使用斜槓<i>'/'</i>來分隔，甚至更好使用方括號枚舉值，例如 <i>“性別/性別（男性，女性）”</i>.<p>以下是標題的一些示例：<ol> <li>供應商/供貨商<b>'tab'</b>顏色（黃色、紅色、棕色）<b>'tab'</b>性別（男、女）<b>'tab'</B>尺碼（m、l、xl、xxl）</li> <li>姓名/名字<b>'tab'</b>電話/手機/微信<b>'tab'</b>最高學歷（高中，職高，碩士，本科，博士，初中，中技，中專，專科，專升本，mpa，mba，emba）</li> </ol> </p> </li> <li>表中的每一行都將被視為一個塊。</li> </ul>`,
       picture: `
        <p>支援圖像文件。影片即將推出。</p><p>
         如果圖片中有文字，則應用 OCR 提取文字作為其文字描述。
@@ -376,7 +376,7 @@ export default {
         '啟用 RAPTOR 以用於多跳問答任務。詳情請參見：https://ragflow.io/docs/knowledge_compilation/built_in_templates_and_dedicated_configuration#tree',
       prompt: '提示詞',
       promptMessage: '提示詞是必填項',
-      promptText: `请請總結以下段落。 小心數字，不要編造。 段落如下：
+      promptText: `請總結以下段落。 小心數字，不要編造。 段落如下：
       {cluster_content}
 以上就是你需要總結的內容。`,
       maxToken: '最大token數',
@@ -474,7 +474,7 @@ export default {
       chunkResultTip: `查看用於嵌入和召回的切片段落`,
       enable: '啟用',
       disable: '禁用',
-      delete: '删除',
+      delete: '刪除',
     },
     chat: {
       chatSupport: '聊天支援',
@@ -496,7 +496,7 @@ export default {
       namePlaceholder: '例如 賈維斯簡歷',
       assistantAvatar: '助理頭像',
       language: '語言',
-      emptyResponse: '空回复',
+      emptyResponse: '空回覆',
       emptyResponseTip: `如果在知識庫中沒有檢索到用戶的問題，它將使用它作為答案。如果您希望 LLM 在未檢索到任何內容時提出自己的意見，請將此留空。`,
       emptyResponseMessage: `當知識庫中沒有檢索到任何相關內容時，將觸發空響應。由於未選擇任何知識庫，因此刪除“空響應”。`,
       setAnOpener: '設定開場白',
@@ -506,7 +506,7 @@ export default {
       knowledgeBasesMessage: '請選擇',
       knowledgeBasesTip:
         '選擇關聯的知識庫。新建或空的知識庫不會在下拉選單中顯示。',
-      system: '系統提示词',
+      system: '系統提示詞',
       systemInitialValue: `你是一個智能助手，請總結知識庫的內容來回答問題，請列舉知識庫中的數據詳細回答。當所有知識庫內容都與問題無關時，你的回答必須包括“知識庫中未找到您要的答案！”這句話。回答需要考慮聊天歷史。
       以下是知識庫：
       {knowledge}
@@ -559,7 +559,7 @@ export default {
       thinkingEnabled: '開啟',
       thinkingDisabled: '關閉',
       thinkingTip:
-        '僅控制官方模型供应商中的 Qwen、Kimi 和 GLM 模型思考模式。系統預設會關閉 Qwen 思考，以避免任務長時間執行。',
+        '僅控制官方模型供應商中的 Qwen、Kimi 和 GLM 模型思考模式。系統預設會關閉 Qwen 思考，以避免任務長時間執行。',
       quote: '顯示引文',
       quoteTip: '是否應該顯示原文出處？',
       selfRag: 'Self-RAG',
@@ -658,7 +658,7 @@ export default {
     },
     setting: {
       profile: '概述',
-      avatar: '头像',
+      avatar: '頭像',
       avatarTip: '這會在你的個人主頁展示',
       profileDescription: '在此更新您的照片和個人詳細資訊。',
       gitlabDescription:
@@ -681,7 +681,7 @@ export default {
       maxTokensMinMessage: '最大標記數不能小於 0。',
       password: '密碼',
       passwordDescription: '請輸入您當前的密碼以更改您的密碼。',
-      model: '模型供应商',
+      model: '模型供應商',
       modelDescription: '在此設定模型參數和 API Key。',
       modelTypeFilter: '按模型類型過濾',
       team: '團隊',
@@ -722,7 +722,7 @@ export default {
       hideModels: '隱藏模型',
       baseUrl: 'Base URL',
       baseUrlTip:
-        '如果您的 API 密鑰來自 OpenAI，請忽略它。任何其他中間供应商都會提供帶有 API 密鑰的基本 URL。',
+        '如果您的 API 密鑰來自 OpenAI，請忽略它。任何其他中間供應商都會提供帶有 API 密鑰的基本 URL。',
       tongyiBaseUrlTip:
         '中國用戶無需填寫或使用 https://dashscope.aliyuncs.com/compatible-mode/v1。國際用戶請使用 https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
       siliconBaseUrlTip:
@@ -736,7 +736,7 @@ export default {
       chatModelTip: '所有新建立的知識庫都會使用預設的聊天模型。',
       ttsModel: '語音合成模型',
       ttsModelTip:
-        '預設的tts模型會被用於在對話過程中請求語音生成時使用。如未显示可选模型，請前往「模型供應商」頁面，確認你的模型供应商是否提供该模型。',
+        '預設的tts模型會被用於在對話過程中請求語音生成時使用。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
       embeddingModel: '嵌入模型',
       embeddingModelTip:
         '如未顯示可選模型，前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
@@ -840,8 +840,8 @@ export default {
       sureQuit: '確定退出加入的團隊嗎？',
       secretKey: '密鑰',
       publicKey: '公鑰',
-      secretKeyMessage: '請輸入私钥',
-      publicKeyMessage: '請輸入公钥',
+      secretKeyMessage: '請輸入私鑰',
+      publicKeyMessage: '請輸入公鑰',
       hostMessage: '請輸入 host',
       configuration: '配置',
       langfuseDescription:
@@ -961,7 +961,7 @@ export default {
       allModels: '所有模型',
       codeExecDescription: '用 Python 或者 Javascript 編寫自定義邏輯',
       stringTransformDescription:
-        '修改文本内容，目前支援文本分割、文本拼接操作',
+        '修改文本內容，目前支援文本分割、文本拼接操作',
       foundation: '基礎',
       tools: '工具',
       dataManipulation: '數據操控',
@@ -1250,7 +1250,7 @@ export default {
       wenCai: '問財',
       queryType: '查詢類型',
       wenCaiDescription:
-        '該組件可用於取得廣泛的金融領域的o息，包括但不限於股票、基金等...',
+        '該組件可用於取得廣泛的金融領域的資訊，包括但不限於股票、基金等...',
       wenCaiQueryTypeOptions: {
         stock: '股票',
         zhishu: '指數',
@@ -1439,7 +1439,7 @@ export default {
     },
     search: {
       createSearch: '新建查詢',
-      searchGreeting: '今天我能為你做些什麽？',
+      searchGreeting: '今天我能為你做些什麼？',
       profile: '隱藏個人資料',
       locale: '語言',
       embedCode: '嵌入代碼',
@@ -1488,9 +1488,9 @@ export default {
 
       sandboxSettingsPage: {
         description:
-          '配置程式碼執行沙箱供应商。沙箱由 Agent 中的程式碼元件使用。',
-        providerSelection: '供应商選擇',
-        providerSelectionDescription: '為程式碼執行選擇沙箱供应商',
+          '配置程式碼執行沙箱供應商。沙箱由 Agent 中的程式碼元件使用。',
+        providerSelection: '供應商選擇',
+        providerSelectionDescription: '為程式碼執行選擇沙箱供應商',
 
         namedProviderConfiguration: '{{name}} 配置',
         namedProviderConfigurationDescription: '配置 {{name}} 的連線設定。',
@@ -1500,9 +1500,9 @@ export default {
 
         testConnectionResultModal: {
           title: '連線測試結果',
-          testing: '正在測試與沙箱供应商的連線...',
-          success: '已成功連線沙箱供应商',
-          failed: '連線沙箱供应商失敗',
+          testing: '正在測試與沙箱供應商的連線...',
+          success: '已成功連線沙箱供應商',
+          failed: '連線沙箱供應商失敗',
 
           exitCode: '退出碼',
           executionTime: '執行時間',
