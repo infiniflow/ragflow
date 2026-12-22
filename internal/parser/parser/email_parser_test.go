@@ -1909,6 +1909,7 @@ func TestEmailParserForwardedMessageWithoutFilename(t *testing.T) {
 		{"inline", "\r\nContent-Disposition: inline\r\n"},
 		{"attachment", "\r\nContent-Disposition: attachment\r\n"},
 		{"empty name", "; name=\"\"\r\n"},
+		{"named .msg", "; name=\"forwarded.msg\"\r\n"},
 		{"named after the subject", "; name=\"Q3 report v1.doc\"\r\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
