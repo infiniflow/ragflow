@@ -84,10 +84,10 @@ func chatVersion(chat *entity.Chat, defaultRef string) string {
 			delete(prompt, key)
 		}
 	}
-	return turnDigest([]any{chat.LLMID, chat.TenantLLMID, defaultRef, chat.LLMSetting, chat.DecisionID,
+	return turnDigest([]any{chat.LLMID, defaultRef, chat.LLMSetting, chat.DecisionID,
 		slices.Compact(datasets), chat.MetaDataFilter, chat.PromptType, prompt, resolveWebSearchProvider(chat.PromptConfig) != nil, chat.Language,
 		chat.SimilarityThreshold, chat.VectorSimilarityWeight, chat.TopN, chat.TopK, chat.DoRefer,
-		chat.RerankID, chat.TenantRerankID, chat.RerankCandidatesCount})
+		chat.RerankID, chat.RerankCandidatesCount})
 }
 
 func modelMessage(msg map[string]any) map[string]any {
@@ -403,6 +403,10 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		}
 		if final.Phase == turnFailed {
 			display = tail
+			// The error block is persisted in turn history. Never store raw
+			// upstream/driver error text here — it may carry connection strings,
+			// tokens, or stack details. Keep a client-safe reason only; the
+			// precise cause stays in server logs and the transient failure frame.
 			view.Blocks = append(view.Blocks, turnBlock{BlockID: "error", AttemptID: turn.AttemptID, Kind: "error", ErrorCode: turn.ErrorCode, Message: "Generation failed"})
 		}
 		if final.Phase != turnCompleted {

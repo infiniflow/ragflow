@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -7,17 +23,15 @@ import (
 	"strings"
 )
 
-// docxOutline is a heading outline entry extracted from the
-// office_oxide IR. Mirrors Python (title, level, None) tuples from
-// rag/flow/parser/utils.py:77-89 extract_word_outlines.
+// docxOutline is a heading outline entry (title and 0-based level)
+// extracted from the office_oxide IR.
 type docxOutline struct {
 	Title string `json:"title"`
 	Level int    `json:"level"`
 }
 
 // dotPageNumberPattern matches ".... 123" / "·····5" style TOC
-// leader lines. Mirrors Python utils.py:285 regex
-// (\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$.
+// leader lines ending in a page number.
 var dotPageNumberPattern = regexp.MustCompile(`(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$`)
 
 var (
@@ -87,8 +101,7 @@ func (ir docxIRDocument) unambiguousTOCFieldEntries(data []byte) map[docxTOCEntr
 }
 
 // extractDOCXOutlines parses the office_oxide IR JSON and returns
-// heading outlines (title + 0-based level). Mirrors Python
-// rag/flow/parser/utils.py:77-89 extract_word_outlines.
+// heading outlines (title + 0-based level).
 func extractDOCXOutlines(irJSON string) []docxOutline {
 	var ir docxIRDocument
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
@@ -110,16 +123,14 @@ func (ir docxIRDocument) outlines() []docxOutline {
 			}
 			outlines = append(outlines, docxOutline{
 				Title: title,
-				Level: el.Level - 1, // 0-based, matching Python
+				Level: el.Level - 1, // 0-based
 			})
 		}
 	}
 	return outlines
 }
 
-// removeTOCWord filters TOC entries from docx items using heading
-// outlines. Mirrors Python rag/flow/parser/utils.py:115-144
-// remove_toc_word.
+// removeTOCWord filters TOC entries from docx items using heading outlines.
 //
 // Algorithm:
 //  1. No outlines → delegate to removeContentsTable (text heuristic).

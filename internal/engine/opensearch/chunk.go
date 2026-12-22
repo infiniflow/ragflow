@@ -93,11 +93,10 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	} else {
 		// Default mapping for dataset: the full OpenSearch mapping
 		// (settings.index.knn=true, knn_vector dynamic templates, scripted_sim).
-		// Loading the whole file mirrors Python's opensearch_conn.create_idx and
-		// is required because an explicit index-create body replaces the
-		// ragflow_* index template's mappings — the tag_feas-only mapping would
-		// otherwise drop the knn_vector dynamic templates and every q_*_vec
-		// field would be unmapped.
+		// Loading the whole file is required because an explicit index-create
+		// body replaces the ragflow_* index template's mappings — the
+		// tag_feas-only mapping would otherwise drop the knn_vector dynamic
+		// templates and every q_*_vec field would be unmapped.
 		osMapping, err := loadOSMapping()
 		if err != nil {
 			return fmt.Errorf("failed to load os mapping: %w", err)
@@ -139,6 +138,10 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 // why the wait is the wrong trade there.
 func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "wait_for")
+}
+
+func (e *Engine) RefreshChunkIndex(ctx context.Context, index string) error {
+	return esoscommon.RefreshChunkIndex(ctx, e.client.Perform, index)
 }
 
 // InsertChunksNoRefresh inserts chunks without waiting for an index refresh:
@@ -264,7 +267,10 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.WriteByte('\n')
 
 		// Document line: work with a copy to avoid mutating the original
-		docCopy := esoscommon.CopyFields(doc)
+		docCopy, err := esoscommon.CopyChunkFields(doc)
+		if err != nil {
+			return nil, err
+		}
 		docCopy["kb_id"] = datasetID
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
@@ -467,7 +473,10 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc := esoscommon.CopyFields(newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
+	}
 	delete(doc, "id")
 
 	removeValue, _ := doc["remove"]
@@ -559,11 +568,35 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 // update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
+//
+// The value is either one condition map, negated as a whole, or a list of
+// condition maps, each negated on its own. The list form carries independent
+// exclusions: negating their conjunction would let a doc that satisfies only
+// one of them through.
 func mustNotExistsClauses(value interface{}) []map[string]interface{} {
-	exclusions, ok := value.(map[string]interface{})
-	if !ok {
-		return nil
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		return mustNotClausesFor(exclusions)
+	case []interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, item := range exclusions {
+			if exclusion, ok := item.(map[string]interface{}); ok {
+				clauses = append(clauses, mustNotClausesFor(exclusion)...)
+			}
+		}
+		return clauses
+	case []map[string]interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, exclusion := range exclusions {
+			clauses = append(clauses, mustNotClausesFor(exclusion)...)
+		}
+		return clauses
 	}
+	return nil
+}
+
+// mustNotClausesFor renders one exclusion condition as must_not clauses.
+func mustNotClausesFor(exclusions map[string]interface{}) []map[string]interface{} {
 	if field, ok := exclusions["exists"]; ok && len(exclusions) == 1 {
 		return []map[string]interface{}{{"exists": map[string]interface{}{"field": field}}}
 	}
@@ -1072,9 +1105,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	hasVectorMatch := matchDense != nil && len(matchDense.EmbeddingData) > 0
 
-	// keywordQuery is the text/structural bool query (Python's bqry). The
-	// structural filters (kb_id, available_int, id, ...) live in
-	// boolQuery["bool"]["filter"]; the text leg is appended to "must".
+	// keywordQuery is the text/structural bool query. The structural filters
+	// (kb_id, available_int, id, ...) live in boolQuery["bool"]["filter"];
+	// the text leg is appended to "must".
 	keywordQuery := boolQuery
 	if matchText != nil {
 		textQuery := esoscommon.BuildQueryStringQuery(matchText, isSkillIndex, isMemoryIndex)
@@ -1092,10 +1125,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	// rank_feature joins the text/structural bool as optional should clauses
-	// (mirrors Python: bqry.should.append(rank_feature)). With must/filter
-	// present the should is a pure scoring boost; OpenSearch defaults
-	// minimum_should_match to 0 when must or filter exists.
+	// rank_feature joins the text/structural bool as optional should clauses.
+	// With must/filter present the should is a pure scoring boost; OpenSearch
+	// defaults minimum_should_match to 0 when must or filter exists.
 	if req.RankFeature != nil && len(req.RankFeature) > 0 && !isSkillIndex && !isMemoryIndex {
 		rankFeatureQuery := esoscommon.BuildRankFeatureQuery(req.RankFeature, false)
 		if len(rankFeatureQuery) > 0 {
@@ -1120,12 +1152,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	}
 
 	// Build the KNN query as an OpenSearch query sub-clause — not ES's
-	// top-level "knn" parameter (the OpenSearch Python SDK has no KNN
-	// encapsulation, and its DSL for KNN differs from Elasticsearch's).
-	// The knn filter holds only the structural filters (kb_id,
-	// available_int, ...). The text query is deliberately kept out of it:
-	// it's scored as its own leg in the hybrid query below, not used to
-	// pre-filter knn candidates (mirrors Python opensearch_conn.py).
+	// top-level "knn" parameter (OpenSearch's DSL for KNN differs from
+	// Elasticsearch's). The knn filter holds only the structural filters
+	// (kb_id, available_int, ...). The text query is deliberately kept out of
+	// it: it's scored as its own leg in the hybrid query below, not used to
+	// pre-filter knn candidates.
 	var knnQuery map[string]interface{}
 	if hasVectorMatch {
 		if isMemoryIndex {
@@ -1255,8 +1286,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// OpenSearch omits _score (returns null) when explicit sort is
-			// combined with top-level min_score unless track_scores is enabled.
-			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore {
+			// combined with top-level min_score unless track_scores is enabled;
+			// a caller that reads the score as relevance asks for it directly.
+			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore || req.TrackScores {
 				queryBody["track_scores"] = true
 			}
 		}
@@ -1267,12 +1299,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// OpenSearch rejects from + size combinations where from + size > index.max_result_window
 	// (default 10,000) — see https://docs.opensearch.org/latest/search-plugins/searching-data/paginate/.
 	// For those requests we must drop `from` and walk the result set with
-	// `search_after` instead. The preconditions mirror the Python reference
-	// (rag/utils/es_conn.py):
+	// `search_after` instead, subject to these preconditions:
 	//   - explicit OrderBy is preferred; if absent, a fallback sort is synthesized
 	//     (search_after needs a stable cursor, and _score / KNN-similarity sorts are not unique enough)
 	//   - no dense/KNN match (knn queries do not honour `search_after` in the
-	//     same way and the Python path explicitly disallows them here)
+	//     same way and are disallowed here)
 	hasTextMatch := matchText != nil
 	hasDense := hasVectorMatch
 	hasRelevance := hasTextMatch || (len(req.RankFeature) > 0 && !isSkillIndex && !isMemoryIndex)
@@ -1569,8 +1600,6 @@ type searchAfterFetcher func(
 // result set. Used when offset+limit exceeds common.MAX_RESULT_WINDOW
 // and ES would otherwise reject the from/size combination.
 //
-// Mirrors rag/utils/es_conn.py:ESConnection._search_with_search_after:
-//
 //  1. Drop from/size from the base query (the caller has already omitted
 //     them on this path; this is a defensive no-op).
 //  2. Skip phase: discard hits until we have skipped `offset` of them.
@@ -1693,7 +1722,7 @@ func searchAfterPaginate(
 			}
 			chunk["_score"] = hit.Score
 			chunk["_id"] = hit.ID
-			chunk["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+			chunk["id"] = hit.ID // shim id to _id
 			chunk["_index"] = hit.Index
 			collected = append(collected, chunk)
 			collectedTake++
@@ -1776,8 +1805,7 @@ func (e *Engine) executeSearchRequest(
 // iterations means the index is exhausted.
 
 // mapMemoryMessageToESDoc converts a logical memory message into the
-// OpenSearch storage document, mirroring Python
-// memory/utils/es_conn.py:map_message_to_es_fields. OpenSearch has no
+// OpenSearch storage document. OpenSearch has no
 // server-side rag tokenizer, so tokenized_content_ltks is computed here
 // before write; on Infinity the equivalent insert path stores content
 // verbatim and lets Infinity tokenize on save.
@@ -1885,7 +1913,25 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 			continue
 		}
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range clause. The memory index answers as-of / window queries on its
+		// numeric timestamp companions this way, so OpenSearch has to render the
+		// same shape Elasticsearch does — dropping the value here would lose the
+		// clause silently and widen the query. Any other map value is refused
+		// instead of being turned into a term query the engine would reject.
+		if bounds, isMap := v.(map[string]interface{}); isMap && k != "must_not" {
+			if rangeClause, ok := esoscommon.NumericRangeClause(k, bounds); ok {
+				filterClauses = append(filterClauses, rangeClause)
+			}
+			continue
+		}
 		if k == "must_not" {
+			// The recursion that expands the exclusion runs on logical field
+			// names, so a memory index has to map them first or the exclusion
+			// would address a column the index does not have.
+			if isMemoryIndex {
+				v = esoscommon.MapMemoryMessageESExclusions(v)
+			}
 			for _, clause := range mustNotExistsClauses(v) {
 				mustNotClauses = append(mustNotClauses, clause)
 			}
@@ -1925,10 +1971,10 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 				continue
 			}
 			// OpenSearch cannot run term/terms queries against the _id
-			// meta-field; mirror Python's opensearch_conn.py and match the
-			// ordinary "id" field with terms/term plus an "ids" query against
-			// the _id meta-field. The nested bool keeps minimum_should_match
-			// scoped so the top-level should stays free for rank_feature.
+			// meta-field; match the ordinary "id" field with terms/term plus
+			// an "ids" query against the _id meta-field. The nested bool keeps
+			// minimum_should_match scoped so the top-level should stays free for
+			// rank_feature.
 			var idClauses []interface{}
 			switch val := v.(type) {
 			case []interface{}:
@@ -2036,11 +2082,9 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 // The MatchingText is lowercased: the *_tks/*_ltks fields it targets are
 // tokenized with the whitespace analyzer and RAGFlow's ingest pipeline stores
 // pre-lowercased tokens there, but the whitespace search analyzer does NOT
-// lowercase the query. Capitalized terms (any proper noun: "Ross Feldner",
-// "New Age Graphics") therefore silently match nothing, and a keyword query
-// consisting only of proper nouns returns zero hits — observed live when a
-// perfect pivot query ("Isabel Wood co-lead Ross Feldner ...") dead-ended a
-// benchmark question that was answerable from the corpus (q156).
+// lowercase the query. Capitalized terms (such as proper nouns) would
+// otherwise silently match nothing, causing a keyword query consisting only
+// of proper nouns to return zero hits.
 
 // buildRankFeatureQuery builds rank_feature queries for learning to rank
 
@@ -2599,15 +2643,16 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	if err != nil {
 		return err
 	}
-	if exists {
-		return nil
-	}
 
-	body := map[string]interface{}{
-		"properties": map[string]interface{}{
-			fieldName: esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField),
-		},
+	// The extra storage fields are re-sent on every call: adding a property is
+	// idempotent in OpenSearch, and an index created before the fact-type and
+	// consolidation columns existed must gain them here (dynamic mapping would
+	// guess the consolidated_at type from the first write).
+	properties := esoscommon.MemoryMessageExtraProperties()
+	if !exists {
+		properties[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField)
 	}
+	body := map[string]interface{}{"properties": properties}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)
@@ -2823,7 +2868,7 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		}
 		chunks[i]["_score"] = hit.Score
 		chunks[i]["_id"] = hit.ID
-		chunks[i]["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+		chunks[i]["id"] = hit.ID // shim id to _id
 		chunks[i]["_index"] = hit.Index
 		if len(hit.Highlight) > 0 {
 			chunks[i]["highlight"] = hit.Highlight

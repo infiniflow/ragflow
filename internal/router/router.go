@@ -165,8 +165,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiNoAuth.GET("/system/config", r.systemHandler.GetConfig)
 		apiNoAuth.GET("/system/version", r.systemHandler.GetVersion)
 		apiNoAuth.GET("/system/healthz", r.systemHandler.Healthz)
-		// Backend runtime language detection. The front end calls this once
-		// to choose between Go and Python code paths.
+		// Backend runtime language detection endpoint.
 		apiNoAuth.GET("/language", r.systemHandler.Language)
 		// Build capabilities: the desktop build offers the local folder source,
 		// the deployed build does not. One bundle reads this and shows or hides
@@ -197,10 +196,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 		registerBetaWorkflowRoutes(apiBetaAuth, r)
 
 		// Public bot endpoints (authenticated with an SDK beta token, not a session).
-		// The image/thumbnail routes accept the beta token like Python's
-		// login_required(auth_types=[AUTH_JWT, AUTH_API, AUTH_BETA]); shared
-		// chats render their images through them. Ownership is enforced in the
-		// service layer, not by the middleware group.
+		// The image/thumbnail routes accept the beta token alongside JWT and API
+		// key auth; shared chats render their images through them. Ownership is
+		// enforced in the service layer, not by the middleware group.
 		apiBetaAuth.GET("/documents/:id/preview", r.documentHandler.GetDocumentPreview)
 		apiBetaAuth.GET("/documents/:id/thumbnail", r.documentHandler.GetDocumentThumbnail)
 		apiBetaAuth.GET("/documents/:id/images/:image_id", r.documentHandler.GetDocumentImageForDocument)
@@ -441,7 +439,22 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
+				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
+				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
+				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
+				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
+				memory.GET("/:memory_id/consolidation", r.memoryHandler.GetMemoryConsolidation)
+				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
+				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
+			}
+
+			// Internal memory routes: the ablation knobs, kept off the public
+			// contract. They exist so an offline experiment can hold one variable
+			// still; their values are not stable API.
+			internalMemory := v1.Group("/internal/memories", ToggleMemory())
+			{
+				internalMemory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 			}
 
 			// Message routes

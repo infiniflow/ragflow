@@ -36,8 +36,7 @@ func (e *Engine) dropIndex(ctx context.Context, indexName string) error {
 		return fmt.Errorf("failed to check index existence: %w", err)
 	}
 	if !exists {
-		// Tolerate missing index (mirrors Python's docStoreConn which
-		// silently returns False on a non-existent index).
+		// Tolerate missing index as a no-op.
 		return nil
 	}
 
