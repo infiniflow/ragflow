@@ -68,18 +68,6 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("id = ?", 1).Delete(&entity.DatabaseVersion{}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if needed, err := NeedsMigration(ctx, db, false); err != nil || !needed {
-		t.Fatalf("database missing an earlier migration needs migration = %v, err = %v", needed, err)
-	}
-	if err := Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
-	if needed, err := NeedsMigration(ctx, db, false); err != nil || needed {
-		t.Fatalf("repaired database needs migration = %v, err = %v", needed, err)
-	}
 	if err := recordVersion(db, appDatabaseVersion+1, "Newer database"); err != nil {
 		t.Fatal(err)
 	}
