@@ -397,14 +397,18 @@ func TestAnySearch_ResponseStrictness(t *testing.T) {
 }
 
 func TestAnySearch_RequestIDFallsBackToResponseHeader(t *testing.T) {
+	const correlationID = "85b8d42e94bd4392bf590c3017437a82"
+	const queryID = "004b482bd8c94db594882cdc253db06c"
 	for _, tc := range []struct {
 		name, body, header, id string
 		status                 int
 	}{
-		{"successful result", `{"code":0,"data":{"results":[]}}`, "header-id", "header-id", 200},
-		{"body takes precedence", `{"code":0,"request_id":"body-id","data":{"results":[]}}`, "header-id", "body-id", 200},
-		{"body keeps redacted identifier", `{"code":0,"request_id":"rid-credential-secret","data":{"results":[]}}`, "header-id", "rid-[redacted]", 200},
-		{"non-JSON failure", `<html>bad gateway</html>`, "header-id", "header-id", 502},
+		{"successful result", `{"code":0,"data":{"results":[]}}`, correlationID, correlationID, 200},
+		{"body takes precedence", `{"code":0,"request_id":"body-id","data":{"results":[]}}`, correlationID, "body-id", 200},
+		{"body keeps redacted identifier", `{"code":0,"request_id":"rid-credential-secret","data":{"results":[]}}`, correlationID, "rid-[redacted]", 200},
+		{"non-JSON failure", `<html>bad gateway</html>`, correlationID, correlationID, 502},
+		{"non-opaque header", `{}`, "unexpected-value", "", 502},
+		{"header overlaps a query", `{}`, strings.ToUpper(queryID), "", 502},
 		{"credential echo", `{}`, "credential-secret", "", 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,7 +416,7 @@ func TestAnySearch_RequestIDFallsBackToResponseHeader(t *testing.T) {
 				w.Header().Set("X-Request-ID", tc.header)
 				writeAnySearch(w, tc.status, tc.body)
 			})
-			out, err := NewAnySearchToolWith(helper, "credential-secret").InvokableRun(t.Context(), `{"query":"q"}`)
+			out, err := NewAnySearchToolWith(helper, "credential-secret").InvokableRun(t.Context(), `{"query":"lookup `+queryID+` record"}`)
 			if err != nil {
 				t.Fatal(err)
 			}

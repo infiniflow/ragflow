@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,6 +192,28 @@ type anySearchReply struct {
 	requestID string
 }
 
+var anySearchHeaderID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
+
+func (c *anySearchClient) headerRequestID(id string, body []byte, diagnosticSecrets ...string) string {
+	if !anySearchHeaderID.MatchString(id) {
+		return ""
+	}
+	foldedID, key := strings.ToLower(id), strings.ToLower(c.apiKey)
+	if strings.Contains(strings.ToLower(string(body)), foldedID) ||
+		(key != "" && (strings.Contains(key, foldedID) || strings.Contains(foldedID, key))) {
+		return ""
+	}
+	for _, value := range diagnosticSecrets {
+		// The serialized request check covers literal text. Extraction URLs
+		// can also carry the same value in percent-encoded form.
+		decoded, err := neturl.PathUnescape(value)
+		if err != nil || strings.Contains(strings.ToLower(decoded), foldedID) {
+			return ""
+		}
+	}
+	return id
+}
+
 // call performs one request and returns the validated envelope's data. A POST is
 // never retried (the helper only retries idempotent methods).
 func (c *anySearchClient) call(ctx context.Context, method, path string, body []byte, diagnosticSecrets ...string) (*anySearchReply, error) {
@@ -221,10 +244,7 @@ func (c *anySearchClient) call(ctx context.Context, method, path string, body []
 	}
 	defer resp.Body.Close()
 
-	requestID := resp.Header.Get("X-Request-ID")
-	if c.safeText(requestID, 64, diagnosticSecrets...) != requestID {
-		requestID = ""
-	}
+	requestID := c.headerRequestID(resp.Header.Get("X-Request-ID"), body, diagnosticSecrets...)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, anySearchMaxResponseBytes+1))
 	if err != nil {
 		return nil, anySearchFailure("response unreadable", "", requestID)

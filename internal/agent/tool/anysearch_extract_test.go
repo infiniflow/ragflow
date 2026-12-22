@@ -346,6 +346,26 @@ func TestAnySearchExtract_FailureKeepsTheRequestID(t *testing.T) {
 	}
 }
 
+func TestAnySearchExtract_RequestIDHeaderOmitsURLData(t *testing.T) {
+	const id = "004b482bd8c94db594882cdc253db06c"
+	for _, tc := range []struct{ name, query, wantID string }{
+		{"unrelated URL", "view=article", id},
+		{"encoded value overlaps URL", "view=%3004b482bd8c94db594882cdc253db06c", ""},
+		{"malformed URL query escape", "view=%3004b482bd8c94db594882cdc253db06c&other=%zz", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				w.Header().Set("X-Request-ID", id)
+				writeAnySearch(w, http.StatusBadGateway, `{`)
+			})
+			_, result := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), `{"url":"https://example.com/page?`+tc.query+`"}`)
+			if result.RequestID != tc.wantID || !strings.Contains(result.Error, "HTTP 502") {
+				t.Fatalf("request ID = %q, error = %q", result.RequestID, result.Error)
+			}
+		})
+	}
+}
+
 func TestAnySearchExtract_LongDiagnosticsDoNotLeakQuery(t *testing.T) {
 	t.Parallel()
 	query := "token=synthetic-private-value&padding=" + strings.Repeat("x", 1000)
