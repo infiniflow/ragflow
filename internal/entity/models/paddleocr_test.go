@@ -944,3 +944,89 @@ func TestPaddleOCRRejectsRepeatedOrDecreasingSourcePages(t *testing.T) {
 		t.Fatalf("valid source-page gaps rejected: response=%+v err=%v", response, err)
 	}
 }
+
+// paddleXBlankImageResult is what a healthy PaddleX layout-parsing service
+// returns for an image without text: success, one page, no recognized text.
+const paddleXBlankImageResult = `{"logId":"a1","errorCode":0,"errorMsg":"Success","result":{"layoutParsingResults":[{"prunedResult":{"width":32,"height":32,"parsing_res_list":[]},"markdown":{"text":"","images":{}}}],"dataInfo":{"type":"image","width":32,"height":32}}}`
+
+func TestPaddleOCRLocalModelVerifyOCRConnectionAcceptsTextFreeResult(t *testing.T) {
+	withSSRFBypass(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/layout-parsing" {
+			http.NotFound(w, r)
+			return
+		}
+		if got, want := r.Header.Get("Authorization"), "Bearer tok-local"; got != want {
+			t.Errorf("Authorization = %q, want %q", got, want)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+			return
+		}
+		if got, want := body["fileType"], float64(1); got != want {
+			t.Errorf("fileType = %v, want %v (image)", got, want)
+		}
+		if s, _ := body["file"].(string); s == "" {
+			t.Errorf("probe sent no file content")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(paddleXBlankImageResult))
+	}))
+	defer server.Close()
+
+	driver := NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"})
+	apiKey := fmt.Sprintf(`{"paddleocr_base_url":%q,"paddleocr_access_token":"tok-local"}`, server.URL)
+	emptyBaseURL := ""
+	apiConfig := &APIConfig{ApiKey: &apiKey, BaseURL: &emptyBaseURL}
+
+	if err := driver.VerifyOCRConnection(context.Background(), apiConfig); err != nil {
+		t.Fatalf("VerifyOCRConnection rejected a healthy service: %v", err)
+	}
+
+	// Production parsing stays strict: the same text-free result is not a
+	// usable OCR result for a real document.
+	if _, err := driver.OCRFile(context.Background(), nil, paddleOCRProbePNG(), nil, apiConfig, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "parsed empty text") {
+		t.Fatalf("OCRFile error = %v, want parsed empty text", err)
+	}
+}
+
+func TestPaddleOCRLocalModelVerifyOCRConnectionRejectsBrokenService(t *testing.T) {
+	withSSRFBypass(t)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"http error", http.StatusInternalServerError, `{"errorCode":500,"errorMsg":"boom"}`, "status 500"},
+		{"pipeline error", http.StatusOK, `{"logId":"a1","errorCode":1001,"errorMsg":"model not loaded"}`, "model not loaded"},
+		{"not a PaddleX result", http.StatusOK, `{}`, "contains no pages"},
+		{"empty array", http.StatusOK, `[]`, "no entries"},
+		{"not JSON", http.StatusOK, `<html>hello</html>`, "invalid JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			driver := NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"})
+			baseURL := server.URL
+			err := driver.VerifyOCRConnection(context.Background(), &APIConfig{BaseURL: &baseURL})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("VerifyOCRConnection error = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRProbePNGIsImage(t *testing.T) {
+	if got := paddleOCRDetectFileType(paddleOCRProbePNG(), nil); got != 1 {
+		t.Fatalf("probe fileType = %d, want 1 (image)", got)
+	}
+}
