@@ -213,6 +213,11 @@ func TestQueryTermsTokenizes(t *testing.T) {
 		{"……！？", nil},
 		{"中", nil},
 		{"café договор", []string{"café", "договор"}},
+		{"किताब के बाद", []string{"किताब", "के", "बाद"}},
+		{"cafe\u0301", []string{"cafe\u0301"}},
+		{"\u0301\u0947", nil},
+		{"\u0301किताब", []string{"किताब"}},
+		{"か\u3099", []string{"か\u3099"}},
 	} {
 		if got := queryTerms(tt.query); !slices.Equal(got, tt.want) {
 			t.Errorf("queryTerms(%q) = %q, want %q", tt.query, got, tt.want)
@@ -303,11 +308,69 @@ func TestRenderTocDrilldownMultilingual(t *testing.T) {
 			if !slices.Contains(got, "自来水") {
 				t.Errorf("expected dictionary term 自来水, got %q", got)
 			}
+			if got := queryTerms("自来水"); !slices.Equal(got, []string{"自来水"}) {
+				t.Errorf("single dictionary word must stay whole, got %q", got)
+			}
 			if got := queryTerms("臺灣憑證輪換"); nodeRelevance(got, "臺灣憑證", "") == 0 || nodeRelevance(got, "憑證輪換", "") == 0 {
 				t.Errorf("traditional Chinese terms must match original headings: %q", got)
 			}
 		})
 	}
+}
+
+func TestRenderTocDrilldownUnicodeEdges(t *testing.T) {
+	checkQueries := func(t *testing.T) {
+		for _, tt := range []struct {
+			query    string
+			children []structureNode
+			wantIDs  []string
+		}{
+			{
+				query: "किताब",
+				children: []structureNode{
+					{name: "किताब", sourceChunkIDs: []string{"book"}},
+					{name: "पत्रिका", sourceChunkIDs: []string{"magazine"}},
+				},
+				wantIDs: []string{"book"},
+			},
+			{
+				query: "メールサーバー",
+				children: []structureNode{
+					{name: "メール", sourceChunkIDs: []string{"mail"}},
+					{name: "サーバー", sourceChunkIDs: []string{"server"}},
+					{name: "ウルサイ", sourceChunkIDs: []string{"noise"}},
+				},
+				wantIDs: []string{"mail", "server"},
+			},
+		} {
+			t.Run(tt.query, func(t *testing.T) {
+				nodes := append([]structureNode{{name: "Manual", desc: tt.query}}, tt.children...)
+				var rels []structureRel
+				for _, child := range tt.children {
+					rels = append(rels, structureRel{from: "Manual", to: child.name, relType: "include"})
+				}
+				var loaded []string
+				out := renderTocDrilldown(tt.query, nodes, rels, func(ids []string) []chunkWithText {
+					loaded = append(loaded, ids...)
+					return nil
+				})
+				slices.Sort(loaded)
+				t.Logf("query=%q terms=%q loaded=%v", tt.query, queryTerms(tt.query), loaded)
+				if !slices.Equal(loaded, tt.wantIDs) {
+					t.Fatalf("loaded chunk IDs = %v, want %v; outline:\n%s", loaded, tt.wantIDs, out)
+				}
+			})
+		}
+	}
+	if tokenizer.IsInitialized() {
+		t.Fatal("test requires an uninitialized tokenizer pool")
+	}
+	t.Run("no analyzer", checkQueries)
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tokenizer.Close)
+	t.Run("native analyzer", checkQueries)
 }
 
 func TestExtractJSONObjectToleratesProse(t *testing.T) {
