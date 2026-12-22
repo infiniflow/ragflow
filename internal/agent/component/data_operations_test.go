@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -125,6 +126,53 @@ func TestDataOperations_Combine(t *testing.T) {
 		if got := merged[key]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %v, want %v", key, got, want)
 		}
+	}
+}
+
+// TestDataOperations_CombineSharedList: two combine nodes that start from the
+// same list must not write into each other's result.
+func TestDataOperations_CombineSharedList(t *testing.T) {
+	var base any
+	if err := json.Unmarshal([]byte(`{"tags": ["x", "y", "z"]}`), &base); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		one  any
+		two  any
+	}{
+		{name: "scalar", one: "for one", two: "for two"},
+		{name: "list", one: []any{"for one"}, two: []any{"for two"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := canvas.NewCanvasState("run-combine", "task-combine")
+			state.Outputs["cpn_0"] = map[string]any{
+				"base": base,
+				"one":  map[string]any{"tags": tc.one},
+				"two":  map[string]any{"tags": tc.two},
+			}
+			combine := func(ref string) any {
+				c, err := NewDataOperationsComponent(map[string]any{
+					"query":      []string{"cpn_0@base", ref},
+					"operations": "combine",
+				})
+				if err != nil {
+					t.Fatalf("NewDataOperationsComponent: %v", err)
+				}
+				out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				return out["result"].(map[string]any)["tags"]
+			}
+			one, two := combine("cpn_0@one"), combine("cpn_0@two")
+			if want := []any{"x", "y", "z", "for one"}; !reflect.DeepEqual(one, want) {
+				t.Errorf("first result = %v, want %v", one, want)
+			}
+			if want := []any{"x", "y", "z", "for two"}; !reflect.DeepEqual(two, want) {
+				t.Errorf("second result = %v, want %v", two, want)
+			}
+		})
 	}
 }
 

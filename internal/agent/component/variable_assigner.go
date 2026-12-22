@@ -41,6 +41,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -317,8 +318,9 @@ func operate(state *runtime.CanvasState, oldVal any, op string, param any) (any,
 				return nil, "ERROR:PARAMETER_NOT_LIST_ELEMENT_TYPE"
 			}
 		}
-		// append returns the original list mutated
-		lst = append(lst, p)
+		// Another variable may hold the same list, so clip it to make append
+		// copy instead of writing into the shared spare capacity.
+		lst = append(slices.Clip(lst), p)
 		return lst, ""
 
 	case "extend":
@@ -339,7 +341,7 @@ func operate(state *runtime.CanvasState, oldVal any, op string, param any) (any,
 				return nil, "ERROR:PARAMETER_NOT_LIST_ELEMENT_TYPE"
 			}
 		}
-		return append(lst, pl...), ""
+		return append(slices.Clip(lst), pl...), ""
 
 	case "remove_first":
 		lst, ok := oldVal.([]any)

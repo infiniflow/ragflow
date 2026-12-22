@@ -37,6 +37,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -389,6 +390,9 @@ func (d *DataOperationsComponent) opCombine(items []map[string]any) map[string]a
 			}
 			switch ex := existing.(type) {
 			case []any:
+				// ex can still be the caller's own list. Clip it so that
+				// append copies instead of writing into its spare capacity.
+				ex = slices.Clip(ex)
 				if vl, ok := v.([]any); ok {
 					out[k] = append(ex, vl...)
 				} else {
