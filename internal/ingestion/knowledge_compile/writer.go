@@ -505,7 +505,20 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 // compile kind (timeline/graph/mindmap) is stamped on compile_kwd and the
 // entity/relation discriminator on type_kwd.
 func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb string, buckets []StructureBucket) error {
-	if len(buckets) == 0 {
+	return w.writeMergedStructure(ctx, tenant, kb, buckets, nil, true)
+}
+
+// ReconcileStructure writes the fully rebuilt buckets of affected structure
+// identities and removes the dataset rows whose identity no longer has any
+// document-level contributor. Unlike WriteMergedStructure it does not fold the
+// old row's source ids into the new bucket: the consumer already recomputed the
+// bucket from every contributing document's current document-level rows.
+func (w engineWriter) ReconcileStructure(ctx context.Context, tenant, kb string, buckets []StructureBucket, removeIDs []string) error {
+	return w.writeMergedStructure(ctx, tenant, kb, buckets, removeIDs, false)
+}
+
+func (w engineWriter) writeMergedStructure(ctx context.Context, tenant, kb string, buckets []StructureBucket, extraRemoveIDs []string, mergeExisting bool) error {
+	if len(buckets) == 0 && len(extraRemoveIDs) == 0 {
 		return nil
 	}
 	if !w.datasetStructureSupported() {
@@ -517,9 +530,26 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	now := time.Now()
-	staleIDs, err := mergeExistingStructureBuckets(ctx, eng, baseName, tenant, kb, buckets)
-	if err != nil {
-		return err
+	var staleIDs []string
+	if mergeExisting && len(buckets) > 0 {
+		var err error
+		staleIDs, err = mergeExistingStructureBuckets(ctx, eng, baseName, tenant, kb, buckets)
+		if err != nil {
+			return err
+		}
+	}
+	if len(extraRemoveIDs) > 0 {
+		staleIDs = common.AppendUnique(staleIDs, extraRemoveIDs)
+	}
+	if len(buckets) == 0 {
+		if len(staleIDs) == 0 {
+			return nil
+		}
+		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": staleIDs, "kb_id": kb}, baseName, kb); err != nil {
+			return fmt.Errorf("structure reconcile remove rows: %w", err)
+		}
+		w.recordArtifactRemovals(ctx, kb, staleIDs)
+		return nil
 	}
 	tok, err := w.datasetTokenizer(ctx, kb)
 	if err != nil {
@@ -670,6 +700,54 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	}
 	w.recordArtifactVersions(ctx, kb, rows)
 	return nil
+}
+
+// LoadMergedStructureRows returns every dataset-level structure entity/relation
+// row of a dataset (wiki graph rows excluded). It is used by the consumer to
+// reconcile identities whose document-level contributors changed, including
+// identities that disappeared entirely.
+func (w engineWriter) LoadMergedStructureRows(ctx context.Context, tenant, kb string) ([]map[string]interface{}, error) {
+	if w.eng == nil {
+		return nil, errEngineNotConfigured
+	}
+	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	fields := []string{
+		"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
+		"type_kwd", "knowledge_graph_kwd", "name_kwd", "entity_type_kwd",
+		"from_entity_kwd", "to_entity_kwd", "content_with_weight",
+		"source_doc_ids", "source_chunk_ids",
+	}
+	const pageSize = 500
+	var out []map[string]interface{}
+	for offset := 0; ; offset += pageSize {
+		res, err := w.eng.Search(ctx, &types.SearchRequest{
+			IndexNames:   []string{baseName},
+			KbIDs:        []string{kb},
+			SelectFields: fields,
+			Filter: map[string]interface{}{
+				"kb_id":               kb,
+				"scope_kwd":           "dataset",
+				"knowledge_graph_kwd": []string{"entity", "relation"},
+			},
+			Offset: offset,
+			Limit:  pageSize,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("structure reconcile load existing rows: %w", err)
+		}
+		if res == nil {
+			return out, nil
+		}
+		for _, row := range res.Chunks {
+			if types.CanonicalCompilationKind(types.CompilationKind(row)) == "wiki" {
+				continue
+			}
+			out = append(out, row)
+		}
+		if len(res.Chunks) < pageSize {
+			return out, nil
+		}
+	}
 }
 
 func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, baseName, tenant, kb string, buckets []StructureBucket) ([]string, error) {

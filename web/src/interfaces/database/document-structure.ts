@@ -30,6 +30,7 @@ export interface IStructureGraphEntity {
   discription?: string;
   mention_count?: number;
   source_chunk_ids?: string[];
+  source_doc_ids?: string[];
   type?: string;
   /** Leaf clusters only: claims sourced to this cluster's chunks. */
   claim_count?: number;
@@ -67,9 +68,13 @@ export interface IClaimsResponse {
 }
 
 export interface IStructureGraphRelation {
+  id?: string;
   from: string;
   to: string;
   type?: string;
+  description?: string;
+  source_doc_ids?: string[];
+  source_chunk_ids?: string[];
 }
 
 export interface IStructureGraphTemplate {
@@ -84,4 +89,5 @@ export interface IStructureGraphResponse {
   templates: IStructureGraphTemplate[];
   total_entities?: number;
   returned_entities?: number;
+  version?: number;
 }

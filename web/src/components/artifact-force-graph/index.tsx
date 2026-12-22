@@ -54,6 +54,7 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
   data,
   show = true,
   onNodeClick,
+  onLinkClick,
   mapNodeToValue = defaultMapNodeToValue as (
     node: IArtifactGraphEntity,
   ) => TNodeValue,
@@ -118,6 +119,28 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
     [onNodeClick, mapNodeToValue],
   );
 
+  const handleLinkClick = useCallback(
+    (link: ArtifactGraphLink) => {
+      if (!onLinkClick) return;
+      const nodeID = (value: unknown): string => {
+        if (value && typeof value === 'object') {
+          const id = (value as { id?: string }).id;
+          return typeof id === 'string' ? id : '';
+        }
+        return typeof value === 'string' || typeof value === 'number'
+          ? String(value)
+          : '';
+      };
+      onLinkClick({
+        source: nodeID(link.source),
+        target: nodeID(link.target),
+        type: link.type,
+        source_chunk_ids: link.source_chunk_ids,
+      });
+    },
+    [onLinkClick],
+  );
+
   const nodeVal = useCallback(
     (node: ArtifactGraphNode) => node.__radius ?? MinNodeRadius,
     [],
@@ -154,6 +177,7 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
           autoPauseRedraw={false}
           onEngineStop={handleEngineStop}
           onNodeClick={handleNodeClick}
+          onLinkClick={onLinkClick ? handleLinkClick : undefined}
           onNodeHover={handleNodeHover}
           nodeCanvasObject={paintNode}
           nodeCanvasObjectMode={nodeCanvasObjectMode}

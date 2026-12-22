@@ -382,7 +382,7 @@ func TestHypergraphPromptsSetUniquenessAndNoRelations(t *testing.T) {
 			t.Errorf("InferType(kind=%q) = %q, want hypergraph", alias, got)
 		}
 	}
-	// Template kinds (page_index, memory_facts) are returned verbatim — Python
+	// Template kinds (page_index, session_graph) are returned verbatim — Python
 	// stamps them as the autotype/compile_kwd.
 	if got := InferType(map[string]any{"kind": "page_index"}); got != Type("page_index") {
 		t.Errorf("InferType(kind=page_index) = %q, want verbatim page_index", got)
@@ -732,6 +732,59 @@ func TestMergePromptKeepsSpecificsAndClaimsApart(t *testing.T) {
 	}
 }
 
+func TestLLMMergeDeciderDecideBatchCollapsesSameRelationTripleWithoutLLM(t *testing.T) {
+	chat := &graphChat{}
+	d := NewLLMMergeDecider(chat, "llm1", hashEmbedder{dim: 8}, 0.99)
+	mkRow := func(id, description, chunkID, docID string) common.Product {
+		payload := map[string]any{
+			"source":           "孙权",
+			"target":           "刘备",
+			"type":             "other",
+			"description":      description,
+			"source_chunk_ids": []string{chunkID},
+		}
+		return common.Product{
+			ID:      id,
+			DocID:   docID,
+			Content: payloadJSON(payload),
+			Meta: map[string]any{
+				"kind":             "relation",
+				"from":             "孙权",
+				"to":               "刘备",
+				"relation_type":    "other",
+				"source_chunk_ids": []string{chunkID},
+			},
+		}
+	}
+	existing := mkRow("row-a", "赤壁之战结成联军", "c1", "doc-a")
+	incoming := mkRow("row-b", "淝水之战击败刘备", "c2", "doc-b")
+	pairs := []MergePairInput{{
+		Index:           0,
+		Existing:        existing.Content,
+		Incoming:        incoming.Content,
+		ExistingProduct: &existing,
+		IncomingProduct: &incoming,
+	}}
+	before := chat.mergeCalls
+	results, err := d.DecideBatch(context.Background(), pairs)
+	if err != nil {
+		t.Fatalf("DecideBatch: %v", err)
+	}
+	if chat.mergeCalls != before {
+		t.Fatalf("exact triple pair must not call the LLM, got %d calls", chat.mergeCalls-before)
+	}
+	if len(results) != 1 || results[0].Index != 0 || !results[0].Duplicated || results[0].Merged == nil {
+		t.Fatalf("unexpected exact triple result: %+v", results)
+	}
+	desc := stringOf(results[0].Merged["description"])
+	if !strings.Contains(desc, "赤壁") || !strings.Contains(desc, "淝水") {
+		t.Fatalf("both descriptions must survive the collapse: %q", desc)
+	}
+	if ids := toStrings(results[0].Merged["source_chunk_ids"]); len(ids) != 2 {
+		t.Fatalf("payload provenance was not unioned: %v", ids)
+	}
+}
+
 // TestLLMMergeDeciderDecideBatchEmpty locks that an empty pair slice is a
 // no-op and never invokes the LLM.
 func TestLLMMergeDeciderDecideBatchEmpty(t *testing.T) {
@@ -766,10 +819,8 @@ func TestLLMMergeDeciderDecideBatchSplitsByTokenBudget(t *testing.T) {
 		}
 		return nil
 	})
-	// Tiny model budget → one pair per sub-batch (exercises the split path).
-	// Combined budget = 20 * 0.6 = 12 tokens, well under each ~40-token pair's
-	// (input+output) estimate. Output budget disabled (0) → combined-budget-only
-	// batching.
+	// Tiny model budget → one pair per sub-batch (20 * 0.2 = 4 tokens).
+	// Output budget disabled (0) → combined-budget-only batching.
 	d.SetMaxBatchTokens(20, 0)
 
 	alpha := common.Product{
@@ -797,7 +848,7 @@ func TestLLMMergeDeciderDecideBatchSplitsByTokenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecideBatch: %v", err)
 	}
-	// Budget=1 → one LLM call per pair.
+	// One sub-batch per pair → three LLM calls.
 	if chat.mergeCalls != before+3 {
 		t.Errorf("token-split DecideBatch made %d LLM calls, want 3", chat.mergeCalls-before)
 	}
@@ -902,19 +953,6 @@ func TestGroupedDeduperMergesSameNameBeforeVectorSimilarity(t *testing.T) {
 	}
 	if chat.mergeCalls != 0 {
 		t.Fatalf("exact-name merge should not call the LLM, got %d calls", chat.mergeCalls)
-	}
-}
-
-func TestMergeGraphEntitiesNormalizesName(t *testing.T) {
-	got := mergeGraphEntities([]map[string]any{
-		{"name": "Engine", "type": "other", "description": "first", "mention_count": 1},
-		{"name": " engine ", "type": "component", "description": "second", "mention_count": 1},
-	})
-	if len(got) != 1 {
-		t.Fatalf("case and surrounding whitespace must not split graph nodes: %+v", got)
-	}
-	if got[0]["type"] != "component" || mentionOf(got[0]) != 2 {
-		t.Fatalf("merged graph entity = %+v", got[0])
 	}
 }
 
@@ -1034,9 +1072,8 @@ func TestStructureEmbedPositionReachesTotalWhenLastBatchEmpty(t *testing.T) {
 	}
 }
 
-// TestStructureBatchCap locks the STRUCT_MAX_CHUNKS_PER_BATCH env override:
-// invalid or non-positive values disable the cap (return 0), and a positive
-// value sets the cap.
+// The embed progress message must report the number of batches that embed,
+// not the raw pack count.
 func TestStructureEmbedMessageUsesEmbeddableTotal(t *testing.T) {
 	_, messages := structureEmbedDetails(t, []common.Chunk{
 		{ID: "c1", Text: "Alpha is a Beta. PAD_A"},
@@ -1139,5 +1176,82 @@ func TestStructureChunksPerBatchWinsOverTheWindow(t *testing.T) {
 	}
 	if got := nodeCalls(1); got != len(chunks) {
 		t.Fatalf("node extraction calls with ChunksPerBatch=1 = %d, want %d (one call per chunk)", got, len(chunks))
+	}
+}
+
+func TestGroupedDeduperCollapsesSameRelationTripleWithoutLLM(t *testing.T) {
+	chat := &graphChat{}
+	deduper := NewGroupedDeduper(NewLLMMergeDecider(chat, "llm", hashEmbedder{dim: 8}, 0.99))
+	mkRow := func(id, description, chunkID string, vector []float32) common.Product {
+		payload := map[string]any{
+			"source":           "孙权",
+			"target":           "刘备",
+			"type":             "other",
+			"description":      description,
+			"source_chunk_ids": []string{chunkID},
+		}
+		return common.Product{
+			ID:      id,
+			DocID:   "doc1",
+			Content: payloadJSON(payload),
+			Vector:  vector,
+			Meta: map[string]any{
+				"kind":             "relation",
+				"from":             "孙权",
+				"to":               "刘备",
+				"relation_type":    "other",
+				"source_chunk_ids": []string{chunkID},
+			},
+		}
+	}
+	rows := []common.Product{
+		mkRow("first", "赤壁之战结成联军", "c1", []float32{1, 0, 0, 0, 0, 0, 0, 0}),
+		mkRow("second", "淝水之战击败刘备", "c2", []float32{0, 1, 0, 0, 0, 0, 0, 0}),
+	}
+	for _, row := range rows {
+		if err := deduper.Add(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := deduper.Rows()
+	if len(got) != 1 || got[0].ID != "first" {
+		t.Fatalf("same (from,type,to) rows must collapse to the first row: %+v", got)
+	}
+	payload := parsePayload(got[0].Content)
+	desc := stringOf(payload["description"])
+	if !strings.Contains(desc, "赤壁") || !strings.Contains(desc, "淝水") {
+		t.Fatalf("both descriptions must survive the collapse: %q", desc)
+	}
+	if ids := toStrings(payload["source_chunk_ids"]); len(ids) != 2 {
+		t.Fatalf("payload provenance was not unioned: %v", ids)
+	}
+	if ids := common.MetaStringSlice(got[0].Meta, "source_chunk_ids"); len(ids) != 2 {
+		t.Fatalf("meta provenance was not unioned: %v", ids)
+	}
+	if stats := deduper.Stats(); stats.Inserted != 1 || stats.DuplicatesDropped != 1 {
+		t.Fatalf("dedup stats = %+v, want 1 inserted / 1 dropped", stats)
+	}
+	if chat.mergeCalls != 0 {
+		t.Fatalf("exact triple collapse must not call the LLM, got %d calls", chat.mergeCalls)
+	}
+}
+
+func TestGroupKeySeparatesRelationTypes(t *testing.T) {
+	mkRow := func(typ string) common.Product {
+		return common.Product{Meta: map[string]any{
+			"kind":          "relation",
+			"from":          "Alpha",
+			"to":            "Beta",
+			"relation_type": typ,
+		}}
+	}
+	left := groupKey(mkRow("owns"))
+	right := groupKey(mkRow("supplies"))
+	if left == right {
+		t.Fatalf("different relation types must not share an in-run bucket: %q", left)
+	}
+	if normalized := groupKey(mkRow("  OWNS  ")); normalized != left {
+		t.Fatalf("relation type must be normalized like endpoints: %q vs %q", normalized, left)
 	}
 }

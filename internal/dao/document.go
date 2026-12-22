@@ -29,6 +29,23 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// idQueryBatchSize bounds the ids per IN query to stay under SQL placeholder limits.
+const idQueryBatchSize = 400
+
+// forEachIDBatch invokes fn with slices of at most idQueryBatchSize ids.
+func forEachIDBatch(ids []string, fn func(batch []string) error) error {
+	for start := 0; start < len(ids); start += idQueryBatchSize {
+		end := start + idQueryBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		if err := fn(ids[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DocumentDAO document data access object
 type DocumentDAO struct{}
 
@@ -604,14 +621,35 @@ func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.D
 	return result, nil
 }
 
-// GetByIDs retrieves documents by multiple IDs
+// GetByIDs retrieves documents by multiple IDs in batches.
 func (dao *DocumentDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) ([]*entity.Document, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
 	var documents []*entity.Document
-	err := db.WithContext(ctx).Model(&entity.Document{}).Where("id IN ?", ids).Find(&documents).Error
-	if err != nil {
+	if err := forEachIDBatch(unique, func(batch []string) error {
+		var rows []*entity.Document
+		if err := db.WithContext(ctx).Model(&entity.Document{}).Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			return err
+		}
+		documents = append(documents, rows...)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return documents, nil

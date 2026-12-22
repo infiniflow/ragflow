@@ -30,13 +30,26 @@ export type ArtifactGraphNode = NodeObject<IArtifactGraphEntity> & {
 
 export type ArtifactGraphLink = LinkObject<
   ArtifactGraphNode,
-  { source: string; target: string; type?: string }
+  {
+    source: string;
+    target: string;
+    type?: string;
+    source_chunk_ids?: string[];
+  }
 >;
+
+export type ArtifactGraphEdgeClick = {
+  source: string;
+  target: string;
+  type?: string;
+  source_chunk_ids?: string[];
+};
 
 export interface ArtifactForceGraphProps<TNodeValue = IArtifactGraphEntity> {
   data?: IArtifactGraph;
   show?: boolean;
   onNodeClick?: (node: TNodeValue) => void;
+  onLinkClick?: (link: ArtifactGraphEdgeClick) => void;
   mapNodeToValue?: (node: IArtifactGraphEntity) => TNodeValue;
   getNodeId?: (node: IArtifactGraphEntity) => string;
   getNodeColor?: (node: IArtifactGraphEntity) => string;
