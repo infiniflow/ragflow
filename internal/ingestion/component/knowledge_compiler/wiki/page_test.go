@@ -19,6 +19,7 @@ package wiki
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseOutline_Basic(t *testing.T) {
@@ -265,5 +266,21 @@ func TestSlugify(t *testing.T) {
 		if got := slugify(c.in); got != c.want {
 			t.Errorf("slugify(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestFirstParagraphKeepsValidUTF8AtTheByteLimit(t *testing.T) {
+	for _, r := range []string{"中", "🔔"} {
+		prefix := strings.Repeat("a", 299)
+		got := firstParagraph(prefix + r + " tail")
+		if got != prefix || !utf8.ValidString(got) {
+			t.Fatalf("firstParagraph(%q...) = %q, want the valid UTF-8 prefix", r, got)
+		}
+	}
+	if got := firstParagraph(strings.Repeat("中", 101)); got != strings.Repeat("中", 100) {
+		t.Fatalf("Chinese paragraph length = %d bytes, want 300", len(got))
+	}
+	if got := firstParagraph(strings.Repeat("a", 301)); len(got) != 300 {
+		t.Fatalf("ASCII paragraph length = %d bytes, want 300", len(got))
 	}
 }

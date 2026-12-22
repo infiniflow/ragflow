@@ -21,6 +21,7 @@ import (
 	"hash/fnv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -264,7 +265,11 @@ func firstParagraph(md string) string {
 			continue
 		}
 		if len(s) > 300 {
-			return s[:300]
+			end := 300
+			for !utf8.RuneStart(s[end]) {
+				end--
+			}
+			return s[:end]
 		}
 		return s
 	}
