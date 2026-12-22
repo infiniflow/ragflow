@@ -95,6 +95,19 @@ func main() {
 			}
 		}
 	}
+	// Retire only the exact OSS no-op registrations mistakenly shipped in #23757.
+	// Their recorded IDs remain untouched; EE table creation uses a fresh ID.
+	for file, blob := range map[string]string{
+		migrationDir + "v000021_dataset_availability.go": "b8daa962a740bd7699a6c8141b26c5da5526a9e4",
+		migrationDir + "v000022_dataset_user_expiry.go":  "7918afd99658def4554efad79192a631aafe6863",
+	} {
+		if _, err := os.Stat(file); os.IsNotExist(err) && baseFiles[file] {
+			output, err := exec.Command("git", "rev-parse", os.Args[1]+":"+file).Output()
+			if err == nil && strings.TrimSpace(string(output)) == blob {
+				repaired[file] = true
+			}
+		}
+	}
 	failed := false
 	fail := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -204,9 +217,6 @@ func main() {
 	for version, files := range versions {
 		sort.Strings(files)
 		if len(files) == 1 {
-			if strings.HasSuffix(files[0], "_ee.go") {
-				fail("%s: enterprise migrations require a matching _ee_stub.go file", files[0])
-			}
 			continue
 		}
 		if len(files) == 2 && strings.HasSuffix(files[0], "_ee.go") &&

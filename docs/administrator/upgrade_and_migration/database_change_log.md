@@ -16,16 +16,17 @@ implementation is `internal/migration/runner.go`.
 | `000016` | Normalize legacy model configuration IDs | Explicit migration runner |
 | `000017`–`000019` | Upstream model repair, membership index and memory fact backfill | Explicit migration runner |
 | `000020` | Add memory pipeline columns and consolidation table | Explicit migration runner |
-| `000021` | Create enterprise dataset availability settings | Explicit migration runner; community no-op |
-| `000022` | Create enterprise per-user dataset expiry caps | Explicit migration runner; community no-op |
+| `000021` | Retired mistaken dataset availability reservation | Existing ledger rows retained |
+| `000022` | Retired mistaken dataset expiry reservation | Existing ledger rows retained |
 | `000023` | Bind generated file-manager folders to datasets | Explicit migration runner |
 | `000025` | Add compilation template lifecycle columns | Explicit migration runner |
 | `000026` | Add ontology schema | Explicit migration runner |
 | `000027` | Reserve external directory synchronization schema | Community no-op |
 
-Versions 21–23 belong to this dataset build; version 20 is the upstream memory
-schema prerequisite. Deploy a cumulative build retaining every previously
-applied migration: missing IDs are filled only when its maximum registered
+Version 23 binds dataset folders; version 20 is the upstream memory schema
+prerequisite. The mistaken community no-ops at 21–22 are retired without deleting
+ledger rows or reusing their IDs. Deploy a cumulative build retaining all other
+previously applied migrations: missing IDs are filled only when its maximum registered
 version is at least the database maximum. A lower-version artifact is rejected.
 `--not-check-database` bypasses startup validation only; it does not run migrations.
 The feature branches may merge in either order, but this does not make swapping
@@ -34,9 +35,10 @@ standalone feature artifacts in either order a supported upgrade.
 Migration 16 converts exact legacy composite model references to existing model
 IDs when matching is unambiguous. Unmatched/malformed values remain unchanged.
 
-Migrations 21–22 create additive enterprise settings tables. Missing rows retain
-online/infinite dataset access under existing grants. General and per-user
-expiry combine without deleting content; effective owners retain direct access.
+Dataset availability and recipient expiry tables belong to an EE-only migration
+at a fresh ID, not community no-op reservations 21–22. This ensures existing
+no-op ledger rows cannot suppress EE table creation. No tables or ledger rows
+are deleted by retiring the community registrations.
 
 Migration 23 adds nullable `file.dataset_id` and binds generated roots only when
 independent provenance identifies a dataset without conflicting document links.
@@ -75,8 +77,9 @@ and cross-replica move races are not claimed by local package checks.
 ## Correcting merged migration collisions
 
 Compilation lifecycle, ontology, and directory synchronization previously collided
-with dataset IDs 21 and 22. They now use 25, 26, and 27; dataset IDs 21–23
-remain unchanged and 24 is reserved for the separate bot feature. The migration
+with dataset IDs 21 and 22. They now use 25, 26, and 27; dataset ID 23
+remains unchanged and 24 is reserved for the separate bot feature. The mistaken
+dataset no-op registrations at 21–22 are retired, not reused. The migration
 bodies are unchanged. The checker permits exact renames only when the base
 contains different migrations sharing an ID; normal history remains immutable.
 
