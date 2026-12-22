@@ -311,6 +311,9 @@ func TestAgenticSearchReferencesAcrossInvocations(t *testing.T) {
 		t.Errorf("cited excerpts across invocations = %v", chunks)
 	}
 
+	const gate70 = "Route.\nImage: Gate 70"
+	const gate7 = "Route.\nImage: Gate 7"
+	publish(gate70)
 	saved, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
@@ -319,8 +322,8 @@ func TestAgenticSearchReferencesAcrossInvocations(t *testing.T) {
 	if err := json.Unmarshal(saved, state); err != nil {
 		t.Fatal(err)
 	}
-	publish(ferry, "Final stop")
-	if got := state.GetRetrievalChunks(); len(got) != 1 || got[0]["content"] != want+"\nFinal stop" {
+	publish(ferry, gate7, gate70)
+	if got := state.GetRetrievalChunks(); len(got) != 1 || got[0]["content"] != want+"\n"+gate70+"\n"+gate7 {
 		t.Errorf("restored excerpts = %v", got)
 	}
 
