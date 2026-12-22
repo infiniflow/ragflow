@@ -302,7 +302,11 @@ func assertAnySearchSavedReferences(t *testing.T, results []map[string]any, ids 
 		return strings.TrimSpace(valueString)
 	}
 	eligible := 0
-	var expectedChunks []anySearchSavedReferenceChunk
+	type source struct {
+		chunk anySearchSavedReferenceChunk
+		url   string
+	}
+	expectedChunks := make(map[string]source, len(chunks))
 	for index, result := range results {
 		resultURL := text(result["url"])
 		u, err := url.ParseRequestURI(resultURL)
@@ -323,31 +327,43 @@ func assertAnySearchSavedReferences(t *testing.T, results []map[string]any, ids 
 		if !exists || pair[0] == "" || pair[1] == "" {
 			t.Fatal("an eligible HTTP result lost its document/display reference IDs")
 		}
-		expectedChunk := anySearchSavedReferenceChunk{ID: pair[1], ChunkID: pair[0], DocumentID: pair[0], DocumentName: text(result["title"]), Content: content}
-		expectedChunks = append(expectedChunks, expectedChunk)
-		retained := false
-		for _, chunk := range chunks {
-			if chunk == expectedChunk {
-				retained = true
-				break
+		if first, exists := expectedChunks[pair[1]]; exists {
+			if first.url != resultURL || first.chunk.ChunkID != pair[0] || first.chunk.Content != content {
+				t.Fatal("distinct sources share a display reference ID")
 			}
+			continue
 		}
-		if !retained {
-			t.Fatal("saved reference lost its mapped document identity, title or source content")
+		expectedChunks[pair[1]] = source{
+			chunk: anySearchSavedReferenceChunk{ID: pair[1], ChunkID: pair[0], DocumentID: pair[0], DocumentName: text(result["title"]), Content: content},
+			url:   resultURL,
 		}
 	}
 	if len(ids) != eligible {
 		t.Fatal("reference ID mapping does not exactly cover the independently eligible results")
 	}
 	for _, chunk := range chunks {
-		matched := false
-		for _, expected := range expectedChunks {
-			matched = matched || chunk == expected
+		if expected, ok := expectedChunks[chunk.ID]; !ok || chunk != expected.chunk {
+			t.Fatal("saved references contain an unexpected or changed source")
 		}
-		if !matched {
-			t.Fatal("saved references contain a chunk outside the eligible delivered results")
-		}
+		delete(expectedChunks, chunk.ID)
 	}
+	if len(expectedChunks) != 0 {
+		t.Fatal("saved references lost an eligible source")
+	}
+}
+
+func TestAnySearchSavedReferencesKeepFirstTitleForDuplicateID(t *testing.T) {
+	results := []map[string]any{
+		{"url": "https://example.com/one", "title": "First title", "content": "Same text"},
+		{"url": "https://example.com/one", "title": "Another title", "content": "Same text"},
+		{"url": "https://example.com/two", "title": "Distinct title", "content": "Same text"},
+	}
+	ids := map[string][2]string{"0": {"doc-one", "display-one"}, "1": {"doc-one", "display-one"}, "2": {"doc-two", "display-two"}}
+	chunks := []anySearchSavedReferenceChunk{
+		{ID: "display-one", ChunkID: "doc-one", DocumentID: "doc-one", DocumentName: "First title", Content: "Same text"},
+		{ID: "display-two", ChunkID: "doc-two", DocumentID: "doc-two", DocumentName: "Distinct title", Content: "Same text"},
+	}
+	assertAnySearchSavedReferences(t, results, ids, chunks)
 }
 
 func anySearchSavedCatalogWire(t *testing.T, path, requestID string, started, ended time.Time) map[string]any {

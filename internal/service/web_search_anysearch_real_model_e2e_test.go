@@ -24,6 +24,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -498,15 +499,15 @@ func (b *anySearchObservedBody) Close() error {
 }
 func newAnySearchModelObserver(t *testing.T, base string) (*anySearchModelObserver, string) {
 	t.Helper()
-	target, err := url.Parse(base)
-	if err != nil || target.Host == "" || target.RawQuery != "" || target.User != nil {
-		t.Fatal("invalid model base URL")
+	apiKey := strings.TrimSpace(os.Getenv("RAGFLOW_TEST_LLM_API_KEY"))
+	target, err := anySearchModelTarget(base, apiKey != "")
+	if err != nil {
+		t.Fatal(err)
 	}
 	basePath := strings.TrimRight(target.Path, "/")
 	target.Path = ""
 	o := &anySearchModelObserver{}
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	apiKey := strings.TrimSpace(os.Getenv("RAGFLOW_TEST_LLM_API_KEY"))
 	director := proxy.Director
 	proxy.Director = func(r *http.Request) {
 		director(r)
@@ -541,6 +542,41 @@ func newAnySearchModelObserver(t *testing.T, base string) (*anySearchModelObserv
 	t.Cleanup(server.Close)
 	return o, server.URL + basePath
 }
+
+func anySearchModelTarget(base string, authenticated bool) (*url.URL, error) {
+	target, err := url.Parse(base)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.RawQuery != "" || target.User != nil {
+		return nil, fmt.Errorf("invalid model base URL")
+	}
+	if authenticated && target.Scheme == "http" {
+		host := target.Hostname()
+		if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			return nil, fmt.Errorf("model endpoints with a Bearer key require HTTPS or loopback HTTP")
+		}
+	}
+	return target, nil
+}
+
+func TestAnySearchModelTarget(t *testing.T) {
+	for _, tc := range []struct {
+		base          string
+		authenticated bool
+		wantOK        bool
+	}{
+		{"http://model.example.com/v1", true, false},
+		{"http://model.example.com/v1", false, true},
+		{"https://model.example.com/v1", true, true},
+		{"http://127.0.0.1:8080/v1", true, true},
+		{"http://[::1]:8080/v1", true, true},
+		{"http://localhost:8080/v1", true, true},
+		{"http://localhost.example.com/v1", true, false},
+	} {
+		if _, err := anySearchModelTarget(tc.base, tc.authenticated); (err == nil) != tc.wantOK {
+			t.Errorf("target %q with auth=%v: %v", tc.base, tc.authenticated, err)
+		}
+	}
+}
+
 func TestAnySearchModelObserverForwardsHost(t *testing.T) {
 	const body = `{"model":"test-model","messages":[]}`
 	var expectedHost string
@@ -564,7 +600,8 @@ func TestAnySearchModelObserverForwardsHost(t *testing.T) {
 	}
 	expectedHost = parsed.Host
 	_, base := newAnySearchModelObserver(t, upstream.URL+"/v1")
-	response, err := http.Post(base+"/chat/completions", "application/json", strings.NewReader(body))
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Post(base+"/chat/completions", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

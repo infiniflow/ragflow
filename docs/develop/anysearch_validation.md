@@ -30,7 +30,7 @@ Run a local Go API with its database, search engine and other configured service
 | `RAGFLOW_TEST_API_TOKEN` | The validation account's authorization token |
 | `RAGFLOW_TEST_LLM_BASE_URL` | Chat server base URL, including `/v1` where required |
 | `RAGFLOW_TEST_LLM_MODEL` | Chat model name exposed by that server |
-| `RAGFLOW_TEST_LLM_API_KEY` | Optional chat server Bearer key, added only by the forwarding observer |
+| `RAGFLOW_TEST_LLM_API_KEY` | Optional chat server Bearer key, added only by the forwarding observer. Requires HTTPS or loopback HTTP. |
 | `RAGFLOW_TEST_LLM_MAX_TOKENS` | Optional positive output-token budget; default `1024` |
 | `RAGFLOW_TEST_EMBEDDING_BASE_URL` | Embedding server base URL |
 | `RAGFLOW_TEST_EMBEDDING_MODEL` | A 384-dimensional embedding model name |
