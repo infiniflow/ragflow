@@ -14,8 +14,18 @@
 //  limitations under the License.
 //
 
+//go:build !ee
+
 package migration
 
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+
 func init() {
-	register("Create bot execution access settings", migrateBotExecutionAccess)
+	register("Create bot execution access settings", skipBotExecutionAccess)
 }
+
+func skipBotExecutionAccess(context.Context, *gorm.DB) error { return nil }
