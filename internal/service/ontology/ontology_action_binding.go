@@ -271,6 +271,11 @@ var actionToolCache sync.Map
 const actionToolCacheTTL = 60 * time.Second
 
 func (s *ActionBindingService) serverTools(ctx context.Context, db *gorm.DB, tenantID, serverName string) (map[string]mcpclient.Tool, error) {
+	// Forwarded headers make tools/list caller-dependent, so such a result must
+	// not be served to, or stored for, another caller through the shared cache.
+	if len(forwardheaders.From(ctx)) > 0 {
+		return s.fetchServerTools(ctx, db, tenantID, serverName)
+	}
 	key := tenantID + "\x00" + serverName
 	if cached, ok := actionToolCache.Load(key); ok {
 		entry := cached.(toolCacheEntry)

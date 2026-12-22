@@ -620,6 +620,11 @@ func TestCreateMCPServerDoesNotForwardRequestHeaders(t *testing.T) {
 	}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("create: code=%d err=%v", code, err)
 	}
+	if _, err := NewMCPService().TestServer(ctx, mcpServerPreviewID, &TestServerRequest{
+		URL: server.URL, ServerType: mcpServerTypeStreamableHTTP,
+	}); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
 
 	requests := captured()
 	if len(requests) == 0 {

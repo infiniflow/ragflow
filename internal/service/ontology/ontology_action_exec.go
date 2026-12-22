@@ -432,7 +432,7 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 		finish(entity.ActionExecutionStatusFailed, err.Error())
 		return result, err
 	}
-	callResult, err := mcpclient.CallTool(ctx, mcpclient.CallOptions{
+	callResult, err := mcpclient.CallTool(forwardTarget(target, ctx), mcpclient.CallOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,

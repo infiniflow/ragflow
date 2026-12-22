@@ -799,7 +799,7 @@ func (s *MCPService) ImportServers(ctx context.Context, servers map[string]map[s
 		}
 		stringVars := common.JSONMapStringValues(entity.JSONMap(variables))
 
-		mcpCtx, cancel := context.WithTimeout(ctx, timeout)
+		mcpCtx, cancel := context.WithTimeout(forwardheaders.Detach(ctx), timeout)
 		tools, fetchErr := mcpclient.FetchTools(mcpCtx, mcpclient.FetchOptions{
 			URL:               url,
 			ServerType:        stype,
@@ -918,7 +918,9 @@ func (s *MCPService) TestServer(ctx context.Context, mcpID string, req *TestServ
 	}
 	vars := common.JSONMapStringValues(entity.JSONMap(req.Variables))
 
-	mcpCtx, cancel := context.WithTimeout(ctx, timeout)
+	// The preview address comes from the request, so it must not receive the
+	// request-scoped headers either.
+	mcpCtx, cancel := context.WithTimeout(forwardheaders.Detach(ctx), timeout)
 	defer cancel()
 	tools, err := mcpclient.FetchTools(mcpCtx, mcpclient.FetchOptions{
 		URL:               req.URL,
