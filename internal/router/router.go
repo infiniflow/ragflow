@@ -57,7 +57,9 @@ type Router struct {
 
 	compilationTemplateHandler      *handler.CompilationTemplateHandler
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler
+	ontologyModelHandler            *handler.OntologyModelHandler
 	datasetArtifactHandler          *handler.DatasetArtifactHandler
+	ontologyABoxRetrievalHandler    *handler.OntologyABoxRetrievalHandler
 }
 
 // NewRouter create router
@@ -93,7 +95,9 @@ func NewRouter(
 	pipelineHandler *handler.PipelineHandler,
 	compilationTemplateHandler *handler.CompilationTemplateHandler,
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler,
+	ontologyModelHandler *handler.OntologyModelHandler,
 	datasetArtifactHandler *handler.DatasetArtifactHandler,
+	ontologyABoxRetrievalHandler *handler.OntologyABoxRetrievalHandler,
 ) *Router {
 	return &Router{
 		authHandler:          authHandler,
@@ -128,7 +132,9 @@ func NewRouter(
 
 		compilationTemplateHandler:      compilationTemplateHandler,
 		compilationTemplateGroupHandler: compilationTemplateGroupHandler,
+		ontologyModelHandler:            ontologyModelHandler,
 		datasetArtifactHandler:          datasetArtifactHandler,
+		ontologyABoxRetrievalHandler:    ontologyABoxRetrievalHandler,
 	}
 }
 
@@ -165,27 +171,20 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiNoAuth.GET("/system/config", r.systemHandler.GetConfig)
 		apiNoAuth.GET("/system/version", r.systemHandler.GetVersion)
 		apiNoAuth.GET("/system/healthz", r.systemHandler.Healthz)
-		// Backend runtime language detection. The front end calls this once
-		// to choose between Go and Python code paths.
+		// Backend runtime language detection endpoint.
 		apiNoAuth.GET("/language", r.systemHandler.Language)
+		// Build capabilities: the desktop build offers the local folder source,
+		// the deployed build does not. One bundle reads this and shows or hides
+		// the option, so the front end has no build of its own.
+		apiNoAuth.GET("/capabilities", handler.Capabilities)
 
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
 
-		// User login by email endpoint
-		apiNoAuth.POST("/auth/login", r.userHandler.LoginByEmail)
-
-		// Register
-		apiNoAuth.POST("/users", r.userHandler.Register)
-
-		// Google redirects here after Gmail / Google Drive web OAuth completes.
-		apiNoAuth.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
-		apiNoAuth.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
-		apiNoAuth.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
-
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
-		RegisterPublicAgentWebhookRoutes(apiNoAuth.Group("/agents"), r.agentHandler)
+		registerUnauthenticatedFeatureRoutes(apiNoAuth, r)
+		registerPublicAgentRoutes(apiNoAuth.Group("/agents"), r)
 
 		RegisterEENoAuthRouter(engine, apiNoAuth, r)
 	}
@@ -200,28 +199,18 @@ func (r *Router) Setup(engine *gin.Engine) {
 		searchBotGroup.POST("/ask", r.searchBotHandler.Ask)
 		searchBotGroup.POST("/mindmap", r.searchBotHandler.MindMap)
 
-		chatBotGroup := apiBetaAuth.Group("/chatbots")
-		chatBotGroup.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
-		chatBotGroup.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
-
-		agentBotGroup := apiBetaAuth.Group("/agentbots")
-		agentBotGroup.POST("/:agent_id/completions", r.botHandler.AgentbotCompletion)
-		agentBotGroup.GET("/:agent_id/inputs", r.botHandler.AgentbotInputs)
-		agentBotGroup.GET("/:agent_id/logs/:message_id", r.botHandler.GetAgentbotLogs)
+		registerBetaWorkflowRoutes(apiBetaAuth, r)
 
 		// Public bot endpoints (authenticated with an SDK beta token, not a session).
-		// The image/thumbnail routes accept the beta token like Python's
-		// login_required(auth_types=[AUTH_JWT, AUTH_API, AUTH_BETA]); shared
-		// chats render their images through them. Ownership is enforced in the
-		// service layer, not by the middleware group.
+		// The image/thumbnail routes accept the beta token alongside JWT and API
+		// key auth; shared chats render their images through them. Ownership is
+		// enforced in the service layer, not by the middleware group.
 		apiBetaAuth.GET("/documents/:id/preview", r.documentHandler.GetDocumentPreview)
 		apiBetaAuth.GET("/documents/:id/thumbnail", r.documentHandler.GetDocumentThumbnail)
 		apiBetaAuth.GET("/documents/:id/images/:image_id", r.documentHandler.GetDocumentImageForDocument)
 		apiBetaAuth.GET("/documents/images/:image_id", r.documentHandler.GetDocumentImage)
 		apiBetaAuth.GET("/thumbnails", r.documentHandler.GetThumbnail)
 
-		apiBetaAuth.POST("/agents/:canvas_id/upload", r.agentHandler.UploadAgentFile)
-		apiBetaAuth.GET("/agents/attachments/:attachment_id/download", r.agentHandler.DownloadAttachment)
 	}
 
 	// Protected routes
@@ -312,6 +301,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 				chats.POST("/:chat_id/sessions", r.chatSessionHandler.CreateSession)
 				chats.DELETE("/:chat_id/sessions", r.chatSessionHandler.DeleteSessions)
 				chats.GET("/:chat_id/sessions/:session_id", r.chatSessionHandler.GetSession)
+				turns := chats.Group("/:chat_id/sessions/:session_id/turns")
+				turns.GET("", r.chatSessionHandler.GetChatTurn)
+				turns.GET("/:turn_id", r.chatSessionHandler.GetChatTurn)
+				turns.GET("/:turn_id/view", r.chatSessionHandler.GetChatTurnView)
+				turns.POST("/:turn_id/interrupt", r.chatSessionHandler.TurnAction("interrupt"))
 				chats.PATCH("/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
 				chats.DELETE("/:chat_id/sessions/:session_id/messages/:msg_id", r.chatSessionHandler.DeleteSessionMessage)
 				chats.PUT("/:chat_id/sessions/:session_id/messages/:msg_id/feedback", r.chatSessionHandler.UpdateMessageFeedback)
@@ -327,6 +321,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 			}
 			v1.POST("/openai/:chat_id/chat/completions", ToggleChat(), r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/retrieval", r.datasetsHandler.SearchDatasets)
+			// Compiled-rows (ABox) retrieval with an explicitly stated structure, kept
+			// out of the main pipeline on purpose (ontology.md §6.6 B).
+			v1.POST("/retrieval/ontology", r.ontologyABoxRetrievalHandler.Retrieve)
 
 			// Dataset routes
 			datasets := v1.Group("/datasets", ToggleDataset())
@@ -338,10 +335,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/graph", r.datasetsHandler.GetKnowledgeGraph)
 				datasets.POST("/:dataset_id/embedding/check", r.datasetsHandler.CheckEmbedding)
 				datasets.POST("/:dataset_id/documents/batch-update-status", r.documentHandler.BatchUpdateDocumentStatus)
+				datasets.POST("/:dataset_id/documents/resync", r.documentHandler.ResyncDataset)
 				datasets.POST("/:dataset_id/documents/apply-parser-config", r.documentHandler.ApplyDatasetParserConfig)
 				// Scheduler compile-status contract; replaces the retired
 				// RunIndex/TraceIndex/DeleteIndex /index routes.
 				datasets.GET("/:dataset_id/compilation/status", r.datasetsHandler.GetCompilationStatus)
+				datasets.GET("/:dataset_id/compilation/presence", r.datasetArtifactHandler.GetCompilationPresence)
 
 				// Knowledge-compilation wiki artifacts
 				datasets.HEAD("/:dataset_id/artifacts", r.datasetArtifactHandler.AnyArtifact)
@@ -365,10 +364,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.DELETE("/:dataset_id/skills/:skill_kwd", r.datasetArtifactHandler.DeleteSkill)
 
 				datasets.POST("", r.datasetsHandler.CreateDataset)
+				registerLocalSourceRoutes(v1, datasets)
 				datasets.DELETE("", r.datasetsHandler.DeleteDatasets)
 				datasets.POST("/search", r.datasetsHandler.SearchDatasets)
 				datasets.POST("/:dataset_id/search", r.datasetsHandler.SearchDataset)
 				datasets.GET("/metadata/flattened", r.datasetsHandler.ListMetadataFlattened)
+				datasets.GET("/metadata/field-types", r.datasetsHandler.ListMetadataFieldTypes)
 				datasets.GET("/:dataset_id/metadata/summary", r.documentHandler.MetadataSummaryByDataset)
 
 				// Dataset ingestion logs
@@ -384,6 +385,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 				// Dataset documents
 				datasets.GET("/:dataset_id/documents", r.documentHandler.ListDocuments)
+				datasets.GET("/:dataset_id/documents/directories", r.documentHandler.ListDatasetDirectories)
 				datasets.POST("/:dataset_id/documents", r.documentHandler.UploadDocuments)
 				datasets.GET("/:dataset_id/documents/:document_id", r.documentHandler.DownloadDocument)
 				datasets.PATCH("/:dataset_id/documents/:document_id", r.documentHandler.UpdateDatasetDocument)
@@ -408,6 +410,20 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.GetDocumentGraph)
 				datasets.GET("/:dataset_id/documents/:document_id/structure/claims", r.datasetArtifactHandler.GetDocumentClaims)
 				datasets.DELETE("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.DeleteDocumentGraph)
+				// Ontology ABox browser: one page of compiled instances
+				// (kind=entity) or assertions (kind=relation). The class /
+				// property narrowing travels as a query parameter so the
+				// unnamed case ("everything") needs no path sentinel.
+				datasets.GET("/:dataset_id/ontology/artifacts", r.datasetArtifactHandler.GetOntologyArtifacts)
+				// The ABox canvas: a bounded subgraph (node budget + hop walk)
+				// instead of a page, because a graph cannot "load more" the way
+				// a list can.
+				datasets.GET("/:dataset_id/ontology/graph", r.datasetArtifactHandler.GetOntologyGraph)
+				// The rows themselves, streamed as JSON Lines. Export is not the
+				// same read as the browser: it carries no page window, because a
+				// file that silently stopped at row 30 would be wrong rather
+				// than short.
+				datasets.GET("/:dataset_id/ontology/instances.jsonl", r.datasetArtifactHandler.ExportOntologyInstances)
 				datasets.POST("/:dataset_id/metadata/update", r.documentHandler.MetadataBatchUpdate)
 				datasets.PATCH("/:dataset_id/documents/metadatas", r.documentHandler.UpdateDocumentMetadatas)
 			}
@@ -446,7 +462,22 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
+				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
+				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
+				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
+				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
+				memory.GET("/:memory_id/consolidation", r.memoryHandler.GetMemoryConsolidation)
+				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
+				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
+			}
+
+			// Internal memory routes: the ablation knobs, kept off the public
+			// contract. They exist so an offline experiment can hold one variable
+			// still; their values are not stable API.
+			internalMemory := v1.Group("/internal/memories", ToggleMemory())
+			{
+				internalMemory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 			}
 
 			// Message routes
@@ -543,12 +574,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				allModels.GET("/:model_name", r.modelHandler.ShowModel)
 			}
 
-			// Agent routes
-			agents := v1.Group("/agents")
-			RegisterAgentRoutes(agents, r.agentHandler)
-			// Keep the established /tasks URI while using session_id as the
-			// ordinary Agent run and cancellation identity.
-			RegisterAgentCancelRoutes(v1.Group("/tasks"), r.agentHandler)
+			registerWorkflowRoutes(v1, r)
 
 			// Plugin routes
 			plugin := v1.Group("/plugin")
@@ -565,16 +591,15 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.GET("/pipelines", r.pipelineHandler.ListPipelines)
 			v1.GET("/pipelines/:id", r.pipelineHandler.GetPipeline)
 
-			// Component catalog — Phase 4 of
-			// port-rag-flow-pipeline-to-go.md. Optional
-			// ?category=ingestion,agent,shared filter; defaults to
-			// all categories. The data source is
-			// runtime.DefaultRegistry.
-			v1.GET("/components", r.componentsHandler.Get)
+			registerComponentRoute(v1, r)
 
 			// Compilation template routes
 			v1.GET("/compilation-templates/builtins", r.compilationTemplateHandler.ListBuiltins)
 			v1.GET("/compilation-templates/wiki-presets", r.compilationTemplateHandler.ListWikiPresets)
+			// One confirmed edit from the compile-quality ledger. Served by the
+			// group handler because the write path (and its validation) is the
+			// group's.
+			v1.POST("/compilation-templates/:template_id/ontology-fix", r.compilationTemplateGroupHandler.ApplyOntologyFix)
 
 			// Compilation template group routes
 			v1.GET("/compilation-template-groups", r.compilationTemplateGroupHandler.List)
@@ -583,23 +608,65 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.PUT("/compilation-template-groups/:group_id", r.compilationTemplateGroupHandler.Update)
 			v1.DELETE("/compilation-template-groups/:group_id", r.compilationTemplateGroupHandler.Delete)
 
-			connectors := v1.Group("/connectors")
-			{
-				connectors.GET("", r.connectorHandler.ListConnectors)
-				connectors.POST("", r.connectorHandler.CreateConnector)
-				connectors.GET("/sync-logs", r.connectorHandler.ListSyncLogs)
-				connectors.POST("/google/oauth/web/start", r.connectorHandler.StartGoogleWebOAuth)
-				connectors.POST("/google/oauth/web/result", r.connectorHandler.PollGoogleWebOAuthResult)
-				connectors.POST("/box/oauth/web/start", r.connectorHandler.StartBoxWebOAuth)
-				connectors.POST("/box/oauth/web/result", r.connectorHandler.PollBoxWebOAuthResult)
-				connectors.GET("/:connector_id", r.connectorHandler.GetConnector)
-				connectors.PATCH("/:connector_id", r.connectorHandler.UpdateConnector)
-				connectors.GET("/:connector_id/logs", r.connectorHandler.ListLogs)
-				connectors.DELETE("/:connector_id", r.connectorHandler.DeleteConnector)
-				connectors.POST("/:connector_id/rebuild", r.connectorHandler.RebuildConnector)
-				connectors.POST("/:connector_id/resume-failed-sync", r.connectorHandler.ResumeFailedSync)
-				connectors.POST("/:connector_id/test", r.connectorHandler.TestConnector)
-			}
+			// Model lifecycle routes. These answer "which version of this model
+			// is in force and who put it there", which is a different question
+			// from the template palette above — and the one that has to survive
+			// an edit.
+			v1.GET("/ontology-models", r.ontologyModelHandler.List)
+			v1.GET("/ontology-models/:template_id/check", r.ontologyModelHandler.Check)
+			v1.POST("/ontology-models/:template_id/review", r.ontologyModelHandler.SubmitForReview)
+			v1.POST("/ontology-models/:template_id/publish", r.ontologyModelHandler.Publish)
+			v1.POST("/ontology-models/:template_id/reject", r.ontologyModelHandler.Reject)
+			v1.POST("/ontology-models/:template_id/retire", r.ontologyModelHandler.Retire)
+			v1.GET("/ontology-models/:template_id/versions", r.ontologyModelHandler.ListVersions)
+			v1.GET("/ontology-models/:template_id/versions/diff", r.ontologyModelHandler.VersionDiff)
+			v1.GET("/ontology-models/:template_id/changes", r.ontologyModelHandler.Changes)
+			v1.GET("/ontology-models/:template_id/datasets/:dataset_id/dismissals", r.ontologyModelHandler.ListDriftDismissals)
+			v1.POST("/ontology-models/:template_id/datasets/:dataset_id/dismissals", r.ontologyModelHandler.DismissDriftFinding)
+			v1.DELETE("/ontology-models/:template_id/datasets/:dataset_id/dismissals/:class_name", r.ontologyModelHandler.RestoreDriftFinding)
+			v1.GET("/ontology-models/:template_id/datasets", r.ontologyModelHandler.Impact)
+			// The measured half: what the corpus produced against this model.
+			// GET reads the stored measurement (open a tab without scanning a
+			// dataset); POST is the explicit refresh.
+			v1.GET("/ontology-models/:template_id/insight", r.ontologyModelHandler.GetInsight)
+			v1.POST("/ontology-models/:template_id/insight", r.ontologyModelHandler.RefreshInsight)
+			// The read-only product of one version: prose, YAML and JSON schema
+			// from the same snapshot, so a reviewer and a consumer cannot end up
+			// holding different versions of the same contract.
+			v1.GET("/ontology-models/:template_id/contract", r.ontologyModelHandler.ExportContract)
+			// Assertion queue: the only cross-dataset read of a model's rows.
+			// The rows themselves are browsed per dataset (the ABox panel), but
+			// "what has this model produced that nobody checked" is a model-level
+			// question, so the queue still fans out.
+			v1.GET("/ontology-models/:template_id/assertions/review", r.ontologyModelHandler.AssertionReviewQueue)
+			v1.POST("/ontology-models/:template_id/assertions/review", r.ontologyModelHandler.DecideAssertions)
+
+			// Actions: the contract an action must state, the tool that executes
+			// it, and the audit of every attempt. Reads are member-level because
+			// an analyst has to be able to see why an action is not runnable;
+			// every write is admin-level, since a contract decides what the
+			// system may do and a binding decides which system does it.
+			v1.GET("/ontology-models/:template_id/actions", r.ontologyModelHandler.ListActions)
+			v1.PATCH("/ontology-models/:template_id/actions/:action_id", r.ontologyModelHandler.UpdateAction)
+			v1.POST("/ontology-models/:template_id/actions/:action_name/execute", r.ontologyModelHandler.ExecuteAction)
+			v1.GET("/ontology-models/:template_id/action-bindings", r.ontologyModelHandler.ListBindings)
+			// One address per model: the actions of a model usually drive the same
+			// upstream system and differ only in which tool they call.
+			v1.GET("/ontology-models/:template_id/mcp-endpoint", r.ontologyModelHandler.GetMCPEndpoints)
+			v1.PUT("/ontology-models/:template_id/mcp-endpoint", r.ontologyModelHandler.UpdateMCPEndpoints)
+			// The tool names that address advertises, so a binding picks one
+			// instead of typing it from memory.
+			v1.GET("/ontology-models/:template_id/mcp-endpoint/tools", r.ontologyModelHandler.ListMCPEndpointTools)
+			v1.PUT("/ontology-models/:template_id/action-bindings/:action_name", r.ontologyModelHandler.SaveBinding)
+			v1.DELETE("/ontology-models/:template_id/action-bindings/:action_name", r.ontologyModelHandler.DeleteBinding)
+			v1.GET("/ontology-models/:template_id/action-executions", r.ontologyModelHandler.ListExecutions)
+			// The contract's own history: the row keeps only its newest signature.
+			v1.GET("/ontology-models/:template_id/actions/:action_name/contract-edits", r.ontologyModelHandler.ListContractEdits)
+			// Stamps the contract columns on rows compiled before they existed.
+			// Idempotent, so it is a button rather than a script.
+			v1.POST("/ontology-models/:template_id/actions/backfill", r.ontologyModelHandler.BackfillActions)
+
+			registerConnectorRoutes(v1, r)
 
 			// MCP endpoint exposing RAGFlow capabilities as MCP tools. Its
 			// tools act with the caller's full identity, so it sits behind the
@@ -666,16 +733,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				system.GET("/quota", r.systemHandler.GetQuota)
 			}
 
-			// Chat Channel
-			chatChannel := v1.Group("/chat-channels")
-			{
-				chatChannel.POST("", r.chatChannelHandler.CreateChatChannel)
-				chatChannel.GET("", r.chatChannelHandler.ListChatChannel)
-				chatChannel.GET("/:channel_id", r.chatChannelHandler.GetChatChannel)
-				chatChannel.PATCH("/:channel_id", r.chatChannelHandler.UpdateChatChannel)
-				chatChannel.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
-				chatChannel.GET("/:channel_id/runtime", r.chatChannelHandler.GetChatChannelRuntime)
-			}
+			registerChatChannelRoutes(v1, r)
 
 			// Langfuse tracing keys
 			langfuse := v1.Group("/langfuse")

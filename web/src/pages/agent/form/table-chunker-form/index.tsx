@@ -1,7 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { ChunkerImageOptions } from '@/components/chunker-image-options';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { TFunction } from 'i18next';
 import { KeyboardEventHandler, memo, useCallback, useMemo } from 'react';
@@ -26,13 +45,16 @@ export function buildTableChunkerFormSchema(t: TFunction) {
     min: 1,
     max: MaxRowsPerChunk,
   });
-  return z.object({
-    rows_per_chunk: z
-      .number({ invalid_type_error: message, required_error: message })
-      .int(message)
-      .min(1, message)
-      .max(MaxRowsPerChunk, message),
-  });
+  return extendChunkerImageSchema(
+    z.object({
+      rows_per_chunk: z
+        .number({ invalid_type_error: message, required_error: message })
+        .int(message)
+        .min(1, message)
+        .max(MaxRowsPerChunk, message),
+      include_header: z.boolean().optional(),
+    }),
+  );
 }
 
 export type TableChunkerFormSchemaType = z.infer<
@@ -53,6 +75,8 @@ const TableChunkerForm = ({
     ...defaultValues,
     rows_per_chunk:
       defaultValues?.rows_per_chunk ?? initialTableChunkerValues.rows_per_chunk,
+    include_header:
+      defaultValues?.include_header ?? initialTableChunkerValues.include_header,
   };
 
   const form = useForm<TableChunkerFormSchemaType>({
@@ -73,6 +97,8 @@ const TableChunkerForm = ({
     },
     [],
   );
+
+  const includeHeaderLabel = t('flow.tableChunkerIncludeHeader');
 
   return (
     <Form {...form}>
@@ -97,6 +123,23 @@ const TableChunkerForm = ({
             }
           />
         </RAGFlowFormItem>
+        <RAGFlowFormItem
+          name="include_header"
+          label={includeHeaderLabel}
+          tooltip={t('flow.tableChunkerIncludeHeaderDescription')}
+          horizontal
+          labelClassName="w-full"
+          valueClassName="w-8"
+        >
+          {(field) => (
+            <Switch
+              aria-label={includeHeaderLabel}
+              checked={field.value !== false}
+              onCheckedChange={field.onChange}
+            />
+          )}
+        </RAGFlowFormItem>
+        <ChunkerImageOptions />
       </FormWrapper>
       {!hideOutputs && (
         <div className="p-5">

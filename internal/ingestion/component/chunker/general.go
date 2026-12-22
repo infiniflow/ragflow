@@ -35,9 +35,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.uber.org/zap"
-	"gorm.io/gorm"
-
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -46,11 +43,15 @@ import (
 	"ragflow/internal/parser/chunk"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
+
+	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 var contextSentencePattern = regexp.MustCompile(`([。!?？；！\n]|\. )`)
 
 type generalChunkerParam struct {
+	chunkerImageParam
 	ChunkTokenSize     int
 	Delimiters         []string
 	OverlappedPercent  float64
@@ -68,6 +69,7 @@ func (generalChunkerParam) Defaults() generalChunkerParam {
 }
 
 func (p *generalChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
 	if value, ok := schema.NumericFromAny(conf["chunk_token_size"]); ok {
 		p.ChunkTokenSize = int(value)
 	}
@@ -123,6 +125,9 @@ type GeneralChunkerComponent struct {
 }
 
 func NewGeneralChunker(params map[string]any) (runtime.Component, error) {
+	if err := schema.ValidateImageStrategy(params[schema.ImageStrategyKey]); err != nil {
+		return nil, err
+	}
 	param := generalChunkerParam{}.Defaults()
 	param.Update(params)
 	if err := param.Validate(); err != nil {
@@ -162,6 +167,11 @@ func (c *GeneralChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, input
 		common.Debug("GeneralChunker: unknown file_type; using text fallback", zap.String("file_type", fileType))
 	}
 
+	if c.param.prepareBody(ctx, &upstream) {
+		local := *c
+		local.param.ImageContextSize = 0
+		c = &local
+	}
 	switch strategy {
 	case generalStrategyPDF:
 		return c.chunkPDF(ctx, db, upstream)
@@ -294,14 +304,8 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 		}
 	}
 	chunks = splitGeneralChildrenWithSources(chunks, chunkSources, childrenPattern)
-	engine, err := newPDFEngineFromUpstream(ctx, db, upstream)
-	if err != nil {
-		common.Warn("GeneralChunker: could not open PDF for on-demand cropping", zap.Error(err))
-	}
-	if engine != nil {
-		defer engine.Close()
-		chunks = cropImageChunks(ctx, engine, chunks)
-	}
+	prepareParents(ctx, chunks)
+	chunks = cropPDFPreviews(ctx, db, upstream, chunks, "GeneralChunker")
 	chunks = finalizeGeneralChunks(chunks, nil)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
@@ -326,50 +330,39 @@ func sortPDFUnits(units []schema.ChunkDoc) []schema.ChunkDoc {
 }
 
 func sortPDFUnitsWithSources(units []schema.ChunkDoc, sources [][]pdfSourceSpan) ([]schema.ChunkDoc, [][]pdfSourceSpan) {
-	type positionedUnit struct {
-		unit       schema.ChunkDoc
-		row        []float64
-		positioned bool
-		sources    []pdfSourceSpan
-	}
-	ordered := make([]positionedUnit, 0, len(units))
-	for index, unit := range units {
-		row, ok := firstPositionRow(lineRecord{pdfPositions: unit.PDFPositions, positions: unit.Positions})
-		item := positionedUnit{unit: cloneChunkDoc(unit), row: row, positioned: ok && !unit.PreserveOrder}
-		if sources != nil {
-			item.sources = sources[index]
-		}
-		ordered = append(ordered, item)
-	}
-	runStart := -1
-	flush := func(end int) {
-		if runStart < 0 {
-			return
-		}
-		sort.SliceStable(ordered[runStart:end], func(i, j int) bool {
-			return pdfPosRowLess(ordered[runStart+i].row, ordered[runStart+j].row)
-		})
-		runStart = -1
-	}
-	for i := 0; i <= len(ordered); i++ {
-		positioned := i < len(ordered) && ordered[i].positioned
-		if positioned {
-			if runStart < 0 {
-				runStart = i
-			}
-			continue
-		}
-		flush(i)
-	}
-	result := make([]schema.ChunkDoc, 0, len(ordered))
+	order := pdfReadingOrder(units)
+	result := make([]schema.ChunkDoc, len(order))
 	var orderedSources [][]pdfSourceSpan
-	for _, item := range ordered {
-		result = append(result, item.unit)
+	for i, index := range order {
+		result[i] = cloneChunkDoc(units[index])
 		if sources != nil {
-			orderedSources = append(orderedSources, item.sources)
+			orderedSources = append(orderedSources, sources[index])
 		}
 	}
 	return result, orderedSources
+}
+
+// Only contiguous runs of positioned items may be reordered.
+func pdfReadingOrder(units []schema.ChunkDoc) []int {
+	order := make([]int, len(units))
+	rows := make([][]float64, len(units))
+	start := 0
+	for i := 0; i <= len(units); i++ {
+		if i < len(units) {
+			order[i] = i
+			u := units[i]
+			if row, ok := firstPositionRow(lineRecord{pdfPositions: u.PDFPositions, positions: u.Positions}); ok && !u.PreserveOrder {
+				rows[i] = row
+				continue
+			}
+		}
+		if i-start > 1 {
+			run := order[start:i]
+			sort.SliceStable(run, func(a, b int) bool { return pdfPosRowLess(rows[run[a]], rows[run[b]]) })
+		}
+		start = i + 1
+	}
+	return order
 }
 
 func hasPDFPositions(units []schema.ChunkDoc) bool {
@@ -449,7 +442,7 @@ func (c *GeneralChunkerComponent) chunkDOCX(ctx context.Context, upstream schema
 	splitPattern := primaryPattern
 	if recordGrouped {
 		// Grouped records join paragraphs with "\n"; bare "\n" in the default
-		// delimiter list must not re-split them (#20496).
+		// delimiter list must not re-split them.
 		splitPattern = chunk.CompileDelimiterListPattern(c.param.Delimiters)
 	}
 	if !customDelimiter && !recordGrouped {
@@ -475,6 +468,7 @@ func (c *GeneralChunkerComponent) chunkDOCX(ctx context.Context, upstream schema
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
+	prepareParents(ctx, units)
 	return chunkOutputs(units), nil
 }
 
@@ -570,9 +564,12 @@ func docxTextStartsRecordBoundary(text string, recordPrefixes []string) bool {
 
 // mergeDOCXUnits keeps the previous text merge target across intervening
 // table/image units. Paragraph separators and sentence delimiters are already
-// carried by the text units.
+// carried by the text units. It consumes units, compacts them in place, and
+// clears the unused tail. Callers must use the returned slice.
 func mergeDOCXUnits(units []schema.ChunkDoc, target int) []schema.ChunkDoc {
-	merged := make([]schema.ChunkDoc, 0, len(units))
+	// The split rows belong to this merge. Every input produces at most one
+	// output, so the write cursor never overtakes the read cursor.
+	merged := units[:0]
 	previousText := -1
 	for _, unit := range units {
 		if itemDocType(unit) != "text" {
@@ -587,6 +584,7 @@ func mergeDOCXUnits(units []schema.ChunkDoc, target int) []schema.ChunkDoc {
 		}
 		mergeGeneralChunk(&merged[previousText], unit, "")
 	}
+	clear(units[len(merged):])
 	return merged
 }
 
@@ -771,6 +769,7 @@ func (c *GeneralChunkerComponent) chunkMarkdown(ctx context.Context, upstream sc
 		attachGeneralMediaContext(units, c.param.TableContextSize, c.param.ImageContextSize, primaryPattern)
 	}
 	parts := splitMarkdownUnits(units, primaryPattern, !customDelimiter)
+	parts.standaloneImages = c.param.references(ctx)
 	if customDelimiter {
 		attachGeneralMediaContext(parts.chunks, c.param.TableContextSize, c.param.ImageContextSize, primaryPattern)
 	}
@@ -779,14 +778,16 @@ func (c *GeneralChunkerComponent) chunkMarkdown(ctx context.Context, upstream sc
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
+	prepareParents(ctx, units)
 	return chunkOutputs(units), nil
 }
 
 // markdownSplit keeps each fragment's parser block boundary beside its chunk.
 type markdownSplit struct {
-	chunks        []schema.ChunkDoc
-	blockStarts   []bool
-	shortHeadings []bool // Classified from the complete source heading.
+	standaloneImages bool
+	chunks           []schema.ChunkDoc
+	blockStarts      []bool
+	shortHeadings    []bool // Classified from the complete source heading.
 }
 
 // splitMarkdownUnits expands only text units while retaining the semantic
@@ -824,6 +825,7 @@ func splitMarkdownUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDel
 			parts = foldWhitespaceSegments(parts)
 		}
 		startsBlock := true
+		start := len(result.chunks)
 		for _, part := range parts {
 			if !keepDelimiter {
 				part = strings.TrimSpace(part)
@@ -838,6 +840,18 @@ func splitMarkdownUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDel
 			result.blockStarts = append(result.blockStarts, startsBlock)
 			result.shortHeadings = append(result.shortHeadings, shortHeading)
 			startsBlock = !keepDelimiter
+		}
+		if len(result.chunks) == start {
+			result.chunks = appendStandaloneFigures(result.chunks, unit.Figures)
+			for range unit.Figures {
+				result.blockStarts = append(result.blockStarts, true)
+				result.shortHeadings = append(result.shortHeadings, false)
+			}
+		} else {
+			if !keepDelimiter {
+				dropFigureDelimiters(&unit, unit.Text, pattern)
+			}
+			splitFigures(unit, result.chunks[start:])
 		}
 	}
 	return result
@@ -904,6 +918,9 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 				} else {
 					table.Text = heading.Text + table.Text
 				}
+				if len(table.Figures)+len(heading.Figures) > 0 {
+					table.Figures = appendShiftedFigures(heading.Figures, table.Figures, visibleLength(table.Text)-visibleLength(unit.Text))
+				}
 				table.TKNums = intPtr(currentTokens + generalUnitTokens(unit))
 				table.PDFPositions = mergeGeneralPositions(heading.PDFPositions, table.PDFPositions)
 				table.Positions = mergeGeneralPositions(heading.Positions, table.Positions)
@@ -922,7 +939,7 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 			continue
 		}
 
-		if itemDocType(unit) == "image" && markdownImageUnitHasMediaContext(unit) {
+		if itemDocType(unit) == "image" && (parts.standaloneImages && isDocumentFigure(unit) || markdownImageUnitHasMediaContext(unit)) {
 			if current >= 0 {
 				current = -1
 				currentTokens = 0
@@ -969,6 +986,9 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 				// cannot leak through the overlap prefix.
 				next := cloneChunkDoc(unit)
 				next.Text = joinGeneralOverlapText(overlap, unit.Text, joinSep)
+				if len(unit.Figures) > 0 {
+					next.Figures = shiftFigures(unit.Figures, visibleLength(next.Text)-visibleLength(unit.Text))
+				}
 				currentTokens = tokenizeStr(overlap) + unitTokens
 				next.TKNums = intPtr(currentTokens)
 				next.PDFPositions = mergeGeneralPositions(previous.PDFPositions, next.PDFPositions)
@@ -1213,21 +1233,26 @@ func (c *GeneralChunkerComponent) chunkGeneral(ctx context.Context, upstream sch
 	if len(units) == 0 {
 		return emptyOutputs(), nil
 	}
+	prepareParents(ctx, units)
 	return chunkOutputs(units), nil
 }
 
 // mergeGeneralUnits implements the general OVER_CAP policy. A text unit is
 // appended while the current chunk is at or below the overlap-scaled target;
 // the append itself may cross the target. Oversized units remain indivisible.
+// It consumes units and reuses their backing array. Callers must use the returned slice.
 func mergeGeneralUnits(units []schema.ChunkDoc, target int, overlapPct float64, joinSep string) []schema.ChunkDoc {
 	merged, _ := mergeGeneralUnitsWithSources(units, nil, target, overlapPct, joinSep)
 	return merged
 }
 
+// mergeGeneralUnitsWithSources consumes units like mergeGeneralUnits. When
+// sources is supplied, each input row must have a corresponding entry. Use the
+// returned source spans with the merged rows; they may share storage with sources.
 func mergeGeneralUnitsWithSources(units []schema.ChunkDoc, sources [][]pdfSourceSpan, target int, overlapPct float64, joinSep string) ([]schema.ChunkDoc, [][]pdfSourceSpan) {
 	overlapPct = max(0, min(100, overlapPct))
 	threshold := float64(target) * (100 - overlapPct) / 100
-	merged := make([]schema.ChunkDoc, 0, len(units))
+	merged := units[:0]
 	var mergedSources [][]pdfSourceSpan
 	tracked := sources != nil
 	current := -1
@@ -1284,6 +1309,7 @@ func mergeGeneralUnitsWithSources(units []schema.ChunkDoc, sources [][]pdfSource
 		mergeGeneralChunk(&merged[current], unit, joinSep)
 	}
 
+	clear(units[len(merged):])
 	return applyGeneralOverlapWithSources(merged, mergedSources, overlapPct, joinSep)
 }
 
@@ -1319,6 +1345,9 @@ func generalUnitTokens(unit schema.ChunkDoc) int {
 func mergeGeneralChunk(dst *schema.ChunkDoc, src schema.ChunkDoc, joinSep string) {
 	if dst.Text != "" && src.Text != "" {
 		dst.Text += joinSep
+	}
+	if len(src.Figures) > 0 {
+		dst.Figures = appendShiftedFigures(dst.Figures, src.Figures, visibleLength(dst.Text))
 	}
 	dst.Text += src.Text
 	dst.TKNums = intPtr(intValue(dst.TKNums) + generalUnitTokens(src))
@@ -1398,6 +1427,7 @@ func applyGeneralOverlapWithSources(chunks []schema.ChunkDoc, sources [][]pdfSou
 			prefix, _ := computeOverlapPrefix(chunks[previousText].Text, overlapPct)
 			if prefix != "" {
 				current := cloneChunkDoc(chunks[i])
+				joined := joinGeneralOverlapText(prefix, current.Text, joinSep)
 				if sources != nil {
 					previous := chunks[previousText]
 					previousVisible := removeTag(previous.Text)
@@ -1406,7 +1436,6 @@ func applyGeneralOverlapWithSources(chunks []schema.ChunkDoc, sources [][]pdfSou
 					} else {
 						start := len(previousVisible) - len(prefix)
 						spans := slicePDFSourceSpans(sources[previousText], previousVisible, start, len(previousVisible))
-						joined := joinGeneralOverlapText(prefix, current.Text, joinSep)
 						offset := len(removeTag(joined)) - len(removeTag(current.Text))
 						for _, span := range sources[i] {
 							span.start += offset
@@ -1416,7 +1445,10 @@ func applyGeneralOverlapWithSources(chunks []schema.ChunkDoc, sources [][]pdfSou
 						sources[i] = spans
 					}
 				}
-				current.Text = joinGeneralOverlapText(prefix, current.Text, joinSep)
+				if len(current.Figures) > 0 {
+					current.Figures = shiftFigures(current.Figures, visibleLength(joined)-visibleLength(current.Text))
+				}
+				current.Text = joined
 				current.TKNums = intPtr(tokenizeStr(current.Text))
 				chunks[i] = current
 			}
@@ -1458,6 +1490,9 @@ func splitGeneralUnitsDroppingRecordPrefix(units []schema.ChunkDoc, pattern *reg
 		}
 		rest := dropLeadingRecordPrefix(unit.Text, recordPrefixes)
 		if pattern == nil || !pattern.MatchString(rest) {
+			if len(unit.Figures) > 0 {
+				unit.Figures = shiftFigures(unit.Figures, visibleLength(strings.TrimLeftFunc(rest, unicode.IsSpace))-visibleLength(unit.Text))
+			}
 			unit.Text = strings.TrimSpace(rest)
 			if unit.Text == "" && !hasMediaPayload(unit) {
 				continue
@@ -1475,9 +1510,8 @@ func splitGeneralUnitsDroppingRecordPrefix(units []schema.ChunkDoc, pattern *reg
 			}
 			filtered = append(filtered, part)
 		}
-		for _, piece := range sliceGeneralSplitPieces(unit, filtered) {
-			result = append(result, piece)
-		}
+		dropFigureDelimiters(&unit, rest, pattern)
+		result = appendGeneralSplitPieces(result, unit, filtered, nil)
 	}
 	return result
 }
@@ -1517,18 +1551,11 @@ func splitGeneralUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDeli
 		parts := splitByDelim(unit.Text, pattern, keepDelimiter)
 		if keepDelimiter {
 			parts = foldWhitespaceSegments(parts)
+		} else {
+			parts = slices.DeleteFunc(parts, func(part string) bool { return strings.TrimSpace(part) == "" })
+			dropFigureDelimiters(&unit, unit.Text, pattern)
 		}
-		filtered := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if !keepDelimiter && strings.TrimSpace(part) == "" {
-				continue
-			}
-			filtered = append(filtered, part)
-		}
-		parts = filtered
-		for _, piece := range sliceGeneralSplitPieces(unit, parts) {
-			result = append(result, piece)
-		}
+		result = appendGeneralSplitPieces(result, unit, parts, nil)
 	}
 	return result
 }
@@ -1538,19 +1565,15 @@ func normalizeGeneralNewlines(text string) string {
 	return strings.ReplaceAll(text, "\r", "\n")
 }
 
-// sliceGeneralSplitPieces builds one output piece per text part, slicing the
+// appendGeneralSplitPieces appends one output piece per text part, slicing the
 // source paragraph bbox via slicePositionsByCounts so adjacent pieces abut
 // instead of each carrying the full paragraph box. Parser position tags
 // (@@...##) carry no visual height and are excluded from the ratio, mirroring
 // the Token path (chunkFromItem/splitOversizedText).
-func sliceGeneralSplitPieces(unit schema.ChunkDoc, parts []string) []schema.ChunkDoc {
-	return sliceGeneralSplitPiecesWithSources(unit, parts, nil)
-}
-
-func sliceGeneralSplitPiecesWithSources(unit schema.ChunkDoc, parts []string, sources []pdfSourceSpan) []schema.ChunkDoc {
-	out := make([]schema.ChunkDoc, 0, len(parts))
+func appendGeneralSplitPieces(out []schema.ChunkDoc, unit schema.ChunkDoc, parts []string, sources []pdfSourceSpan) []schema.ChunkDoc {
+	out = slices.Grow(out, len(parts))
 	if len(parts) == 0 {
-		return out
+		return appendStandaloneFigures(out, unit.Figures)
 	}
 	var pdfSliced, posSliced []json.RawMessage
 	cursor := 0
@@ -1571,7 +1594,7 @@ func sliceGeneralSplitPiecesWithSources(unit schema.ChunkDoc, parts []string, so
 				}
 			}
 		}
-		if !positioned {
+		if !positioned && (len(unit.PDFPositions) > 0 || len(unit.Positions) > 0) {
 			if pdfSliced == nil {
 				counts := make([]int, len(parts))
 				for index, text := range parts {
@@ -1583,6 +1606,9 @@ func sliceGeneralSplitPiecesWithSources(unit schema.ChunkDoc, parts []string, so
 		}
 		out = append(out, piece)
 	}
+	if unit.Mom == "" {
+		splitFigures(unit, out[len(out)-len(parts):])
+	}
 	return out
 }
 
@@ -1592,15 +1618,12 @@ func finalizeGeneralChunks(chunks []schema.ChunkDoc, childrenPattern *regexp.Reg
 	visible := make([]schema.ChunkDoc, 0, len(chunks))
 	for _, chunk := range chunks {
 		chunk.Text = removeTag(chunk.Text)
-		// Keep a chunk whenever it still carries retrievable content. A
-		// streamed crop upload sets ImgID and clears Image, so an uploaded
-		// media chunk (text may be only a position tag, or empty) must be
-		// retained via its ImgID - otherwise the already-uploaded image is
-		// dropped and its MinIO object orphaned. Position-only media without
-		// a crop result is dropped here; cropImageChunks runs immediately
-		// before this pass.
+		// A cached preview can use surrounding text. A bare region without
+		// a successful crop still has no image to attach to that text.
 		if strings.TrimSpace(chunk.Text) == "" && !hasMediaPayload(chunk) {
-			continue
+			if chunk.MediaRef == nil || strings.TrimSpace(canonicalChunkText(chunk)) == "" {
+				continue
+			}
 		}
 		visible = append(visible, chunk)
 	}
@@ -1646,10 +1669,11 @@ func splitGeneralChildrenWithSources(chunks []schema.ChunkDoc, sources [][]pdfSo
 		if sources != nil {
 			spans = sources[index]
 		}
-		for _, piece := range sliceGeneralSplitPiecesWithSources(chunk, parts, spans) {
-			piece.Mom = mom
-			result = append(result, piece)
+		if len(chunk.Figures) > 0 {
+			chunk.Figures = shiftFigures(chunk.Figures, visibleLength(mom)-visibleLength(chunk.Text))
 		}
+		chunk.Mom = mom
+		result = appendGeneralSplitPieces(result, chunk, parts, spans)
 	}
 	return result
 }

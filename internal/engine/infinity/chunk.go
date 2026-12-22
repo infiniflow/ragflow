@@ -172,6 +172,14 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 				return err
 			}
 		}
+
+		// Memory tables created before observation consolidation lack its
+		// columns; add them so the consolidation pass can write and filter them.
+		if isMemoryIndexName(baseName) {
+			if err := e.ensureMemoryConsolidationColumns(table); err != nil {
+				return fmt.Errorf("failed to reconcile memory consolidation columns: %w", err)
+			}
+		}
 	} else {
 		// Table doesn't exist, create it with vector column in the initial schema
 		common.Info(fmt.Sprintf("Creating table with vector column: %s with dimension %d", vectorColName, vecSize))
@@ -305,7 +313,7 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 }
 
 // parserIDFromChunks reports the parser that produced a batch: a chunk carrying
-// chunk_data comes from the table parser (Python's create_idx(parser_id)).
+// chunk_data comes from the table parser.
 func parserIDFromChunks(chunks []map[string]interface{}) string {
 	for _, chunk := range chunks {
 		if chunkData, ok := chunk["chunk_data"].(map[string]interface{}); ok && chunkData != nil {
@@ -313,6 +321,62 @@ func parserIDFromChunks(chunks []map[string]interface{}) string {
 		}
 	}
 	return ""
+}
+
+// memoryRowExtraColumns are the scheme-neutral memory-row columns beyond the
+// conversation envelope: the merge partition's fact-type axis, the pass stamp,
+// the failure mark and the row's JSON state. Every memory pipeline shares them,
+// so a new pipeline never adds a column. They are declared by
+// message_infinity_mapping.json for new tables; this list lets an existing
+// memory table gain them in place.
+var memoryRowExtraColumns = []struct {
+	Name    string
+	Type    string
+	Default interface{}
+}{
+	{Name: "fact_type_kwd", Type: "varchar", Default: ""},
+	{Name: "consolidated_at", Type: "varchar", Default: ""},
+	{Name: "consolidation_failed_at", Type: "varchar", Default: ""},
+	{Name: "meta", Type: "varchar", Default: ""},
+	// mentioned_at is when the conversation said the row, as opposed to
+	// valid_at, which is when it happened.
+	{Name: "mentioned_at", Type: "varchar", Default: ""},
+	// The validity companions: existing memory tables predate them (new ones
+	// get them from message_infinity_mapping.json), and an as-of / window
+	// filter over a missing column matches nothing.
+	{Name: "valid_at_flt", Type: "float", Default: 0.0},
+	{Name: "invalid_at_flt", Type: "float", Default: 0.0},
+	// occurred_start/occurred_end are the event's own window; valid_at and
+	// invalid_at answer "is this still the current state" instead. The _flt
+	// companions make a "what happened between X and Y" question a range.
+	{Name: "occurred_start", Type: "varchar", Default: ""},
+	{Name: "occurred_start_flt", Type: "float", Default: 0.0},
+	{Name: "occurred_end", Type: "varchar", Default: ""},
+	{Name: "occurred_end_flt", Type: "float", Default: 0.0},
+}
+
+// ensureMemoryConsolidationColumns adds the memory-row columns an existing
+// memory table may predate.
+func (e *Engine) ensureMemoryConsolidationColumns(table *infinity.Table) error {
+	for _, column := range memoryRowExtraColumns {
+		exists, err := e.columnExists(table, column.Name)
+		if err != nil {
+			return fmt.Errorf("check column %s: %w", column.Name, err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := table.AddColumns(infinity.TableSchema{
+			&infinity.ColumnDefinition{
+				Name:     column.Name,
+				DataType: column.Type,
+				Default:  column.Default,
+			},
+		}); err != nil {
+			return fmt.Errorf("add column %s: %w", column.Name, err)
+		}
+	}
+	return nil
 }
 
 // ensureChunkDataColumn adds the column the table parser writes when a table
@@ -326,6 +390,80 @@ func (e *Engine) ensureChunkDataColumn(table *infinity.Table, exists bool) error
 		&infinity.ColumnDefinition{Name: "chunk_data", DataType: "json", Default: "{}"},
 	}); err != nil {
 		return fmt.Errorf("failed to add chunk_data column: %w", err)
+	}
+	return nil
+}
+
+// ensureCompiledVersionColumn adds the compiled-row model version column to a
+// table created before the column existed (see ensureChunkDataColumn for why an
+// existing table needs this at all).
+func (e *Engine) ensureCompiledVersionColumn(table *infinity.Table) error {
+	if _, err := table.AddColumns(infinity.TableSchema{
+		&infinity.ColumnDefinition{Name: "compilation_template_version_int", DataType: "integer", Default: "0"},
+	}); err != nil {
+		return fmt.Errorf("failed to add compilation_template_version_int column: %w", err)
+	}
+	return nil
+}
+
+// ensureReviewColumns adds the assertion review columns to a table created before
+// they existed (see ensureChunkDataColumn for why an existing table needs this at
+// all). They are reconciled together because a review action writes all four at
+// once: a table carrying only some of them cannot record an auditable decision.
+// Idempotent, so a half-applied column set (a crash between two AddColumns calls)
+// heals on the next write.
+func (e *Engine) ensureReviewColumns(table *infinity.Table) error {
+	wanted := []struct{ name, dataType, def string }{
+		{"review_status_kwd", "varchar", ""},
+		{"review_by_kwd", "varchar", ""},
+		{"review_at_flt", "float", "0.0"},
+		{"review_note", "varchar", ""},
+	}
+	var schema infinity.TableSchema
+	for _, col := range wanted {
+		exists, err := e.columnExists(table, col.name)
+		if err != nil {
+			return fmt.Errorf("failed to check %s column: %w", col.name, err)
+		}
+		if !exists {
+			schema = append(schema, &infinity.ColumnDefinition{Name: col.name, DataType: col.dataType, Default: col.def})
+		}
+	}
+	if len(schema) == 0 {
+		return nil
+	}
+	if _, err := table.AddColumns(schema); err != nil {
+		return fmt.Errorf("failed to add review columns: %w", err)
+	}
+	return nil
+}
+
+// ensureContractColumns adds the action-contract columns to a table created
+// before they existed (see ensureChunkDataColumn for why an existing table needs
+// this at all). They are one unit: the json column carries the values and the
+// keyword array is a projection of it, so a table with only the json would make
+// "which actions lack authorization" a full scan and a table with only the array
+// would have nothing to show.
+func (e *Engine) ensureContractColumns(table *infinity.Table) error {
+	wanted := []struct{ name, dataType, def string }{
+		{"contract", "json", "{}"},
+		{"contract_missing_kwd", "json", "[]"},
+	}
+	var schema infinity.TableSchema
+	for _, col := range wanted {
+		exists, err := e.columnExists(table, col.name)
+		if err != nil {
+			return fmt.Errorf("failed to check %s column: %w", col.name, err)
+		}
+		if !exists {
+			schema = append(schema, &infinity.ColumnDefinition{Name: col.name, DataType: col.dataType, Default: col.def})
+		}
+	}
+	if len(schema) == 0 {
+		return nil
+	}
+	if _, err := table.AddColumns(schema); err != nil {
+		return fmt.Errorf("failed to add contract columns: %w", err)
 	}
 	return nil
 }
@@ -417,11 +555,36 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	}
 
 	// Reconcile the parser column here too: an existing table is opened through
-	// GetTable and never reaches createChunkStoreWithDB. Best effort, like Python's
-	// ensure_columns — a column that stays missing surfaces on the insert below.
+	// GetTable and never reaches createChunkStoreWithDB. Best effort — a column
+	// that stays missing surfaces on the insert below.
 	if parserIDFromChunks(chunks) == "table" {
 		if err := e.ensureChunkDataColumn(table, hasChunkData); err != nil {
 			common.Warn("Failed to add chunk_data column", zap.Error(err))
+		}
+	}
+
+	// Same reconciliation for the compiled-row model version column: a table
+	// created before it existed rejects every compiled-row insert naming it.
+	if !columns["compilation_template_version_int"] {
+		if err := e.ensureCompiledVersionColumn(table); err != nil {
+			common.Warn("Failed to add compilation_template_version_int column", zap.Error(err))
+		}
+	}
+
+	// Same reconciliation for the review columns, which are written by an update
+	// rather than an insert and therefore only ever appear on rows that predate
+	// them until the review action lands.
+	if !columns["review_status_kwd"] {
+		if err := e.ensureReviewColumns(table); err != nil {
+			common.Warn("Failed to add review columns", zap.Error(err))
+		}
+	}
+
+	// Same reconciliation for the action contract: a table created before the
+	// column existed rejects the insert of any action row.
+	if !columns["contract"] {
+		if err := e.ensureContractColumns(table); err != nil {
+			common.Warn("Failed to add contract columns", zap.Error(err))
 		}
 	}
 
@@ -586,6 +749,16 @@ func declaredChunkColumns(mappingFileName string) (map[string]bool, error) {
 
 // UpdateChunks updates chunks in a dataset
 // Table name format: {baseName}_{datasetID}
+// chunkUpdateDeleteFields are pipeline-only / transformed fields stripped from
+// the engine update dict at the write boundary. This list must match the
+// ingestion delete list; "summary" is pipeline-only and has no column in
+// Infinity's default table (only summary_with_weight exists).
+var chunkUpdateDeleteFields = []string{
+	"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
+	"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_ltks",
+	"question_kwd", "question_tks", "summary",
+}
+
 func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, baseName string, datasetID string) error {
 	tableName := buildChunkTableName(baseName, datasetID)
 	common.Info("InfinityConnection.UpdateChunks called", zap.String("tableName", tableName), zap.Any("condition", condition))
@@ -598,10 +771,14 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
-		// Tolerate missing table (mirrors Python's docStoreConn which
-		// silently returns False on a non-existent table).
+		// Tolerate missing table as a no-op.
 		errMsg := strings.ToLower(err.Error())
 		if strings.Contains(errMsg, "not found") || strings.Contains(errMsg, "doesn't exist") {
+			// Tolerated to mirror docStoreConn, but logged: a memory update that
+			// names the wrong table would otherwise look like a successful write.
+			if strings.HasPrefix(tableName, "memory_") {
+				common.Warn(fmt.Sprintf("InfinityConnection.UpdateChunks: memory table %s does not exist; update skipped", tableName))
+			}
 			return nil
 		}
 		return fmt.Errorf("failed to get table %s: %w", tableName, err)
@@ -647,6 +824,20 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		return fmt.Errorf("INFINITY update aborted: non-empty condition yielded unconstrained filter on table %s", tableName)
 	}
 
+	// The review columns are written by this call, so a table that predates them
+	// must be reconciled here rather than only on the insert path.
+	if _, ok := clmns["review_status_kwd"]; !ok {
+		if err := e.ensureReviewColumns(table); err != nil {
+			common.Warn("Failed to add review columns", zap.Error(err))
+		}
+	}
+	// A manual contract edit is an update, so the column has to exist here too.
+	if _, ok := clmns["contract"]; !ok {
+		if err := e.ensureContractColumns(table); err != nil {
+			common.Warn("Failed to add contract columns", zap.Error(err))
+		}
+	}
+
 	// Process remove operation first
 	removeValue := make(map[string]interface{})
 	if removeData, ok := newValue["remove"].(map[string]interface{}); ok {
@@ -668,11 +859,8 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	// Remove original fields that were transformed (they're now in transformed with new names/types)
-	// Also remove intermediate token fields that shouldn't be stored in Infinity
-	// This must match Python's delete list in infinity_conn.py
-	for _, key := range []string{"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
-		"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_tks",
-		"question_kwd", "question_tks"} {
+	// and intermediate token fields that shouldn't be stored in Infinity.
+	for _, key := range chunkUpdateDeleteFields {
 		delete(newValue, key)
 	}
 
@@ -742,7 +930,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	// Execute the main update
-	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s, newValue=%v", tableName, filter, newValue))
+	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s", tableName, filter))
 	_, err = table.Update(filter, newValue)
 	if err != nil {
 		common.Warn("Infinity update failed",
@@ -1087,10 +1275,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	orderBy := req.OrderBy
 	mergeMemoryOrder := isMemoryIndex && !hasTextMatch && !hasVectorMatch && orderBy != nil && len(orderBy.Fields) > 0
-	var rankFeature map[string]float64
-	if req.RankFeature != nil {
-		rankFeature = req.RankFeature
-	}
+	rankFeatures := formatRankFeatures(req.RankFeature)
 
 	var fusionExpr *types.FusionExpr
 	if len(req.MatchExprs) > 2 {
@@ -1127,12 +1312,10 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 		}
 
-		// minMatch comes from matchText.ExtraOptions when set (Python parity).
-		// Mirrors rag/utils/infinity_conn.py which reads
-		// matchExpr.extra_options.get("minimum_should_match", 0.0) — for the
-		// English (non-Chinese) path, the Go Question() builder omits
-		// minimum_should_match, so the default is 0.0 to match Python's
-		// effective 0% threshold for English queries.
+		// minMatch comes from matchText.ExtraOptions["minimum_should_match"] when
+		// set. For the English (non-Chinese) path, the Question() builder omits
+		// minimum_should_match, so the default is 0.0 (an effective 0% threshold
+		// for English queries).
 		minMatch := 0.0
 		var questionText string
 		var vectorData []float64
@@ -1257,14 +1440,8 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					extraOptions["filter"] = filterStr
 				}
 
-				if rankFeature != nil {
-					var rankFeaturesList []string
-					for featureName, weight := range rankFeature {
-						rankFeaturesList = append(rankFeaturesList, fmt.Sprintf("%s^%s^%.0f", common.TAG_FLD, featureName, weight))
-					}
-					if len(rankFeaturesList) > 0 {
-						extraOptions["rank_features"] = strings.Join(rankFeaturesList, ",")
-					}
+				if rankFeatures != "" {
+					extraOptions["rank_features"] = rankFeatures
 				}
 
 				if originalQuery != "" {
@@ -1527,6 +1704,14 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	}, nil
 }
 
+func formatRankFeatures(features map[string]float64) string {
+	parts := make([]string, 0, len(features))
+	for name, weight := range features {
+		parts = append(parts, common.TAG_FLD+"^"+name+"^"+strconv.FormatFloat(weight, 'f', -1, 64))
+	}
+	return strings.Join(parts, ",")
+}
+
 func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) bool {
 	return !isSkillIndex && !req.IncludeUnavailable
 }
@@ -1536,7 +1721,7 @@ func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) b
 // Infinity defaults ef to topN when the caller passes none, which degrades
 // to near-greedy descent on large graphs and silently loses recall: on a
 // 60k-row HNSW graph top-10 self-hit was 54% with the default and 94.5%
-// at ef=200 (#22161).
+// at ef=200.
 const defaultDenseEF = 200
 
 // resolveDenseEF picks the ef for a MatchDense call. An explicit
@@ -1886,7 +2071,7 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 	}
 	defer release()
 
-	// Collect chunks from all tables (same as Python's concat_dataframes)
+	// Collect chunks from all tables
 	allChunks := make(map[string]map[string]interface{})
 
 	for _, tblName := range tableNames {
@@ -2130,6 +2315,9 @@ func applyFieldMappings(chunks []map[string]interface{}) {
 		if val, ok := chunk["message_type_kwd"]; ok {
 			chunk["message_type"] = val
 		}
+		if val, ok := chunk["fact_type_kwd"]; ok {
+			chunk["fact_type"] = val
+		}
 		if val, ok := chunk["status_int"]; ok {
 			chunk["status"] = memoryMessageStatusBool(val)
 		}
@@ -2234,6 +2422,10 @@ func mapMemoryMessageStorageFields(row map[string]interface{}) {
 		row["message_type_kwd"] = val
 		delete(row, "message_type")
 	}
+	if val, ok := row["fact_type"]; ok {
+		row["fact_type_kwd"] = val
+		delete(row, "fact_type")
+	}
 	if val, ok := row["status"]; ok {
 		row["status_int"] = memoryMessageStatusInt(val)
 		delete(row, "status")
@@ -2253,6 +2445,10 @@ func normalizeMemoryMessageRows(rows []map[string]interface{}) {
 		if val, ok := row["message_type_kwd"]; ok {
 			row["message_type"] = val
 			delete(row, "message_type_kwd")
+		}
+		if val, ok := row["fact_type_kwd"]; ok {
+			row["fact_type"] = val
+			delete(row, "fact_type_kwd")
 		}
 		if val, ok := row["status_int"]; ok {
 			row["status"] = memoryMessageStatusBool(val)
@@ -2766,9 +2962,9 @@ func isLatinKeyword(keyword string) bool {
 	return keyword != ""
 }
 
-// KNNScores for Infinity - since Infinity normalizes scores during fusion,
-// we just need to return a result structure that GetScores can parse.
-// This matches Python's approach where Infinity doesn't use the two-pass KNN.
+// KNNScores for Infinity - since Infinity normalizes scores during fusion and
+// does not use a two-pass KNN search, return a result structure that GetScores
+// can parse.
 func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{}, queryVector []float64, topK int) (map[string]interface{}, error) {
 	if len(chunks) == 0 {
 		return nil, nil
@@ -2852,6 +3048,7 @@ func convertSelectFields(output []string, isSkillIndex, isMemoryIndex bool) []st
 		"authors_tks":         "authors",
 		"authors_sm_tks":      "authors",
 		"message_type":        "message_type_kwd",
+		"fact_type":           "fact_type_kwd",
 	}
 	if isMemoryIndex {
 		fieldMapping["status"] = "status_int"
@@ -3223,8 +3420,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if memIndex && k == "session_id_contains" {
 			if text, ok := v.(string); ok {
-				pattern := strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(text))
-				cond = append(cond, infinity.RegexFilter("session_id", pattern))
+				cond = append(cond, infinity.RegexFilter("session_id", regexp.QuoteMeta(text)))
 			}
 			continue
 		}
@@ -3236,7 +3432,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 				if prefix == "" {
 					continue
 				}
-				pattern := "^" + strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(prefix))
+				pattern := "^" + regexp.QuoteMeta(prefix)
 				prefixConditions = append(prefixConditions, infinity.RegexFilter("id", pattern))
 			}
 			if len(prefixConditions) > 0 {
@@ -3245,10 +3441,25 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
-		// Handle must_not specially
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range predicate, spelled the same way the update/delete path spells it
+		// (see buildFilterFromCondition). Without this branch the fallback below
+		// stringifies the map into `valid_at_flt='map[lte:1.9e+09]'`, i.e.
+		// compares a numeric column to a string: the as-of / window filter is
+		// lost, and the whole search can fail on the type mismatch.
+		if bounds, ok := v.(map[string]interface{}); ok && k != "must_not" {
+			if expr := buildNumericRangeCondition(k, bounds); expr != "" {
+				cond = append(cond, expr)
+			}
+			continue
+		}
+
+		// Handle must_not specially. Each exclusion in the list form is
+		// negated on its own: negating their conjunction would let a row that
+		// satisfies only one of them through.
 		if k == "must_not" {
-			if m, ok := v.(map[string]interface{}); ok {
-				if expr := equivalentConditionToStrRaw(m, tableColumns, memIndex); expr != "" {
+			for _, exclusion := range types.FilterExclusions(v) {
+				if expr := equivalentConditionToStrRaw(exclusion, tableColumns, memIndex); expr != "" {
 					cond = append(cond, "NOT ("+expr+")")
 				}
 			}
@@ -3330,6 +3541,8 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if k == "message_type" {
 			k = "message_type_kwd"
+		} else if k == "fact_type" {
+			k = "fact_type_kwd"
 		} else if k == "status" {
 			k = "status_int"
 		}
@@ -3418,8 +3631,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 }
 
 // decodeJSONFields converts Infinity JSON-column values back into their Go
-// representation, mirroring Python's read-side parse_json_list for the list
-// columns (infinity_conn.py:937-947): a slice passes through, nil becomes [], a
+// representation for list columns: a slice passes through, nil becomes [], a
 // JSON non-list value is wrapped, a legacy "###" string is split, and object
 // columns such as source_chunk_hashes keep their shape.
 func decodeJSONFields(chunk map[string]interface{}) {
@@ -3633,9 +3845,8 @@ func appendJSONUnique(dst, add []interface{}) []interface{} {
 	return dst
 }
 
-// asJSONList normalizes a list-column value the way Python's parse_json_list
-// does (infinity_conn.py:938-944): a slice passes through unchanged, a nil value
-// becomes [] and any other scalar is wrapped in a single-element list.
+// asJSONList normalizes a list-column value: a slice passes through unchanged,
+// a nil value becomes [], and any other scalar is wrapped in a single-element list.
 func asJSONList(value interface{}) interface{} {
 	if value == nil {
 		return []interface{}{}
@@ -3809,9 +4020,9 @@ func numericSlice(v interface{}) ([]interface{}, bool) {
 // Infinity's `rankfeatures` analyzer reads the root of the value as an array
 // and only inspects object items; a root object fails with INCORRECT_TYPE, so
 // `{"finance":4}` never built ft_tag_feas_rankfeatures. Every table holding
-// tagged chunks was re-inverted and re-failed on each startup, and the
-// tag_feas^<feature>^<weight> boost searched an empty index — tags had no
-// effect on ranking without a rerank model (#22454).
+// tagged chunks would be re-inverted and fail on each startup, and the
+// tag_feas^<feature>^<weight> boost would search an empty index with no
+// effect on ranking without a rerank model.
 //
 // The pairs keep the order the caller marshaled (OrderedTagWeights emits them
 // by descending weight), so the column stays byte-stable for tests and diffs.
@@ -3876,8 +4087,8 @@ func encodeTagFeasColumn(value interface{}) (string, bool) {
 }
 
 // normalizeTagFeasValue folds the array form back into the map every reader of
-// tag_feas expects. Rows written before #22454 hold the object form and are
-// returned unchanged.
+// tag_feas expects. Legacy rows holding the object form are returned
+// unchanged.
 func normalizeTagFeasValue(decoded interface{}) interface{} {
 	entries, ok := decoded.([]interface{})
 	if !ok {
@@ -3918,13 +4129,13 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			// title_kwd is a column of its own in the Infinity mapping: the
 			// compiled wiki/nav rows carry their label there, and nav keys its
 			// cluster updates on it (title_kwd = <cluster name>). Folding it away
-			// into docnm (Python's chunk-title alias, infinity_conn.py:522-527)
-			// wrote ONLY docnm, so on Infinity every reader of title_kwd saw ""
-			// while ES returned the field verbatim: nav labels degraded to the
-			// description's first line and every cluster lookup matched nothing,
-			// so each document opened a new root cluster instead of merging.
-			// Keep the column, and still mirror it into docnm when the row has no
-			// docnm_kwd, preserving the chunk-title search behavior.
+			// into docnm as a chunk-title alias wrote ONLY docnm, so on Infinity
+			// every reader of title_kwd saw "" while ES returned the field verbatim:
+			// nav labels degraded to the description's first line and every cluster
+			// lookup matched nothing, so each document opened a new root cluster
+			// instead of merging. Keep the column, and still mirror it into docnm
+			// when the row has no docnm_kwd, preserving the chunk-title search
+			// behavior.
 			title := utility.ConvertToString(v)
 			d["title_kwd"] = title
 			if _, exists := chunk["docnm_kwd"]; !exists {
@@ -3935,11 +4146,11 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["docnm"] = utility.ConvertToString(v)
 			}
 		case "important_kwd":
-			// Python: list2str(tokens, ",") plus the count of the empty entries
-			// (infinity_conn.py:528-535). The extractor and the tokenizer hand
-			// over a Go-NATIVE []string, which the old []interface{}-only branch
-			// fed to ConvertToString — writing "[a b]" into important_keywords
-			// and leaving important_kwd_empty_count unset.
+			// Format as comma-separated tokens plus the count of empty entries.
+			// The extractor and the tokenizer hand over a Go-native []string,
+			// which the old []interface{}-only branch fed to ConvertToString —
+			// writing "[a b]" into important_keywords and leaving
+			// important_kwd_empty_count unset.
 			parts := utility.ConvertToStringSlice(v)
 			tokens := make([]string, 0, len(parts))
 			emptyCount := 0
@@ -3978,6 +4189,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			d["tag_kwd"] = strings.Join(utility.ConvertToStringSlice(v), "###")
 		case "message_type":
 			d["message_type_kwd"] = v
+		case "fact_type":
+			d["fact_type_kwd"] = v
 		case "status":
 			switch status := v.(type) {
 			case bool:
@@ -4009,9 +4222,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["kb_id"] = v
 			}
 		case "position_int", "page_num_int", "top_int":
-			// Python flattens the position rows and hex-encodes every number
-			// (infinity_conn.py: `[num for row in v for num in row]`, "%08x").
-			// The input may be Go-NATIVE: the ingestion pipeline's addPDFPositions
+			// Flatten the position rows and hex-encode every number ("%08x").
+			// The input may be Go-native: the ingestion pipeline's addPDFPositions
 			// emits []int / [][]int, and those used to miss the
 			// []interface{}-only branch and reach Infinity as a raw tensor
 			// ("Not support to convert Tensor(int64,5) to Varchar", 3049).
@@ -4023,10 +4235,10 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 		case "chunk_data":
 			d["chunk_data"] = utility.ConvertMapToJSONString(v)
 		case "extra":
-			// Python json-encodes a dict-valued `extra` (infinity_conn.py:572-581);
-			// raw, the SDK reads the map as a sparse-vector literal and rejects the
-			// string keys. meta_fields is not a chunk column — InsertMetadata
-			// encodes it on the doc-meta path (infinity/metadata.go).
+			// JSON-encode a map-valued `extra`; raw, the SDK reads the map as a
+			// sparse-vector literal and rejects the string keys. meta_fields is
+			// not a chunk column — InsertMetadata encodes it on the doc-meta path
+			// (infinity/metadata.go).
 			d[k] = utility.ConvertMapToJSONString(v)
 		default:
 			if fieldJSON(k) {
@@ -4088,8 +4300,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 // encodeJSONField renders a json column value as the string Infinity stores. The
 // Go SDK cannot encode a []string constant (3058), so a list is JSON-dumped; a
 // non-list value falls back to the column default ("[]" for the json-list columns,
-// infinity_conn.py:557-558; "{}" for the object one). Strings pass through, so
-// re-transforming a row stays idempotent.
+// "{}" for the object one). Strings pass through, so re-transforming a row
+// stays idempotent.
 func encodeJSONField(fieldName string, value interface{}) interface{} {
 	listField := fieldJSONList(fieldName)
 	fallback := "{}"

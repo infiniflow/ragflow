@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -18,9 +34,17 @@ import (
 
 func insertRenameTestFolder(t *testing.T, id, parentID, tenantID, name, source string) {
 	t.Helper()
+	var datasetID *string
+	if source == string(entity.FileSourceKnowledgebase) && name == ".knowledgebase" {
+		empty := ""
+		datasetID = &empty
+	} else if source == string(entity.FileSourceKnowledgebase) && parentID == "kb-root" && name == "Original" {
+		id := "kb-1"
+		datasetID = &id
+	}
 	if err := dao.DB.Create(&entity.File{
 		ID: id, ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID,
-		Name: name, Type: "folder", SourceType: source,
+		Name: name, Type: "folder", SourceType: source, DatasetID: datasetID,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +266,7 @@ func TestDatasetRenameFolderSurvivesDeletingReusedName(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = req.MultipartForm.RemoveAll() })
-				results, errs := documents.UploadLocalDocuments(ctx, kb, req.MultipartForm.File["file"], "", nil)
+				results, errs := documents.UploadLocalDocuments(ctx, kb, req.MultipartForm.File["file"], "", nil, "")
 				if len(errs) != 0 || len(results) != 1 {
 					t.Fatalf("upload %s: results=%v errors=%v", name, results, errs)
 				}
@@ -255,8 +279,8 @@ func TestDatasetRenameFolderSurvivesDeletingReusedName(t *testing.T) {
 			}
 			a := create("Original")
 			oldDoc, oldFile := upload(a, "a-old.txt")
-			if tc.manualDataset && oldFile.ParentID != manualFolderID {
-				t.Fatal("upload did not reuse user-created dataset folder")
+			if tc.manualDataset && oldFile.ParentID == manualFolderID {
+				t.Fatal("upload adopted user-created dataset folder")
 			}
 			name := "Renamed"
 			if _, code, err := datasets.UpdateDataset(ctx, a.ID, service.UpdateDatasetRequest{Name: &name}); err != nil || code != common.CodeSuccess {
@@ -283,11 +307,26 @@ func TestDatasetRenameFolderSurvivesDeletingReusedName(t *testing.T) {
 			if err := db.Where("id = ?", oldFile.ParentID).Take(&folder).Error; err != nil || folder.Name != "Renamed" {
 				t.Fatalf("A folder missing or incorrectly named: %+v err=%v", folder, err)
 			}
-			if tc.manualDataset && folder.SourceType != "" {
-				t.Fatalf("rename changed folder source: %q", folder.SourceType)
+			if folder.SourceType != string(entity.FileSourceKnowledgebase) {
+				t.Fatalf("generated folder has incorrect source: %q", folder.SourceType)
 			}
-			if kbRootID != "" && folder.ParentID != kbRootID {
+			if tc.manualRoot && folder.ParentID == kbRootID {
+				t.Fatal("upload adopted user-created knowledgebase root")
+			}
+			if kbRootID != "" && !tc.manualRoot && folder.ParentID != kbRootID {
 				t.Fatal("upload did not reuse the expected knowledgebase root")
+			}
+			for _, id := range []string{manualFolderID, kbRootID} {
+				if id == "" {
+					continue
+				}
+				var preserved entity.File
+				if err := db.Where("id = ?", id).Take(&preserved).Error; err != nil {
+					t.Fatalf("pre-existing folder removed: %s: %v", id, err)
+				}
+				if id == manualFolderID && (preserved.Name != "Original" || preserved.SourceType != "" || preserved.DatasetID != nil) {
+					t.Fatalf("user-created folder changed: %+v", preserved)
+				}
 			}
 			for _, check := range []struct {
 				model interface{}

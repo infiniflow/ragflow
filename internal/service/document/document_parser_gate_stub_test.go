@@ -1,5 +1,3 @@
-//go:build !ee
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !ee
+
 package document
 
 import (
@@ -26,12 +26,12 @@ import (
 func TestCommunityParserPreflightDoesNotGateDocuments(t *testing.T) {
 	for _, name := range []string{"drawing.dwg", "template.dwt", "drawing.dxf", "drawing.dxfb", "document.pdf", "notes.txt"} {
 		t.Run(name, func(t *testing.T) {
-			if err := requireDocumentParserFeature(t.Context(), &entity.Document{Name: &name}); err != nil {
+			if err := RequireDocumentParserFeature(t.Context(), &entity.Document{Name: &name}); err != nil {
 				t.Fatalf("community preflight denied %q: %v", name, err)
 			}
 		})
 	}
-	if err := requireDocumentParserFeature(t.Context(), nil); err != nil {
+	if err := RequireDocumentParserFeature(t.Context(), nil); err != nil {
 		t.Fatalf("community no-op preflight: %v", err)
 	}
 }

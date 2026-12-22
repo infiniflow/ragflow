@@ -22,6 +22,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
+	"ragflow/internal/server"
 
 	"github.com/gin-gonic/gin"
 )
@@ -40,6 +42,57 @@ type adminTestResponse struct {
 }
 
 var adminUserDetailTestModels = []any{&entity.User{}}
+
+func TestAdminLoginReturnsCredentialInHeader(t *testing.T) {
+	const signingKey = "test-admin-login-signing-key"
+	t.Setenv(common.EnvRAGFlowSecretKey, signingKey)
+	if err := server.Init(""); err != nil {
+		t.Fatal(err)
+	}
+	db := testutil.SetupTestDB(t, append([]any{&entity.User{}}, adminUserLoginTestModels()...)...)
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+	hash, err := common.GenerateWerkzeugPasswordHash("test-password!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := entity.User{ID: "admin-1", Email: "admin@example.com", Password: &hash, IsActive: "1", IsSuperuser: new(true)}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	router := NewRouter(NewHandler(NewService())).Setup(gin.New())
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/login", strings.NewReader(`{"email":"admin@example.com","password":"test-password!"}`))
+	router.ServeHTTP(recorder, request)
+
+	var response struct {
+		Code common.ErrorCode `json:"code"`
+		Data map[string]any   `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusOK || response.Code != common.CodeSuccess {
+		t.Fatalf("admin login returned HTTP %d, code %v", recorder.Code, response.Code)
+	}
+	if _, exists := response.Data["access_token"]; exists {
+		t.Fatal("admin login response included access_token")
+	}
+	if response.Data["id"] != admin.ID || response.Data["email"] != admin.Email {
+		t.Fatal("admin login response is missing the administrator profile")
+	}
+	session, err := common.ExtractAccessTokenContext(recorder.Header().Get("Authorization"), signingKey)
+	if err != nil {
+		t.Fatal("admin login did not return a valid Authorization header")
+	}
+	saved, err := dao.NewUserDAO().GetByID(t.Context(), db, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.AccessToken == nil || session.AccessToken != *saved.AccessToken {
+		t.Fatal("Authorization header does not match the persisted session")
+	}
+}
 
 func TestListUsersReturnsTotalForEachPage(t *testing.T) {
 	handler := setupAdminUserDetailTest(t)
@@ -73,6 +126,11 @@ func TestListUsersReturnsTotalForEachPage(t *testing.T) {
 			}
 			if recorder.Code != http.StatusOK || response.Code != int(common.CodeSuccess) || response.Total == nil || *response.Total != 12 || len(users) != tt.want {
 				t.Fatalf("unexpected response: %s", recorder.Body.String())
+			}
+			for _, user := range users {
+				if id, ok := user["id"].(string); !ok || id == "" {
+					t.Fatalf("user list row is missing its ID: %v", user)
+				}
 			}
 		})
 	}
@@ -282,6 +340,58 @@ func TestListUsersWithExplicitPagination(t *testing.T) {
 	}
 	if response.Total == nil || *response.Total != 12 || len(users) != 2 {
 		t.Fatalf("page=2&page_size=10 returned %d users (total %v), want 2; body = %s", len(users), response.Total, recorder.Body.String())
+	}
+}
+
+func TestUpdateUserActivateStatusByIDOrEmail(t *testing.T) {
+	handler := setupAdminUserDetailTest(t)
+	router := gin.New()
+	router.PUT("/users/:user_id/status", handler.UpdateUserActivateStatus)
+	for _, tt := range []struct {
+		name, target, body, stored string
+		want                       common.ErrorCode
+	}{
+		{"deactivate", "user-1", `{"enabled":false}`, "0", common.CodeSuccess},
+		{"string", "user-1", `{"enabled":"on"}`, "0", common.CodeBadRequest},
+		{"old field", "user-1", `{"status":true}`, "0", common.CodeBadRequest},
+		{"missing", "user-1", `{}`, "0", common.CodeBadRequest},
+		{"null", "user-1", `{"enabled":null}`, "0", common.CodeBadRequest},
+		{"unknown email", "missing@example.com", `{"enabled":true}`, "0", common.CodeNotFound},
+		{"activate by email", "user@example.com", `{"enabled":true}`, "1", common.CodeSuccess},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/users/"+tt.target+"/status", strings.NewReader(tt.body)))
+			var response adminTestResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response.Code != int(tt.want) {
+				t.Fatalf("response = %s, want code %d (decode error: %v)", recorder.Body, tt.want, err)
+			}
+			user, err := dao.NewUserDAO().GetByID(t.Context(), dao.DB, "user-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if user.IsActive != tt.stored {
+				t.Fatalf("stored active status = %q, want %q", user.IsActive, tt.stored)
+			}
+		})
+	}
+}
+
+func TestAdminCannotChangeOwnPrivilegesByIDOrEmail(t *testing.T) {
+	handler := setupAdminUserDetailTest(t)
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set("user_id", "user-1") })
+	router.PUT("/users/:user_id/admin", handler.GrantAdmin)
+	router.DELETE("/users/:user/admin", handler.RevokeAdmin)
+	for _, identifier := range []string{"user-1", "user@example.com"} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(method, "/users/"+identifier+"/admin", nil))
+			var response adminTestResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response.Code != int(common.CodeConflict) {
+				t.Fatalf("%s %s response = %s, want conflict (decode error: %v)", method, identifier, recorder.Body, err)
+			}
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 )
@@ -804,7 +806,7 @@ func TestExtractorComponent_runEnableMetadata_CrossChunkUnion(t *testing.T) {
 		stubResponse{Content: `{"people":["关羽","张辽"]}`},
 		stubResponse{Content: `{"people":["张辽","刘备"]}`},
 	)
-	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "string"})
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "list"})
 	ck1 := map[string]any{}
 	ck2 := map[string]any{}
 	if err := c.runEnableMetadata(t.Context(), nil, extractorInputs{llmID: "m"}, ck1, "chunk one"); err != nil {
@@ -844,7 +846,7 @@ func TestExtractorComponent_runEnableMetadata_CrossChunkUnion(t *testing.T) {
 // common.SplitCombinedMetadataValues.
 func TestExtractorComponent_runEnableMetadata_CombinedValueSplit(t *testing.T) {
 	withStubChatInvoker(t, stubResponse{Content: `{"people":["关羽、张辽、刘备"]}`})
-	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "string"})
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "list"})
 	ck := map[string]any{}
 	if err := c.runEnableMetadata(t.Context(), nil, extractorInputs{llmID: "m"}, ck, "chunk text"); err != nil {
 		t.Fatalf("runEnableMetadata: %v", err)
@@ -870,6 +872,52 @@ func TestExtractorComponent_runEnableMetadata_CombinedValueSplit(t *testing.T) {
 		if !want[p] {
 			t.Errorf("unexpected %q", p)
 		}
+	}
+}
+
+// TestCoerceMetadataToDeclaredTypes covers the type contract applied to what the
+// model returned: a list field takes a bare scalar, a number field parses a
+// numeric string, and a string field folds a list into one value.
+func TestCoerceMetadataToDeclaredTypes(t *testing.T) {
+	fields := []common.MetadataFieldDef{
+		{Key: "tags", Type: "list"},
+		{Key: "year", Type: "number"},
+		{Key: "author", Type: "string"},
+		{Key: "untyped"},
+	}
+	parsed := map[string]any{
+		"tags":    "solo",
+		"year":    "2024",
+		"author":  []any{"alice", "bob"},
+		"untyped": "kept",
+	}
+
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, fields)
+
+	want := map[string]any{
+		"tags":    []any{"solo"},
+		"year":    int64(2024),
+		"author":  "alice, bob",
+		"untyped": "kept",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, want)
+	}
+}
+
+func TestCoerceMetadataToDeclaredTypesDropsUnrepresentableValues(t *testing.T) {
+	fields := []common.MetadataFieldDef{{Key: "year", Type: "number"}}
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", map[string]any{"year": "many"}, fields)
+	if len(got) != 0 {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want the value dropped", got)
+	}
+}
+
+func TestCoerceMetadataToDeclaredTypesWithoutTypesIsANoOp(t *testing.T) {
+	parsed := map[string]any{"year": "2024"}
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, []common.MetadataFieldDef{{Key: "year"}})
+	if !reflect.DeepEqual(got, parsed) {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, parsed)
 	}
 }
 
@@ -1355,7 +1403,7 @@ func TestExtractorComponent_CallRaw_CustomContextOverride(t *testing.T) {
 
 func openExtractorContextTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -2252,27 +2300,33 @@ func TestExtractor_KeywordsThenTagsSynergy(t *testing.T) {
 }
 
 func TestExtractor_LLMCacheKey(t *testing.T) {
-	k1 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1")
-	k2 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1")
+	k1 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1", "body")
+	k2 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1", "body")
 	if k1 != k2 {
 		t.Errorf("extractorLLMCacheKey should be deterministic: %s != %s", k1, k2)
 	}
 
+	// Body isolation: an edit keeps the id but changes the body.
+	kBodyB := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1", "different body")
+	if k1 == kBodyB {
+		t.Errorf("A different body must produce a different key: %s == %s", k1, kBodyB)
+	}
+
 	// Task type isolation
-	kQuestions := extractorLLMCacheKey("questions", "modelA", "prompt1", "text1")
+	kQuestions := extractorLLMCacheKey("questions", "modelA", "prompt1", "text1", "body")
 	if k1 == kQuestions {
 		t.Errorf("Different task types must produce different keys: %s == %s", k1, kQuestions)
 	}
 
 	// Model isolation
-	kModelB := extractorLLMCacheKey("keywords", "modelB", "prompt1", "text1")
+	kModelB := extractorLLMCacheKey("keywords", "modelB", "prompt1", "text1", "body")
 	if k1 == kModelB {
 		t.Errorf("Different models must produce different keys: %s == %s", k1, kModelB)
 	}
 
 	// NUL separator collision test ("ab", "c") vs ("a", "bc")
-	kColl1 := extractorLLMCacheKey("k", "m", "ab", "c")
-	kColl2 := extractorLLMCacheKey("k", "m", "a", "bc")
+	kColl1 := extractorLLMCacheKey("k", "m", "ab", "c", "body")
+	kColl2 := extractorLLMCacheKey("k", "m", "a", "bc", "body")
 	if kColl1 == kColl2 {
 		t.Errorf("NUL separator should prevent collisions: %s == %s", kColl1, kColl2)
 	}
@@ -2345,5 +2399,24 @@ func TestUserTurnTrimmed(t *testing.T) {
 	systemOnly := []eschema.Message{{Role: eschema.System, Content: "contract"}}
 	if userTurnTrimmed("user text", systemOnly) {
 		t.Fatal("a fitted slice without a user turn must not report trimmed")
+	}
+}
+
+func TestExtractorSkipsImageDescriptions(t *testing.T) {
+	stub := withStubChatInvoker(t, stubResponse{Content: "body summary"})
+	comp, err := NewExtractorComponent(map[string]any{"llm_id": "llm-1", "summary": map[string]any{"enabled": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{
+		{"text": "body", "id": "owner"},
+		{"text": "generated description", "mom_id": "owner", "extra": map[string]any{"source_image_id": "kb-img"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := schema.ChunkCarrierToMaps(out["chunks"])
+	if !ok || len(rows) != 2 || stub.Calls() != 1 || rows[0]["summary"] != "body summary" || rows[1]["summary"] != nil || rows[1]["text"] != "generated description" {
+		t.Fatalf("calls=%d rows=%v", stub.Calls(), rows)
 	}
 }

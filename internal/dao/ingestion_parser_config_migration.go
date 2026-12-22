@@ -12,11 +12,13 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package dao
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -292,7 +294,7 @@ func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model an
 		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batch *gorm.DB, _ int) error {
 			return batch.Transaction(func(tx *gorm.DB) error {
 				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
+					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok {
 						// An empty or absent payload carries nothing to migrate;
 						// a malformed one is rejected so the batch rolls back
@@ -606,8 +608,8 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 	case string:
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" {
-			// Python's ParserConfig declares layout_recognize str with
-			// min_length 1, so an empty string is malformed rather than unset.
+			// layout_recognize requires a non-empty string when provided, so an
+			// empty string is malformed rather than unset.
 			return fmt.Errorf("layout_recognize must not be empty")
 		}
 		if ingestionLayoutModelReference(trimmed) {
@@ -809,8 +811,7 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 			text, _ := role.(string)
 			switch text {
 			case "vectorize":
-				// Python normalizes the retired role name at validation time
-				// (api/utils/validation_utils.py:legacy_vectorize_table_column_role).
+				// Normalize the retired "vectorize" role name to "indexing".
 				normalized[column] = "indexing"
 			case "indexing", "metadata", "both":
 				normalized[column] = text
@@ -844,8 +845,8 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 }
 
 // ingestionLayoutModelReference reports whether a layout_recognize value names a
-// VLM model rather than a parse engine: Python's "<llm>@<instance>@<provider>"
-// composite (normalize_layout_recognizer) or a bare tenant model id.
+// VLM model rather than a parse engine: either a "<llm>@<instance>@<provider>"
+// composite reference or a bare tenant model id.
 func ingestionLayoutModelReference(raw string) bool {
 	if strings.Contains(raw, "@") {
 		return true
@@ -886,6 +887,14 @@ func convertIngestionChunker(config map[string]any, target builtinIngestionTarge
 	return convertIngestionParentChild(config, target, writes, row)
 }
 
+func ingestionConfigInt(raw any) (int, bool) {
+	if n, ok := raw.(json.Number); ok {
+		f, err := n.Float64()
+		return int(f), err == nil
+	}
+	return common.ToInt(raw)
+}
+
 // convertIngestionChunkTokenNum maps the flat token count onto the target
 // chunker's own param name. The meaning is not uniform across chunkers, so each
 // case states its own mapping or refuses.
@@ -896,7 +905,7 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 		// supplies: nothing is lost by deleting the flat key.
 		return
 	}
-	size, valid := common.ToInt(raw)
+	size, valid := ingestionConfigInt(raw)
 	if !valid {
 		row.retire("chunk_token_num", fmt.Sprintf("%v is not an integer", raw))
 		return
@@ -918,10 +927,10 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 		}
 		writes.set(target.chunkerNode, "chunk_token_size", size)
 	case "TitleChunker":
-		// Python's chunk_token_num was a naive_merge target; Go's
-		// chunk_token_cap is a hard ceiling. Values outside the accepted range,
-		// including 0, are not valid caps in Go, so drop the setting and keep
-		// the template default (512).
+		// Legacy chunk_token_num was a naive_merge target, whereas
+		// chunk_token_cap is a hard ceiling. Values outside the accepted
+		// 128..8000 range, including 0, are not valid caps, so drop the setting
+		// and keep the template default (512).
 		if size < 128 || size > 8000 {
 			row.retire("chunk_token_num", fmt.Sprintf("%d is outside the title chunker's accepted 128..8000 range", size))
 			return
@@ -998,7 +1007,7 @@ func convertIngestionContextSizes(config map[string]any, target builtinIngestion
 			row.retire(key, fmt.Sprintf("%s has no context size parameter", target.chunker))
 			continue
 		}
-		size, valid := common.ToInt(raw)
+		size, valid := ingestionConfigInt(raw)
 		if !valid || size < 0 {
 			row.retire(key, fmt.Sprintf("%v is not a non-negative integer", raw))
 			continue
@@ -1114,17 +1123,17 @@ func decodePythonChildDelimiter(text string) string {
 }
 
 // convertIngestionTokenizer moves the filename weight onto the row's tokenizer.
-// A null weight is left alone: Go's default (0.1) is Python's default too, and
+// A null weight is left alone so the tokenizer default (0.1) applies, and
 // the flat key is deleted either way.
 func convertIngestionTokenizer(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
 	raw, ok := config["filename_embd_weight"]
 	if !ok {
 		return nil
 	}
-	// search_method and fields belong to the flow Tokenizer component in Python
-	// too; the flat config never carried them, so they are neither migrated nor
-	// deleted here (the extractor migration leaves topn_tags/tag_kb_ids alone for
-	// the same reason).
+	// search_method and fields belong to the flow Tokenizer component; the flat
+	// config never carried them, so they are neither migrated nor deleted here
+	// (the extractor migration leaves topn_tags/tag_kb_ids alone for the same
+	// reason).
 	if raw == nil {
 		return nil
 	}
@@ -1177,10 +1186,17 @@ func hasLegacyExtractorNodeFlatKey(params map[string]any) bool {
 	return ok && !isExtractorMetadataGroupValue(raw)
 }
 
-// migrateExtractorConfig rewrites Python's top-level extraction settings.
-// Existing node fields win over flat Python values. A modular metadata transport
-// object replaces node metadata, matching ApplyComponentScopedParserConfig.
-// Unsupported inputs return an error before the config is mutated.
+// BuiltinIngestionExtractorNode returns the component that owns extraction
+// settings for a built-in parser, or an empty string if it has no Extractor.
+func BuiltinIngestionExtractorNode(parserID string) string {
+	return ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))].extractorNode
+}
+
+// migrateExtractorConfig rewrites legacy top-level extraction settings.
+// Existing node fields win over flat top-level values. A modular metadata
+// transport object replaces node metadata, matching
+// ApplyComponentScopedParserConfig. Unsupported inputs return an error before
+// the config is mutated.
 func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *string) (bool, error) {
 	if !hasExtractorFlatKey(config) {
 		return false, nil
@@ -1190,11 +1206,10 @@ func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *
 	var newNode map[string]any
 	var extractorNode string
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
-		target, ok := ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))]
-		if !ok || target.extractorNode == "" {
+		extractorNode = BuiltinIngestionExtractorNode(parserID)
+		if extractorNode == "" {
 			return false, nil
 		}
-		extractorNode = target.extractorNode
 		if raw, exists := config[extractorNode]; exists {
 			node, ok := raw.(map[string]any)
 			if !ok {
@@ -1403,22 +1418,8 @@ func extractorTopN(field string, raw any) (int, error) {
 	if raw == nil {
 		return 0, nil
 	}
-	var value float64
-	switch typed := raw.(type) {
-	case float64:
-		value = typed
-	case float32:
-		value = float64(typed)
-	case int:
-		value = float64(typed)
-	case int32:
-		value = float64(typed)
-	case int64:
-		value = float64(typed)
-	default:
-		return 0, fmt.Errorf("%s must be a non-negative integer", field)
-	}
-	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || math.Trunc(value) != value {
+	value, ok := common.ToFloat(raw)
+	if _, text := raw.(string); text || !ok || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || math.Trunc(value) != value {
 		return 0, fmt.Errorf("%s must be a non-negative integer", field)
 	}
 	return int(value), nil
@@ -1441,25 +1442,9 @@ func extractorBool(field string, raw any) (bool, error) {
 		return false, nil
 	case bool:
 		return value, nil
-	case float64:
-		if value == 0 || value == 1 {
-			return value == 1, nil
-		}
-	case float32:
-		if value == 0 || value == 1 {
-			return value == 1, nil
-		}
-	case int:
-		if value == 0 || value == 1 {
-			return value == 1, nil
-		}
-	case int32:
-		if value == 0 || value == 1 {
-			return value == 1, nil
-		}
-	case int64:
-		if value == 0 || value == 1 {
-			return value == 1, nil
+	case float64, float32, int, int32, int64, json.Number:
+		if n, ok := common.ToFloat(value); ok && (n == 0 || n == 1) {
+			return n == 1, nil
 		}
 	}
 	return false, fmt.Errorf("%s must be bool or 0/1", field)

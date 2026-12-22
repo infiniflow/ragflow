@@ -796,3 +796,10 @@ func (z *ZhipuAIModel) ShowTask(ctx context.Context, taskID string, apiConfig *A
 func (z *ZhipuAIModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	return nil, fmt.Errorf("%s: no such method: Decide", z.Name())
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. The endpoint
+// comes from the instance URL or the catalog URL map; neither is a process
+// environment or localhost fallback.
+func (z *ZhipuAIModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	return z.baseModel.GetBaseURL(apiConfig)
+}

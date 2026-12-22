@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -33,9 +35,11 @@ import (
 )
 
 const (
-	reconcileInterval       = 10 * time.Second
-	channelFinalSendTimeout = 30 * time.Second
-	channelShutdownTimeout  = 30 * time.Second
+	reconcileInterval          = 10 * time.Second
+	channelFinalSendTimeout    = 30 * time.Second
+	channelShutdownTimeout     = 30 * time.Second
+	weComFinalSendAttempts     = 3
+	weComFinalSendRetryInitial = 100 * time.Millisecond
 )
 
 type runningChannel struct {
@@ -48,6 +52,8 @@ type failedChannel struct {
 	attempts    int
 	nextRetryAt time.Time
 }
+
+type admittedChannelMessageKey struct{}
 
 type Runtime struct {
 	completionClient *service.ChatChannelRESTClient
@@ -242,6 +248,24 @@ func (r *Runtime) clearStartFailure(accountID string) {
 	delete(r.failed, accountID)
 }
 
+// admitChannelMessage registers work before a webhook acknowledges the
+// callback, so shutdown cannot close admission after WeCom receives 200.
+func (r *Runtime) admitChannelMessage(ctx context.Context) (context.Context, func(), error) {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return ctx, nil, context.Canceled
+	}
+	r.messages.Add(1)
+	r.mu.Unlock()
+	return context.WithValue(ctx, admittedChannelMessageKey{}, true), r.messages.Done, nil
+}
+
+func isChannelMessageAdmitted(ctx context.Context) bool {
+	admitted, _ := ctx.Value(admittedChannelMessageKey{}).(bool)
+	return admitted
+}
+
 type desiredChannel struct {
 	channel     string
 	credential  map[string]any
@@ -250,7 +274,7 @@ type desiredChannel struct {
 
 // desiredChannels loads enabled chat-channel rows and reduces them to runtime configuration.
 func desiredChannels(ctx context.Context) (map[string]desiredChannel, error) {
-	rows, err := dao.NewChatChannel().ListActive(ctx, dao.DB)
+	rows, err := dao.NewChatChannelDAO().ListActive(ctx, dao.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -289,16 +313,19 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 	if ch == nil {
 		return nil
 	}
+	if wecom, ok := ch.(*wecomChannel); ok {
+		wecom.setMessageAdmission(r.admitChannelMessage)
+	}
 
 	ch.SetMessageHandler(func(ctx context.Context, msg core.IncomingMessage) error {
-		r.mu.Lock()
-		if r.stopping {
-			r.mu.Unlock()
-			return context.Canceled
+		if !isChannelMessageAdmitted(ctx) {
+			admittedCtx, release, err := r.admitChannelMessage(ctx)
+			if err != nil {
+				return err
+			}
+			ctx = admittedCtx
+			defer release()
 		}
-		r.messages.Add(1)
-		r.mu.Unlock()
-		defer r.messages.Done()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -341,7 +368,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 			MessageID: msg.MessageID,
 			SenderID:  msg.SenderID,
 			Text:      msg.Text,
-		}, onDelta)
+		}, onDelta, thinkingNotifier(ctx, ch, msg))
 
 		if text != nil {
 			// Streaming updates may have been coalesced. Make the final snapshot
@@ -368,7 +395,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelFinalSendTimeout)
 		defer cancel()
 		outgoing.Text = answer
-		return ch.Send(sendCtx, outgoing)
+		return sendChannelAnswer(sendCtx, ch, outgoing)
 	})
 	if err = ch.Start(ctx); err != nil {
 		return err
@@ -379,6 +406,65 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 	common.Info("started chat channel", zap.String("channel", ch.ChannelID()), zap.String("account_id", accountID))
 	return nil
 }
+
+// thinkingPlaceholder is the interim WeCom reply posted while a completion runs.
+const thinkingPlaceholder = "🤔 开始思考..."
+
+// thinkingNotifier posts the interim "thinking" reply while the bound Chat or
+// Agent is still working. Only WeCom sends it; other channels return nil so the
+// bridge keeps a single code path.
+func thinkingNotifier(ctx context.Context, ch core.Channel, msg core.IncomingMessage) func() error {
+	if ch.ChannelID() != "wecom" {
+		return nil
+	}
+	return func() error {
+		return ch.Send(ctx, core.OutgoingMessage{
+			ChatID:           msg.ChatID,
+			Text:             thinkingPlaceholder,
+			ReplyToMessageID: msg.MessageID,
+		})
+	}
+}
+
+// sendChannelAnswer retries WeCom's final delivery without rerunning the
+// completed Chat or Agent turn. Other channels keep their existing one-shot
+// delivery behavior.
+func sendChannelAnswer(ctx context.Context, ch core.Channel, msg core.OutgoingMessage) error {
+	if ch.ChannelID() != "wecom" {
+		return ch.Send(ctx, msg)
+	}
+	delay := weComFinalSendRetryInitial
+	var err error
+	attempts := 0
+	for attempt := 1; attempt <= weComFinalSendAttempts; attempt++ {
+		attempts = attempt
+		if err = ch.Send(ctx, msg); err == nil {
+			return nil
+		}
+		if attempt == weComFinalSendAttempts || !isRetryableChannelMessageError(err) {
+			break
+		}
+		if !waitForContext(ctx, delay) {
+			break
+		}
+		delay *= 2
+	}
+	return &weComFinalSendError{attempts: attempts, err: err}
+}
+
+// weComFinalSendError marks an exhausted final-delivery retry. The turn has
+// already run, so callback redelivery must not execute it again.
+type weComFinalSendError struct {
+	attempts int
+	err      error
+}
+
+func (e *weComFinalSendError) Error() string {
+	return fmt.Sprintf("deliver WeCom answer after %d attempts: %v", e.attempts, e.err)
+}
+
+func (e *weComFinalSendError) Unwrap() error   { return e.err }
+func (e *weComFinalSendError) Retryable() bool { return false }
 
 // buildChannel constructs the platform-specific channel implementation for one chat_channel row.
 func buildChannel(accountID string, wanted desiredChannel) (core.Channel, error) {

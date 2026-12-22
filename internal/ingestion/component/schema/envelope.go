@@ -1,18 +1,27 @@
-// Copyright 2025 Infiniflow, Inc. All rights reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package schema
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+)
 
 // Canonical envelope keys. The canvas Component.Invoke contract keeps the
 // envelope as map[string]any, but each well-known key carries a single typed
@@ -76,4 +85,77 @@ func ChunkCarrierToMaps(v any) ([]map[string]any, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func chunkInputFields(inputs map[string]any) map[string]any {
+	fields := maps.Clone(inputs)
+	delete(fields, "_created_time")
+	delete(fields, "_elapsed_time")
+	return fields
+}
+
+// decodeChunkInputs consumes a private field map. Each decoded row's mutable
+// fields belong to the consumer. Other input shapes follow JSON decoding rules.
+func decodeChunkInputs(metadata map[string]any, dest any, chunks, items *[]ChunkDoc) error {
+	for _, field := range []struct {
+		key string
+		out *[]ChunkDoc
+	}{{KeyChunks, chunks}, {KeyParseItems, items}} {
+		// Leave case-insensitive aliases together for encoding/json to resolve.
+		if hasChunkKeyAlias(metadata, field.key) {
+			continue
+		}
+		switch rows := metadata[field.key].(type) {
+		case []map[string]any:
+			if rows != nil {
+				docs, _, err := ChunkDocsFromAny(rows)
+				if err != nil {
+					return err
+				}
+				*field.out = docs
+			}
+		case []ChunkDoc:
+			if rows != nil {
+				docs := make([]ChunkDoc, len(rows))
+				if err := decodeChunkRows(docs, rows); err != nil {
+					return err
+				}
+				*field.out = docs
+			}
+		default:
+			continue
+		}
+		delete(metadata, field.key)
+	}
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dest)
+}
+
+// dst may be src when the caller owns its backing array.
+func decodeChunkRows(dst, src []ChunkDoc) error {
+	for i, row := range src {
+		m, err := row.wireMapErr()
+		if err != nil {
+			return err
+		}
+		dst[i], err = ChunkDocFromMap(m)
+		if err != nil {
+			return err
+		}
+		// Figures are runtime-only and do not pass through the wire format.
+		dst[i].Figures = slices.Clone(row.Figures)
+	}
+	return nil
+}
+
+func hasChunkKeyAlias(fields map[string]any, key string) bool {
+	for k := range fields {
+		if k != key && strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
 }

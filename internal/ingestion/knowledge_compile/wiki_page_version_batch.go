@@ -25,6 +25,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
 // artifactVersionBatch collects the wiki page changes one compile batch produces
@@ -57,6 +58,36 @@ type artifactVersionBatch struct {
 	// written and retracted in one batch keeps only its last state (see add).
 	removals []string
 	removed  map[string]struct{}
+	// stagingRows are the document-level wiki pages and sections the batch
+	// rewrote. They keep a chunk history of their own - a page belongs to its
+	// document's chunks, not to the page commit chain - and they are stamped with
+	// the version the batch closes, the same one the dataset-level rows take.
+	stagingRows []artifactStagingRows
+	// stagingRemovals are the document-level pages the batch retracted.
+	stagingRemovals []artifactStagingRemoval
+	// activeStates are the compile pointers the batch moved. They belong to the
+	// same version as the pages they point at: a pointer recorded later than the
+	// rows it names is invisible to a restore of that version, and a compile
+	// without a pointer regenerates the whole document.
+	activeStates []kccommon.WikiMapActiveState
+}
+
+// artifactStagingRows is one document's worth of wiki rows waiting for the version
+// its batch closes.
+type artifactStagingRows struct {
+	datasetID   string
+	documentID  string
+	embeddingID string
+	language    string
+	rows        []map[string]any
+}
+
+// artifactStagingRemoval is one document's retracted pages, waiting for the same
+// version.
+type artifactStagingRemoval struct {
+	datasetID  string
+	documentID string
+	ids        []string
 }
 
 type artifactVersionBatchKey struct{}
@@ -109,6 +140,45 @@ func inArtifactVersionBatch(ctx context.Context) bool {
 	return ok && batch != nil
 }
 
+// RecordWikiStagingChanges stages the document-level wiki rows one writer call
+// produced for the version its compile batch will close, and reports whether it did.
+//
+// A caller outside a batch keeps its own path: it has no version to share, and the
+// rows it writes still need one. Inside a batch, staging them here is what keeps the
+// pages, their retractions and the compile pointer on a single version - a restore
+// of that version then gets all three, instead of pages without the pointer that
+// says which plan they came from.
+func RecordWikiStagingChanges(ctx context.Context, datasetID, documentID, embeddingID, language string, rows []map[string]any) bool {
+	batch, ok := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch)
+	if !ok || batch == nil {
+		return false
+	}
+	batch.addWikiStaging(datasetID, documentID, embeddingID, language, rows)
+	return true
+}
+
+// RecordWikiStagingRemovals stages the document-level pages a merge retracted for
+// the version its compile batch will close. It reports whether it did.
+func RecordWikiStagingRemovals(ctx context.Context, datasetID, documentID string, ids []string) bool {
+	batch, ok := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch)
+	if !ok || batch == nil {
+		return false
+	}
+	batch.addWikiStagingRemovals(datasetID, documentID, ids)
+	return true
+}
+
+// RecordWikiActiveStates stages the compile pointers a merge moved for the version
+// its compile batch will close. It reports whether it did.
+func RecordWikiActiveStates(ctx context.Context, states []kccommon.WikiMapActiveState) bool {
+	batch, ok := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch)
+	if !ok || batch == nil {
+		return false
+	}
+	batch.addWikiActiveStates(states)
+	return true
+}
+
 func (b *artifactVersionBatch) add(changes []entity.DatasetVersionChange) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -123,14 +193,61 @@ func (b *artifactVersionBatch) add(changes []entity.DatasetVersionChange) {
 	}
 }
 
+// addWikiStaging rows the document-level pages one writer call rewrote into this
+// batch, so they land on the version the batch closes rather than on the version
+// of the edit that scheduled the compile.
+func (b *artifactVersionBatch) addWikiStaging(datasetID, documentID, embeddingID, language string, rows []map[string]any) {
+	if len(rows) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stagingRows = append(b.stagingRows, artifactStagingRows{
+		datasetID:   datasetID,
+		documentID:  documentID,
+		embeddingID: embeddingID,
+		language:    language,
+		rows:        append([]map[string]any(nil), rows...),
+	})
+}
+
+// addWikiStagingRemovals routes the document-level pages a merge retracted to the
+// batch, under the same version as the pages it rewrote.
+func (b *artifactVersionBatch) addWikiStagingRemovals(datasetID, documentID string, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stagingRemovals = append(b.stagingRemovals, artifactStagingRemoval{
+		datasetID:  datasetID,
+		documentID: documentID,
+		ids:        append([]string(nil), ids...),
+	})
+}
+
+// addWikiActiveStates routes the compile pointers a merge moved to the batch.
+func (b *artifactVersionBatch) addWikiActiveStates(states []kccommon.WikiMapActiveState) {
+	if len(states) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.activeStates = append(b.activeStates, states...)
+}
+
 func (b *artifactVersionBatch) flush(ctx context.Context) {
 	b.mu.Lock()
 	changes := append([]entity.DatasetVersionChange(nil), b.changes...)
 	rows := append([]map[string]any(nil), b.rows...)
 	removals := append([]string(nil), b.removals...)
+	stagingRows := append([]artifactStagingRows(nil), b.stagingRows...)
+	stagingRemovals := append([]artifactStagingRemoval(nil), b.stagingRemovals...)
+	activeStates := append([]kccommon.WikiMapActiveState(nil), b.activeStates...)
 	kb := b.kb
 	b.mu.Unlock()
-	if len(changes) == 0 && len(rows) == 0 && len(removals) == 0 {
+	if len(changes) == 0 && len(rows) == 0 && len(removals) == 0 &&
+		len(stagingRows) == 0 && len(stagingRemovals) == 0 && len(activeStates) == 0 {
 		return
 	}
 	// The batch's context can already be cancelled (shutdown, lease lost): the
@@ -174,6 +291,44 @@ func (b *artifactVersionBatch) flush(ctx context.Context) {
 	}
 	if artifactRemovalRecorder != nil && len(removals) > 0 {
 		artifactRemovalRecorder(writeCtx, kb, version, removals)
+	}
+	// The document-level pages take the same version as the dataset-level rows
+	// above: one regeneration, one version, for every state it moved.
+	if wikiStagingVersionRecorder != nil {
+		for _, staging := range stagingRows {
+			if err := wikiStagingVersionRecorder(writeCtx, staging.datasetID, version,
+				staging.embeddingID, staging.language, staging.rows); err != nil {
+				common.Warn("knowledge_compile: failed to record the wiki staging versions",
+					zap.String("dataset_id", staging.datasetID),
+					zap.String("document_id", staging.documentID),
+					zap.Int64("dataset_version", version),
+					zap.Int("rows", len(staging.rows)),
+					zap.Error(err))
+			}
+		}
+	}
+	if wikiStagingRemovalRecorder != nil {
+		for _, removal := range stagingRemovals {
+			if err := wikiStagingRemovalRecorder(writeCtx, removal.datasetID, removal.documentID,
+				version, removal.ids); err != nil {
+				common.Warn("knowledge_compile: failed to record the retracted wiki pages",
+					zap.String("dataset_id", removal.datasetID),
+					zap.String("document_id", removal.documentID),
+					zap.Int64("dataset_version", version),
+					zap.Int("rows", len(removal.ids)),
+					zap.Error(err))
+			}
+		}
+	}
+	// Last, and on the same version: the pointer names the plan the pages above
+	// were written from, so a restore that reads it back finds them together.
+	if wikiActiveVersionRecorder != nil && len(activeStates) > 0 {
+		if err := wikiActiveVersionRecorder(writeCtx, version, activeStates); err != nil {
+			common.Warn("knowledge_compile: failed to record the active MAP state",
+				zap.Int64("dataset_version", version),
+				zap.Int("documents", len(activeStates)),
+				zap.Error(err))
+		}
 	}
 }
 

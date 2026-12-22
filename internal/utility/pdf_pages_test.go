@@ -1,6 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package utility
 
 import (
+	"encoding/json"
 	"math"
 	"reflect"
 	"testing"
@@ -34,6 +51,7 @@ func TestNormalizePDFPages(t *testing.T) {
 		{"unsorted input sorted", f64([2]float64{400, 500}, [2]float64{1, 100}), [][]int{{1, 100}, {400, 500}}},
 		{"int accepted", []any{[]any{1, 100}}, [][]int{{1, 100}}},
 		{"int64 accepted", []any{[]any{int64(1), int64(100)}}, [][]int{{1, 100}}},
+		{"JSON numbers", []any{[]any{json.Number("1"), json.Number("3.0")}}, [][]int{{1, 3}}},
 		{"single page range", f64([2]float64{5, 5}), [][]int{{5, 5}}},
 	}
 	for _, c := range validCases {
@@ -82,6 +100,8 @@ func TestNormalizePDFPages(t *testing.T) {
 		{"non-numeric", []any{[]any{"a", "b"}}},
 		{"fractional start", f64([2]float64{1.5, 3})},
 		{"fractional end", f64([2]float64{1, 3.5})},
+		{"fractional JSON endpoint", []any{[]any{1, json.Number("3.5")}}},
+		{"overflowing JSON endpoint", []any{[]any{1, json.Number("1e999")}}},
 		{"boolean endpoint", []any{[]any{true, 3}}},
 		{"string endpoint", []any{[]any{1, "3"}}},
 		{"null endpoint", []any{[]any{1, nil}}},

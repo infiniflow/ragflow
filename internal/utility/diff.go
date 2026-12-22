@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	// unifiedDiffContextLines is how many unchanged lines surround a change,
-	// matching Python's difflib.unified_diff default.
+	// unifiedDiffContextLines is how many unchanged lines surround a change
+	// (standard unified-diff default).
 	unifiedDiffContextLines = 3
 
 	// unifiedDiffMaxCells bounds the LCS table. Chunk content is small by
@@ -44,8 +44,8 @@ type unifiedDiffLine struct {
 // texts. An empty string means the texts are identical, which lets callers use
 // the result itself as the "changed" flag.
 //
-// The output is the format produced by Python's difflib.unified_diff, so the
-// frontend's unified-diff renderer parses it without a dedicated code path.
+// The output uses standard unified-diff formatting so the frontend's
+// unified-diff renderer parses it without a dedicated code path.
 func UnifiedDiff(oldText, newText string) string {
 	oldLines := strings.Split(oldText, "\n")
 	newLines := strings.Split(newText, "\n")

@@ -51,8 +51,8 @@ func (s *stubDispatchAnalyzer) Health() bool { return true }
 func TestPDFParserConfigureFromSetupDeepDocInstance(t *testing.T) {
 	var p PDFParser
 	p.ConfigureFromSetup(map[string]any{
-		"parse_method":        "deepdoc",
-		"deepdoc_instance_id": "0123456789abcdef0123456789abcdef",
+		"parse_method":      "deepdoc",
+		"layout_recognizer": "0123456789abcdef0123456789abcdef",
 	})
 	if p.DeepDocInstanceID != "0123456789abcdef0123456789abcdef" {
 		t.Errorf("DeepDocInstanceID = %q, want the setup value", p.DeepDocInstanceID)
@@ -60,7 +60,10 @@ func TestPDFParserConfigureFromSetupDeepDocInstance(t *testing.T) {
 
 	// composite key (in-memory reference) is a plain string too.
 	var p2 PDFParser
-	p2.ConfigureFromSetup(map[string]any{"deepdoc_instance_id": "deepdoc@default@infiniflow"})
+	p2.ConfigureFromSetup(map[string]any{
+		"parse_method":      "deepdoc",
+		"layout_recognizer": "deepdoc@default@infiniflow",
+	})
 	if p2.DeepDocInstanceID != "deepdoc@default@infiniflow" {
 		t.Errorf("DeepDocInstanceID = %q, want composite key", p2.DeepDocInstanceID)
 	}

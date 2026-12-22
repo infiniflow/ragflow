@@ -18,7 +18,6 @@ package dao
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -50,6 +49,16 @@ func (dao *ChatDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resource
 // ListByQueryScope applies the permission scope before counting and paginating.
 func (dao *ChatDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
 	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords, id, name)
+}
+
+func (dao *ChatDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.ChatOwnerFilter, error) {
+	owners := make([]*entity.ChatOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Chat{}).
+		Select("dialog.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON dialog.user_id = owner.id").
+		Group("dialog.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
 }
 
 func (dao *ChatDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
@@ -152,42 +161,6 @@ func (dao *ChatDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, upda
 		}
 	}
 	return nil
-}
-
-// UpdateManyByID updates multiple chats by ID (batch update)
-func (dao *ChatDAO) UpdateManyByID(ctx context.Context, db *gorm.DB, updates []map[string]interface{}) error {
-	if len(updates) == 0 {
-		return nil
-	}
-
-	// Use transaction for batch update
-	tx := db.WithContext(ctx).Begin()
-	if tx.Error != nil {
-		return tx.Error
-	}
-
-	for _, update := range updates {
-		id, ok := update["id"].(string)
-		if !ok {
-			tx.Rollback()
-			return fmt.Errorf("invalid id in update")
-		}
-
-		// Remove id from updates map
-		updatesWithoutID := make(map[string]interface{})
-		for k, v := range update {
-			if k != "id" {
-				updatesWithoutID[k] = v
-			}
-		}
-
-		if err := tx.Model(&entity.Chat{}).Where("id = ?", id).Updates(updatesWithoutID).Error; err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-
-	return tx.Commit().Error
 }
 
 // GetAllDialogIDsByTenantID gets all dialog IDs by tenant ID
