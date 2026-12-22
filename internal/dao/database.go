@@ -848,6 +848,30 @@ func autoMigrateModels() []interface{} {
 		// from these tables at runtime, so the Go side must guarantee they exist.
 		&entity.CompilationTemplate{},
 		&entity.CompilationTemplateGroup{},
+		// Published model snapshots. Compilation reads the snapshot named by
+		// compilation_template.version, so the table has to exist before the
+		// first publish and not only when a model is restored.
+		&entity.CompilationTemplateVersion{},
+		// Which compilation models each dataset compiles against. The model
+		// library answers "what breaks if I change this" from this table, so it
+		// is created here and backfilled once from parser_config.
+		&entity.DatasetModelRef{},
+		// Action execution: the tool mapping and the audit trail. Kept out of the
+		// engine because neither is derived from the corpus — a recompile must not
+		// be able to rewrite which tool runs an action, and an audit row must
+		// outlive the row it talks about.
+		&entity.OntologyActionBinding{},
+		&entity.OntologyActionExecution{},
+		&entity.OntologyActionContractEdit{},
+		// The measured half of a model, written when a compile finishes. Kept out
+		// of the engine for the same reason as the action tables: the numbers
+		// describe a scope that may be recompiled, and a recompile must replace
+		// them rather than accumulate a second copy.
+		&entity.OntologyInsight{},
+		// A decision, unlike a measurement: dismissing a finding has to outlive
+		// the compile that produced it, or the list trains its reader to ignore
+		// it.
+		&entity.OntologyDriftDismissal{},
 		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
 		&entity.CodexThreadMap{},
 	}
@@ -1078,12 +1102,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	// Older databases may still need this column after legacy schema convergence.
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
-	}
-	// Seed built-in agent templates so the Go backend can serve the
-	// "create agent from template" catalogue without relying on Python-side
-	// initialization.
-	if err = SeedCanvasTemplates(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
 	}
 	return nil
 }

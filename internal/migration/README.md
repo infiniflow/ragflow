@@ -18,8 +18,10 @@ For example, `v000042_add_index.go` registers ID 42. The largest registered
 ID becomes `appDatabaseVersion`.
 
 An enterprise migration uses `vNNNNNN_description_ee.go` with the `ee` build tag
-and a matching `vNNNNNN_description_ee_stub.go` with `!ee`. Each edition
-registers that ID once.
+and registers itself without a community stub when no shared caller needs it.
+Existing reserved IDs retain their `!ee` files. Each compiled ID registers once.
+An EE-only migration can raise the database version above the community binary;
+switching that database back to an older-version binary is rejected.
 
 Keep the schema definitions used by each step local to the migration. Treat
 shipped versions as immutable. Make each step safe to retry because a
