@@ -612,6 +612,29 @@ func TestSitemapConnectorOpenPruneNestingLimits(t *testing.T) {
 		})
 	}
 
+	// A shared intermediate index first reached near the depth limit, and again
+	// by a shorter path later, must be expanded by the shorter path whichever
+	// reference comes first.
+	t.Run("shared index reached by a shorter path later", func(t *testing.T) {
+		const shared = "https://example.com/shared.xml"
+		for name, refs := range map[string][]string{
+			"deep chain first":   {deepChain, shared},
+			"shared index first": {shared, deepChain},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fixture := chain(refs...)
+				// index-(maxSitemapDepth-2) -> shared -> leaf puts leaf past the limit by that path.
+				fixture[fmt.Sprintf("https://example.com/index-%d.xml", maxSitemapDepth-2)] = [2]string{"application/xml", indexOpen + `<sitemap><loc>` + shared + `</loc></sitemap></sitemapindex>`}
+				fixture[shared] = [2]string{"application/xml", indexOpen + `<sitemap><loc>` + direct + `</loc></sitemap></sitemapindex>`}
+				connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+				want := expectedSitemapSourceIDs("https://example.com/a")
+				if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, want) {
+					t.Fatalf("prune snapshot = %v, want %v", got, want)
+				}
+			})
+		}
+	})
+
 	t.Run("fetch limit leaves children unfetched", func(t *testing.T) {
 		var children strings.Builder
 		wide := sitemapFixture{}
@@ -623,6 +646,50 @@ func TestSitemapConnectorOpenPruneNestingLimits(t *testing.T) {
 		connector := newSitemapTestConnector(t, map[string]any{}, wide)
 		if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil || !strings.Contains(err.Error(), "incomplete") {
 			t.Fatalf("OpenPrune error = %v, want an incomplete listing error", err)
+		}
+	})
+}
+
+// TestSitemapConnectorOpenPruneRejectsMalformedXML verifies that a response
+// the lenient parser would read as an empty sitemap is refused for prune, since
+// an empty snapshot deletes every indexed document, while a valid empty
+// sitemap is still accepted and a sync keeps reading the leniently parsed one.
+func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	cases := map[string]string{
+		"mismatched end tag":           `<urlset` + ns + `></sitemapindex>`,
+		"url inside a sitemapindex":    `<sitemapindex` + ns + `><url><loc>https://example.com/a</loc></url></sitemapindex>`,
+		"sitemap inside a urlset":      `<urlset` + ns + `><sitemap><loc>https://example.com/child.xml</loc></sitemap></urlset>`,
+		"mismatched child end tag":     `<urlset` + ns + `><url><loc>https://example.com/a</lastmod></url></urlset>`,
+		"truncated document":           `<urlset` + ns + `><url><loc>https://example.com/a</loc></url>`,
+		"unknown entity in a location": `<urlset` + ns + `><url><loc>https://example.com/a&nbsp;b</loc></url></urlset>`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", body}}
+			connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+			if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil || !strings.Contains(err.Error(), "failed to parse sitemap XML") {
+				t.Fatalf("OpenPrune error = %v, want a parse error", err)
+			}
+		})
+	}
+
+	t.Run("lenient sync still reads the same body", func(t *testing.T) {
+		fixture := sitemapFixture{
+			"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</lastmod></url></urlset>`},
+		}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		entries, err := connector.listEntries(t.Context(), false)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("listEntries(complete=false) = %v, %v, want the entries it could read", entries, err)
+		}
+	})
+
+	t.Run("valid empty sitemapindex is an empty snapshot", func(t *testing.T) {
+		fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<sitemapindex` + ns + `></sitemapindex>`}}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+			t.Fatalf("prune snapshot of an empty sitemapindex = %v, want none", got)
 		}
 	})
 }
@@ -856,18 +923,18 @@ func TestSitemapConnectorGzippedSitemapOverHTTP(t *testing.T) {
 }
 
 func TestSitemapConnectorGzippedSitemapErrors(t *testing.T) {
-	if _, err := parseSitemapXML([]byte{0x1f, 0x8b, 0x00, 0x01, 0x02}); err == nil {
+	if _, err := parseSitemapXML([]byte{0x1f, 0x8b, 0x00, 0x01, 0x02}, false); err == nil {
 		t.Fatal("expected error for corrupt gzip header")
 	}
 
 	valid := gzipSitemapBytes(t, `<urlset><url><loc>https://example.com/a</loc></url></urlset>`+strings.Repeat(" ", 4096))
 	truncated := valid[:len(valid)-12]
-	if _, err := parseSitemapXML(truncated); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
+	if _, err := parseSitemapXML(truncated, false); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
 		t.Fatalf("expected decompress error for truncated stream, got %v", err)
 	}
 	badCRC := slices.Clone(valid)
 	badCRC[len(badCRC)-8] ^= 0xff
-	if _, err := parseSitemapXML(badCRC); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
+	if _, err := parseSitemapXML(badCRC, false); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
 		t.Fatalf("expected decompress error for bad CRC, got %v", err)
 	}
 
@@ -875,7 +942,7 @@ func TestSitemapConnectorGzippedSitemapErrors(t *testing.T) {
 	sitemapMaxDecompressedSize = 1024
 	t.Cleanup(func() { sitemapMaxDecompressedSize = restore })
 	bomb := gzipSitemapBytes(t, `<urlset>`+strings.Repeat(" ", 4096)+`</urlset>`)
-	if _, err := parseSitemapXML(bomb); err == nil || !strings.Contains(err.Error(), "exceeds the maximum") {
+	if _, err := parseSitemapXML(bomb, false); err == nil || !strings.Contains(err.Error(), "exceeds the maximum") {
 		t.Fatalf("expected decompressed size error, got %v", err)
 	}
 }
