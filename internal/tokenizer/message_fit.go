@@ -1,9 +1,17 @@
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//  Licensed under the Apache License, Version 2.0 (License); you may not
-//  use this file except in compliance with the License. You may obtain a
-//  copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package tokenizer
@@ -32,11 +40,10 @@ type Message struct {
 // msgs itself is never modified, and dropped entries are simply absent from
 // kept/keptIdx — no empty-content sentinel is used. A message that is kept but
 // trimmed to empty (e.g. the system share collapses to 0 when the last message
-// alone fills the budget) is still reported as kept, mirroring Python.
+// alone fills the budget) is still reported as kept.
 //
-// Strategy (mirrors Python's message_fit_in, with two deliberate tweaks:
-// an exact budget match counts as fitting, and the system share is spread
-// across every retained system message instead of only the first):
+// Strategy (an exact budget match counts as fitting, and the system share is
+// spread across every retained system message):
 //  1. If everything fits, return as-is.
 //  2. Keep all system messages + the last non-system message, drop the
 //     rest; if that fits, return.
@@ -47,7 +54,7 @@ type Message struct {
 //     budget to the last.
 //     - Single message → trim to budget directly.
 //
-// budget <= 0 is treated as 8192 (Python's default).
+// budget <= 0 defaults to 8192.
 func Fit(msgs []Message, budget int) (kept []Message, keptIdx []int, count int) {
 	if budget <= 0 {
 		budget = 8192

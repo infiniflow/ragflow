@@ -15,23 +15,23 @@ This guide provides the step-by-step procedure for upgrading a MySQL-based Docke
 Before continuing, review the standard route in [Migration Guide](./start_here.md) and complete the backup and preparation checklist.
 
 :::danger Do not skip the v0.x to v1.x boundary
-Every `v0.x` deployment must successfully start and pass verification on `v0.27.2`, and must then be upgraded to `v1.0.0-rc1`. Do not upgrade directly from an earlier `v0.x` release to `v1.0.0-rc1` or a later `v1.x` release.
+First start and verify `v0.27.2`, then choose `v1.0.0-rc1` or `v1.0.0` as the v1 target. You do not need to install rc1 before the stable release.
 
-The `v0.27.2` to `v1.0.0-rc1` migration is irreversible. Create and verify a complete `v0.27.2` recovery point before starting it. If migration fails, restore that recovery point before trying again.
+The `v0.27.2` to v1 migration is irreversible. Create and verify a complete `v0.27.2` recovery point before starting it. If migration fails, restore that recovery point before trying again.
 :::
 
 ## Quick navigation
 
 - [Upgrade within v0.x releases](#1-upgrade-within-v0x-releases)
 - [Special instructions for each v0.x checkpoint](#2-handle-each-key-release)
-- [Upgrade from v0.27.2 to v1.0.0-rc1](#3-upgrade-from-v0272-to-v100-rc1)
-- [Upgrade from v1.0.0-rc1 to a later v1.x release](#4-upgrade-from-v100-rc1-to-a-later-v1x-release)
+- [Upgrade from v0.27.2 to v1.0](#3-upgrade-from-v0272-to-v10)
+- [Upgrade from v1.0 to a later v1.x release](#4-upgrade-from-v10-to-a-later-v1x-release)
 
 For every v0.x checkpoint below, first follow the [v0.x-to-v0.x upgrade steps](#1-upgrade-within-v0x-releases), and then complete the linked version-specific instructions.
 
 **Upgrade route:**
 
-[`v0.22.1`](#21-v0221) → [`v0.25.6`](#22-v0256) → [`v0.26.4`](#23-v0264) → [`v0.27.2`](#24-v0272) → [`v1.0.0-rc1`](#3-upgrade-from-v0272-to-v100-rc1) → [latest v1.x release](#4-upgrade-from-v100-rc1-to-a-later-v1x-release)
+[`v0.22.1`](#21-v0221) → [`v0.25.6`](#22-v0256) → [`v0.26.4`](#23-v0264) → [`v0.27.2`](#24-v0272) → [`v1.0.0-rc1` or `v1.0.0`](#3-upgrade-from-v0272-to-v10) → [latest v1.x release](#4-upgrade-from-v10-to-a-later-v1x-release)
 
 Start with the first checkpoint that is newer than your current version. Never downgrade to an earlier checkpoint.
 
@@ -39,7 +39,7 @@ After the final upgrade, complete [Verify the upgraded deployment](#5-verify-the
 
 ## 1. Upgrade within v0.x releases
 
-Treat each arrow in the route as a separate upgrade. You **must start and verify every target release in the route**. Changing the image tag repeatedly, or copying volumes without starting the intermediate release, does not execute that release's database and data migrations.
+Treat each arrow in the route as a separate upgrade. You **must start and verify every target release in the route**. Changing image tags or copying volumes alone does not run the migrations included in those releases.
 
 ### 1.1. Stop writers and create a checkpoint
 
@@ -87,7 +87,7 @@ From the `SERVICE` column, copy the RAGFlow application service name. Replace `<
 docker compose -p docker -f docker/docker-compose.yml logs -f "<service-name>"
 ```
 
-Keep one application replica running and do not resume data-writing tasks until the migration logs show no errors or unresolved warnings.
+Keep one application replica running and wait for the logs to confirm that migration has completed successfully. Review migration warnings and resolve any reported problems before resuming data-writing tasks.
 
 ### 1.4. Verify the checkpoint
 
@@ -119,13 +119,15 @@ This checkpoint is required. Start `v0.25.6`, complete the standard verification
 
 Keep `--init-model-provider-tables` enabled on the first start. After startup, check the migration logs and verify the providers, credentials, models, and tenant default models in the UI. Test each model type used by the deployment before continuing.
 
+This option converts existing model configuration to the new format. Skipping it can leave existing models unavailable after the upgrade.
+
 ### 2.4. v0.27.2
 
 Keep `--init-model-provider-tables` enabled on the first start. Confirm that the migration logs report success, then test model configuration, existing retrieval, and a new document upload and parse.
 
 Do not continue until `v0.27.2` passes all checks. The older GraphRAG and RAPTOR configuration pages are no longer available, but previously generated content remains searchable.
 
-## 3. Upgrade from v0.27.2 to v1.0.0-rc1
+## 3. Upgrade from v0.27.2 to v1.0
 
 This mandatory step is different from the earlier checkpoints. It introduces the v1 runtime and performs an irreversible data migration.
 
@@ -157,9 +159,9 @@ If the deployment uses Infinity or any non-default volume set, use the manual me
 - Also save `docker/.env`, custom certificates, mounted configuration files, and any additional volumes.
 - Keep the Redis or Valkey backup for rollback only; do not restore it to v1.
 
-### 3.2. Prepare the v1.0.0-rc1 deployment
+### 3.2. Prepare the target v1 deployment
 
-`v1.0.0-rc1` includes several changes outside the database:
+The v1 runtime changes include:
 
 - Deprecated HTTP API aliases are removed.
 - NATS replaces Redis as the message queue.
@@ -168,19 +170,19 @@ If the deployment uses Infinity or any non-default volume set, use the manual me
 
 Redis or Valkey data files are not compatible with Kvrocks or NATS storage. Restore or reuse MySQL, object storage, and the same Elasticsearch or Infinity data, but start Kvrocks, NATS, and ClickHouse with new empty volumes. Do not mount the `v0.27.2` Redis or Valkey volume into any of these services. Finish or stop queued work before the backup, and submit any incomplete jobs again after the upgrade.
 
-Prepare a separate repository directory at the `v1.0.0-rc1` tag. Use its Compose files and `.env` template, then copy the required values from the old configuration into the new template. Set the release image to:
+Choose `v1.0.0` or `v1.0.0-rc1`. Use the matching repository tag, Compose files, and image; copy required settings into that release's `.env` template. The example uses the stable release:
 
 ```dotenv
-RAGFLOW_IMAGE=infiniflow/ragflow:v1.0.0-rc1
+RAGFLOW_IMAGE=infiniflow/ragflow:v1.0.0
 ```
 
 When reusing compatible volumes on the same host, keep the `docker` volume-name prefix. On a new host, restore the MySQL, MinIO, and Elasticsearch or Infinity archives with their original names. Let Compose create new Kvrocks, NATS, and ClickHouse volumes.
 
 Keep parallel application replicas stopped until one migration attempt has completed. For a custom orchestrated deployment, use that platform's documentation to reduce and restore the replica count. Large databases need enough startup time for schema changes and conversation-history backfills.
 
-### 3.3. Start v1.0.0-rc1 and wait for migration
+### 3.3. Start the target v1 release and wait for migration
 
-From the `v1.0.0-rc1` repository root, start the deployment:
+From the target v1 repository root, start the deployment:
 
 ```bash
 docker compose -p docker -f docker/docker-compose.yml up -d
@@ -188,6 +190,8 @@ docker compose -p docker -f docker/docker-compose.yml logs -f ragflow-cpu
 ```
 
 Keep the logs open until the migration finishes and RAGFlow starts. Press `Ctrl+C` to exit the log view without stopping the containers.
+
+Startup converts existing data for the Go backend. This can take time on large databases; a running container does not mean migration has finished. Do not interrupt it.
 
 Check the container state and the HTTP health endpoint:
 
@@ -200,17 +204,19 @@ The health check command uses the default web port `80`. If `SVR_WEB_HTTP_PORT` 
 
 If the logs report a migration error, stop the v1 deployment and preserve the logs. Do not retry against the partially migrated data. Restore the complete `v0.27.2` recovery point, resolve the cause in a separate test environment, and retry the upgrade only from the restored recovery point.
 
-The migration is irreversible. Never start `v0.27.2` against a database that has been partially or fully migrated by `v1.0.0-rc1`.
+The migration is irreversible. Never start `v0.27.2` against a database that has been partially or fully migrated by the target v1 release.
 
-## 4. Upgrade from v1.0.0-rc1 to a later v1.x release
+A failed migration may already have changed the database. Switching back to the old image does not undo those changes.
 
-First verify that `v1.0.0-rc1` started successfully and that its migration completed. If the target version is newer, create a new v1 backup and then follow [Upgrade from v1.x to later releases](./upgrade_from_v1_to_later_releases.md). Do not skip directly from `v0.27.2` to the later release.
+## 4. Upgrade from v1.0 to a later v1.x release
+
+Verify the v1 release selected in step 3. If you need a newer release, create a new v1 backup and follow [Upgrade from v1.x to later releases](./upgrade_from_v1_to_later_releases.md). If you selected `v1.0.0` and it is your final target, no rc1-to-stable step is needed.
 
 ## 5. Verify the upgraded deployment
 
 Sign in to RAGFlow and confirm that existing data and configuration are present, then test document retrieval, a new document upload, one Chat, and one Agent run.
 
-If you used **Tongyi-Qianwen** in the v0.x deployment, go to **User settings** **>** **Model providers** and edit the Tongyi-Qianwen instance. Reselect the **Base URL** for your region and save the instance again before verifying the models. For the China region, replace `https://dashscope.aliyuncs.com/compatible-mode/v1` with `https://dashscope.aliyuncs.com`.
+If you used **Tongyi-Qianwen** in the v0.x deployment, go to **Integrations > Models** and edit the Tongyi-Qianwen instance. Reselect the **Base URL** for your region and save the instance again before verifying the models. For the China region, replace `https://dashscope.aliyuncs.com/compatible-mode/v1` with `https://dashscope.aliyuncs.com`.
 
 If the Python deployment used Tag datasets, confirm that they are no longer treated as datasets, reconfigure their tag files in the Go backend, and verify tag extraction on a representative document.
 

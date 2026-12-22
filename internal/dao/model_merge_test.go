@@ -18,15 +18,20 @@ package dao
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"ragflow/internal/common"
+	"ragflow/internal/testutil"
 )
 
 func setupTenantModelMergeDB(t *testing.T, modelTypeDefinition string) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -59,7 +64,36 @@ func insertTenantModelMergeRow(t *testing.T, db *gorm.DB, id, model, provider, i
 	}
 }
 
-func TestMergeTenantModelTypes(t *testing.T) {
+func TestTenantModelLookupRequiresUniqueInstance(t *testing.T) {
+	db := setupTenantModelMergeDB(t, "INTEGER")
+	for _, statement := range []string{
+		"CREATE TABLE tenant_model_provider (id TEXT, tenant_id TEXT, provider_name TEXT)",
+		"CREATE TABLE tenant_model_instance (id TEXT, provider_id TEXT, instance_name TEXT, status TEXT)",
+		"INSERT INTO tenant_model_provider VALUES ('p','tenant','Provider')",
+		"INSERT INTO tenant_model_instance VALUES ('a','p','default','active'),('b','p','other','active'),('c','p','retired','inactive')",
+		"INSERT INTO tenant_model (id,model_name,provider_id,instance_id,model_type) VALUES " +
+			"('first','name','p','a',2),('second','name','p','b',2),('disabled','name','p','c',2)," +
+			"('one','dup','p','a',2),('two','dup','p','a',2)",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup, err := buildTenantModelLookup(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]string{
+		"name@PROVIDER": "first", "name@other@Provider": "second",
+		"name@retired@Provider": "", "name@missing@Provider": "", "name@Elsewhere": "", "dup@Provider": "",
+	} {
+		if got := resolveTenantModelID(lookup, "tenant", ref, "embedding"); got != want {
+			t.Errorf("resolve %q = %q, want %q", ref, got, want)
+		}
+	}
+}
+
+func TestSeedAndMergeTenantModels(t *testing.T) {
 	db := setupTenantModelMergeDB(t, "VARCHAR(32)")
 	ctx := t.Context()
 
@@ -68,11 +102,11 @@ func TestMergeTenantModelTypes(t *testing.T) {
 	insertTenantModelMergeRow(t, db, "3", "m1", "p2", "i2", "embedding", "unsupported")
 	insertTenantModelMergeRow(t, db, "4", "m1", "p2", "i2", "chat", "active")
 	insertTenantModelMergeRow(t, db, "5", "m2", "p3", "i3", "chat", "inactive")
-	// The seeding stage writes the merged integer into the text column.
+	// An earlier merge already wrote an integer into the text column.
 	insertTenantModelMergeRow(t, db, "6", "m3", "p4", "i4", "1", "active")
 
-	if err := mergeTenantModelTypes(ctx, db); err != nil {
-		t.Fatalf("mergeTenantModelTypes() error = %v", err)
+	if err := seedAndMergeTenantModels(ctx, db); err != nil {
+		t.Fatalf("seedAndMergeTenantModels() error = %v", err)
 	}
 
 	type mergedRow struct {
@@ -100,27 +134,62 @@ func TestMergeTenantModelTypes(t *testing.T) {
 	}
 }
 
-func TestMergeTenantModelTypesSkipsIntegerColumn(t *testing.T) {
-	db := setupTenantModelMergeDB(t, "INT")
-	ctx := t.Context()
+// TestSeedAndMergeTenantModelsSeedsMissingModels pins the data-loss requirement:
+// models declared by the factory that are absent from tenant_model are inserted
+// in the same pass that folds the flat types, and their bits are the OR of every
+// declaration that targets the same (provider, instance, model).
+func TestSeedAndMergeTenantModelsSeedsMissingModels(t *testing.T) {
+	confDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(confDir, "models"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	factories := `{"factory_llm_infos":[{"name":"TestFactory","llm":[
+		{"llm_name":"seeded","model_type":"chat"},
+		{"llm_name":"seeded","model_type":"embedding"},
+		{"llm_name":"hybrid","model_type":"chat"}
+	]}]}`
+	if err := os.WriteFile(filepath.Join(confDir, "llm_factories.json"), []byte(factories), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(common.EnvRAGFlowConfDir, confDir)
 
-	insertTenantModelMergeRow(t, db, "1", "gpt-4o", "p1", "i1", "1", "active")
-	insertTenantModelMergeRow(t, db, "2", "gpt-4o", "p1", "i1", "1", "active")
+	db := setupTenantModelMergeDB(t, "VARCHAR(32)")
+	for _, statement := range []string{
+		"CREATE TABLE tenant_model_provider (id TEXT, tenant_id TEXT, provider_name TEXT)",
+		"CREATE TABLE tenant_model_instance (id TEXT, provider_id TEXT, extra TEXT, status TEXT)",
+		"INSERT INTO tenant_model_provider VALUES ('p','tenant','TestFactory')",
+		"INSERT INTO tenant_model_instance VALUES ('i','p','{}','active')",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One flat row exists for `hybrid`; the factory adds chat to it.
+	insertTenantModelMergeRow(t, db, "1", "hybrid", "p", "i", "vision", "active")
 
-	if err := mergeTenantModelTypes(ctx, db); err != nil {
-		t.Fatalf("mergeTenantModelTypes() error = %v", err)
+	if err := seedAndMergeTenantModels(t.Context(), db); err != nil {
+		t.Fatalf("seedAndMergeTenantModels() error = %v", err)
 	}
 
-	var count int64
-	if err := db.Raw("SELECT COUNT(*) FROM tenant_model").Scan(&count).Error; err != nil {
-		t.Fatalf("failed to count rows: %v", err)
+	var rows []struct {
+		ModelName string `gorm:"column:model_name"`
+		ModelType int    `gorm:"column:model_type"`
 	}
-	if count != 2 {
-		t.Fatalf("row count = %d, want 2 (integer column must be left untouched)", count)
+	if err := db.Raw("SELECT model_name, model_type FROM tenant_model ORDER BY model_name").Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"hybrid": 9, "seeded": 3} // vision|chat, chat|embedding
+	if len(rows) != len(want) {
+		t.Fatalf("row count = %d, want %d (%+v)", len(rows), len(want), rows)
+	}
+	for _, row := range rows {
+		if got := want[row.ModelName]; got != row.ModelType {
+			t.Fatalf("%s model_type = %d, want %d", row.ModelName, row.ModelType, got)
+		}
 	}
 }
 
-func TestMergeTenantModelTypesPreservesTimestamps(t *testing.T) {
+func TestSeedAndMergeTenantModelsPreservesTimestamps(t *testing.T) {
 	db := setupTenantModelMergeDB(t, "VARCHAR(32)")
 	ctx := t.Context()
 
@@ -131,8 +200,8 @@ func TestMergeTenantModelTypesPreservesTimestamps(t *testing.T) {
 		t.Fatalf("failed to seed tenant_model row: %v", err)
 	}
 
-	if err := mergeTenantModelTypes(ctx, db); err != nil {
-		t.Fatalf("mergeTenantModelTypes() error = %v", err)
+	if err := seedAndMergeTenantModels(ctx, db); err != nil {
+		t.Fatalf("seedAndMergeTenantModels() error = %v", err)
 	}
 
 	var row struct {
@@ -147,14 +216,14 @@ func TestMergeTenantModelTypesPreservesTimestamps(t *testing.T) {
 	}
 }
 
-func TestMergeTenantModelTypesClearsDroppedRows(t *testing.T) {
+func TestSeedAndMergeTenantModelsClearsDroppedRows(t *testing.T) {
 	db := setupTenantModelMergeDB(t, "VARCHAR(32)")
 	ctx := t.Context()
 
 	insertTenantModelMergeRow(t, db, "1", "gpt-4o", "p1", "i1", "chat", "inactive")
 
-	if err := mergeTenantModelTypes(ctx, db); err != nil {
-		t.Fatalf("mergeTenantModelTypes() error = %v", err)
+	if err := seedAndMergeTenantModels(ctx, db); err != nil {
+		t.Fatalf("seedAndMergeTenantModels() error = %v", err)
 	}
 
 	var count int64
@@ -202,46 +271,6 @@ func TestEnsureTenantModelTables(t *testing.T) {
 			t.Fatal("tenant_model_provider must not be created without tenant_llm")
 		}
 	})
-}
-
-func TestLoadTenantModelRowMapParsesTextModelType(t *testing.T) {
-	db := setupTenantModelMergeDB(t, "VARCHAR(32)")
-	insertTenantModelMergeRow(t, db, "1", "gpt-4o", "p1", "i1", "chat", "active")
-	insertTenantModelMergeRow(t, db, "2", "m1", "p2", "i2", "9", "active")
-
-	rows, err := loadTenantModelRowMap(db)
-	if err != nil {
-		t.Fatalf("loadTenantModelRowMap() error = %v", err)
-	}
-	if got := rows["p1\x00i1\x00gpt-4o"].modelType; got != 1 {
-		t.Fatalf("gpt-4o modelType = %d, want 1 (text name)", got)
-	}
-	if got := rows["p2\x00i2\x00m1"].modelType; got != 9 {
-		t.Fatalf("m1 modelType = %d, want 9 (numeric text)", got)
-	}
-}
-
-func TestTenantModelModelTypeIsInteger(t *testing.T) {
-	cases := []struct {
-		name       string
-		definition string
-		want       bool
-	}{
-		{name: "text", definition: "VARCHAR(32)", want: false},
-		{name: "integer", definition: "INT", want: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			db := setupTenantModelMergeDB(t, tc.definition)
-			got, err := tenantModelModelTypeIsInteger(db)
-			if err != nil {
-				t.Fatalf("tenantModelModelTypeIsInteger() error = %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("tenantModelModelTypeIsInteger() = %v, want %v", got, tc.want)
-			}
-		})
-	}
 }
 
 func TestMergeTenantModelTypeBits(t *testing.T) {

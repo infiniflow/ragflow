@@ -1,12 +1,29 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { createSelectionColumn } from '@/components/data-table-selection-column';
 import { FileIcon } from '@/components/icon-font';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { useDatasetEditButtonDisabled } from '@/ee/hooks/logic-hooks/use-permission';
 import {
   hasDocumentManagementPermission,
@@ -18,7 +35,7 @@ import { IDocumentInfo } from '@/interfaces/database/document';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/utils/date';
 import { ColumnDef } from '@tanstack/table-core';
-import { ArrowUpDown } from 'lucide-react';
+import { ArrowUpDown, Folder } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MetadataType } from '../components/metedata/constant';
@@ -34,6 +51,7 @@ type UseDatasetTableColumnsType = UseChangeDocumentParserShowType &
     showLog: (record: IDocumentInfo) => void;
     showInfo: (record: IDocumentInfo) => void;
     showManageMetadataModal: (config: ShowManageMetadataModalProps) => void;
+    onEnterFolder?: (path: string) => void;
   };
 
 export function useDatasetTableColumns({
@@ -43,6 +61,7 @@ export function useDatasetTableColumns({
   showLog,
   showInfo,
   setRowSelection,
+  onEnterFolder,
 }: UseDatasetTableColumnsType) {
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
   const { t } = useTranslation('translation', {
@@ -53,37 +72,7 @@ export function useDatasetTableColumns({
 
   const columns: ColumnDef<IDocumentInfo>[] = useMemo(
     () => [
-      {
-        id: 'select',
-        header: ({ table }) => {
-          const canSelectAnyRow = table
-            .getRowModel()
-            .rows.some((row) => row.getCanSelect());
-          return (
-            <Checkbox
-              checked={
-                table.getIsAllPageRowsSelected() ||
-                (table.getIsSomePageRowsSelected() && 'indeterminate')
-              }
-              onCheckedChange={(value) =>
-                table.toggleAllPageRowsSelected(!!value)
-              }
-              aria-label="Select all"
-              disabled={!canSelectAnyRow}
-            />
-          );
-        },
-        cell: ({ row }) => (
-          <Checkbox
-            checked={row.getIsSelected()}
-            onCheckedChange={(value) => row.toggleSelected(!!value)}
-            aria-label="Select row"
-            disabled={!row.getCanSelect()}
-          />
-        ),
-        enableSorting: false,
-        enableHiding: false,
-      },
+      createSelectionColumn<IDocumentInfo>(),
       {
         accessorKey: 'name',
         header: ({ column }) => {
@@ -106,6 +95,19 @@ export function useDatasetTableColumns({
         meta: { cellClassName: 'max-w-[20vw]' },
         cell: ({ row }) => {
           const name: string = row.getValue('name');
+          if (row.original.is_folder) {
+            return (
+              <div
+                className="flex items-center gap-2 cursor-pointer"
+                onClick={() =>
+                  onEnterFolder?.(row.original.source_locator ?? '')
+                }
+              >
+                <Folder className="size-4" />
+                <span className="truncate">{name}</span>
+              </div>
+            );
+          }
           const canReadDocument = hasReadPermission(
             row.original.operator_permission ?? 0,
           );
@@ -139,6 +141,38 @@ export function useDatasetTableColumns({
           );
         },
       },
+      ...(IS_DESKTOP_BUILD
+        ? ([
+            {
+              accessorKey: 'source_locator',
+              header: t('sourceDirectory'),
+              enableSorting: false,
+              meta: { cellClassName: 'max-w-[16vw]' },
+              cell: ({ row }) => {
+                const locator: string | undefined = row.original.source_locator;
+                const directory =
+                  locator && locator.includes('/')
+                    ? locator.slice(0, locator.lastIndexOf('/'))
+                    : '';
+                if (!directory) {
+                  return <span className="text-text-secondary">—</span>;
+                }
+                return (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="truncate text-text-secondary">
+                        {directory}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      <p>{directory}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              },
+            },
+          ] satisfies ColumnDef<IDocumentInfo>[])
+        : []),
       {
         accessorKey: 'create_time',
         header: ({ column }) => {
@@ -235,6 +269,9 @@ export function useDatasetTableColumns({
         accessorKey: 'run',
         header: t('Parse'),
         cell: ({ row }) => {
+          if (row.original.is_folder) {
+            return <span className="text-text-secondary">—</span>;
+          }
           return (
             <ParseCell
               record={row.original}
@@ -250,6 +287,9 @@ export function useDatasetTableColumns({
         id: 'run-status',
         header: t('status'),
         cell: ({ row }) => {
+          if (row.original.is_folder) {
+            return <span className="text-text-secondary">—</span>;
+          }
           return <ParsingStatusCell record={row.original} showLog={showLog} />;
         },
       },
@@ -259,6 +299,9 @@ export function useDatasetTableColumns({
         enableHiding: false,
         cell: ({ row }) => {
           const record = row.original;
+          if (record.is_folder) {
+            return null;
+          }
 
           return (
             <DatasetActionCell

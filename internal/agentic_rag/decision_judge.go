@@ -28,8 +28,9 @@ import (
 
 	"ragflow/internal/agentic_rag/decisionhead"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
+	"ragflow/internal/permission"
 )
 
 // The decision backend asks the selected provider to judge passage relevance.
@@ -61,7 +62,7 @@ var decisionRelevanceTemplates = []string{
 // multi-hop run: a passage can be a necessary link — on Sarah Polk's mother,
 // useless for "what is my future wife's name" — and a judge asked only the
 // final question drops it. That is the measured failure of the previous arm: it
-// lost 30% of the labelled evidence with no change in accuracy (§13), i.e. it
+// lost 30% of the labelled evidence with no change in accuracy, i.e. it
 // was discarding links it could not recognise.
 //
 // Both are in the text on purpose. The intent alone would let a narrow or
@@ -102,6 +103,16 @@ type decisionBackend struct {
 	maxChars  int
 	driver    models.ModelDriver
 	apiConfig *models.APIConfig
+	// Model attribution, filled when the backend is resolved from a configured
+	// model. The env backend has no provider/instance record and leaves these
+	// empty; call identity is resolved per request in usageForCall instead.
+	providerName string
+	instanceID   string
+	// memberID is the concrete tenant_model row this backend was built from
+	// when the configured reference is a gp- group. The failover loop uses it
+	// to retire exactly the member that failed; empty for a plain model ID or
+	// the env backend, both of which never flip.
+	memberID string
 	// breaker switches the gate off when the endpoint stops answering: past a
 	// few consecutive failures the verdicts are all "keep" anyway, so the only
 	// thing still being paid for is the timeout, per passage.
@@ -159,6 +170,7 @@ func decisionBackendFromEnv() *decisionBackend {
 // Each backend also gets its own breaker, which is what keeps one broken
 // instance from silencing the gate for every other tenant.
 func newDecisionBackend(url, key, model string) *decisionBackend {
+	apiKeyRef := key
 	return &decisionBackend{
 		url:      url,
 		key:      key,
@@ -168,8 +180,48 @@ func newDecisionBackend(url, key, model string) *decisionBackend {
 		// This configuration supplies the complete endpoint, including any
 		// custom path, rather than the provider's base URL.
 		driver:    models.NewSystemOneModel(map[string]string{"default": url}, models.URLSuffix{Decision: "/"}),
-		apiConfig: &models.APIConfig{ApiKey: new(key)},
+		apiConfig: &models.APIConfig{ApiKey: &apiKeyRef},
 		breaker:   newDecisionBreaker(),
+	}
+}
+
+// usageForCall builds the attribution for one judge call. Identity is per-call:
+// the env backend is shared by every tenant, so it must come from the request
+// context rather than from the backend instance. The decision scope published by
+// the agent is authoritative; the permission identity is the fallback for runs
+// that never published a scope.
+func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
+	scope := decisionScopeFrom(ctx)
+	userID := scope.userID
+	if userID == "" {
+		userID = permission.UserIDFromContext(ctx)
+	}
+	tenantID := scope.tenantID
+	if tenantID == "" {
+		tenantID = permission.TenantIDFromContext(ctx)
+	}
+	// The decision driver is built directly (no factory/model info), so the
+	// usage template cannot supply the email. Resolve it best-effort from the
+	// caller identity so decision rows are attributable just like chat/embed.
+	userEmail := ""
+	// dao.DB is nil in unit tests that build a backend directly; the email is
+	// best-effort attribution, so skip the lookup rather than dereference a
+	// nil handle.
+	if userID != "" && dao.DB != nil {
+		if user, err := dao.NewUserDAO().GetByID(ctx, dao.DB, userID); err == nil {
+			userEmail = user.Email
+		}
+	}
+	return &common.ModelUsage{
+		UserID:       userID,
+		TenantID:     tenantID,
+		UserEmail:    userEmail,
+		ProviderName: b.providerName,
+		InstanceID:   b.instanceID,
+		APIKey:       b.key,
+		ModelName:    b.model,
+		Type:         "decision",
+		StartAt:      time.Now(),
 	}
 }
 
@@ -186,7 +238,7 @@ func (b *decisionBackend) split(text string) []string {
 	// The cap applies here too: this segment is what gets sent, and a passage
 	// taller than the cap must not reach the endpoint whole just because it
 	// arrived through the sub-segment path.
-	return []string{utility.TruncateRunes(text, b.maxChars)}
+	return []string{common.TruncateRunes(text, b.maxChars)}
 }
 
 // splitWhole mirrors decisionhead.SplitWhole's contract — one segment, the text the
@@ -215,12 +267,29 @@ func (b *decisionBackend) splitWhole(text string, _ int) ([]string, string) {
 // a segment the model never ruled on must be kept, or a filter outage silently
 // deletes evidence.
 func (b *decisionBackend) judge(ctx context.Context, question string, segments []string) []decisionhead.Verdict {
+	out, _ := b.judgeBatches(ctx, question, segments, false)
+	return out
+}
+
+// judgeWithError is the failover-aware form of judge. It returns the same
+// keep-every-passage verdicts, but surfaces the first batch error so the group
+// failover can retire the member that produced it. On a later attempt the
+// verdicts are rebuilt from scratch, so a failed member's partial verdicts can
+// never leak into the result.
+func (b *decisionBackend) judgeWithError(ctx context.Context, question string, segments []string) ([]decisionhead.Verdict, error) {
+	return b.judgeBatches(ctx, question, segments, true)
+}
+
+// judgeBatches asks the endpoint about each segment in batches. returnOnError
+// selects the two callers' contracts: the plain judge degrades to keeping every
+// passage, while the failover form stops at the first failure and reports it.
+func (b *decisionBackend) judgeBatches(ctx context.Context, question string, segments []string, returnOnError bool) ([]decisionhead.Verdict, error) {
 	out := make([]decisionhead.Verdict, len(segments))
 	for i, segment := range segments {
 		out[i] = decisionhead.Verdict{Segment: segment, Useful: true}
 	}
 	if b == nil || strings.TrimSpace(question) == "" {
-		return out
+		return out, nil
 	}
 	intent := intentFrom(ctx)
 	// Passages are judged in batches: the endpoint takes several questions in
@@ -230,7 +299,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 	size := b.batchSize(intent)
 	for start := 0; start < len(out); start += size {
 		if ctx.Err() != nil {
-			break
+			return out, ctx.Err()
 		}
 		end := start + size
 		if end > len(out) {
@@ -246,7 +315,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 		texts := make([]string, 0, end-start)
 		for i := start; i < end; i++ {
 			text := out[i].Segment
-			text = utility.TruncateRunes(text, b.maxChars)
+			text = common.TruncateRunes(text, b.maxChars)
 			texts = append(texts, text)
 		}
 		sent := time.Now()
@@ -257,6 +326,9 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 			common.InfoCtx(ctx, "agentic_rag: decision judge failed, passages kept",
 				zap.Int("passages", len(texts)),
 				zap.String("error", err.Error()))
+			if returnOnError {
+				return out, err
+			}
 			continue
 		}
 		b.breaker.success(ctx)
@@ -282,7 +354,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 			out[i].Useful = res.probs[k] >= b.minProb
 		}
 	}
-	return out
+	return out, nil
 }
 
 // batchSize is how many passages go into one request.
@@ -391,7 +463,7 @@ func (b *decisionBackend) askBatch(ctx context.Context, question, intent string,
 	defer cancel()
 	parsed, err := b.driver.Decide(ctx, &b.model, &models.DecideRequest{
 		State: map[string]string{"passage": ""}, Questions: questions,
-	}, b.apiConfig, nil)
+	}, b.apiConfig, b.usageForCall(ctx))
 	if err != nil {
 		return res, err
 	}
@@ -444,7 +516,7 @@ func (b *decisionBackend) ask(ctx context.Context, question, intent, passage str
 // back, never enough to flood a log line.
 func firstRunes(s string, n int) string {
 	trimmed := strings.TrimSpace(s)
-	if truncated := utility.TruncateRunes(trimmed, n); truncated != trimmed {
+	if truncated := common.TruncateRunes(trimmed, n); truncated != trimmed {
 		return truncated + "..."
 	}
 	return trimmed

@@ -59,7 +59,6 @@ type ProviderHandler struct {
 	userService          *service.UserService
 	modelProviderService *service.ModelProviderService
 	modelCallService     *service.ModelCallService
-	userTenantDAO        *dao.UserTenantDAO
 }
 
 // NewProviderHandler create provider handler
@@ -68,7 +67,6 @@ func NewProviderHandler(userService *service.UserService, modelProviderService *
 		userService:          userService,
 		modelProviderService: modelProviderService,
 		modelCallService:     modelCallService,
-		userTenantDAO:        dao.NewUserTenantDAO(),
 	}
 }
 
@@ -82,6 +80,9 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 	// convert keywords to small case
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
+		if !h.requireModelProviderFeature(c) {
+			return
+		}
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
@@ -168,6 +169,9 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 
 	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 	if err != nil {
@@ -181,6 +185,9 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 
@@ -506,6 +513,9 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Model name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
 	if err != nil {
 		common.RespondError(c, common.CodeNotFound, err.Error())
@@ -545,7 +555,6 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 
 	// If the request body only contains "instance_name", create a name-only
 	// instance without API key validation or model creation.
-	// Mirrors Python's provider_api.py:349 — set(data.keys()) == {"instance_name"}.
 	if apiKey == "" && req.BaseURL == "" && req.Region == "" && len(req.ModelInfo) == 0 {
 		code, err := h.modelProviderService.CreateNameOnlyProviderInstance(ctx, providerName, req.InstanceName)
 		if err != nil {

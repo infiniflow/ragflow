@@ -89,9 +89,9 @@ func TestRunPostChunkDirect_ExtractorUsesExplicitParams(t *testing.T) {
 	if !ok || len(got) != 1 {
 		t.Fatalf("chunks = %T %v, want 1 chunk", out["chunks"], out["chunks"])
 	}
-	kwds, ok := got[0]["important_kwd"].([]string)
+	kwds, ok := got[0]["keywords"].([]string)
 	if !ok || len(kwds) == 0 {
-		t.Fatalf("important_kwd = %T %v, want extracted keywords", got[0]["important_kwd"], got[0]["important_kwd"])
+		t.Fatalf("keywords = %T %v, want extracted keywords", got[0]["keywords"], got[0]["keywords"])
 	}
 }
 

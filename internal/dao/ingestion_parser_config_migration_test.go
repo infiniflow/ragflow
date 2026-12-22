@@ -32,6 +32,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // Test bridges keep migration internals out of the production API.
@@ -244,6 +245,28 @@ func TestMigrateParserChunkerTokenizerConfigLogsRetiredFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMigrateIngestionParserConfigsWrappedNumbers(t *testing.T) {
+	db := openIngestionMigrationDB(t)
+	writeDatabaseVersion(t, db, "v0.26.4")
+	raw, err := json.Marshal(`{"auto_keywords":3,"enable_summary":1,"chunk_token_num":512,"custom":{"id":9007199254740993}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertIngestionConfig(t, db, "document", "doc", "general", string(raw))
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	if err := db.Table("document").Select("parser_config").Where("id = ?", "doc").Row().Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"id":9007199254740993`, `"top_n":3`, `"enabled":true`, `"chunk_token_size":512`} {
+		if !strings.Contains(saved, field) {
+			t.Errorf("missing %s in %s", field, saved)
+		}
 	}
 }
 
@@ -480,7 +503,7 @@ const python027IngestionConfig = `{"auto_keywords":8,"layout_recognize":"plain t
 
 func openIngestionMigrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

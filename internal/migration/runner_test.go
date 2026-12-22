@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package migration
 
 import (
@@ -12,11 +28,12 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func openMigrationTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "metadata.db")+"?_pragma=foreign_keys(1)"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "metadata.db")+"?_pragma=foreign_keys(1)"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +67,18 @@ func TestMigrateFreshSQLite(t *testing.T) {
 	}
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatal(err)
+	}
+	if err := db.Where("id = ?", 1).Delete(&entity.DatabaseVersion{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if needed, err := NeedsMigration(ctx, db, false); err != nil || !needed {
+		t.Fatalf("database missing an earlier migration needs migration = %v, err = %v", needed, err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if needed, err := NeedsMigration(ctx, db, false); err != nil || needed {
+		t.Fatalf("repaired database needs migration = %v, err = %v", needed, err)
 	}
 	if err := recordVersion(db, appDatabaseVersion+1, "Newer database"); err != nil {
 		t.Fatal(err)

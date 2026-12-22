@@ -509,9 +509,6 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 	if val, ok := cmd.Params["keyword"]; ok {
 		payload["keyword"] = val
 	}
-	if val, ok := cmd.Params["use_kg"]; ok {
-		payload["use_kg"] = val
-	}
 	if val, ok := cmd.Params["rerank_id"]; ok {
 		payload["rerank_id"] = val
 	}
@@ -908,7 +905,12 @@ func (c *CLI) APISetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("token validation failed: %s", result.Message)
 	}
 
-	// Token is valid, keep it set
+	// Token is valid, keep it set. The filesystem engine caches the root folder
+	// of the account the key belongs to, and the new key can belong to a
+	// different tenant on the same server, so start from a fresh engine the same
+	// way a login does.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
+
 	var successResult SimpleResponse
 	successResult.Code = 0
 	successResult.Message = "API key set successfully"
@@ -948,6 +950,9 @@ func (c *CLI) APIUnsetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf,
 
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey = nil
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].useAPIKey = false
+	// Without the key the client falls back to the login token, which can be a
+	// different account, so the cached root folder has to go with it.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 
 	var result SimpleResponse
 	result.Code = 0
@@ -1012,6 +1017,34 @@ func (c *CLI) DevCreateChunkStoreCommand(commandCount int, cmd *Command) (Respon
 	}
 	result.Duration = 0
 	return &result, nil
+}
+
+// APIResyncDatasetCommand rebuilds a dataset's document index by re-ingesting
+// every enabled document. It is the CLI entry for POST
+// /datasets/{id}/documents/resync.
+func (c *CLI) APIResyncDatasetCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	httpClient, err := c.apiModeClient()
+	if err != nil {
+		return nil, err
+	}
+
+	datasetName, ok := cmd.Params["dataset_name"].(string)
+	if !ok || datasetName == "" {
+		return nil, fmt.Errorf("dataset name is required")
+	}
+	datasetID, err := c.getDatasetIDByName(datasetName)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := map[string]interface{}{"delete": true}
+	resp, err := httpClient.Request(commandCount, "POST",
+		fmt.Sprintf("/datasets/%s/documents/resync", netUrl.PathEscape(datasetID)),
+		httpClient.AuthKind(), nil, payload)
+	if err != nil {
+		return nil, err
+	}
+	return HandleCommonDataResponse(resp, fmt.Sprintf("resync dataset %s", datasetName))
 }
 
 // DevDropChunkStoreCommand drops a chunk store in doc engine
@@ -3433,10 +3466,9 @@ func validateExtraBody(eb map[string]interface{}) error {
 // `metadata_condition`) flow in via the user-supplied `extra_body`
 // JSON literal, which is validated against the `allowedExtraBodyKeys`
 // allowlist above before the request goes out. `stop` and `user` are
-// not first-class CLI options — the Python server does not inspect
-// them, and the Go server has dropped them from its request struct;
-// the parser rejects them as "unknown option" so there is exactly
-// one place to set them.
+// not first-class CLI options — the server has dropped them from its
+// request struct, and the parser rejects them as "unknown option" so
+// there is exactly one place to set request fields.
 //
 // The `messages` array is built from three optional sources, in
 // this order:
@@ -3476,8 +3508,7 @@ func buildOpenaiChatRequestBody(cmd *Command) (map[string]interface{}, error) {
 		"stream":   stream,
 	}
 	// Only emit generation params when the user actually set them
-	// (zero is the parser-default for "unset" and matches Python's
-	// behavior of dropping the field).
+	// (zero is the parser-default for "unset" and omits the field).
 	if temp != 0.0 {
 		body["temperature"] = temp
 	}
@@ -3522,8 +3553,8 @@ func (c *CLI) oneshotOpenaiChat(url string, body map[string]interface{}) (Respon
 		return nil, fmt.Errorf("openai_chat request: %w", err)
 	}
 	if resp.StatusCode != 200 {
-		// Python wraps errors as `{"code":..., "message":...}`. Surface
-		// the body verbatim so the user can read the upstream error.
+		// Surface non-200 response bodies verbatim (such as `{"code":...,
+		// "message":...}` envelopes) so the user can read the upstream error.
 		return &OpenAIChatResponse{
 			Code:    resp.StatusCode,
 			Message: string(resp.Body),

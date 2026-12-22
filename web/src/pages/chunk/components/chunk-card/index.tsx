@@ -1,18 +1,35 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import Image from '@/components/image';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
+import { SelectRowCheckbox } from '@/components/ui/selection-checkbox';
 import { Switch } from '@/components/ui/switch';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { ChunkImages } from '@/components/chunk-images';
 import { ChunkDetailEntry } from '@/ee/pages/chunk/components/chunk-card/chunk-detail-entry';
 import { ChunkVersionEntry } from '@/ee/pages/chunk/parsed-result/add-knowledge/components/knowledge-chunk/components/chunk-creating-modal/chunk-version-entry';
 import type { ChunkDocType, IChunk } from '@/interfaces/database/dataset';
 import { cn } from '@/lib/utils';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { CheckedState } from '@radix-ui/react-checkbox';
 import classNames from 'classnames';
 import { PenLine, Trash2 } from 'lucide-react';
@@ -25,6 +42,7 @@ interface IProps {
   item: IChunk;
   canEditDocument: boolean;
   checked: boolean;
+  selectionActive: boolean;
   switchChunk: (available?: number, chunkIds?: string[]) => Promise<void>;
   editChunk: (chunkId: string) => void;
   removeChunk: (chunkId: string) => void;
@@ -39,6 +57,7 @@ const ChunkCard = ({
   item,
   canEditDocument,
   checked,
+  selectionActive,
   handleCheckboxClick,
   editChunk,
   removeChunk,
@@ -80,6 +99,22 @@ const ChunkCard = ({
     clickChunkCard(item.chunk_id);
   };
 
+  /**
+   * The whole card locates the chunk in the PDF, but its controls (checkbox,
+   * switch, edit/delete, links) keep their own click behaviour.
+   */
+  const handleCardClick = (e: React.MouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '[role="checkbox"], [role="switch"], button, a, input, select, textarea',
+      )
+    ) {
+      return;
+    }
+    handleContentClick();
+  };
+
   useEffect(() => {
     setEnabled(available === 1);
   }, [available]);
@@ -91,13 +126,14 @@ const ChunkCard = ({
   return (
     <Card
       as="article"
+      onClick={handleCardClick}
       className={classNames(
-        'group relative flex-none p-3 pt-6 shadow-none transition-colors hover:border-border-default',
+        'group relative flex-none cursor-pointer p-3 pt-6 shadow-none transition-colors hover:border-border-default',
         selected && 'bg-text-primary/15',
       )}
     >
-      {/* Corner row: the chunk type, then the entry into its details - which the
-          enterprise build also uses to name the chunk by id. The version the text
+      {/* Corner row: the chunk type, then the entry into its details, which
+          names the chunk by id. The version the text
           is at is one of those details, so it is not printed on the card. The
           type keeps its own box and spacing; the entry takes what the card can
           spare. */}
@@ -109,14 +145,17 @@ const ChunkCard = ({
         border-l-0.5 border-b-0.5 border-border-button"
       >
         <span className="shrink-0 pl-4 py-1 mr-2">
-          {t(`chunk.docType.${chunkType}`)}
+          {item.source_image_id
+            ? t('chunk.imageDescription')
+            : t(`chunk.docType.${chunkType}`)}
         </span>
         <ChunkDetailEntry chunk={item} />
       </div>
 
       <div className="flex items-start justify-between gap-2.5">
-        <Checkbox
+        <SelectRowCheckbox
           className="mt-1"
+          selectionActive={selectionActive}
           onCheckedChange={handleCheck}
           checked={checked}
           disabled={!canEditDocument}
@@ -125,7 +164,7 @@ const ChunkCard = ({
         {/* Using <Tooltip> instead of <Popover> to avoid flickering when hovering over the image */}
         {item.image_id && (
           <Tooltip>
-            <TooltipTrigger>
+            <TooltipTrigger onClick={handleContentClick}>
               <Image
                 t={imageCacheKey}
                 id={item.image_id}
@@ -151,19 +190,30 @@ const ChunkCard = ({
           </Tooltip>
         )}
 
-        <section
-          className={cn(styles.content, 'flex-1')}
-          onClick={handleContentClick}
-        >
-          <div
-            dangerouslySetInnerHTML={{
-              __html: sanitizeHtmlWithImagesAsText(item.content_with_weight),
-            }}
-            className={classNames(
-              'whitespace-pre-wrap break-words',
-              textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
-            )}
-          />
+        <section className={cn(styles.content, 'flex-1')}>
+          <ChunkImages
+            content={item.content_with_weight}
+            refs={
+              item.source_image_id && item.mom_id
+                ? [{ image_id: item.source_image_id, text_offset: 0 }]
+                : item.image_refs
+            }
+            documentId={item.doc_id}
+            chunkId={
+              item.source_image_id && item.mom_id ? item.mom_id : item.chunk_id
+            }
+            showExcerpt={textMode === ChunkTextMode.Ellipse}
+          >
+            <div
+              dangerouslySetInnerHTML={{
+                __html: sanitizeChunkText(item.content_with_weight),
+              }}
+              className={classNames(
+                'whitespace-pre-wrap break-words',
+                textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
+              )}
+            />
+          </ChunkImages>
         </section>
 
         <div className="flex w-7 shrink-0 flex-col items-center">
@@ -197,14 +247,14 @@ const ChunkCard = ({
                 the last action in the column where a destructive control belongs. */}
             <ChunkVersionEntry chunkId={item.chunk_id} docId={item.doc_id} />
             <Button
-              variant="ghost"
+              variant="delete"
               size="icon-xs"
               aria-label={t('common.delete')}
               title={t('common.delete')}
               onClick={handleDeleteClick}
               disabled={!canEditDocument}
             >
-              <Trash2 className="size-4 text-state-error" />
+              <Trash2 className="size-4" />
             </Button>
           </div>
         </div>

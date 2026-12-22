@@ -17,12 +17,13 @@
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
+import type { PluggableList } from 'unified';
 
 /**
  * GFM + line breaks only (no TeX). For surfaces that do not wire rehype-katex
  * (e.g. uploaded document preview).
  */
-export const MarkdownRemarkPluginsLite = [
+export const MarkdownRemarkPluginsLite: PluggableList = [
   [remarkGfm, { singleTilde: false }],
   remarkBreaks,
 ];
@@ -33,7 +34,7 @@ export const MarkdownRemarkPluginsLite = [
  * - remark-math: TeX ($...$ / $$...$$); pair with rehype-katex on render.
  * - remark-breaks: treat single newlines as hard breaks (common in LLM chat).
  */
-export const MarkdownRemarkPlugins = [
+export const MarkdownRemarkPlugins: PluggableList = [
   [remarkGfm, { singleTilde: false }],
   remarkMath,
   remarkBreaks,

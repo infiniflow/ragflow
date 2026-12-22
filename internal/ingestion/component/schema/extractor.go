@@ -28,9 +28,9 @@ type TagLabel struct {
 // TaggedChunk is the result of tagging a chunk: the chunk content, the
 // matched tags, and their computed relevance weights.
 type TaggedChunk struct {
-	Content    string         `json:"content"`
-	Tags       []string       `json:"tags"`
-	TagWeights map[string]int `json:"tag_weights,omitempty"`
+	Content    string             `json:"content"`
+	Tags       []string           `json:"tags"`
+	TagWeights map[string]float64 `json:"tag_weights,omitempty"`
 }
 
 // ExtractorFromUpstream is the upstream payload consumed by the
@@ -149,7 +149,7 @@ func (p *ExtractorParam) Validate() error {
 //	self.set_output("chunks", chunks)
 type ExtractorOutputs struct {
 	// Chunks is the enriched chunk list. Each chunk is enriched with
-	// modular extraction fields (important_kwd, question_kwd, tag_feas,
+	// modular extraction fields (keywords, questions, tag_feas,
 	// summary, metadata).
 	Chunks []map[string]any `json:"chunks,omitempty"`
 

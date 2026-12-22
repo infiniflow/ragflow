@@ -32,10 +32,17 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/tokenizer"
 
 	"gorm.io/gorm"
 )
+
+// variantTokenizer is the tokenizer applyVariantColumns expects: the language
+// travels with the call because compiled rows share the dataset's chunk table
+// and tokenize like the parsed chunks. English is the dataset default.
+func variantTokenizer() tokenizer.Tokenizer { return tokenizer.New("English") }
 
 func TestWikiActiveStateValuesAreCheckpointSafe(t *testing.T) {
 	values := wikiActiveStateValues([]common.WikiMapActiveState{{
@@ -686,6 +693,100 @@ func TestKnowledgeCompiler_TemplateIDsAndProvenance(t *testing.T) {
 		}
 	}
 
+}
+
+// TestKnowledgeCompiler_StampsModelVersion pins the compiled row's model
+// version: the published version the template was resolved from is stamped so a
+// reader can tell an assertion the current model supports from one it no longer
+// does. A template that was never published (version 0) writes no column at all
+// — "unversioned" must stay one state, not "absent" plus "zero".
+func TestKnowledgeCompiler_StampsModelVersion(t *testing.T) {
+	installMockDeps(t)
+	installVersionedTemplateResolvers(t, map[string]int{"tpl-structure": 7, "tpl-unpublished": 0})
+
+	run := func(templateID string) map[string]any {
+		t.Helper()
+		c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
+			"compilation_template_id": templateID,
+			"llm_id":                  "llm1",
+			"embedding_model":         "emb1",
+		})
+		if err != nil {
+			t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
+		}
+		out, err := c.Invoke(context.Background(), nil, map[string]any{
+			"chunks": []any{
+				map[string]any{"id": "c1", "text": "Alpha is a Beta"},
+			},
+			"doc_id":        "d1",
+			"tenant_id":     "t1",
+			"parser_config": graphParserConfig(),
+		})
+		if err != nil {
+			t.Fatalf("Invoke(%s): %v", templateID, err)
+		}
+		return out
+	}
+
+	checked := 0
+	for _, r := range run("tpl-structure")["chunks"].([]any) {
+		cm := r.(map[string]any)
+		if ck, _ := cm["compile_kwd"].(string); ck != "graph" {
+			continue
+		}
+		checked++
+		if v := numberValue(t, cm["compilation_template_version_int"]); v != 7 {
+			t.Fatalf("compiled chunk %v: compilation_template_version_int = %v, want 7", cm["id"], cm["compilation_template_version_int"])
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no compiled chunks inspected; assertion was vacuous")
+	}
+
+	for _, r := range run("tpl-unpublished")["chunks"].([]any) {
+		cm := r.(map[string]any)
+		if ck, _ := cm["compile_kwd"].(string); ck != "graph" {
+			continue
+		}
+		if v, ok := cm["compilation_template_version_int"]; ok {
+			t.Fatalf("unpublished template chunk %v: version = %v, want no column", cm["id"], v)
+		}
+	}
+}
+
+// installVersionedTemplateResolvers registers synthetic template ids whose
+// resolver reports a published version, standing in for the DB-backed resolver
+// that resolves a published snapshot (knowledge_compiler_wiring.go). All ids go
+// in one call: the resolver is a single package-level slot, so a second
+// installation would drop the first one's ids back to the package stub.
+func installVersionedTemplateResolvers(t *testing.T, versions map[string]int) {
+	t.Helper()
+	prev := testTemplateResolver
+	common.SetTemplateResolver(func(ctx context.Context, db *gorm.DB, tenantID, id string) (common.TemplateInfo, error) {
+		if version, ok := versions[id]; ok {
+			return common.TemplateInfo{ID: id, Kind: "structure", Config: map[string]any{}, Version: version}, nil
+		}
+		return prev(ctx, db, tenantID, id)
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+}
+
+// numberValue reads an integer column out of a chunk map. Extra values round
+// trip through JSON, so the same write comes back as float64 here.
+func numberValue(t *testing.T, v any) int64 {
+	t.Helper()
+	switch x := v.(type) {
+	case int:
+		return int64(x)
+	case int64:
+		return x
+	case float64:
+		return int64(x)
+	case nil:
+		t.Fatal("value is absent")
+	}
+	t.Fatalf("value %v (%T) is not a number", v, v)
+	return 0
 }
 
 // constEmbedder returns one fixed vector for every input text. It is used to
@@ -1526,9 +1627,290 @@ func TestProductsToChunkDocs_WikiPageAndSectionRoles(t *testing.T) {
 	}
 }
 
+// The hypernode / hyperedge rows go through the same column applier as the
+// entity / relation rows, so their two branches are pinned here: a mistyped key
+// would not fail anything else — it would just leave the layer unqueryable.
+func TestApplyStructureGraphColumnsWritesHypergraphRows(t *testing.T) {
+	cases := []struct {
+		name   string
+		meta   map[string]any
+		want   map[string]any
+		absent []string
+	}{
+		{
+			name: "hyperedge identifies its root",
+			meta: map[string]any{
+				"kind": "hyperedge", "name": "Ada Lovelace",
+				"entity_type": "person", "depth": 1,
+			},
+			want: map[string]any{
+				"type_kwd": "hyperedge",
+				// Lowercased, so it joins the entity rows' name_kwd.
+				"name_kwd":        "ada lovelace",
+				"entity_type_kwd": "person",
+				"depth_int":       1,
+			},
+		},
+		{
+			name: "hypernode carries its role, path and membership",
+			meta: map[string]any{
+				"kind": "hypernode", "node_role": "key",
+				"path": "person:born_in.place:name", "prop": "name",
+				"hyperedge_ids": []string{"e1", "e2"}, "depth": 1,
+			},
+			want: map[string]any{
+				"type_kwd":      "hypernode",
+				"node_role_kwd": "key",
+				"path_kwd":      "person:born_in.place:name",
+				"prop_kwd":      "name",
+				"depth_int":     1,
+			},
+			// A hypernode is keyed on (path, value) alone and can be shared by
+			// several roots, so one root's name would be wrong, not merely
+			// redundant.
+			absent: []string{"name_kwd", "entity_type_kwd"},
+		},
+	}
+	for _, tc := range cases {
+		doc := &schema.ChunkDoc{}
+		if err := applyVariantColumns(doc, common.Product{
+			Variant: common.VariantStructure,
+			Meta:    tc.meta,
+		}, variantTokenizer()); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		out := doc.ToMap()
+		for key, want := range tc.want {
+			if got := out[key]; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%s: %s = %v, want %v", tc.name, key, got, want)
+			}
+		}
+		for _, key := range tc.absent {
+			if _, ok := out[key]; ok {
+				t.Errorf("%s: %s must not be written", tc.name, key)
+			}
+		}
+	}
+}
+
+// hyperedge_ids is the membership relation (E(n) in the paper). It has to survive
+// as a list: a single value would make a shared hypernode look like it belongs to
+// exactly one block. A string list arrives as []string (decodeExtraValue tries the
+// string-slice shape before the generic one), which is the shape the engines'
+// filter layer takes for a list-valued column.
+func TestHyperedgeIDsAreWrittenAsAList(t *testing.T) {
+	doc := &schema.ChunkDoc{}
+	if err := applyVariantColumns(doc, common.Product{
+		Variant: common.VariantStructure,
+		Meta: map[string]any{
+			"kind": "hypernode", "node_role": "value",
+			"hyperedge_ids": []string{"e1", "e2", "e3"},
+		},
+	}, variantTokenizer()); err != nil {
+		t.Fatal(err)
+	}
+	ids, ok := doc.ToMap()["hyperedge_ids"].([]string)
+	if !ok {
+		t.Fatalf("hyperedge_ids = %#v, want a string list", doc.ToMap()["hyperedge_ids"])
+	}
+	if len(ids) != 3 {
+		t.Fatalf("hyperedge_ids = %v, want 3 members", ids)
+	}
+}
+
+// An entity row must not grow the hypergraph columns: the two layers are
+// separate, and a leaked key would make an entity filter match a hypernode.
+func TestEntityRowsDoNotCarryHypergraphColumns(t *testing.T) {
+	doc := &schema.ChunkDoc{}
+	if err := applyVariantColumns(doc, common.Product{
+		Variant: common.VariantStructure,
+		Meta: map[string]any{
+			"kind": "entity", "name": "Ada Lovelace", "entity_type": "person",
+			"node_role": "key", "hyperedge_ids": []string{"e1"},
+		},
+	}, variantTokenizer()); err != nil {
+		t.Fatal(err)
+	}
+	out := doc.ToMap()
+	for _, key := range []string{"node_role_kwd", "hyperedge_ids", "path_kwd"} {
+		if _, ok := out[key]; ok {
+			t.Errorf("entity row carries %s", key)
+		}
+	}
+	if out["name_kwd"] != "ada lovelace" || out["entity_type_kwd"] != "person" {
+		t.Errorf("entity row = %v", out)
+	}
+}
+
 // TestMain installs the stub resolvers for the variant unit tests.
 func TestMain(m *testing.M) {
 	common.SetTemplateResolver(testTemplateResolver)
 	common.SetGroupResolver(testGroupResolver)
 	os.Exit(m.Run())
+}
+
+// installBuiltinCompilerResolver installs a stub builtin resolver whose ids map
+// onto the graph fixture config, and restores the package default on cleanup.
+func installBuiltinCompilerResolver(t *testing.T, configs map[string]map[string]any) {
+	t.Helper()
+	common.SetBuiltinCompilerResolver(func(_ context.Context, id string) (common.TemplateInfo, error) {
+		cfg, ok := configs[id]
+		if !ok {
+			return common.TemplateInfo{}, fmt.Errorf("unknown builtin compiler %q", id)
+		}
+		return common.TemplateInfo{ID: id, Kind: "knowledge_graph", Config: cfg}, nil
+	})
+	t.Cleanup(func() { common.SetBuiltinCompilerResolver(nil) })
+}
+
+// TestResolveTemplateSpecsPrefersBuiltinCompiler locks the selector priority:
+// builtin_compiler_id wins over compilation_template_id (and over a group), and
+// the tenant template table is never consulted for it.
+func TestResolveTemplateSpecsPrefersBuiltinCompiler(t *testing.T) {
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, string) (common.TemplateInfo, error) {
+		t.Fatal("template resolver must not be consulted when builtin_compiler_id is set")
+		return common.TemplateInfo{}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	param, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id":     "builtin-graph",
+		"compilation_template_id": "tpl-structure",
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	specs, err := resolveTemplateSpecs(context.Background(), nil, "t1", param)
+	if err != nil {
+		t.Fatalf("resolveTemplateSpecs: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "builtin-graph" || specs[0].Kind != "knowledge_graph" {
+		t.Fatalf("specs = %+v, want the builtin definition", specs)
+	}
+	if _, ok := specs[0].Config["entity"]; !ok {
+		t.Fatalf("builtin config lost its entity section: %v", specs[0].Config)
+	}
+}
+
+// TestResolveTemplateSpecsNarrowsFields covers the per-run narrowing on the
+// builtin path: the resolved config is narrowed before any variant sees it, an
+// unknown type fails loudly, and a missing resolver is reported.
+func TestResolveTemplateSpecsNarrowsFields(t *testing.T) {
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	param, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"fields":              []any{"project"},
+		"relation_fields":     []any{},
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	specs, err := resolveTemplateSpecs(context.Background(), nil, "t1", param)
+	if err != nil {
+		t.Fatalf("resolveTemplateSpecs: %v", err)
+	}
+	if _, ok := specs[0].Config["relation"]; ok {
+		t.Fatalf("relation section = %v, want removed by an empty relation_fields list", specs[0].Config["relation"])
+	}
+	entity, ok := specs[0].Config["entity"].(map[string]any)
+	if !ok {
+		t.Fatalf("entity section = %T, want map", specs[0].Config["entity"])
+	}
+	fields, _ := entity["fields"].([]any)
+	if len(fields) != 1 {
+		t.Fatalf("entity fields = %v, want only the project type", fields)
+	}
+
+	bad, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"fields":              []any{"nope"},
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	if _, err := resolveTemplateSpecs(context.Background(), nil, "t1", bad); err == nil {
+		t.Fatal("narrowing to an undefined field type must fail instead of compiling nothing")
+	}
+
+	common.SetBuiltinCompilerResolver(nil)
+	if _, err := resolveTemplateSpecs(context.Background(), nil, "t1", param); err == nil || !strings.Contains(err.Error(), "BuiltinCompilerResolver") {
+		t.Fatalf("error = %v, want a missing BuiltinCompilerResolver", err)
+	}
+}
+
+// TestKnowledgeCompiler_BuiltinCompilerEndToEnd runs a builtin compiler through
+// Invoke without any tenant template: the compile must produce entities and,
+// with relation_fields emptied, skip the relation stage entirely.
+func TestKnowledgeCompiler_BuiltinCompilerEndToEnd(t *testing.T) {
+	installMockDeps(t)
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, string) (common.TemplateInfo, error) {
+		t.Fatal("template resolver must not be consulted for a builtin compiler")
+		return common.TemplateInfo{}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"relation_fields":     []any{},
+		"llm_id":              "llm1",
+		"embedding_model":     "emb1",
+	})
+	if err != nil {
+		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
+	}
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
+		"chunks": []any{
+			map[string]any{"id": "c1", "text": "Alpha is a Beta"},
+			map[string]any{"id": "c2", "text": "Beta related to Gamma"},
+		},
+		"doc_id":     "d1",
+		"tenant_id":  "t1",
+		"dataset_id": "ds1",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks := out["chunks"].([]any)
+	// 2 input chunks + 3 entities; the relation stage is skipped because the
+	// narrowed template declares no relation section.
+	entities, relations := 0, 0
+	for _, raw := range chunks {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch cm["type_kwd"] {
+		case "entity":
+			entities++
+		case "relation":
+			relations++
+		}
+	}
+	if entities != 3 || relations != 0 {
+		t.Fatalf("entities = %d, relations = %d, want 3 / 0 (relation_fields emptied)", entities, relations)
+	}
+	for _, raw := range chunks {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		var ids []string
+		switch v := cm["compilation_template_ids"].(type) {
+		case []string:
+			ids = v
+		case []any:
+			for _, e := range v {
+				if s, ok := e.(string); ok {
+					ids = append(ids, s)
+				}
+			}
+		}
+		if len(ids) == 1 && ids[0] == "builtin-graph" {
+			return
+		}
+	}
+	t.Fatalf("no compiled row was stamped with the builtin compiler id: %v", chunks)
 }

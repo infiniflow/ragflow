@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package migration
 
 import (
@@ -13,6 +29,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
@@ -64,6 +81,18 @@ func NeedsMigration(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) (
 		}
 		common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
 	}
+	if latest == appDatabaseVersion {
+		applied, err := readAppliedVersions(ctx, db)
+		if err != nil {
+			return false, err
+		}
+		for id := range steps {
+			if !slices.Contains(applied, id) {
+				return true, nil
+			}
+		}
+		return dao.ConnectorIdentitySchemaNeedsMigration(ctx, db), nil
+	}
 	return false, nil
 }
 
@@ -91,6 +120,11 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 	if initialized && latest > target {
 		return fmt.Errorf("application database version %06d is older than database version %06d", target, latest)
 	}
+	if initialized {
+		if err := dao.MigrateConnectorIdentitySchema(ctx, db); err != nil {
+			return fmt.Errorf("apply historical connector schema migrations: %w", err)
+		}
+	}
 	if !initialized {
 		if !db.Migrator().HasTable(&entity.DatabaseVersion{}) {
 			if err := db.Migrator().CreateTable(&entity.DatabaseVersion{}); err != nil {
@@ -104,8 +138,12 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 			return err
 		}
 	}
+	applied, err := readAppliedVersions(ctx, db)
+	if err != nil {
+		return err
+	}
 	for _, step := range ordered {
-		if step.id <= latest {
+		if slices.Contains(applied, step.id) {
 			continue
 		}
 		if err := step.apply(ctx, db); err != nil {
@@ -116,6 +154,14 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 		}
 	}
 	return nil
+}
+
+func readAppliedVersions(ctx context.Context, db *gorm.DB) ([]int, error) {
+	var ids []int
+	if err := db.WithContext(ctx).Model(&entity.DatabaseVersion{}).Pluck("id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("read applied database migrations: %w", err)
+	}
+	return ids, nil
 }
 
 func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool, err error) {

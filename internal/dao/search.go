@@ -64,6 +64,16 @@ func (dao *SearchDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope p
 	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords)
 }
 
+func (dao *SearchDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.SearchOwnerFilter, error) {
+	owners := make([]*entity.SearchOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Search{}).
+		Select("search.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON search.user_id = owner.id").
+		Group("search.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
+}
+
 func (dao *SearchDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
 	var searches []*entity.SearchListItem
 	var total int64
@@ -170,15 +180,13 @@ func (dao *SearchDAO) Create(ctx context.Context, db *gorm.DB, search *entity.Se
 	return db.WithContext(ctx).Create(search).Error
 }
 
-// DeleteByID deletes a search by ID (hard delete), matching Python
-// SearchService.delete_by_id. A soft delete only hid the row from the permission
-// layer and left it in MySQL.
+// DeleteByID hard-deletes a search by ID. A soft delete would only hide the
+// row from the permission layer and leave it in MySQL.
 func (dao *SearchDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string) error {
 	return db.WithContext(ctx).Unscoped().Where("id = ?", id).Delete(&entity.Search{}).Error
 }
 
-// UpdateByID updates search by ID
-// Reference: Python common_service.py::update_by_id
+// UpdateByID updates search by ID.
 func (dao *SearchDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.Search{}).Where("id = ?", id).Updates(updates).Error
 }

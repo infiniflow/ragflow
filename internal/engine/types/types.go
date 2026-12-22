@@ -27,7 +27,7 @@ var ErrDocumentNotFound = errors.New("document not found")
 
 // ErrIndexNotFound marks operations against a document-engine index that does
 // not exist yet (e.g. no chunks were ever indexed). Callers may treat it as a
-// tolerable no-op, mirroring Python's docStoreConn behavior.
+// tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
 
 // SearchRequest unified search request for all engines
@@ -53,6 +53,12 @@ type SearchRequest struct {
 	// Sorting and ranking
 	OrderBy     *OrderByExpr       // Order by expression (asc/desc on fields)
 	RankFeature map[string]float64 // Rank features for learning to rank
+	// TrackScores asks the engine to compute relevance scores even when an
+	// explicit sort is given. ES and OpenSearch drop _score (report null) once a
+	// field sort is applied unless tracking is requested, so any caller that
+	// reads the per-hit relevance after sorting — memory's per-arm fusion, for
+	// one — must set this. It costs the scoring pass, so it stays opt-in.
+	TrackScores bool
 }
 
 // SearchResult unified search result for all engines
@@ -116,8 +122,9 @@ type OrderByExpr struct {
 
 // OrderByField represents a single field ordering.
 type OrderByField struct {
-	Field string
-	Type  OrderByType
+	Field  string
+	Type   OrderByType
+	Stored bool
 }
 
 // OrderByType represents ascending or descending order.
@@ -133,6 +140,12 @@ const (
 // Asc adds an ascending order field.
 func (o *OrderByExpr) Asc(field string) *OrderByExpr {
 	o.Fields = append(o.Fields, OrderByField{Field: field, Type: SortAsc})
+	return o
+}
+
+// AscStored adds a sort on a field the caller knows is mapped in the index.
+func (o *OrderByExpr) AscStored(field string) *OrderByExpr {
+	o.Fields = append(o.Fields, OrderByField{Field: field, Type: SortAsc, Stored: true})
 	return o
 }
 

@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -732,7 +734,7 @@ func numeric(value any) float64 {
 	}
 }
 
-// stringPtr converts an empty string to nil for Python-compatible JSON null fields.
+// stringPtr converts an empty string to nil so JSON serialization emits null.
 func stringPtr(value string) *string {
 	if value == "" {
 		return nil
@@ -740,7 +742,7 @@ func stringPtr(value string) *string {
 	return &value
 }
 
-// floatPtr converts zero timestamps to nil for Python-compatible JSON null fields.
+// floatPtr converts zero timestamps to nil so JSON serialization emits null.
 func floatPtr(value float64) *float64 {
 	if value == 0 {
 		return nil

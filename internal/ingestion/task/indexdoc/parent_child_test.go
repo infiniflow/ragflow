@@ -1,16 +1,34 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package indexdoc
 
 import (
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 func TestParentChunkIDScopesDatasetAndDocument(t *testing.T) {
-	if got, again := parentChunkID("kb-a", "doc-a", "same parent text"), parentChunkID("kb-a", "doc-a", "same parent text"); got != again {
+	if got, again := common.ParentChunkID("kb-a", "doc-a", "same parent text", ""), common.ParentChunkID("kb-a", "doc-a", "same parent text", ""); got != again {
 		t.Fatalf("parentChunkID is not deterministic: %q != %q", got, again)
 	}
-	if got, otherDataset := parentChunkID("kb-a", "doc-a", "same parent text"), parentChunkID("kb-b", "doc-a", "same parent text"); got == otherDataset {
+	if got, otherDataset := common.ParentChunkID("kb-a", "doc-a", "same parent text", ""), common.ParentChunkID("kb-b", "doc-a", "same parent text", ""); got == otherDataset {
 		t.Fatalf("parentChunkID collides across datasets: %q", got)
 	}
 }
@@ -103,5 +121,19 @@ func TestMaterializeParentChunksLeavesUnnumberedDocumentsAlone(t *testing.T) {
 	}
 	if _, exists := parents[0]["chunk_order_int"]; exists {
 		t.Fatalf("parent chunk_order_int = %v, want it absent", parents[0]["chunk_order_int"])
+	}
+}
+
+func TestMaterializeParentImagesAfterChildReordering(t *testing.T) {
+	children := []map[string]any{
+		{"doc_id": "doc", "mom": "parent", schema.ParentImageIdentityKey: "figure"},
+		{"doc_id": "doc", "mom": "parent", schema.ParentImageIdentityKey: "figure", schema.ParentImageRefsKey: []entity.ChunkImageRef{{ImageID: "kb-photo"}}},
+	}
+	parents := MaterializeParentChunks("kb", children)
+	if len(parents) != 1 || len(entity.StoredChunkImageRefs(parents[0])) != 1 {
+		t.Fatalf("lost image from reordered children: %#v", parents)
+	}
+	if _, ok := parents[0]["doc_type_kwd"]; ok {
+		t.Fatal("a hidden parent must not be counted as a numbered source")
 	}
 }
