@@ -559,9 +559,9 @@ loop:
 			case "script", "style":
 				hidden = true
 				out.WriteByte('\n')
-			default:
-				// Keep tokenizing inside noscript, title and the like, so
-				// markup nested there is removed too.
+			case "noscript", "noframes", "noembed", "iframe":
+				// These hold fallback markup, so keep tokenizing inside them.
+				// In title and textarea a tag is plain text.
 				tokens.NextIsNotRawText()
 			}
 		case html.EndTagToken:
@@ -572,6 +572,7 @@ loop:
 				out.WriteByte('\n')
 			}
 		case html.SelfClosingTagToken:
+			// XHTML and SVG allow <script/>, which has no content to skip.
 			tokens.NextIsNotRawText()
 		}
 	}

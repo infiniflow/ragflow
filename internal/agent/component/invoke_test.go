@@ -900,6 +900,7 @@ func TestInvoke_CleanHTMLDropsHiddenContent(t *testing.T) {
 <SCRIPT type="text/javascript">var token = "<b>x</b>";</SCRIPT></head>
 <body><!-- old > hidden --><p>a < b</p>
 <noscript><i>Enable JavaScript</i></noscript>
+<textarea>type <script> here</textarea>
 <script /><p>done</p></body></html>`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(page))
@@ -915,7 +916,7 @@ func TestInvoke_CleanHTMLDropsHiddenContent(t *testing.T) {
 		t.Fatalf("Invoke: %v", err)
 	}
 	got, _ := out["result"].(string)
-	want := []string{"a", "<", "b", "Enable", "JavaScript", "done"}
+	want := []string{"a", "<", "b", "Enable", "JavaScript", "type", "<script>", "here", "done"}
 	if fields := strings.Fields(got); !reflect.DeepEqual(fields, want) {
 		t.Errorf("result words = %q, want %q", fields, want)
 	}
