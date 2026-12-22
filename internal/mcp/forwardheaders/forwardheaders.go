@@ -38,20 +38,28 @@ import (
 type contextKey struct{}
 
 // blocked lists headers that are never forwarded, even when the deployment
-// names them. They either describe the inbound connection (Host,
-// Content-Length, ...) or carry credentials scoped to the RAGFlow API caller
-// (Authorization, Cookie). MCP credentials belong in the MCP server's own
-// header configuration.
+// names them. They either carry credentials scoped to the RAGFlow API caller or
+// describe a single connection hop, so forwarding them would either leak a
+// secret or lie about the outbound request. Names use Go's canonical spelling,
+// so `TE` is `Te`. MCP credentials belong in the MCP server's own header
+// configuration.
 var blocked = map[string]struct{}{
+	// Credentials scoped to the RAGFlow API caller.
 	"Authorization":       {},
 	"Cookie":              {},
-	"Host":                {},
-	"Content-Length":      {},
-	"Content-Type":        {},
-	"Connection":          {},
-	"Transfer-Encoding":   {},
-	"Upgrade":             {},
 	"Proxy-Authorization": {},
+	"Proxy-Authenticate":  {},
+
+	// Fields that describe the inbound connection.
+	"Connection":        {},
+	"Content-Length":    {},
+	"Content-Type":      {},
+	"Host":              {},
+	"Keep-Alive":        {},
+	"Te":                {},
+	"Trailer":           {},
+	"Transfer-Encoding": {},
+	"Upgrade":           {},
 }
 
 // Allowlist is the set of header names a run may forward. It is built once at
@@ -92,13 +100,18 @@ func (a *Allowlist) Empty() bool {
 
 // Collect returns the allowlisted headers present in h. It returns nil when the
 // allowlist is empty or none of its names appear, so callers can skip the
-// context round trip entirely.
+// context round trip entirely. Fields nominated by the inbound Connection header
+// are skipped: they describe the hop that arrived, not the request being sent.
 func (a *Allowlist) Collect(h http.Header) map[string]string {
 	if a.Empty() {
 		return nil
 	}
+	scoped := connectionScopedFields(h)
 	collected := make(map[string]string, len(a.names))
 	for name := range a.names {
+		if _, nominated := scoped[strings.ToLower(name)]; nominated {
+			continue
+		}
 		if value := h.Get(name); value != "" {
 			collected[name] = value
 		}
@@ -107,6 +120,25 @@ func (a *Allowlist) Collect(h http.Header) map[string]string {
 		return nil
 	}
 	return collected
+}
+
+// connectionScopedFields returns the lower-case names nominated by the inbound
+// Connection header, which may repeat and may list several comma separated
+// names.
+func connectionScopedFields(h http.Header) map[string]struct{} {
+	values := h.Values("Connection")
+	if len(values) == 0 {
+		return nil
+	}
+	scoped := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		for _, name := range strings.Split(value, ",") {
+			if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+				scoped[name] = struct{}{}
+			}
+		}
+	}
+	return scoped
 }
 
 // With returns a copy of ctx carrying headers. A nil ctx or an empty header set

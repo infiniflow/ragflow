@@ -26,7 +26,12 @@ import (
 // on commas, canonicalised, and that credential or connection headers are
 // always dropped.
 func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
-	allowlist := NewAllowlist([]string{"x-request-id, X-Tenant ", "Authorization", "cookie", "", "Host"})
+	allowlist := NewAllowlist([]string{
+		"x-request-id, X-Tenant ",
+		"Authorization", "cookie", "Host",
+		"te", "Keep-Alive", "trailer", "proxy-authenticate",
+		"",
+	})
 
 	collected := allowlist.Collect(http.Header{
 		"X-Request-Id": {"req-1"},
@@ -34,7 +39,11 @@ func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
 		"Authorization": {
 			"Bearer secret",
 		},
-		"Cookie": {"session=1"},
+		"Cookie":             {"session=1"},
+		"Te":                 {"trailers"},
+		"Keep-Alive":         {"timeout=5"},
+		"Trailer":            {"Expires"},
+		"Proxy-Authenticate": {`Basic realm="mcp"`},
 	})
 
 	if len(collected) != 2 {
@@ -45,6 +54,31 @@ func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
 	}
 	if _, ok := collected["Authorization"]; ok {
 		t.Fatal("Authorization must never be forwarded")
+	}
+}
+
+// TestCollectSkipsConnectionScopedFields covers the inbound Connection header:
+// a field it nominates belongs to that single hop, so it must not travel on.
+func TestCollectSkipsConnectionScopedFields(t *testing.T) {
+	allowlist := NewAllowlist([]string{"X-Request-Id", "X-Tenant"})
+
+	collected := allowlist.Collect(http.Header{
+		"X-Request-Id": {"req-42"},
+		"X-Tenant":     {"tenant-a"},
+		"Connection":   {"x-request-id, keep-alive"},
+	})
+
+	if len(collected) != 1 || collected["X-Tenant"] != "tenant-a" {
+		t.Fatalf("collected %v, want only the header the hop did not nominate", collected)
+	}
+
+	// An ordinary allowlisted header keeps flowing when nothing nominates it.
+	plain := allowlist.Collect(http.Header{
+		"X-Request-Id": {"req-42"},
+		"Connection":   {"close"},
+	})
+	if plain["X-Request-Id"] != "req-42" {
+		t.Fatalf("collected %v, want the header to be forwarded", plain)
 	}
 }
 

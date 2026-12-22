@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -87,12 +86,8 @@ func CallTool(ctx context.Context, opts CallOptions) (*CallResult, error) {
 		return nil, headerErr
 	}
 	headers = mergeForwardedHeaders(ctx, headers)
-	// The private-host allowlist also permits http:// endpoints; never send
-	// configured or forwarded headers in cleartext.
-	if len(headers) > 0 {
-		if u, perr := url.Parse(opts.URL); perr == nil && u.Scheme == "http" {
-			return nil, errors.New("MCP refuses to send configured or forwarded headers over cleartext http")
-		}
+	if err = refuseCleartextHeaders(opts.URL, headers); err != nil {
+		return nil, err
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()

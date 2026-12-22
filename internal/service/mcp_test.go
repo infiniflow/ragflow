@@ -449,7 +449,8 @@ func newMCPDiscoveryTestServer(t *testing.T) (*httptest.Server, func() []http.He
 	t.Helper()
 	var mu sync.Mutex
 	var captured []http.Header
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// TLS server: discovery refuses to send header-bearing requests over cleartext http.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		captured = append(captured, r.Header.Clone())
 		mu.Unlock()

@@ -114,6 +114,9 @@ func FetchTools(ctx context.Context, opts FetchOptions) ([]Tool, error) {
 		return nil, headerErr
 	}
 	headers = mergeForwardedHeaders(ctx, headers)
+	if err = refuseCleartextHeaders(opts.URL, headers); err != nil {
+		return nil, err
+	}
 
 	connectCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
@@ -148,6 +151,20 @@ func renderHeaders(raw map[string]string, vars map[string]string) (map[string]st
 // a caller can never override the credentials a server configuration declares.
 func mergeForwardedHeaders(ctx context.Context, headers map[string]string) map[string]string {
 	return forwardheaders.Merge(headers, forwardheaders.From(ctx))
+}
+
+// refuseCleartextHeaders rejects a header-bearing request to a cleartext
+// endpoint. The private-host allowlist also permits http:// endpoints, and
+// credentials or caller context must never travel where any hop can read them.
+// Both discovery and tool calls apply this before they pick a transport.
+func refuseCleartextHeaders(endpoint string, headers map[string]string) error {
+	if len(headers) == 0 {
+		return nil
+	}
+	if u, err := url.Parse(endpoint); err == nil && u.Scheme == "http" {
+		return errors.New("MCP refuses to send configured or forwarded headers over cleartext http")
+	}
+	return nil
 }
 
 // substituteTemplate performs non-recursive template substitution for the
