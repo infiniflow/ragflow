@@ -365,9 +365,13 @@ func postScoreThreshold(threshold, vectorWeight float64) float64 {
 }
 
 func (r *RetrievalRequest) inDebugScope(chunk map[string]any) bool {
-	if r.DebugSourceDocIDs == nil || common.FirstEngineString(chunk["compile_kwd"]) == "" ||
-		common.FirstEngineString(chunk["doc_id"]) != common.FirstEngineString(chunk["kb_id"]) {
+	if r.DebugSourceDocIDs == nil {
 		return true
+	}
+	docID := common.FirstEngineString(chunk["doc_id"])
+	if common.FirstEngineString(chunk["compile_kwd"]) == "" ||
+		docID != common.FirstEngineString(chunk["kb_id"]) {
+		return r.DebugSourceDocIDs[docID]
 	}
 	for _, id := range firstStringSlice(chunk["source_doc_ids"]) {
 		if r.DebugSourceDocIDs[id] {
@@ -786,13 +790,19 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	result.DocAggs = docAggs
 	result.Total = total
 	if result.Debug != nil {
-		for _, chunk := range filteredChunks {
-			if req.inDebugScope(chunk) {
-				result.Debug.Funnel.Returned++
-			}
-		}
+		result.Debug.SetReturned(req, filteredChunks)
 	}
 	return result, nil
+}
+
+// SetReturned counts in-scope results after the caller has assembled its final page.
+func (d *RetrievalDebug) SetReturned(req *RetrievalRequest, chunks []map[string]interface{}) {
+	d.Funnel.Returned = 0
+	for _, chunk := range chunks {
+		if req.inDebugScope(chunk) {
+			d.Funnel.Returned++
+		}
+	}
 }
 
 // aggregateDocuments groups all matching chunks independently of pagination.

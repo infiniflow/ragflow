@@ -331,6 +331,24 @@ func TestRetrievalDebugAllDropped(t *testing.T) {
 	}
 }
 
+func TestRetrievalDebugReturnedUsesDocumentScope(t *testing.T) {
+	req := &RetrievalRequest{DebugSourceDocIDs: map[string]bool{"selected": true}}
+	chunks := []map[string]interface{}{
+		{"doc_id": "selected", "kb_id": "kb"},
+		{"doc_id": "other", "kb_id": "kb"},
+		{"doc_id": "kb", "kb_id": "kb", "compile_kwd": "graph", "source_doc_ids": []string{"selected"}},
+	}
+	diagnostics := NewRetrievalDebug(0.5, 1)
+	diagnostics.SetReturned(req, chunks)
+	if diagnostics.Funnel.Returned != 2 {
+		t.Fatalf("returned = %d; want 2", diagnostics.Funnel.Returned)
+	}
+	diagnostics.SetReturned(req, chunks[:1])
+	if diagnostics.Funnel.Returned != 1 {
+		t.Fatalf("returned = %d; want 1", diagnostics.Funnel.Returned)
+	}
+}
+
 func TestRetrievalKeepsDebugForEmptyImageResults(t *testing.T) {
 	newRetrievalTestDB(t, "doc-1")
 	oldQueryBuilder := globalQueryBuilder

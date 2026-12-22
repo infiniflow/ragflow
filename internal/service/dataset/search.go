@@ -404,7 +404,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 		// Even without explicit filters, the caller may only see some documents.
 		// Use the readable IDs before adding dataset IDs to the engine filter.
-		if req.Debug && includeDatasetProducts {
+		if req.Debug {
 			retrievalReq.DebugSourceDocIDs = make(map[string]bool, len(docIDs))
 			for _, id := range docIDs {
 				if id != service.NoMatchDocIDSentinel {
@@ -443,16 +443,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			attachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)
 		}
 
+		if retrievalResult.Debug != nil {
+			retrievalResult.Debug.SetReturned(retrievalReq, filteredChunks)
+		}
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
 		pyChunks := common.ConvertFloatsToPyFormat(filteredChunks).([]map[string]interface{})
-		if retrievalResult.Debug != nil {
-			// Parent promotion collapses ordinary children only. Preserve
-			// the exclusion of unrelated dataset artifacts from the page count.
-			retrievalResult.Debug.Funnel.Returned -= len(retrievalResult.Chunks) - len(pyChunks)
-		}
 
 		return &service.SearchDatasetsResponse{
 			Chunks:  pyChunks,
