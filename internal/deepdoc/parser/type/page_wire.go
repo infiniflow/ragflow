@@ -63,7 +63,7 @@ type PageParseResult struct {
 	// Cancelled carries the cancel signal in serializable form, replacing the
 	// errors.Is(err, context.Canceled) check that an `error` field allowed.
 	Cancelled bool `json:"cancelled"`
-	// Issue is an in-process-only oversize/OCR degradation signal (OSS #23865).
+	// Issue is an in-process-only oversize/OCR degradation signal.
 	// It feeds document-level Warnings and is never sent over the /parse/page wire.
 	Issue error `json:"-"`
 }

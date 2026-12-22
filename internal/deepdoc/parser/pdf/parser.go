@@ -467,7 +467,15 @@ func (p *Parser) parsePageViaParser(ctx context.Context, engine pdf.PDFEngine, p
 	if len(pr.Boxes) == 0 && pr.Err == "" && p.Config.Zoom >= 1.0 {
 		const maxRetryZoom = 9.0
 		retryZoom := math.Min(p.Config.Zoom*pdf.DlaScale, maxRetryZoom)
-		retryImg, retryErr := engine.RenderPageImage(pg, retryZoom*72)
+		var retryImg image.Image
+		var retryErr error
+		if zoom > 0 {
+			b := img.Bounds()
+			factor := retryZoom / zoom
+			if fitsInference(math.Ceil((float64(b.Dx())+.5)*factor), math.Ceil((float64(b.Dy())+.5)*factor)) {
+				retryImg, retryErr = engine.RenderPageImage(pg, retryZoom*72)
+			}
+		}
 		if retryErr == nil && retryImg != nil {
 			retryIn := doctype.PageInput{PageNumber: pg, Image: retryImg, Zoom: retryZoom, TextLayer: chars}
 			retried, rperr := pageParser.ParsePage(ctx, retryIn)
