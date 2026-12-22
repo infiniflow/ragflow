@@ -21,7 +21,9 @@ package pdf
 import (
 	"fmt"
 
+	"ragflow/internal/deepdoc/parser/pdf/pdfium"
 	"ragflow/internal/deepdoc/parser/pdf/pdfoxide"
+	"ragflow/internal/deepdoc/parser/pdf/util"
 	"ragflow/internal/utility"
 )
 
@@ -44,6 +46,12 @@ func PlainText(data []byte, pages [][]int) ([]map[string]any, int, error) {
 		return nil, 0, fmt.Errorf("deepdoc/pdf: plain_text page count: %w", err)
 	}
 	items := make([]map[string]any, 0, pageCount)
+	var fallbackDoc *pdfium.Document
+	defer func() {
+		if fallbackDoc != nil {
+			fallbackDoc.Close()
+		}
+	}()
 	for page := 0; page < pageCount; page++ {
 		if !utility.PDFPageInRanges(pages, page+1) {
 			continue
@@ -51,6 +59,18 @@ func PlainText(data []byte, pages [][]int) ([]map[string]any, int, error) {
 		text, err := doc.GetPageText(page)
 		if err != nil {
 			return nil, 0, fmt.Errorf("deepdoc/pdf: plain_text page %d: %w", page+1, err)
+		}
+		if util.Latin1InCJKRun(text) {
+			if fallbackDoc == nil {
+				if fd, ferr := pdfium.OpenDocument(data); ferr == nil {
+					fallbackDoc = fd
+				}
+			}
+			if fallbackDoc != nil {
+				if fallbackText, ferr := fallbackDoc.PageText(page); ferr == nil && !util.Latin1InCJKRun(fallbackText) {
+					text = fallbackText
+				}
+			}
 		}
 		items = append(items, map[string]any{
 			"text":         text,

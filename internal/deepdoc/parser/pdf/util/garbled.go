@@ -296,6 +296,55 @@ func catOf(r rune) string {
 	return ""
 }
 
+// Latin1InCJKRun reports whether text contains the corruption pdf_oxide
+// produces for PDF /ActualText glyphs inside CJK runs: it re-encodes the
+// ActualText UTF-8 bytes through the current font, turning one Han character
+// into a Latin-1 letter plus optional mojibake punctuation (示 -> "ç⁄”",
+// 户 -> "æ•"). Require a Latin-1 letter embedded in a CJK run so ordinary
+// Latin-1 symbols (degree sign, middle dot, multiply/divide) do not trigger.
+func Latin1InCJKRun(text string) bool {
+	runes := []rune(text)
+	for i, r := range runes {
+		if !isLatin1LetterMojibake(r) {
+			continue
+		}
+		if hasCJKNeighbor(runes, i, -1) && hasCJKNeighbor(runes, i, 1) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLatin1LetterMojibake(r rune) bool {
+	// The first byte of a CJK UTF-8 sequence (E3-E9) surfaces as a Latin-1
+	// letter (ã å æ ç è é) when pdf_oxide mis-decodes ActualText. Restricting
+	// to letters excludes ° ± × ÷ · which legitimately appear between CJK.
+	return r >= 0xC0 && r <= 0xFF && unicode.IsLetter(r)
+}
+
+func hasCJKNeighbor(runes []rune, idx, step int) bool {
+	// ActualText corruption can expand into 1-3 characters (a Latin-1 letter
+	// followed by mojibake symbols such as ⁄ ” • „ ¤ ¥ NBSP), and GetPageText
+	// may insert a space before the next CJK glyph. Allow a few non-ASCII
+	// bridge runes plus an optional space; other ASCII (letters, digits)
+	// stops the scan, avoiding false positives on words like "café".
+	for n := 1; n <= 4; n++ {
+		j := idx + step*n
+		if j < 0 || j >= len(runes) {
+			return false
+		}
+		r := runes[j]
+		if pdf.IsCJK(r) {
+			return true
+		}
+		if r == ' ' || r >= 0x80 {
+			continue
+		}
+		return false
+	}
+	return false
+}
+
 // IsGarbledPage returns true if a page is garbled by PUA ratio, font encoding,
 // pdf_oxide unmapped glyphs, or scan noise (no real words).
 func IsGarbledPage(chars []pdf.TextChar) bool {
@@ -319,6 +368,9 @@ func IsGarbledPage(chars []pdf.TextChar) bool {
 	// OCR of a script absent from ocr.res only produces garbage.
 	if !OcrCanRepresent(text) {
 		return false
+	}
+	if Latin1InCJKRun(text) {
+		return true
 	}
 	if IsGarbledByFontEncoding(chars, 20) {
 		return true

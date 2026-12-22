@@ -22,6 +22,55 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
+func TestLatin1InCJKRun(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"normal chinese", "【PRD】调度信息展示优化", false},
+		{"normal english", "Hello World", false},
+		{"chinese with spaced accent", "中文 café 学习", false},
+		{"chinese with adjacent latin word", "使用café版本", false},
+		{"legitimate symbol", "温度25°C，3×4÷2", false},
+		{"middle dot in name", "张三·李四", false},
+		{"date", "2026年10月15日", false},
+		{"chromium skia single latin1", "负责Ø项工作", true},
+		{"chromium skia accented", "干ç么", true},
+		{"wps type3 title", "【PRD】调度信息展ç⁄”优", true},
+		{"wps type3 multi-char", "千寻客æ•需求", true},
+		{"wps type3 brackets", "产品æ„案", true},
+		{"wps type3 currency", "占ç¤管理", true},
+		{"wps type3 quote", "第ä‚个", true},
+		{"wps type3 nbsp", "务æ\u00a0法", true},
+		{"wps type3 yen", "记录æ¥期", true},
+		{"space inserted by page text", "中ç⁄” 文", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Latin1InCJKRun(tt.text); got != tt.want {
+				t.Errorf("Latin1InCJKRun(%q) = %v, want %v", tt.text, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsGarbledPage_ActualTextLatin1(t *testing.T) {
+	clean := "正常的中文内容用于绕过最小字符数检查和扫描噪声判断正常中文内容已足够长"
+	chars := make([]pdf.TextChar, 0, len([]rune(clean)))
+	for _, r := range clean {
+		chars = append(chars, pdf.TextChar{Text: string(r)})
+	}
+	if IsGarbledPage(chars) {
+		t.Fatalf("clean page reported as garbled")
+	}
+	corrupted := append([]pdf.TextChar{}, chars...)
+	corrupted[5] = pdf.TextChar{Text: "ç⁄”"}
+	if !IsGarbledPage(corrupted) {
+		t.Fatalf("ActualText-corrupted page not reported as garbled")
+	}
+}
+
 func TestIsGarbledChar(t *testing.T) {
 	tests := []struct {
 		name string

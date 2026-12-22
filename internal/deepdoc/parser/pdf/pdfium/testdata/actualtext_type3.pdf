@@ -1,0 +1,60 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /gA 5 0 R /gB 5 0 R /gC 5 0 R >> /Encoding << /Type /Encoding /Differences [65 /gA 66 /gB 67 /gC] >> /FirstChar 65 /LastChar 67 /Widths [1000 1000 1000] /ToUnicode 7 0 R >>
+endobj
+5 0 obj
+<< /Length 46 >>
+stream
+1000 0 0 0 1000 1000 d1
+0 0 1000 1000 re f
+endstream
+endobj
+6 0 obj
+<< /Length 89 >>
+stream
+BT /F1 36 Tf 20 50 Td (A) Tj /Span << /ActualText <FEFF793A> >> BDC (B) Tj EMC (C) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 189 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+3 beginbfchar
+<41> <4E2D>
+<42> <2F70>
+<43> <6587>
+endbfchar
+endcmap
+endstream
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000540 00000 n 
+0000000632 00000 n 
+0000000770 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1009
+%%EOF
