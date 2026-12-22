@@ -413,6 +413,7 @@ class RAGFlow:
         similarity_threshold: float = 0.2,
         keywords_similarity_weight: float = 0.7,
         top_n: int = 10,
+        message_type: str | list[str] | None = None,
     ) -> list[dict]:
         params = {
             "query": query,
@@ -424,6 +425,8 @@ class RAGFlow:
             "keywords_similarity_weight": keywords_similarity_weight,
             "top_n": top_n,
         }
+        if message_type is not None:
+            params["message_type"] = message_type
         res = self.get("/messages/search", params)
         res = res.json()
         if res.get("code") != 0:
