@@ -134,6 +134,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			return
 		}
 		ctx = permission.WithIdentity(ctx, credential.UserID, credential.TenantID)
+		ctx = permission.WithPublicExecution(permission.WithRequestCache(ctx))
 		// The URL credential is transport authentication, not Agent input.
 		query := c.Request.URL.Query()
 		query.Del("credential")

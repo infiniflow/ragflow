@@ -33,9 +33,11 @@ type File struct {
 	// SourceLocator is the mirrored entry's current path relative to the
 	// source root. It is a mutable attribute: a rename updates it in place.
 	SourceLocator *string `gorm:"column:source_locator;type:longtext" json:"source_locator,omitempty"`
-	Size          int64   `gorm:"column:size;default:0;index" json:"size"`
-	Type          string  `gorm:"column:type;size:32;not null;index" json:"type"`
-	SourceType    string  `gorm:"column:source_type;size:128;not null;default:'';index" json:"source_type"`
+	// DatasetID binds generated folders to their dataset; empty marks the shared root.
+	DatasetID  *string `gorm:"column:dataset_id;size:32;index" json:"dataset_id,omitempty"`
+	Size       int64   `gorm:"column:size;default:0;index" json:"size"`
+	Type       string  `gorm:"column:type;size:32;not null;index" json:"type"`
+	SourceType string  `gorm:"column:source_type;size:128;not null;default:'';index" json:"source_type"`
 	BaseModel
 }
 

@@ -7959,7 +7959,7 @@ or
 
 **POST** `/api/v1/files/link-to-datasets`
 
-Converts files to documents and links them to specified datasets.
+Converts files to documents and links them to specified datasets. The request waits for conversion to finish; cancellation or a later failure can leave earlier document removals committed. Retrying a partially completed request is supported.
 
 :::caution REMOVED ALIAS
 `POST /api/v1/file/convert` is not available in 1.0. Use this endpoint instead.
@@ -7995,6 +7995,9 @@ curl --request POST \
   The IDs of the files to convert. If a folder ID is provided, all files within that folder will be converted.
 - `"kb_ids"`: `list[string]`, *Required*
   The IDs of the target datasets.
+  With the default `mode=replace`, omitted `remove_kb_ids` replaces the existing links with this set; an empty list unlinks all datasets. Use `?mode=add` to keep existing links.
+- `"remove_kb_ids"`: `list[string]`, *Optional*
+  In replace mode, explicitly lists datasets to unlink instead of deriving removals from `kb_ids`. An explicit empty list removes nothing. Datasets cannot appear in both lists; add mode rejects nonempty removals. The caller must have permission to delete content from every affected existing document before any conversion begins.
 
 #### Response
 
