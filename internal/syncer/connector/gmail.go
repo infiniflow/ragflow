@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -61,7 +61,7 @@ type GmailConnector struct {
 	getThread         func(ctx context.Context, userEmail, threadID string) (gmailThread, error)
 }
 
-// NewGmailConnector creates a Gmail connector from Python-compatible config.
+// NewGmailConnector creates a Gmail connector from connector config.
 func NewGmailConnector(config map[string]any) (*GmailConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	return &GmailConnector{
@@ -751,7 +751,7 @@ func decodeGmailBody(value string) string {
 	return ""
 }
 
-// gmailTimeRangeQuery builds Python-compatible Gmail time range query text.
+// gmailTimeRangeQuery builds Gmail search query clauses (after:/before: epoch seconds) for the sync window.
 func gmailTimeRangeQuery(windowStart *time.Time, windowEnd time.Time) string {
 	parts := []string{}
 	if windowStart != nil && !windowStart.IsZero() {
@@ -807,7 +807,7 @@ func gmailOwnersMetadata(owners map[string]string) []map[string]string {
 	return out
 }
 
-// sanitizeGmailName mirrors Python's sanitized filename intent.
+// sanitizeGmailName replaces path and filename-unsafe characters with underscores.
 func sanitizeGmailName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {

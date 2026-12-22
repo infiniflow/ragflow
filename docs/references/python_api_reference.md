@@ -2130,10 +2130,8 @@ The unique name of the memory to create. It must adhere to the following require
 
 Specifies the types of memory to extract. Available options:
 
-- `raw`: The raw dialogue content between the user and the agent . *Required by default*.
-- `semantic`: General knowledge and facts about the user and world.
-- `episodic`: Time-stamped records of specific events and experiences.
-- `procedural`: Learned skills, habits, and automated procedures.
+- `raw`: The raw dialogue content between the user and the agent. *Required by default*.
+- `memory_facts`: The extraction pipeline — one durable statement per row with its fact type, kind, occurrence window and entities.
 
 ##### embd_id: `string`, *Required*
 
@@ -2294,9 +2292,7 @@ The owner's ID, supports search multiple IDs.
 The type of memory (as set during creation). A memory matches if its type is **included in** the provided value(s). Available options:
 
 - `raw`
-- `semantic`
-- `episodic`
-- `procedural`
+- `memory_facts`
 
 ##### storage_type: `string`, *Optional*
 

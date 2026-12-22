@@ -6,9 +6,6 @@
   :root {
     --background: 0 0% 100%;
 
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-
     --popover: 0 0% 100%;
     --popover-foreground: 222.2 47.4% 11.2%;
 
@@ -105,9 +102,6 @@
 
   .dark {
     --background: 247.5 28.57% 5.49%;
-
-    --muted: 223 47% 11%;
-    --muted-foreground: 215.4 16.3% 56.9%;
 
     --accent: 216 34% 17%;
     --accent-foreground: 210 40% 98%;

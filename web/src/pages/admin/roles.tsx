@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { mapKeys } from 'lodash';
 
 import { useId, useState } from 'react';
@@ -174,7 +190,7 @@ function AdminRoles() {
 
                       <div className="text-sm text-text-secondary break-words">
                         {role.description || (
-                          <i className="text-muted-foreground">
+                          <i className="text-text-secondary">
                             {t('admin.noDescription')}
                           </i>
                         )}
@@ -197,7 +213,7 @@ function AdminRoles() {
                     </div>
 
                     <Button
-                      variant="ghost"
+                      variant="delete"
                       size="icon"
                       className="ml-auto opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100"
                       disabled={deleteRoleMutation.isPending}

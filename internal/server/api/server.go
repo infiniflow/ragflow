@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package api
 
@@ -119,9 +119,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	memoryHandler := handler.NewMemoryHandler(memoryService)
 	mcpHandler := handler.NewMCPHandler(mcpService)
 
-	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools
-	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
-	// external AI clients via JSON-RPC over HTTP.
+	// Expose RAGFlow tools to external MCP clients over HTTP.
 	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
@@ -236,7 +234,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	defer cancelRequests()
 
 	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
-	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
+	addr := net.JoinHostPort(apiServerConfig.Host, strconv.Itoa(apiServerConfig.HTTPPort))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,

@@ -2213,6 +2213,60 @@ func (p *Parser) parseAddAdminServer() (*Command, error) {
 	return cmd, nil
 }
 
+// syntax: add ingestor host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseAddIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("api_add_ingestor_server")
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: add syncer host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseAddSyncer() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("api_add_syncer_server")
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
 // endregion ADD commands
 
 // region DELETE commands
@@ -2894,9 +2948,7 @@ func (p *Parser) parseAPIRetrieve() (*Command, error) {
 					}
 					p.nextToken() // step past the closing quote
 				case TokenIdentifier:
-					// Bare identifiers are only meaningful for the
-					// boolean keys (keyword / use_kg = true|false);
-					// everything else rejects them.
+					// Only the keyword option accepts bare true or false.
 					paramValue = p.curToken.Value
 					p.nextToken()
 				case TokenLBracket:
@@ -2925,7 +2977,7 @@ func (p *Parser) parseAPIRetrieve() (*Command, error) {
 					default:
 						return nil, fmt.Errorf("WITH option %q must be a number, got %s", paramName, tokenTypeDescription(valueToken, p.curToken))
 					}
-				case "keyword", "use_kg":
+				case "keyword":
 					s, ok := paramValue.(string)
 					if !ok {
 						return nil, fmt.Errorf("WITH option %q must be true or false, got %s", paramName, tokenTypeDescription(valueToken, p.curToken))

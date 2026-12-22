@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -51,14 +52,15 @@ type openAICompatCompletionTokenDetails struct {
 }
 
 type openAICompatStreamDelta struct {
-	Content        any    `json:"content"`
-	Role           string `json:"role"`
-	FunctionCall   any    `json:"function_call"`
-	ToolCalls      any    `json:"tool_calls"`
-	Reference      any    `json:"reference,omitempty"`
-	Error          any    `json:"error,omitempty"`
-	Cancelled      any    `json:"cancelled,omitempty"`
-	WaitingForUser any    `json:"waiting_for_user,omitempty"`
+	Content          any    `json:"content"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+	Role             string `json:"role"`
+	FunctionCall     any    `json:"function_call"`
+	ToolCalls        any    `json:"tool_calls"`
+	Reference        any    `json:"reference,omitempty"`
+	Error            any    `json:"error,omitempty"`
+	Cancelled        any    `json:"cancelled,omitempty"`
+	WaitingForUser   any    `json:"waiting_for_user,omitempty"`
 }
 
 type openAICompatStreamChoice struct {
@@ -79,9 +81,43 @@ type openAICompatStreamChunk struct {
 }
 
 type openAICompatMessage struct {
-	Role      string `json:"role"`
-	Content   string `json:"content"`
-	Reference any    `json:"reference,omitempty"`
+	Role             string `json:"role"`
+	Content          string `json:"content"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+	Reference        any    `json:"reference,omitempty"`
+}
+
+// Direct Agent deltas and the final buffered answer use thinking markers.
+// Message nodes classify their own deltas before parallel streams interleave.
+type openAICompatDecoder struct {
+	thinking           bool
+	content, reasoning strings.Builder
+}
+
+func (d *openAICompatDecoder) decode(ev canvas.RunEvent) openAICompatMessage {
+	var data canvas.MessageEvent
+	if err := json.Unmarshal([]byte(ev.Data), &data); err != nil {
+		return openAICompatMessage{}
+	}
+	msg := openAICompatMessage{Reference: data.Reference}
+	if ev.Type == "message_end" {
+		d.thinking = false
+		return msg
+	}
+	if data.StartToThink {
+		d.thinking = true
+	} else if data.EndToThink {
+		d.thinking = false
+	}
+	if d.thinking {
+		msg.ReasoningContent = data.Content
+	} else {
+		msg.Content = data.Content
+		msg.ReasoningContent = data.Thinking
+	}
+	d.content.WriteString(msg.Content)
+	d.reasoning.WriteString(msg.ReasoningContent)
+	return msg
 }
 
 type openAICompatCompletionChoice struct {
@@ -134,7 +170,7 @@ func (h *AgentHandler) handleOpenAICompat(c *gin.Context, req *agentChatCompleti
 	// The non-stream path below collects the whole answer before writing it
 	// once, so http.Server.WriteTimeout applies to it exactly as it does to the
 	// stream branch. Clear the deadline before the collection starts, mirroring
-	// openai_chat.go which clears it before branching (issue #21649).
+	// openai_chat.go which clears it before branching.
 	clearResponseWriteDeadline(c)
 	response, err := collectOpenAICompatCompletion(events, completionID, req.AgentID, promptTokens)
 	if err != nil {
@@ -147,7 +183,7 @@ func (h *AgentHandler) handleOpenAICompat(c *gin.Context, req *agentChatCompleti
 // streamOpenAICompat writes the OpenAI-compatible chat.completion.chunk stream
 // for an agent run: one `data: {...}` frame per canvas event, then
 // `data: [DONE]`. It clears the server write deadline first so an answer that
-// takes longer than http.Server.WriteTimeout is not truncated (issue #21649).
+// takes longer than http.Server.WriteTimeout is not truncated.
 // handleOpenAICompat already clears before starting the run, so this call keeps
 // the guarantee for the function's own contract and costs one syscall.
 func (h *AgentHandler) streamOpenAICompat(
@@ -161,7 +197,7 @@ func (h *AgentHandler) streamOpenAICompat(
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 
-	completionTokens := 0
+	var decoder openAICompatDecoder
 	for ev := range events {
 		switch ev.Type {
 		case "error":
@@ -171,20 +207,20 @@ func (h *AgentHandler) streamOpenAICompat(
 				"message": message,
 				"type":    "server_error",
 			}
-			chunk.Usage = openAICompatUsageForCompletion(promptTokens, completionTokens)
+			chunk.Usage = decoder.usage(promptTokens)
 			_ = writeOpenAICompatSSE(c, chunk)
 			return
 		case "waiting_for_user":
 			chunk := newOpenAICompatStreamChunk(completionID, model, nil, "waiting_for_user")
 			chunk.Choices[0].Delta.WaitingForUser = agentWaitingForUser(ev)
-			chunk.Usage = openAICompatUsageForCompletion(promptTokens, completionTokens)
+			chunk.Usage = decoder.usage(promptTokens)
 			_ = writeOpenAICompatSSE(c, chunk)
 			return
 		case "cancelled":
 			message := agentRunEventMessage(ev, "Agent run was cancelled.")
 			chunk := newOpenAICompatStreamChunk(completionID, model, nil, "cancelled")
 			chunk.Choices[0].Delta.Cancelled = map[string]string{"message": message}
-			chunk.Usage = openAICompatUsageForCompletion(promptTokens, completionTokens)
+			chunk.Usage = decoder.usage(promptTokens)
 			_ = writeOpenAICompatSSE(c, chunk)
 			return
 		}
@@ -193,22 +229,13 @@ func (h *AgentHandler) streamOpenAICompat(
 			continue
 		}
 
-		content := ""
-		var reference any
-		if ev.Data != "" {
-			var data map[string]any
-			if err := json.Unmarshal([]byte(ev.Data), &data); err == nil {
-				if value, ok := data["content"].(string); ok {
-					content = value
-				}
-				reference = data["reference"]
-			}
-		}
-		completionTokens += tokenizer.NumTokensFromString(content)
-
-		chunk := newOpenAICompatStreamChunk(completionID, model, content, nil)
-		if reference != nil {
-			chunk.Choices[0].Delta.Reference = reference
+		msg := decoder.decode(ev)
+		chunk := newOpenAICompatStreamChunk(completionID, model, msg.Content, nil)
+		delta := &chunk.Choices[0].Delta
+		delta.Reference = msg.Reference
+		delta.ReasoningContent = msg.ReasoningContent
+		if msg.ReasoningContent != "" && msg.Content == "" {
+			delta.Content = nil
 		}
 		if err := writeOpenAICompatSSE(c, chunk); err != nil {
 			return
@@ -216,11 +243,7 @@ func (h *AgentHandler) streamOpenAICompat(
 	}
 
 	finalChunk := newOpenAICompatStreamChunk(completionID, model, nil, "stop")
-	finalChunk.Usage = &openAICompatUsage{
-		PromptTokens:     promptTokens,
-		CompletionTokens: completionTokens,
-		TotalTokens:      promptTokens + completionTokens,
-	}
+	finalChunk.Usage = decoder.usage(promptTokens)
 	if err := writeOpenAICompatSSE(c, finalChunk); err != nil {
 		return
 	}
@@ -235,8 +258,7 @@ func collectOpenAICompatCompletion(
 	completionID, model string,
 	promptTokens int,
 ) (openAICompatCompletion, error) {
-	content := ""
-	completionTokens := 0
+	var decoder openAICompatDecoder
 	var reference any
 	for ev := range events {
 		if ev.Type == "error" {
@@ -258,39 +280,26 @@ func collectOpenAICompatCompletion(
 			continue
 		}
 
-		if ev.Data == "" {
-			continue
-		}
-		var data map[string]any
-		if err := json.Unmarshal([]byte(ev.Data), &data); err != nil {
-			continue
-		}
-		if ev.Type == "message" {
-			if value, ok := data["content"].(string); ok {
-				content += value
-			}
-		}
-		if value := data["reference"]; value != nil {
-			reference = value
+		msg := decoder.decode(ev)
+		if msg.Reference != nil {
+			reference = msg.Reference
 		}
 	}
-	completionTokens = tokenizer.NumTokensFromString(content)
 
-	message := openAICompatMessage{Role: "assistant", Content: content}
-	if reference != nil {
-		message.Reference = reference
+	message := openAICompatMessage{
+		Role:             "assistant",
+		Content:          decoder.content.String(),
+		ReasoningContent: decoder.reasoning.String(),
+		Reference:        reference,
 	}
+
 	return openAICompatCompletion{
 		ID:      completionID,
 		Object:  "chat.completion",
 		Created: time.Now().Unix(),
 		Model:   model,
 		Param:   nil,
-		Usage: openAICompatUsage{
-			PromptTokens:     promptTokens,
-			CompletionTokens: completionTokens,
-			TotalTokens:      promptTokens + completionTokens,
-		},
+		Usage:   *decoder.usage(promptTokens),
 		Choices: []openAICompatCompletionChoice{{
 			Message:      message,
 			Logprobs:     nil,
@@ -324,11 +333,16 @@ func newOpenAICompatStreamChunk(
 	}
 }
 
-func openAICompatUsageForCompletion(promptTokens, completionTokens int) *openAICompatUsage {
+// A tokenizer can merge tokens across delta boundaries. Count each channel
+// once at termination so chunking does not affect the reported usage.
+func (d *openAICompatDecoder) usage(promptTokens int) *openAICompatUsage {
+	reasoningTokens := tokenizer.NumTokensFromString(d.reasoning.String())
+	completionTokens := tokenizer.NumTokensFromString(d.content.String()) + reasoningTokens
 	return &openAICompatUsage{
-		PromptTokens:     promptTokens,
-		CompletionTokens: completionTokens,
-		TotalTokens:      promptTokens + completionTokens,
+		PromptTokens:            promptTokens,
+		CompletionTokens:        completionTokens,
+		TotalTokens:             promptTokens + completionTokens,
+		CompletionTokensDetails: openAICompatCompletionTokenDetails{ReasoningTokens: reasoningTokens},
 	}
 }
 

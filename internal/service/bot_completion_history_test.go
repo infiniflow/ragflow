@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // Tests for the message-building / flag-normalisation helpers used
 // by BotService.ChatbotCompletion. A resumed session_id must carry
@@ -938,8 +938,9 @@ func TestStreamChatbotTurn_SingleShotFinalKeepsText(t *testing.T) {
 }
 
 // TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted mirrors the
-// python exception path: the error text must stay visible on the wire
-// (it was never streamed as a delta) but nothing is persisted.
+// python exception path: a pipeline failure must reach the client as a
+// failed frame carrying a precise message (never a normal answer that
+// happens to contain "**ERROR**: ..."), and nothing is persisted.
 func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -959,8 +960,8 @@ func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 	if len(frames) != 2 || !frames[1].Done {
 		t.Fatalf("want final + done, got %+v", frames)
 	}
-	if frames[0].Data != "**ERROR**: boom" {
-		t.Errorf("error final must carry the text, got %q", frames[0].Data)
+	if frames[0].Err == nil || frames[0].ErrorMessage != "boom" {
+		t.Errorf("error final must be a failed frame with a precise message, got %+v", frames[0])
 	}
 
 	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s4", "dlg-s1")
@@ -975,9 +976,9 @@ func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 // TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire covers a pipeline-level
 // failure that arrives AFTER partial deltas were already streamed
 // (chat_pipeline.go reports a mid-stream driver error as a final
-// "**ERROR**" result): the final frame must still carry the error text —
-// dropping it would leave the client with a silently truncated partial
-// answer — and nothing is persisted.
+// "**ERROR**" result): the failure must be delivered as a failed frame with
+// the precise reason instead of a silently truncated partial answer — and
+// nothing is persisted.
 func TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -1001,8 +1002,8 @@ func TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire(t *testing.T) {
 	if frames[0].Data != "partial" {
 		t.Errorf("delta frame = %q, want partial", frames[0].Data)
 	}
-	if !frames[1].Final || frames[1].Data != "**ERROR**: boom" {
-		t.Errorf("error final after deltas must carry the error text, got %+v", frames[1])
+	if frames[1].Err == nil || frames[1].ErrorMessage != "boom" {
+		t.Errorf("error final after deltas must be a failed frame with a precise message, got %+v", frames[1])
 	}
 
 	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s5", "dlg-s1")
@@ -1112,5 +1113,72 @@ verified:
 		if len(turns) != 1 || turns[0]["id"] != "msg-leak" {
 			t.Fatalf("expected user turn to be preserved in history, got: %+v", turns)
 		}
+	}
+}
+
+// captureSSEWriter is a minimal http.ResponseWriter for asserting SSE frames.
+type captureSSEWriter struct {
+	header http.Header
+	body   bytes.Buffer
+}
+
+func (c *captureSSEWriter) Header() http.Header {
+	if c.header == nil {
+		c.header = make(http.Header)
+	}
+	return c.header
+}
+func (c *captureSSEWriter) Write(b []byte) (int, error) { return c.body.Write(b) }
+func (c *captureSSEWriter) WriteHeader(int)             {}
+
+// TestWriteChatbotFrame_ErrorMessageIsPreciseOnFailure verifies that a failed
+// chatbot frame uses the failure protocol (code:500) and carries the exact
+// user-facing reason rather than the generic internal-error string.
+func TestWriteChatbotFrame_ErrorMessageIsPreciseOnFailure(t *testing.T) {
+	const reason = `model group "g1" has no available model`
+	w := &captureSSEWriter{}
+	if err := WriteChatbotFrame(w, ChatbotSSEFrame{
+		Err:          errors.New(reason),
+		ErrorMessage: reason,
+	}); err != nil {
+		t.Fatalf("write frame: %v", err)
+	}
+
+	payload := bytes.TrimSpace(bytes.TrimPrefix(w.body.Bytes(), []byte("data: ")))
+	var got struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			Answer string `json:"answer"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatalf("decode frame %q: %v", payload, err)
+	}
+	if got.Code != 500 {
+		t.Errorf("expected failure code 500, got %d", got.Code)
+	}
+	if got.Message != reason || got.Data.Answer != reason {
+		t.Errorf("expected precise error %q in message/answer, got %+v", reason, got)
+	}
+}
+
+// TestWriteChatbotFrame_GenericErrorWithoutMessage keeps the generic fallback
+// for internal failures that carry no explicit ErrorMessage.
+func TestWriteChatbotFrame_GenericErrorWithoutMessage(t *testing.T) {
+	w := &captureSSEWriter{}
+	if err := WriteChatbotFrame(w, ChatbotSSEFrame{Err: errors.New("boom")}); err != nil {
+		t.Fatalf("write frame: %v", err)
+	}
+	payload := bytes.TrimSpace(bytes.TrimPrefix(w.body.Bytes(), []byte("data: ")))
+	var got struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatalf("decode frame %q: %v", payload, err)
+	}
+	if got.Code != 500 || got.Message != "an internal error occurred" {
+		t.Errorf("expected generic failure fallback, got %+v", got)
 	}
 }

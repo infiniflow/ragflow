@@ -30,24 +30,26 @@ concurrency:
 jobs:
   assistant:
     name: assistant
+    if: ${{ !contains(github.event.pull_request.title, 'Merge OSS') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      # `--no-project`: the validators import nothing outside the standard
-      # library, and a project environment would install the whole Python
-      # toolchain before running a check that finishes in milliseconds.
-      - uses: astral-sh/setup-uv@v7
+      # The validators only use the standard library; installing the
+      # interpreter once avoids relaunching `uv run` for every script.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
 
       - name: Check the PR title
         id: title
-        run: uv run --no-project --python 3.13 python .github/scripts/check_pr_title.py
+        run: python .github/scripts/check_pr_title.py
 
       - name: Check the description quality
         id: quality
         if: always()
-        run: uv run --no-project --python 3.13 python .github/scripts/check_pr_quality.py
+        run: python .github/scripts/check_pr_quality.py
 
       # The validator scripts are code; they get their own tests. A gate whose
       # own logic is untested fails shut in the wrong places. They run in the
@@ -55,8 +57,8 @@ jobs:
       - name: Test the PR Assistant validators
         if: always()
         run: |
-          uv run --no-project --python 3.13 python .github/scripts/test_check_pr_title.py
-          uv run --no-project --python 3.13 python .github/scripts/test_check_pr_quality.py
+          python .github/scripts/test_check_pr_title.py
+          python .github/scripts/test_check_pr_quality.py
 
       # --- comments and labels, per check -----------------------------------
 

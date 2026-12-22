@@ -36,7 +36,6 @@ import (
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
 	"ragflow/internal/service/file"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 	"regexp"
@@ -94,8 +93,8 @@ func NewChatPipelineService() *ChatPipelineService {
 }
 
 // ---------------------------------------------------------------------------
-// AsyncChatResult mirrors the dicts yielded by Python's async_chat /
-// async_chat_solo. The handler translates these into OpenAIStreamEvent or
+// AsyncChatResult is the pipeline result type yielded by AsyncChat /
+// AsyncChatSolo. The handler translates these into OpenAIStreamEvent or
 // builds a non-streaming OpenAICompletionResponse.
 // ---------------------------------------------------------------------------
 
@@ -105,11 +104,7 @@ func NewChatPipelineService() *ChatPipelineService {
 // separate `reason` channel (e.g. OpenAI's `delta.reasoning_content`
 // from Qwen / SiliconFlow). It is kept distinct from Answer so the
 // SSE handler can map it to `delta.reasoning_content` rather than
-// `delta.content`. Mirrors Python's _async_chat_streamly, which wraps
-// reasoning_content in <think>…</think> markers (rag/llm/chat_model.py:226-232)
-// so _stream_with_think_delta can route it via in_think state. In Go
-// the driver already separates the two streams, so we surface them as
-// separate fields directly instead of merging-then-re-splitting.
+// `delta.content` without merging and re-splitting the two streams.
 type AsyncChatResult struct {
 	// ReplayAnswer preserves model provenance before display citation rewriting.
 	ReplayAnswer  string                 `json:"-"`
@@ -163,10 +158,10 @@ type AsyncChatResult struct {
 	// (search_bm25_chunks, grep_chunks) was LOCATED, not retrieved, and does
 	// NOT appear here: the two sets answer different questions, and the
 	// benchmark's Recall (%) scores against this one. Same population rule as
-	// ToolCallCounts. Measured 2026-10-05: q1093 of a ten-question run
-	// reported 6 ids here while its retrieval had served 270 documents -
-	// reading this field as "what the agent saw" understates the context by an
-	// order of magnitude. ServedDocIDs is the set for that question.
+	// ToolCallCounts. Because snippet-only locators can surface orders of
+	// magnitude more documents than full-content reads, reading this field as
+	// "what the agent saw" can understate context; ServedDocIDs is the set for
+	// that question.
 	RetrievedDocIDs []string `json:"retrieved_docids,omitempty"`
 	// ServedDocIDs is every document identifier the turn's retrieval tools
 	// SURFACED: the full-content tools above PLUS the snippet-only locators
@@ -303,15 +298,7 @@ type TurnUsage struct {
 //	├───────────────────────────────────────────────────────┤
 //	│ 9. Retrieval (if hasKnowledgeParam):                  │
 //	│                                                       │
-//	│  reasoning=true?                                      │
-//	│   YES → DeepResearcher (recursive, maxDepth=3)        │
-//	│         each layer: KB → Web search → KG(use_kg)      │
-//	│         → sufficiencyCheck → multiQueriesGen → recurse│
-//	│   NO  → Standard vector retrieval                     │
-//	│         vector/hybrid search → rerank →               │
-//	│         child chunk retrieval →                       │
-//	│         Web search → KG retrieval (prepend)           │
-//	│                                                       │
+//	│    Hybrid search → rerank → child chunks → web search │
 //	│    enrichChunksWithMetadata (doc metadata)            │
 //	│    kbPrompt (build knowledge blocks)                  │
 //	├───────────────────────────────────────────────────────┤
@@ -426,20 +413,11 @@ func (s *ChatPipelineService) AsyncChat(
 	// The engine dispatch hands the caller's identity to the engine runs below;
 	// the regular pipeline phases read it from ctx themselves.
 	userID := permission.UserIDFromContext(ctx)
-	// mode 8 needs a configured shared Codex app-server AND a dialog model that
-	// speaks the Responses wire API. Without either, fall back to the regular
-	// pipeline (and never leak an unconfigured engine to a caller) — the honest
-	// reading of "the engine it asked for is not available here", mirroring how a
-	// level-5 turn with no KBs drops to the regular branch.
 	if selectedEngine == engineCodex {
-		if !codexConfigured() {
-			common.WarnCtx(ctx, "codex (mode 8) requested but no codex.endpoint/mcp_public_base is configured; using the regular pipeline",
-				zap.String("chat_id", chat.ID))
-			selectedEngine = ""
-		} else if !s.codexResponsesCapable(ctx, userID, chat) {
-			common.WarnCtx(ctx, "codex (mode 8) requires a Responses-API dialog model; using the regular pipeline",
-				zap.String("chat_id", chat.ID))
-			selectedEngine = ""
+		var fallback *chatModeFallback
+		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs)
+		if report, _ := ctx.Value(reportChatModeFallbackKey{}).(func(*chatModeFallback)); fallback != nil && report != nil {
+			report(fallback)
 		}
 	}
 	if exec := currentExecution(ctx); exec != nil && selectedEngine != engineCodex {
@@ -522,8 +500,8 @@ func (s *ChatPipelineService) AsyncChat(
 		}
 		modelMaxTokens := 8192
 		if llmModelConfig != nil {
-			// Treat max_tokens=0 as unset (default 8192) — mirrors
-			// PR #16413 Python fix: model_extra.get("max_tokens") or 8192
+			// Treat max_tokens=0 as unset (default 8192), matching
+			// Python's `model_extra.get("max_tokens") or 8192`.
 			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
 				modelMaxTokens = mt
 			}
@@ -616,8 +594,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// Only vision-capable (vlm-typed) models receive image
 		// content blocks; text-only chat providers reject them (e.g.
 		// Zhipu GLM error 1210: messages.content.type only allows
-		// 'text'), so their images are dropped here — mirroring
-		// Python's dialog_model_vision_capable gate.
+		// 'text'), so their images are dropped here.
 		var textAttachmentsList []string
 		var imageFiles []string
 		// Whether the message carried image attachments before the
@@ -745,8 +722,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// template expects to be substituted.
 		//
 		// hasKnowledgeParam gates the entire RAG retrieval phase below.
-		// When true: vector / DeepResearcher / TOC / Tavily / KG retrieval
-		// populates kbinfos (from which knowledges is derived afterward).
+		// When true, retrieval populates kbinfos for the knowledge prompt.
 		// When false: skip retrieval and rely on caller-supplied
 		// kwargs["knowledge"] or LLM-only.
 		var parameters []interface{}
@@ -921,13 +897,9 @@ func (s *ChatPipelineService) AsyncChat(
 		// When hasKnowledgeParam is true, runs standard retrieval, then:
 		//   - Child chunk retrieval.
 		//   - Web search provider (if internet is enabled).
-		//   - Knowledge graph retrieval (if use_kg is enabled).
 		// Populates kbinfos (chunks + doc_aggs) and knowledges.
 		// When false, the entire block is skipped.
 		if hasKnowledgeParam {
-			// Regular RAG mirroring Python's async_chat — native docStore
-			// retrieval, then the child chunk / web search / KG
-			// enhancements below.
 			searchQuestion := strings.Join(questions, " ")
 			if embModel != nil {
 				rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
@@ -1098,34 +1070,6 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 				}
 			}
-
-			// Knowledge Graph retrieval
-			if useKG, _ := chat.PromptConfig["use_kg"].(bool); useKG && chatModel != nil && len(kbs) > 0 {
-				kgIDs := kbIDStrings(kbs)
-				if len(kgIDs) > 0 {
-					kgPipeline := graph.NewPipeline(engine.Get(), kgIDs, kbTenantIDStrings(kbs), searchQuestion)
-					kgPipeline.SetChatModel(chatModel)
-					if embModel != nil {
-						kgPipeline.SetEmbModel(embModel)
-					}
-					kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-					if kgErr != nil {
-						common.Warn("KG retrieval failed; falling through to vector-only",
-							zap.Error(kgErr))
-					} else if kgChunk != nil {
-						if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-							if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-								newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-								newChunks = append(newChunks, kgChunk)
-								newChunks = append(newChunks, existingChunks...)
-								kbinfos["chunks"] = newChunks
-								common.Debug("KG chunk prepended",
-									zap.Int("total_chunks", len(newChunks)))
-							}
-						}
-					}
-				}
-			}
 		}
 
 		// Enrich chunks with document metadata AFTER all retrieval adds.
@@ -1154,7 +1098,11 @@ func (s *ChatPipelineService) AsyncChat(
 		systemTemplate, _ := promptConfig["system"].(string)
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
-		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
+		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
+		// Image evidence is optional. Leave the final user turn intact even
+		// when message fitting uses a smaller window than the model limit.
+		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+tokenizer.NumTokensFromString(question+attachments))
+		knowledges = s.kbPrompt(kbinfos, budget, evidenceBudget)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", strings.Join(questions, " ")),
@@ -1174,14 +1122,13 @@ func (s *ChatPipelineService) AsyncChat(
 		// through to the normal LLM call where attachments are appended to
 		// the last user message.
 		//
-		// Two results are yielded (mirroring Python dialog_service.py):
+		// Two results are yielded:
 		//   1. Final=false — carries the answer text so streaming consumers
 		//      actually display the fallback message.
-		//   2. Final=true   — closes the stream with the same full answer plus
-		//      the reference/prompt. Python yields the full answer again in the
-		//      final event (dialog_service.py:807); consumers that only look at
-		//      the final event (e.g. the OpenAI-compatible endpoint) would
-		//      otherwise see an empty reply.
+		//   2. Final=true  — closes the stream with the same full answer plus
+		//      the reference/prompt; consumers that only inspect the final
+		//      event (e.g. the OpenAI-compatible endpoint) would otherwise see
+		//      an empty reply.
 		if emptyResponseApplies(len(knowledges), attachments, hasImageAttachments) {
 			if emptyResp, ok := promptConfig["empty_response"].(string); ok && emptyResp != "" {
 				finalReference := emptyResponseReference(kbinfos, knowledges, quote)
@@ -1221,8 +1168,8 @@ func (s *ChatPipelineService) AsyncChat(
 			}
 		}
 		if systemPrompt != "" {
-			// Python logs characters; a Chinese prompt is ~3x longer in bytes, so
-			// report both to keep the two comparable.
+			// Log both byte length and rune count since multibyte prompts
+			// (e.g. Chinese) are ~3x longer in bytes than in characters.
 			common.Info("System prompt built",
 				zap.Int("length", len(systemPrompt)),
 				zap.Int("runes", utf8.RuneCountInString(systemPrompt)),
@@ -1232,10 +1179,8 @@ func (s *ChatPipelineService) AsyncChat(
 		// Build citation prompt if quoting is enabled.
 		prompt4citation := ""
 		if len(knowledges) > 0 && quote {
-			// Python's citation_prompt() (generator.py:226) renders
-			// citation_prompt.md — the full rules with examples, which the agent
-			// path already reads from the same embedded copy. The standard path
-			// used a ~380-char paraphrase of it.
+			// Render the embedded citation_prompt.md (full rules with examples),
+			// shared with the agent path.
 			prompt4citation = ragprompts.CitationPrompt("")
 		}
 
@@ -1271,11 +1216,7 @@ func (s *ChatPipelineService) AsyncChat(
 			if i < len(messages)-1 {
 				llmMessage["files"] = m["files"]
 			}
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = cleanCitationMarkers(contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			llmMessages = append(llmMessages, llmMessage)
 		}
 		if attachments != "" && len(llmMessages) > 0 {
@@ -1341,7 +1282,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// provider a prompt plus completion that overruns the context window.
 		citationTokens := 0
 		if prompt4citation != "" {
-			citationTokens = graph.NumTokensFromString(prompt4citation)
+			citationTokens = tokenizer.NumTokensFromString(prompt4citation)
 		}
 		if adjusted, ok, err := clampChatConfigMaxTokens(chatCfg, modelMaxTokens, usedTokenCount+citationTokens); err != nil {
 			sendResult(chatFailure(err))
@@ -1620,9 +1561,9 @@ func (s *ChatPipelineService) AsyncChat(
 				return
 			}
 
-			// Flush remaining state matching Python's final flush order
-			// (dialog_service.py:1601-1612): think_buffer → marker → answer_buffer → pending_after_close
-			// Python has no Reasoning field — all text is Answer.
+			// Flush remaining state in order:
+			// think_buffer → marker → answer_buffer → pending_after_close.
+			// All flushed text is emitted in Answer.
 			hadThinkClose := false
 			for _, d := range FlushRemaining(thinkState) {
 				if d.Kind == ThinkDeltaMarker && d.Value == "</think>" {
@@ -1664,9 +1605,8 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 			}
 
-			// Decorate and yield the final answer.
-			// Python uses state.full_text (raw text with <think> tags) as input
-			// to _extract_visible_answer → decorate_answer (dialog_service.py:914-920).
+			// Decorate and yield the final answer from raw fullText (including
+			// <think> tags) via extractVisibleAnswer → decorateAnswer.
 			visibleAnswer := s.extractVisibleAnswer(thinkState.fullText)
 
 			// Pass nil for ttsModel — audio was already produced per-delta.
@@ -1776,7 +1716,6 @@ func (s *ChatPipelineService) deepResearchProgressCallback(ctx context.Context, 
 }
 
 // AsyncChatSolo is the LLM-only chat path (no KBs, no web search).
-// Equivalent to Python's async_chat_solo() in dialog_service.py:289-337.
 func (s *ChatPipelineService) AsyncChatSolo(
 	ctx context.Context,
 	chat *entity.Chat,
@@ -1872,11 +1811,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				}
 			}
 			llmMessage := normalizeLLMMessage(m)
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = cleanCitationMarkers(contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			msg = append(msg, llmMessage)
 		}
 		// Append text attachments to the last user message (no separator).
@@ -2136,7 +2071,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			if resp != nil && resp.Answer != nil {
 				answer = *resp.Answer
 			}
-			// Debug log matching Python's dialog_service.py:335-336.
+			// Log the user/assistant exchange at debug level.
 			userContent := "[content not available]"
 			if len(msg) > 0 {
 				if c, ok := msg[len(msg)-1]["content"].(string); ok {
@@ -2232,22 +2167,19 @@ func (s *ChatPipelineService) splitChatAttachments(ctx context.Context, files in
 // Helper methods
 // ---------------------------------------------------------------------------
 
-// internetTruthyStrings / internetFalsyStrings mirror the case-insensitive,
-// whitespace-trimmed alias sets at dialog_service.py:115-117 of
-// _normalize_internet_flag. Kept in one place so a future addition (e.g.
-// Python accepting "y"/"n") is a one-line change here.
+// internetTruthyStrings / internetFalsyStrings are the case-insensitive,
+// whitespace-trimmed alias sets accepted by normalizeInternetFlag. Kept in one
+// place so adding a new alias is a one-line change.
 var internetTruthyStrings = map[string]bool{"true": true, "1": true, "yes": true, "on": true}
 var internetFalsyStrings = map[string]bool{"false": true, "0": true, "no": true, "off": true, "": true}
 
-// normalizeInternetFlag is the Go port of Python's
-// _normalize_internet_flag (dialog_service.py:108-119). Three-state
-// return matches Python: *true → explicit truthy, *false → explicit
-// falsy, nil → couldn't interpret (Python's `return None`). The caller
-// decides what to do with nil — _should_use_web_search treats it as
-// "not enabled," so shouldUseWebSearch below only returns true when
+// normalizeInternetFlag parses an internet-search flag into a three-state
+// boolean: *true for explicit truthy, *false for explicit falsy, and nil when
+// the input cannot be interpreted. Callers decide how to handle nil —
+// shouldUseWebSearch treats nil as disabled and only enables web search when
 // the normalized result is explicitly true.
 //
-// Accepted inputs (mirroring Python):
+// Accepted inputs:
 //   - bool: returned as-is
 //   - int / int64 / float64 with value 0 or 1: coerced to bool
 //   - string (case-insensitive, trimmed): "true"/"1"/"yes"/"on" → true;
@@ -2299,8 +2231,7 @@ func (s *ChatPipelineService) shouldUseWebSearch(chat *entity.Chat, internet int
 }
 
 // tavilyRetrieve calls the Tavily API and returns results in the same chunk
-// format used by performRetrieval. Mirrors Python's Tavily.retrieve_chunks()
-// in rag/utils/tavily_conn.py.
+// format used by performRetrieval.
 func (s *ChatPipelineService) tavilyRetrieve(ctx context.Context, apiKey, question string) (map[string]interface{}, error) {
 	const tavilyURL = "https://api.tavily.com/search"
 
@@ -2391,8 +2322,7 @@ func tokenizeText(text string) string {
 	return strings.ToLower(text)
 }
 
-// getLLMModelConfig resolves the LLM model configuration for the chat.
-// Mirrors Python's three-branch resolver at dialog_service.py:552-561. Chat
+// getLLMModelConfig resolves the LLM model configuration for the chat. Chat
 // model resolution always requires the enrolled Chat type; vision capability
 // is determined separately for attachment dispatch:
 //
@@ -2454,7 +2384,6 @@ func (s *ChatPipelineService) buildLLMModelConfig(info *modelModule.ModelInfo) (
 }
 
 // getModels resolves all models needed for the RAG pipeline.
-// Mirrors Python's get_models() in dialog_service.py:340.
 func (s *ChatPipelineService) getModels(ctx context.Context, chat *entity.Chat) (
 	[]*entity.Knowledgebase,
 	*modelModule.EmbeddingModel,
@@ -2539,9 +2468,7 @@ func (s *ChatPipelineService) getModels(ctx context.Context, chat *entity.Chat) 
 }
 
 // lastUserQuestion returns the content of the most recent user message in
-// `messages`, or "" if there is no user message. Used by the P2
-// meta_data_filter wiring (Python's `questions[-1]` in
-// dialog_service.py:655).
+// `messages`, or "" if there is no user message (used by meta_data_filter).
 
 // factoryFromLLMID extracts the provider name from a composite LLM ID
 // like "Qwen3-8B@ling@SILICONFLOW" → "SILICONFLOW". When the LLM ID has
@@ -2582,9 +2509,7 @@ func factoryFromLLMID(llmID string) string {
 // templates mandate constraint-first retrieval and multi-pass auditing, the
 // main loop alone can consume half of it and the gate then dies mid-flight —
 // every in-flight tool call fails with "context deadline exceeded" at the
-// deadline (observed on q268, where two Elasticsearch queries died at exactly
-// T+10m while the cluster was green, and the gate shipped pure narration
-// because there was no budget left to repair or even to synthesize).
+// deadline, leaving no budget to repair or even to synthesize a final answer.
 // Raised to 30 minutes on 2026-09-17 for the slow-plan experiment: with 10-minute per-call
 // budgets a single stalled call plus the audit passes can consume most of 20 minutes and
 // leave nothing for the synthesis turn.
@@ -2692,8 +2617,7 @@ func lastUserQuestion(messages []map[string]interface{}) string {
 // their images are dropped with a warning instead of failing the whole
 // request. It returns the surviving images and whether any image was
 // attached before the drop, so callers can still route image-bearing
-// questions past the empty-response fallback. Mirrors Python's
-// dialog_model_vision_capable gate in dialog_service.py.
+// questions past the empty-response fallback.
 func gateImageAttachments(llmID, modelType string, images []string) (kept []string, attached bool) {
 	attached = len(images) > 0
 	if attached && !entity.ModelTypeFromString(modelType).Has(entity.ModelTypeImage2Text) {
@@ -2725,9 +2649,8 @@ func emptyResponseReference(kbinfos map[string]interface{}, knowledges []string,
 	return kbinfos
 }
 
-// splitFileAttachments mirrors Python's `split_file_attachments` at
-// dialog_service.py:371-392. It separates `messages[-1]["files"]`
-// into text-file content and image attachments.
+// splitFileAttachments separates `messages[-1]["files"]` into text-file
+// content and image attachments.
 //
 // Two modes of operation:
 //
@@ -2740,10 +2663,10 @@ func emptyResponseReference(kbinfos map[string]interface{}, knowledges []string,
 //     strings (pre-resolved content), the method does simple string splitting:
 //     - raw=false: split by "data:" prefix. Text → textAttachments; data:
 //     URIs → image files.
-//     - raw=true: all items go to textAttachments (Python's FileService.get_files
-//     with raw=True pre-separates images, so non-image content arrives here).
+//     - raw=true: all items go to textAttachments because callers with raw=true
+//     have already separated images and pass only non-image content here.
 func splitFileAttachments(ctx context.Context, files interface{}, raw bool) (textAttachments []string, imageAttachments []string, err error) {
-	// ── Mode 1: file dicts (Python-compatible) ──
+	// ── Mode 1: file dicts ──
 	if fileDicts, ok := parseFileDicts(files); ok {
 		// Only used for GetFileContents (read-only); nil DocRemover means
 		// this FileService MUST NOT be used for DeleteFiles.
@@ -2759,13 +2682,13 @@ func splitFileAttachments(ctx context.Context, files interface{}, raw bool) (tex
 		}
 	}
 
-	// ── Mode 2: string content fallback (backward compat) ──
+	// ── Mode 2: string content fallback ──
 	var texts []string
 	var images []string
 
 	if raw {
-		// Mirrors Python raw=True: FileService.get_files already
-		// separated images; only non-image content arrives here.
+		// In raw mode images have already been separated; only non-image
+		// content arrives here.
 		switch v := files.(type) {
 		case []string:
 			for _, f := range v {
@@ -2948,6 +2871,92 @@ func truncateForLog(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// historyMessageContent strips citation markers from a history message before
+// it reaches the model. A previous answer's markers number that turn's
+// reference, so they are removed in every spelling the answer path reads as a
+// citation: left in, the model reuses them in the new answer, where the same
+// numbers open the new turn's passages. That covers the delimited [ID:n]
+// shapes and the bare "[n]" one, which ExtractCitationMarkers accepts through
+// CitationMarkerPattern. A bare "ref12" stays, since it may be ordinary text,
+// and so do the subscripts and code of an answer about code, and a number the
+// answer never cited. Other messages only lose the ##n$$ markers.
+func historyMessageContent(role, content string) string {
+	var cited map[string]struct{}
+	if role == "assistant" {
+		// The citation context comes from the answer as it was written: the
+		// shapes that prove an index was cited are the ones stripped next.
+		cited = citedIndices(content)
+	}
+	return historyMessageText(role, content, cited)
+}
+
+// historyMessageText cleans one run of a history message against the citation
+// context of the whole message, which a content-part array spreads over its
+// parts.
+func historyMessageText(role, text string, cited map[string]struct{}) string {
+	if role == "assistant" {
+		return stripBareCitations(stripDelimitedCitations(text), cited)
+	}
+	return cleanCitationMarkers(text)
+}
+
+// historyMessageContentValue cleans a history message whose content an
+// OpenAI-compatible client may send either as a string or as the array of
+// content parts the driver passes on as it arrives. Parts are kept, with
+// their other fields: only the text of a text part is cleaned. The parts are
+// runs of one answer, so the citation context is read across all of them
+// first: an index cited in one part is cited in the message that repeats it
+// bare in another.
+func historyMessageContentValue(role string, content interface{}) interface{} {
+	typed, ok := content.([]interface{})
+	if !ok {
+		if text, isText := content.(string); isText {
+			return historyMessageContent(role, text)
+		}
+		return content
+	}
+	var cited map[string]struct{}
+	if role == "assistant" {
+		cited = make(map[string]struct{})
+		for _, part := range typed {
+			text, isText := historyPartText(part)
+			if !isText {
+				continue
+			}
+			for index := range citedIndices(text) {
+				cited[index] = struct{}{}
+			}
+		}
+	}
+	parts := make([]interface{}, len(typed))
+	for i, part := range typed {
+		parts[i] = part
+		text, isText := historyPartText(part)
+		if !isText {
+			continue
+		}
+		partMap := part.(map[string]interface{})
+		cleaned := make(map[string]interface{}, len(partMap))
+		for key, value := range partMap {
+			cleaned[key] = value
+		}
+		cleaned["text"] = historyMessageText(role, text, cited)
+		parts[i] = cleaned
+	}
+	return parts
+}
+
+// historyPartText returns the text of a content part that carries one, in the
+// shape NormalizeOpenAIMessageContent reads.
+func historyPartText(part interface{}) (string, bool) {
+	partMap, ok := part.(map[string]interface{})
+	if !ok || partMap["type"] != "text" {
+		return "", false
+	}
+	text, ok := partMap["text"].(string)
+	return text, ok
+}
+
 // resolveReferenceMetadata mirrors Python's
 // `resolve_reference_metadata_preferences` in
 // api/utils/reference_metadata_utils.py:22-62. Returns (include,
@@ -2963,6 +2972,11 @@ func truncateForLog(s string, n int) string {
 // `kwargs` takes precedence for both `include_metadata` (legacy) and
 // `metadata_fields` (legacy), and for the entire `reference_metadata`
 // sub-dict (preferred).
+// resolveReferenceMetadata resolves reference metadata preferences and
+// returns (include, fields). Config comes from promptConfig["reference_metadata"]
+// and request overrides come from kwargs: kwargs["reference_metadata"] takes
+// precedence over config, and top-level include_metadata / metadata_fields keys
+// in kwargs override include / fields respectively.
 func (s *ChatPipelineService) resolveReferenceMetadata(promptConfig map[string]interface{}, kwargs map[string]interface{}) (bool, []string) {
 	resolved := map[string]interface{}{}
 
@@ -3016,8 +3030,7 @@ func (s *ChatPipelineService) resolveReferenceMetadata(promptConfig map[string]i
 }
 
 // enrichChunksWithMetadata enriches chunk records in kbinfos with document-level
-// metadata. Mirrors Python's enrich_chunks_with_document_metadata() in
-// api/utils/reference_metadata_utils.py.
+// metadata.
 func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbinfos map[string]interface{}, tenantID string, fields []string) {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 {
@@ -3036,13 +3049,14 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 // kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
 // blocks until their tokens, headers included, pass 97% of maxTokens. A
 // non-positive maxTokens leaves no room for any block.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens, evidenceBudget int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
 	}
 
 	var result []string
+	var evidence [][]string
 	usedTokenCount := 0
 	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
@@ -3070,8 +3084,9 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		cnt += "\n└── Content:\n"
 		cnt += c
 		result = append(result, cnt)
-
-		usedTokenCount += graph.NumTokensFromString(cnt)
+		usedTokenCount += tokenizer.NumTokensFromString(cnt)
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
+		evidence = append(evidence, descriptions)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
@@ -3080,6 +3095,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
+	appendImageEvidence(result, evidence, min(evidenceBudget, int(float64(maxTokens)*0.97))-usedTokenCount)
 	return result
 }
 
@@ -3104,7 +3120,6 @@ func (s *ChatPipelineService) formatPrompt(template string, kwargs map[string]in
 }
 
 // messageFitIn trims messages to fit within a token budget.
-// Mirrors Python's message_fit_in() in rag/prompts/generator.py.
 //
 // Strategy:
 //  1. If everything fits → return as-is.
@@ -3140,28 +3155,28 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	// Step 3: trim content to fit.
-	ll := graph.NumTokensFromString(s.stringContent(result[0]))
-	ll2 := graph.NumTokensFromString(s.stringContent(result[len(result)-1]))
+	ll := tokenizer.NumTokensFromString(s.stringContent(result[0]))
+	ll2 := tokenizer.NumTokensFromString(s.stringContent(result[len(result)-1]))
 	total := ll + ll2
 	if total <= 0 {
 		return 0, result
 	}
 
 	if len(result) == 1 {
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
 		return s.countAllTokens(result), result
 	}
 
 	if float64(ll)/float64(total) > 0.8 {
 		preservedLast := min(ll2, maxTokens)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
+		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
 		remaining := max(0, maxTokens-preservedLast)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
 	} else {
 		preservedSystem := min(ll, maxTokens)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
 		remaining := max(0, maxTokens-preservedSystem)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
+		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
 	}
 
 	return s.countAllTokens(result), result
@@ -3171,7 +3186,7 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 func (s *ChatPipelineService) countAllTokens(messages []map[string]interface{}) int {
 	total := 0
 	for _, m := range messages {
-		total += graph.NumTokensFromString(s.stringContent(m))
+		total += tokenizer.NumTokensFromString(s.stringContent(m))
 	}
 	return total
 }
@@ -3296,14 +3311,13 @@ func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, te
 		return 0, nil
 	}
 
-	// A vector counts as present only when it carries signal. The agentic
-	// evidence pool reaches this function with no `vector` key at all (the
-	// runtime chunk shape has no vector field), and the naive path ships zero
-	// placeholders for chunks whose embedding was not selected. Python refills
-	// both, because _hydrate_chunk_vectors treats a chunk as already hydrated
-	// only when `any(x for x in v)` (dialog_service.py:93-95). A length check
-	// alone skips exactly the chunks hydration exists for, leaving them at zero
-	// similarity where they can never be cited.
+	// A vector counts as present only when it carries signal (at least one
+	// non-zero component). The agentic evidence pool reaches this function
+	// with no `vector` key at all (the runtime chunk shape has no vector
+	// field), and the naive path ships zero placeholders for chunks whose
+	// embedding was not selected. A length check alone would skip those
+	// zero-placeholder chunks, leaving them at zero similarity where they can
+	// never be cited.
 	svc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
 	if engine.Type(docEngine) != engine.EngineOpenGauss {
 		if dim <= 0 {
@@ -3392,10 +3406,10 @@ func chunkVector(cm map[string]interface{}) []float64 {
 	return nil
 }
 
-// vectorHasSignal reports whether a vector has any non-zero component, mirroring
-// Python's `any(x for x in v)` (dialog_service.py:94). A placeholder of zeros is
-// the shape both retrieval paths leave behind for a chunk whose embedding was
-// not selected, and it must be refilled rather than treated as hydrated.
+// vectorHasSignal reports whether a vector has any non-zero component. A
+// placeholder of zeros is the shape both retrieval paths leave behind for a
+// chunk whose embedding was not selected, and it must be refilled rather than
+// treated as hydrated.
 func vectorHasSignal(v []float64) bool {
 	for _, x := range v {
 		if x != 0 {
@@ -3524,25 +3538,22 @@ func (s *ChatPipelineService) decorateAnswer(
 	var citationIdx map[int]struct{}
 	var refs map[string]interface{}
 	// Citation insertion: encode answer sentences, score against chunks,
-	// and insert [ID:N] markers. Mirrors Python's insert_citations().
+	// and insert [ID:N] markers.
 	//
-	// P0.11 (CITATION_MARKER_PATTERN pre-check): if the LLM already emitted
-	// citation markers in canonical or near-canonical form, skip
-	// insertCitations to avoid double-tagging. Mirrors
-	// dialog_service.py:790-802.
+	// If the LLM already emitted citation markers in canonical or
+	// near-canonical form, skip InsertCitations to avoid double-tagging.
 	if hasKnowledges && quote {
 		chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 		if ok && len(chunksRaw) > 0 {
 			think = RepairBadCitationFormats(think)
 			ans = RepairBadCitationFormats(ans)
 			normalizedOutput := normalizeArabicDigits(think + ans)
-			// P7 — _hydrate_chunk_vectors. Mirrors
-			// dialog_service.py:794. Fetch the chunk embeddings insertCitations
-			// scores against. The agentic evidence
-			// pool reaches here with no `vector` key at all and the naive path
-			// ships zero placeholders, so the dimension comes from the embedding
-			// model whenever no chunk carries one. Only needed when we'll
-			// actually call insertCitations (the LLM didn't emit markers).
+			// Hydrate chunk embeddings that InsertCitations scores against.
+			// The agentic evidence pool reaches here with no `vector` key at
+			// all and the naive path ships zero placeholders, so the dimension
+			// comes from the embedding model whenever no chunk carries one.
+			// Only needed when we will actually call InsertCitations (the LLM
+			// did not emit markers).
 			if embModel != nil && !HasCitationMarkers(normalizedOutput) {
 				dim := firstChunkVectorDim(chunksRaw)
 				if engine.Type(engine.Get()) == engine.EngineOpenGauss {
@@ -3563,11 +3574,10 @@ func (s *ChatPipelineService) decorateAnswer(
 			}
 			if embModel != nil && !HasCitationMarkers(ans) {
 				// Build chunkVectors aligned with chunksRaw. A chunk that still
-				// has no vector scores as zeros — exactly what Python does when
-				// it substitutes [0.0]*dim on a dimension mismatch
-				// (rag/nlp/search.py:463-468): that chunk simply never wins a
-				// citation, instead of one vector-less chunk (an image chunk, a
-				// web snippet) suppressing every citation in the answer.
+				// has no vector (or a mismatched dimension) scores as zeros so
+				// that chunk simply never wins a citation, instead of one
+				// vector-less chunk (an image chunk, a web snippet) suppressing
+				// every citation in the answer.
 				dim := firstChunkVectorDim(chunksRaw)
 				chunkVectors := make([][]float64, len(chunksRaw))
 				for i, cm := range chunksRaw {
@@ -3598,7 +3608,6 @@ func (s *ChatPipelineService) decorateAnswer(
 		}
 
 		// Map cited chunk indices to doc_ids and filter doc_aggs.
-		// Mirrors dialog_service.py:820-824.
 		if len(citationIdx) > 0 {
 			citedDocIDs := make(map[string]struct{})
 			if chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
@@ -3660,7 +3669,6 @@ func (s *ChatPipelineService) decorateAnswer(
 	}
 
 	// Check for invalid API key errors (outside knowledges guard).
-	// Mirrors dialog_service.py:831-832.
 	if strings.Contains(strings.ToLower(ans), "invalid key") ||
 		strings.Contains(strings.ToLower(ans), "invalid api") {
 		ans += " Please set LLM API-Key in 'User Setting -> Model providers -> API-Key'"
@@ -3673,7 +3681,7 @@ func (s *ChatPipelineService) decorateAnswer(
 	// token-count / token-speed lines that the existing OpenAI endpoint
 	// already exposes. Total wall-clock is rounded to ms.
 	totalMs := timer.Total().Seconds() * 1000
-	tkNum := graph.NumTokensFromString(think + ans)
+	tkNum := tokenizer.NumTokensFromString(think + ans)
 
 	prompt += fmt.Sprintf("\n\n### Query:\n%s", strings.Join(questions, " "))
 
@@ -3689,10 +3697,9 @@ func (s *ChatPipelineService) decorateAnswer(
 	// Langfuse generation end observation.
 	if langfuseTraceID != "" {
 		if lfClient, ok := ctx.Value(langfuseCtxKey).(*LangfuseClient); ok && lfClient != nil {
-			// Mirrors dialog_service.py:853-854. Python extracts
-			// everything from `### Query:` onwards (the time-elapsed
-			// + token-usage block) and replaces \n with "  \n" for
-			// markdown line breaks.
+			// Extract everything from `### Query:` onwards (the time-elapsed
+			// + token-usage block) and replace \n with "  \n" for markdown
+			// line breaks.
 			langfuseOutput := langfuseExtractTimeElapsed(timeStats)
 			usage := &LangfuseUsage{
 				PromptTokens:     usedTokenCount,
@@ -3722,11 +3729,8 @@ func (s *ChatPipelineService) decorateAnswer(
 		Answer:      think + ans,
 		Reference:   refs,
 		AudioBinary: audioBinary,
-		// Fix 7: Apply the Markdown line-break substitution
-		// re.sub(r"\n", "  \n", prompt) at the very end, matching
-		// dialog_service.py:865. This converts single \n to "  \n"
-		// so multi-line prompt text renders as a single Markdown
-		// paragraph instead of being broken into separate lines.
+		// Apply Markdown hard line breaks (\n → "  \n") at the very end so
+		// multi-line prompt text renders with preserved line breaks in Markdown.
 		Prompt:    strings.ReplaceAll(timeStats, "\n", "  \n"),
 		CreatedAt: float64(finishChatTs.Unix()),
 		Final:     false, // caller sets Final = true
@@ -3742,11 +3746,8 @@ func (s *ChatPipelineService) decorateAnswer(
 }
 
 // langfuseExtractTimeElapsed extracts the time-elapsed + token-usage
-// block from the prompt and applies the \n → "  \n" substitution.
-// Mirrors dialog_service.py:853-854:
-//
-//	langfuse_output = "\n" + re.sub(r"^.*?(### Query:.*)", r"\1", prompt, flags=re.DOTALL)
-//	langfuse_output = {"time_elapsed:": re.sub(r"\n", "  \n", langfuse_output), ...}
+// block starting at `### Query:` and replaces \n with "  \n" for Markdown
+// line breaks.
 func langfuseExtractTimeElapsed(prompt string) string {
 	const marker = "### Query:"
 	idx := strings.Index(prompt, marker)
@@ -3757,26 +3758,21 @@ func langfuseExtractTimeElapsed(prompt string) string {
 	return strings.ReplaceAll(prompt[idx:], "\n", "  \n")
 }
 
-// extractVisibleAnswer mirrors Python's _extract_visible_answer.
+// extractVisibleAnswer strips internal thinking blocks from raw model text.
 func (s *ChatPipelineService) extractVisibleAnswer(text string) string {
 	return ExtractVisibleAnswer(text)
 }
 
 // -----------------------------------------------------------------------
-// Moved from sql_fallback.go (2026-06-12). SQL retrieval system, repair
-// helpers, and Python parity helpers. Kept in async_chat.go because the
-// orchestrator entry point is s.useSQL at async_chat.go:319.
+// SQL retrieval prompts, repair helpers, and result formatting helpers.
 // -----------------------------------------------------------------------
 
 // SQL retrieval system + user prompts, dispatched by engine type.
-// Mirrors dialog_service.py:1031-1105. The Go port previously used a
-// single engine-agnostic prompt, which made Infinity/OceanBase queries
-// fail because the LLM didn't know to use json_extract_string. These
-// constants restore parity with Python's three-way engine dispatch.
+// Infinity and OceanBase store fields in a JSON 'chunk_data' column and need
+// json_extract_string, while Elasticsearch/OpenSearch query direct columns.
 
-// infinitySQLSysPrompt is for Infinity's JSON 'chunk_data' column.
-// References docnm (no _kwd suffix) per the Python prompt at
-// dialog_service.py:1035-1052.
+// infinitySQLSysPrompt is for Infinity's JSON 'chunk_data' column and
+// references docnm (no _kwd suffix).
 const infinitySQLSysPrompt = `You are a Database Administrator. Write SQL for a table with JSON 'chunk_data' column.
 
 JSON Extraction: json_extract_string(chunk_data, '$.FieldName')
@@ -3800,7 +3796,7 @@ RULES:
 
 // infinitySQLUserPromptTemplate has 4 %s placeholders:
 // table_name, comma-joined field names, bullet list of field names,
-// question. Mirrors dialog_service.py:1053-1059.
+// and question.
 const infinitySQLUserPromptTemplate = `Table: %s
 Fields (EXACT case): %s
 %s
@@ -3808,8 +3804,7 @@ Question: %s
 Write SQL using json_extract_string() with exact field names. Include doc_id, docnm for data queries. Only SQL.`
 
 // oceanbaseSQLSysPrompt is identical to Infinity's but uses docnm_kwd
-// (the _kwd suffix is the OceanBase convention). Mirrors
-// dialog_service.py:1064-1081.
+// (the _kwd suffix is the OceanBase convention).
 const oceanbaseSQLSysPrompt = `You are a Database Administrator. Write SQL for a table with JSON 'chunk_data' column.
 
 JSON Extraction: json_extract_string(chunk_data, '$.FieldName')
@@ -3829,8 +3824,8 @@ RULES:
    - DO NOT add NULL check for COUNT(*) queries (COUNT(*) counts all rows including nulls)
 7. Output ONLY the SQL, no explanations`
 
-// oceanbaseSQLUserPromptTemplate — same shape as Infinity, docnm_kwd in
-// the trailing sentence. Mirrors dialog_service.py:1082-1088.
+// oceanbaseSQLUserPromptTemplate — same shape as Infinity, with docnm_kwd in
+// the trailing sentence.
 const oceanbaseSQLUserPromptTemplate = `Table: %s
 Fields (EXACT case): %s
 %s
@@ -3838,8 +3833,7 @@ Question: %s
 Write SQL using json_extract_string() with exact field names. Include doc_id, docnm_kwd for data queries. Only SQL.`
 
 // esSQLSysPrompt is for Elasticsearch / OpenSearch / default engines
-// where fields are direct columns (no JSON extraction). Mirrors
-// dialog_service.py:1092-1100.
+// where fields are direct columns (no JSON extraction).
 const esSQLSysPrompt = `You are a Database Administrator. Write SQL queries.
 
 RULES:
@@ -3851,21 +3845,16 @@ RULES:
 5. Output ONLY the SQL, no explanations`
 
 // esSQLUserPromptTemplate — 3 %s placeholders: table_name, bullet
-// list with types, question. Mirrors dialog_service.py:1101-1105.
+// list with types, and question.
 const esSQLUserPromptTemplate = `Table: %s
 Available fields:
 %s
 Question: %s
 Write SQL using exact field names above. Include doc_id, docnm_kwd for data queries. Only SQL.`
 
-// SQL retrieval repair prompts, split into TWO flows × TWO engine
-// families, mirroring dialog_service.py:repair_table_for_missing_source_columns
-// (lines 1129-1156) and the execution-error retry at lines 1164-1205.
-//
-// The previous single-template repair was generic and could not tell
-// the LLM to keep using json_extract_string on Infinity, which led
-// to fragile repairs. Per-engine prompts make the syntax intent
-// explicit on the repair path too.
+// SQL retrieval repair prompts, split into two flows × two engine families
+// so per-engine syntax (e.g. json_extract_string on Infinity/OceanBase vs
+// direct columns on ES/OpenSearch) stays explicit on the repair path.
 //
 // Flow A (missing-source-columns): the SQL executed successfully but
 // the result set is missing doc_id / docnm* columns. We call the LLM
@@ -3881,8 +3870,7 @@ Write SQL using exact field names above. Include doc_id, docnm_kwd for data quer
 
 // infinityMissingColumnsRepairPromptTemplate — 5 %s args:
 // table_name, JSON field bullets, question, previous_sql,
-// expected_doc_name_column. Mirrors dialog_service.py:1132-1143.
-// OceanBase shares this template (line 1130 dispatch) with
+// expected_doc_name_column. OceanBase shares this template with
 // expected_doc_name_column="docnm_kwd" instead of "docnm".
 const infinityMissingColumnsRepairPromptTemplate = `Table name: %s;
 JSON fields available in 'chunk_data' column (use exact names):
@@ -3898,8 +3886,7 @@ For extracted JSON fields, use json_extract_string(chunk_data, '$.field_name').
 Return ONLY SQL.`
 
 // esMissingColumnsRepairPromptTemplate — 4 %s args: table_name,
-// ES field bullets (with types), question, previous_sql. Mirrors
-// dialog_service.py:1145-1155.
+// ES field bullets (with types), question, previous_sql.
 const esMissingColumnsRepairPromptTemplate = `Table name: %s
 Available fields:
 %s
@@ -3913,9 +3900,8 @@ Rewrite SQL to keep the same query intent and include doc_id and docnm_kwd in th
 Return ONLY SQL.`
 
 // infinityExecutionErrorRepairPromptTemplate — 4 %s args:
-// table_name, JSON field bullets, question, error. Mirrors
-// dialog_service.py:1168-1181. Used for both Infinity and OceanBase
-// (line 1165 dispatch).
+// table_name, JSON field bullets, question, error. Used for both Infinity and
+// OceanBase.
 const infinityExecutionErrorRepairPromptTemplate = `
 Table name: %s;
 JSON fields available in 'chunk_data' column (use these exact names in json_extract_string):
@@ -3931,8 +3917,7 @@ The SQL error you provided last time is as follows:
 Please correct the error and write SQL again using json_extract_string(chunk_data, '$.field_name') syntax with the correct field names. Only SQL, no explanations.`
 
 // esExecutionErrorRepairPromptTemplate — 4 %s args: table_name,
-// ES field bullets (with types), question, error. Mirrors
-// dialog_service.py:1184-1198.
+// ES field bullets (with types), question, error.
 const esExecutionErrorRepairPromptTemplate = `
 Table name: %s;
 Table of database fields are as follows (use the field names directly in SQL):
@@ -3991,23 +3976,19 @@ func (s *ChatPipelineService) useSQL(
 		return nil, nil
 	}
 
-	// Entry log. Mirrors `logging.debug(f"use_sql: Question: {question}")`
-	// at dialog_service.py:934.
 	common.Debug("SQL retrieval: question", zap.String("question", question))
 
 	// Build the table name. Infinity: ragflow_{tenant}_{kb_id} (one per
 	// KB). ES: ragflow_{tenant} (kb_id in WHERE).
 	tableName := ragflowTableName(chat.TenantID, kbs, docEngine)
 
-	// Build engine-specific prompts. Mirrors the three-way dispatch
-	// at dialog_service.py:1031-1105.
+	// Build engine-specific prompts via the three-way engine dispatch.
 	engineName := docEngine.GetType()
 	sysPrompt, userPrompt, overrideSQL := buildSQLPrompts(engineName, tableName, question, fieldMap)
 
 	// Step 1: generate SQL. If the question is a "how many rows in the
 	// dataset" row-count question, buildSQLPrompts returns a hard-coded
-	// override and we skip the LLM call entirely (matches Python
-	// row_count_override at dialog_service.py:1034/1063).
+	// override and we skip the LLM call entirely.
 	var sqlText string
 	if overrideSQL != "" {
 		sqlText = normalizeSQL(overrideSQL)
@@ -4035,8 +4016,8 @@ func (s *ChatPipelineService) useSQL(
 	}
 
 	// Step 2: try to execute. On failure, repair once with the
-	// engine-specific execution-error prompt so the LLM regenerates
-	// correctly (Flow B at dialog_service.py:1164-1205).
+	// engine-specific execution-error prompt (Flow B) so the LLM regenerates
+	// valid SQL.
 	rows, execErr := docEngine.RunSQL(ctx, sqlText, "json")
 	if execErr != nil {
 		common.Debug("SQL retrieval: initial execution failed, attempting repair",
@@ -4066,13 +4047,10 @@ func (s *ChatPipelineService) useSQL(
 		return nil, nil
 	}
 
-	// Step 3 (Python parity): for non-aggregate SQL, check that the
-	// result has source-citation columns (Flow A at
-	// dialog_service.py:1211-1221). If missing, call the LLM to
-	// rewrite the SQL with the right columns and retry once. If the
-	// repair doesn't yield source columns, fall through to the
-	// best-effort answer (matches Python's `returning best-effort
-	// answer` log at line 1221).
+	// Step 3: for non-aggregate SQL, check that the result has
+	// source-citation columns (Flow A). If missing, call the LLM to rewrite
+	// the SQL with the required columns and retry once. If the repair still
+	// does not yield source columns, fall through to a best-effort answer.
 	if quote && !isAggregateSQL(sqlText) && !hasSourceColumns(rows) {
 		common.Debug("SQL retrieval: result missing source columns; attempting repair",
 			zap.String("sql", sqlText))
@@ -4105,12 +4083,9 @@ func (s *ChatPipelineService) useSQL(
 		}
 	}
 
-	// 4. Build the answer and reference from the rows. Mirrors Python's
-	// `return {"answer": ..., "reference": {"chunks": ...,
-	// "doc_aggs": ...}, "prompt": sys_prompt}` at dialog_service.py:1361
-	// and 1377-1401. buildSQLReference handles all three branches:
-	// primary (rows have source columns), aggregate secondary fetch,
-	// and best-effort empty refs.
+	// 4. Build the answer and reference from the rows. buildSQLReference
+	// handles all three branches: primary (rows have source columns),
+	// aggregate secondary fetch, and best-effort empty refs.
 	answerStr, ref := s.buildSQLReference(
 		ctx, docEngine, tableName, sqlText, rows,
 		sysPrompt, engineName, kbs, fieldMap, quote,
@@ -4122,11 +4097,9 @@ func (s *ChatPipelineService) useSQL(
 	}, nil
 }
 
-// ragflowTableName returns the engine-specific SQL target name.
-// Mirrors dialog_service.py:954-963. For Infinity with a single KB,
-// validates the kb_id is a canonical UUID before interpolating
-// (SQL injection guard matching _assert_valid_uuid at
-// dialog_service.py:944-949).
+// ragflowTableName returns the engine-specific SQL target name. For Infinity
+// with a single KB, validates that kb_id is a canonical UUID before
+// interpolating to prevent SQL injection.
 func ragflowTableName(tenantID string, kbs []*entity.Knowledgebase, docEngine engine.DocEngine) string {
 	if docEngine == nil {
 		return "ragflow_" + tenantID
@@ -4145,8 +4118,7 @@ func ragflowTableName(tenantID string, kbs []*entity.Knowledgebase, docEngine en
 }
 
 // isValidUUID returns true if s is a canonical UUID string (8-4-4-4-12
-// hex format). Used to validate kb_id before SQL interpolation, matching
-// Python's _assert_valid_uuid (dialog_service.py:944-949).
+// hex format). Used to validate kb_id before SQL interpolation.
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}$`)
 
 func isValidUUID(s string) bool {
@@ -4556,15 +4528,13 @@ func (s *ChatPipelineService) generateSQL(
 // buildSQLPrompts returns the (system, user) prompt pair for the
 // active document engine, plus an optional row-count override SQL.
 // The override is non-empty only for "how many rows in the dataset/
-// table/spreadsheet/excel" questions, matching Python's
-// row_count_override at dialog_service.py:1034 and 1063.
+// table/spreadsheet/excel" questions.
 //
 // engineName comes from docEngine.GetType() and is one of:
 // "infinity", "oceanbase", "elasticsearch", "opensearch", or any
 // other value (treated as the ES/OS default).
 //
-// Field names are sorted alphabetically for stable test output and
-// to match the order-independent iteration of Python's dict.
+// Field names are sorted alphabetically for deterministic prompt ordering.
 func buildSQLPrompts(engineName, tableName, question string, fieldMap map[string]interface{}) (sysPrompt, userPrompt, overrideSQL string) {
 	names := make([]string, 0, len(fieldMap))
 	for k := range fieldMap {
@@ -4622,10 +4592,8 @@ func buildSQLPrompts(engineName, tableName, question string, fieldMap map[string
 	return
 }
 
-// isRowCountQuestion returns true when the question is asking for a
-// total row count of a dataset/table. Mirrors Python's
-// is_row_count_question at dialog_service.py:1023-1028. Uses word-
-// boundary regex (not Contains) to match the Python implementation.
+// isRowCountQuestion returns true when the question asks for a total row count
+// of a dataset/table, using word-boundary regex matching.
 var rowCountPhraseRe = regexp.MustCompile(`(?i)\b(how many rows|number of rows|row count)\b`)
 var rowCountSubjectRe = regexp.MustCompile(`(?i)\b(dataset|table|spreadsheet|excel)\b`)
 
@@ -4638,13 +4606,12 @@ func isRowCountQuestion(q string) bool {
 }
 
 // -----------------------------------------------------------------------
-// Repair helpers (Python parity: dialog_service.py:1129-1205)
+// SQL repair helpers
 // -----------------------------------------------------------------------
 
 // expectedDocNameColumn returns the column name the engine uses for
-// the document name in source-citation joins. "docnm" for Infinity
+// the document name in source-citation joins: "docnm" for Infinity
 // (no _kwd suffix), "docnm_kwd" for OceanBase / ES / OS / default.
-// Mirrors dialog_service.py:965.
 func expectedDocNameColumn(engineName string) string {
 	if engineName == "infinity" {
 		return "docnm"
@@ -4654,8 +4621,7 @@ func expectedDocNameColumn(engineName string) string {
 
 // hasSourceColumns reports whether the SQL result has the columns
 // needed to build source citations: doc_id and (docnm OR docnm_kwd).
-// Mirrors dialog_service.py:967-970. Returns false for empty rows
-// (no schema to inspect).
+// Returns false for empty rows (no schema to inspect).
 func hasSourceColumns(rows []map[string]interface{}) bool {
 	if len(rows) == 0 {
 		return false
@@ -4671,17 +4637,15 @@ func hasSourceColumns(rows []map[string]interface{}) bool {
 }
 
 // isAggregateSQL reports whether the SQL contains an aggregate
-// function call (count, sum, avg, max, min, distinct). Mirrors
-// dialog_service.py:972-974.
+// function call (count, sum, avg, max, min, distinct).
 var aggregateFnRe = regexp.MustCompile(`(?i)\b(count|sum|avg|max|min|distinct)\s*\(`)
 
 func isAggregateSQL(sqlText string) bool {
 	return aggregateFnRe.MatchString(sqlText)
 }
 
-// sortedFieldNames returns the field_map keys in alphabetical order.
-// Used to format prompt bullets deterministically (matches Python's
-// dict-iteration order on small maps, and gives stable test output).
+// sortedFieldNames returns the field_map keys in alphabetical order
+// so prompt bullets are formatted deterministically.
 func sortedFieldNames(fieldMap map[string]interface{}) []string {
 	names := make([]string, 0, len(fieldMap))
 	for k := range fieldMap {
@@ -4768,9 +4732,7 @@ func (s *ChatPipelineService) chatForSQL(
 	if chatModel == nil || chatModel.ModelDriver == nil {
 		return "", fmt.Errorf("nil chat model")
 	}
-	// Python uses 0.06 (dialog_service.py:1115) for all SQL LLM calls.
-	// Match it for parity — 0.0 made the LLM deterministic but produced
-	// SQL that diverged from the Python reference on some prompts.
+	// Use low temperature (0.06) for SQL generation/repair LLM calls.
 	tempLow := 0.06
 	cfg := &modelModule.ChatConfig{
 		Temperature: &tempLow,
@@ -4854,8 +4816,8 @@ var (
 	sqlFenceEndRe     = regexp.MustCompile("```\\s*$")
 )
 
-// normalizeSQL strips LLM artifacts from a SQL response. Mirrors the
-// helper at dialog_service.py:976-990.
+// normalizeSQL strips reasoning blocks, code fences, and trailing semicolons
+// from an LLM SQL response.
 func normalizeSQL(s string) string {
 	if s == "" {
 		return ""
@@ -4863,8 +4825,7 @@ func normalizeSQL(s string) string {
 	// Remove <think>...</think> blocks.
 	s = sqlThinkRe.ReplaceAllString(s, "")
 	// Also strip Chinese reasoning markers (思考...) — some models
-	// (notably Qwen) emit these instead of <think>. Mirrors
-	// dialog_service.py:985: `re.sub(r"思考\n.*?\n", "", ...)`.
+	// (notably Qwen) emit these instead of <think>.
 	s = sqlChineseThinkRe.ReplaceAllString(s, "")
 	// Strip Markdown code fences.
 	s = sqlFenceRe.ReplaceAllString(s, "")
@@ -4877,11 +4838,11 @@ func normalizeSQL(s string) string {
 }
 
 // -----------------------------------------------------------------------
-// Python parity helpers (dialog_service.py:56-59, 1238-1309, 1321-1365)
+// SQL result formatting and column-mapping helpers
 // -----------------------------------------------------------------------
 
-// ISO timestamp stripping regex. Mirrors the cleanup at
-// dialog_service.py:1309. Matches `T13:24:55|` or `T13:24:55.123Z|`.
+// isoTimestampCellRe matches ISO-8601 time suffixes at the end of a Markdown
+// table cell (e.g. `T13:24:55|` or `T13:24:55.123Z|`).
 var isoTimestampCellRe = regexp.MustCompile(`T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+Z)?\|`)
 
 // stripISOTimestamps removes ISO-8601 timestamps that end a Markdown
@@ -4894,19 +4855,17 @@ func stripISOTimestamps(rows string) string {
 var asAliasRe = regexp.MustCompile(`(?i)\s+AS\s+([^\s,)]+)`)
 
 // parenSuffixRe strips `/...` and Chinese-parenthesized suffixes from
-// display names (matches the regex in dialog_service.py:1251, 1255, 1263,
-// 1269, 1279). The CJK variant `（...）` is intentionally non-greedy
+// display names. The CJK variant `（...）` is intentionally non-greedy
 // and stops at the first nested `（` or `）`.
 var parenSuffixRe = regexp.MustCompile(`(/.*|（[^（）]+）)`)
 
-// cleanDisplay applies the Python suffix-cleanup regex to a display name.
+// cleanDisplay strips trailing slash/parenthesized annotations from a display name.
 func cleanDisplay(s string) string {
 	return parenSuffixRe.ReplaceAllString(s, "")
 }
 
 // mapColumnName translates a raw SQL column name to a human-readable
-// display name using the field_map. Mirrors
-// dialog_service.py:1238-1280 exactly. Algorithm:
+// display name using fieldMap:
 //  1. Special case: literal "count(star)" → "COUNT(*)".
 //  2. Try to extract `AS alias`; if alias is in fieldMap, return its
 //     cleaned display value (exact, then case-insensitive, then alias
@@ -4947,9 +4906,8 @@ func mapColumnName(colName string, fieldMap map[string]interface{}) string {
 	return cleanDisplay(result)
 }
 
-// chunkKBIDForDoc resolves the kb_id for a citation chunk. Mirrors
-// dialog_service.py:56-59. Single-kb queries use the chat's known
-// kb_id; multi-kb queries read it from the row.
+// chunkKBIDForDoc resolves the kb_id for a citation chunk. Single-kb queries
+// use the chat's known kb_id; multi-kb queries read it from the row.
 func chunkKBIDForDoc(rowDict map[string]interface{}, kbIDs []string, docID interface{}) string {
 	if len(kbIDs) == 1 {
 		return kbIDs[0]
@@ -4964,7 +4922,7 @@ func chunkKBIDForDoc(rowDict map[string]interface{}, kbIDs []string, docID inter
 }
 
 // cleanCellValue renders one cell value: replaces "None" with a space
-// then runs the redundant-space cleanup. Mirrors dialog_service.py:1298.
+// then collapses redundant spaces.
 func cleanCellValue(v interface{}) string {
 	s := fmt.Sprintf("%v", v)
 	s = strings.ReplaceAll(s, "None", " ")
@@ -4973,11 +4931,8 @@ func cleanCellValue(v interface{}) string {
 
 // extractSourceColumnIndexes returns, for a set of SQL result rows,
 // parallel slices of column indices that match `doc_id`,
-// `docnm_kwd`/`docnm`, and `kb_id`/`kb_id_kwd` (case-insensitive). Also
-// returns the full sorted column-name list. The Go RunSQL result is
-// already keyed by column name; this helper derives a positional view
-// (sorted alphabetically for stable iteration) that mirrors Python's
-// `enumerate(tbl["columns"])`.
+// `docnm_kwd`/`docnm`, and `kb_id`/`kb_id_kwd` (case-insensitive), plus
+// the full sorted column-name list for deterministic positional access.
 func extractSourceColumnIndexes(rows []map[string]interface{}) (docIDIdx, docNameIdx, kbIDIdx []int, columns []string) {
 	if len(rows) == 0 {
 		return
@@ -5064,18 +5019,16 @@ func toIfaceSlice(maps []map[string]interface{}) []interface{} {
 }
 
 // -----------------------------------------------------------------------
-// Aggregate secondary fetch (dialog_service.py:1311-1367)
+// Aggregate secondary fetch
 // -----------------------------------------------------------------------
 
 // fetchAggregateChunks runs the secondary "select doc_id, docnm[, kb_id]
 // from <table> where <extracted_where> [limit 20]" query and uses the
-// result to build chunks and doc_aggs. Mirrors the aggregate path in
-// dialog_service.py:1311-1365.
+// result to build chunks and doc_aggs for aggregate SQL queries.
 //
-// Returns (nil, nil) when the secondary fetch should be skipped or
-// fails. Skips on Infinity multi-KB (RunSQL rejects), on missing WHERE
-// clause, and on engine errors — all matching Python's try/except
-// semantics at dialog_service.py:1333-1364.
+// Returns (nil, nil) when the secondary fetch should be skipped or fails
+// (Infinity multi-KB where RunSQL rejects multi-KB queries, missing WHERE
+// clause, or engine errors).
 func (s *ChatPipelineService) fetchAggregateChunks(
 	ctx context.Context,
 	docEngine engine.DocEngine,
@@ -5085,10 +5038,8 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 	kbIDs := kbIDStrings(kbs)
 	multiKB := len(kbIDs) > 1
 
-	// Infinity's RunSQL rejects multi-KB (see infinity/sql.go:63-65).
-	// Python's add_kb_filter is a no-op for Infinity, so this branch is
-	// never exercised in Python either. Skip explicitly to avoid a
-	// hard error.
+	// Infinity's RunSQL rejects multi-KB queries (see infinity/sql.go); skip
+	// explicitly to avoid a hard error.
 	if multiKB && docEngine != nil && docEngine.GetType() == "infinity" {
 		common.Debug("SQL retrieval: skipping aggregate secondary fetch on Infinity multi-KB",
 			zap.Strings("kb_ids", kbIDs))
@@ -5177,22 +5128,17 @@ func (s *ChatPipelineService) fetchAggregateChunks(
 // -----------------------------------------------------------------------
 
 // buildSQLReference renders the Markdown table answer and assembles
-// the reference (chunks + doc_aggs) for a SQL retrieval result. Mirrors
-// dialog_service.py:1282-1401.
+// the reference (chunks + doc_aggs) for a SQL retrieval result.
 //
-// Three branches match Python:
+// Three branches:
 //  1. hasSrc: rows themselves carry doc_id + docnm*. Build chunks/doc_aggs
-//     from the rows directly. (Python L1369-1401.)
+//     from the rows directly.
 //  2. isAggregateSQL: source columns missing. Run a secondary fetch to
 //     build chunks/doc_aggs; preserve the rendered table as the answer.
-//     (Python L1311-1367.)
 //  3. Non-aggregate missing source: best-effort answer with empty refs.
-//     (Python L1367.)
 //
-// Scalar shortcut: when the result is a single-cell (1 row, 1 column),
-// return the value directly without a table — matches the previous
-// renderSQLAnswer behavior and the Python non-aggregate path's
-// one-cell edge case.
+// Scalar shortcut: when the result is a single cell (1 row, 1 column),
+// return the value directly without wrapping it in a Markdown table.
 func (s *ChatPipelineService) buildSQLReference(
 	ctx context.Context,
 	docEngine engine.DocEngine,
@@ -5235,8 +5181,7 @@ func (s *ChatPipelineService) buildSQLReference(
 	showSource := quote && hasSrc
 
 	// Build the set of "display column" indices (everything except
-	// doc_id, docnm*, kb_id*). Python uses set subtraction at
-	// dialog_service.py:1232.
+	// doc_id, docnm*, kb_id*).
 	exclude := map[int]bool{}
 	for _, i := range docIDIdx {
 		exclude[i] = true
@@ -5265,7 +5210,7 @@ func (s *ChatPipelineService) buildSQLReference(
 		header.WriteString("Source|")
 	}
 
-	// --- Separator (Python L1285) ---
+	// --- Separator ---
 	sep := strings.Repeat("|------", len(displayCols)) + "|"
 	if showSource {
 		sep += "------|"
@@ -5283,8 +5228,7 @@ func (s *ChatPipelineService) buildSQLReference(
 		if showSource {
 			cells.WriteString(fmt.Sprintf(" ##%d$$|", rowIdx))
 		}
-		// Skip rows that are entirely empty/whitespace (Python's
-		// `if re.sub(r"[ |]+", "", row_str)` filter at L1303).
+		// Skip rows that contain only pipes and whitespace.
 		rowStr := cells.String()
 		if strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(rowStr, "|", ""), " ", "")) != "" {
 			bodyRows = append(bodyRows, rowStr)
@@ -5533,9 +5477,9 @@ func completionReserve(cfg *modelModule.ChatConfig, modelMaxOutput, modelMaxToke
 func (s *ChatPipelineService) knowledgeTokenBudget(modelMaxTokens int, systemTemplate string, kwargs map[string]interface{}, quote bool, reserve int) int {
 	params := maps.Clone(kwargs)
 	delete(params, "knowledge")
-	used := graph.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
+	used := tokenizer.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
 	if quote {
-		used += graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+		used += tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	}
 	insertions := max(strings.Count(systemTemplate, "{knowledge}"), 1)
 	return max(modelMaxTokens-used, 0) / insertions
@@ -5609,7 +5553,6 @@ func kbIDStrings(kbs []*entity.Knowledgebase) []string {
 }
 
 // chunksFormat normalizes raw chunk maps to the frontend-expected field names.
-// Mirrors Python's chunks_format in rag/prompts/generator.py:41-65.
 func chunksFormat(chunksRaw []map[string]interface{}) []map[string]interface{} {
 	result := make([]map[string]interface{}, 0, len(chunksRaw))
 	for _, chunk := range chunksRaw {
@@ -5622,12 +5565,15 @@ func chunksFormat(chunksRaw []map[string]interface{}) []map[string]interface{} {
 			"image_id":          getChunkValue(chunk, "image_id", "img_id"),
 			"positions":         getChunkValue(chunk, "positions", "position_int"),
 			"url":               chunk["url"],
-			"similarity":        chunk["similarity"],
-			"vector_similarity": chunk["vector_similarity"],
-			"term_similarity":   chunk["term_similarity"],
+			"similarity":        sanitizeJSONFloats(chunk["similarity"]),
+			"vector_similarity": sanitizeJSONFloats(chunk["vector_similarity"]),
+			"term_similarity":   sanitizeJSONFloats(chunk["term_similarity"]),
 			"row_id":            chunk["row_id"],
 			"doc_type":          getChunkValue(chunk, "doc_type_kwd", "doc_type"),
 			"document_metadata": chunk["document_metadata"],
+		}
+		if refs := entity.DecodeChunkImageRefs(chunk); len(refs) > 0 {
+			formatted[entity.ChunkImageRefsKey] = refs
 		}
 		result = append(result, formatted)
 	}
@@ -5635,9 +5581,8 @@ func chunksFormat(chunksRaw []map[string]interface{}) []map[string]interface{} {
 }
 
 // getChunkValue returns chunk[k1] when the key is present, otherwise chunk[k2].
-// Mirrors Python's get_value helper in rag/prompts/generator.py:37-38
-// (`d.get(k1, d.get(k2))`), which falls back on KEY ABSENCE only: a key present
-// with a nil/empty value is returned as-is rather than skipping to k2.
+// Falls back on key absence only: a key present with a nil/empty value is
+// returned as-is rather than skipping to k2.
 func getChunkValue(chunk map[string]interface{}, k1, k2 string) interface{} {
 	if v, ok := chunk[k1]; ok {
 		return v
@@ -5725,6 +5670,14 @@ const reasoningLevelCodex = 8
 // chat pipeline.
 type agenticEngine string
 
+type chatModeFallback struct {
+	Reason     string `json:"reason"`
+	ActualMode string `json:"actual_mode"`
+}
+
+// The completion writer observes mode changes before the pipeline starts streaming.
+type reportChatModeFallbackKey struct{}
+
 const (
 	// engineAgenticRAG is mode 5: the plain eino ReAct explorer (direct answer).
 	engineAgenticRAG agenticEngine = "agentic"
@@ -5770,12 +5723,11 @@ func selectAgenticEngine(level int, hasKBs bool) agenticEngine {
 	return ""
 }
 
-// resolveReasoningLevel mirrors Python's rag_agent: the requesting reasoning
-// level is taken from the request kwargs first, falling back to the chat
-// prompt_config, and is an integer 0..4 (0 = off, 1..4 = low/medium/high/
-// ultra), reasoningLevelAgentic for the smart-reasoning agent, or
-// reasoningLevelCodex for the Codex engine. Frontend
-// sends Number(getThinkingLevel()), so the raw value is numeric, not a bool.
+// resolveReasoningLevel reads the requested reasoning level from kwargs first,
+// falling back to promptConfig: 0..4 (0 = off, 1..4 = low/medium/high/ultra),
+// reasoningLevelAgentic for the smart-reasoning agent, or reasoningLevelCodex
+// for the Codex engine. Frontend sends Number(getThinkingLevel()), so the raw
+// value is numeric, not a bool.
 func resolveReasoningLevel(kwargs map[string]interface{}, promptConfig map[string]interface{}) int {
 	if kwargs != nil {
 		if v, ok := kwargs["reasoning"]; ok {

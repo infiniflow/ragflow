@@ -47,7 +47,7 @@ export function TurnUsage({
 
   return (
     <div
-      className="text-text-secondary text-xs mt-2 select-none"
+      className="select-none text-xs tabular-nums text-text-secondary"
       data-testid="turn-usage"
     >
       {t('tokensSpent', {

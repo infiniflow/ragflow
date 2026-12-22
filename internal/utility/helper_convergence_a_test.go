@@ -28,7 +28,6 @@ var helperConvergenceAFiles = []string{
 	"../agent/component/switch.go",
 	"../agent/canvas/scheduler.go",
 	"../harness/core/middlewares/dynamictool/toolsearch/toolsearch.go",
-	"../dao/model_migration.go",
 	"../service/chat_session.go",
 	"../service/agent.go",
 	"../service/ingestion_task_service.go",
@@ -46,11 +45,10 @@ var legacyContainsFoldPatterns = map[string]string{
 	"../agent/component/switch.go":                                     "strings.Contains(strings.ToLower(ls), strings.ToLower(rs))",
 	"../agent/canvas/scheduler.go":                                     "strings.Contains(strings.ToLower(text), strings.ToLower(cpnID)+\"@\")",
 	"../harness/core/middlewares/dynamictool/toolsearch/toolsearch.go": "strings.Contains(strings.ToLower(part), kw)",
-	"../dao/model_migration.go":                                        "strings.Contains(strings.ToLower(columnType.DatabaseTypeName()), \"int\")",
 }
 
 // legacyTruncateRunesPatterns are the exact inline rune-slicing forms
-// converged to utility.TruncateRunes. Variants with separate ellipsis or
+// converged to common.TruncateRunes. Variants with separate ellipsis or
 // byte-limit logic are intentionally out of scope.
 var legacyTruncateRunesPatterns = map[string]string{
 	"../service/chat_session.go":           "string(nameRunes[:255])",
@@ -100,12 +98,12 @@ func TestCanonicalCallsPresent(t *testing.T) {
 	for _, path := range helperConvergenceAFiles {
 		src := readHelperConvergenceAFile(t, path)
 		containsFoldCalls += strings.Count(src, "common.ContainsFold(")
-		truncateCalls += strings.Count(src, "utility.TruncateRunes(")
+		truncateCalls += strings.Count(src, "common.TruncateRunes(")
 	}
-	if containsFoldCalls < 7 {
-		t.Errorf("expected at least 7 common.ContainsFold call sites, found %d", containsFoldCalls)
+	if containsFoldCalls < 6 {
+		t.Errorf("expected at least 6 common.ContainsFold call sites, found %d", containsFoldCalls)
 	}
 	if truncateCalls < 9 {
-		t.Errorf("expected at least 9 utility.TruncateRunes call sites, found %d", truncateCalls)
+		t.Errorf("expected at least 9 common.TruncateRunes call sites, found %d", truncateCalls)
 	}
 }
