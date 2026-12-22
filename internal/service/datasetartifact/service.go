@@ -591,7 +591,7 @@ func populateWikiPageLexicalFields(ctx context.Context, docEngine engine.DocEngi
 	_, hasContent := fields["content_with_weight"]
 	var existing map[string]interface{}
 	if id != "" && (!hasTitle || !hasContent) {
-		raw, err := docEngine.GetChunk(ctx, wikiIndexName(tenantID), id, []string{datasetID})
+		raw, err := docEngine.GetChunk(ctx, WikiIndexName(tenantID), id, []string{datasetID})
 		if err != nil {
 			return err
 		}
