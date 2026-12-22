@@ -283,6 +283,9 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 	res.Boxes, res.Chars, res.OCRUsed = annotated, updatedChars, ocrUsed
 	res.Tables, res.DLARegions = pageTables, dlaRegions
 	res.Issue = issue.err
+	if err := ctx.Err(); err != nil && res.Err == nil {
+		res.Err = err
+	}
 	return res
 }
 
