@@ -411,12 +411,14 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		if err != nil {
 			break
 		}
-		attachment := isAttachmentPart(part)
+		partCT := part.Header.Get("Content-Type")
+		partMedia, partParams, _ := mime.ParseMediaType(partCT)
+		// A forwarded mail is read by parsing it as an attached email, whether
+		// or not its part is marked as an attachment.
+		attachment := isAttachmentPart(part) || partMedia == "message/rfc822"
 		if attachment && !collectAttachments {
 			continue
 		}
-		partCT := part.Header.Get("Content-Type")
-		partMedia, partParams, _ := mime.ParseMediaType(partCT)
 
 		if strings.HasPrefix(partMedia, "multipart/") {
 			// RFC 2045 6.4 forbids base64 and quoted-printable on a multipart
@@ -524,9 +526,14 @@ func attachmentFilename(part *multipart.Part) string {
 	}
 	ct := part.Header.Get("Content-Type")
 	if ct != "" {
-		_, params, _ := mime.ParseMediaType(ct)
+		mediaType, params, _ := mime.ParseMediaType(ct)
 		if name, ok := params["name"]; ok {
 			return decodeHeaderWord(name)
+		}
+		// Forwarded mails often carry no name, and the attachment is picked
+		// for re-parsing by its extension.
+		if mediaType == "message/rfc822" {
+			return "attachment.eml"
 		}
 	}
 	return "attachment.bin"
