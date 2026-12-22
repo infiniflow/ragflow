@@ -26,6 +26,7 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
 )
 
@@ -132,7 +133,15 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 	if args.Keywords != "" {
 		chunks = narrowByKeywords(chunks, args.Keywords)
 	}
-	return marshalSearchResult(chunks), nil
+	result, err := marshalSearchResult(chunks)
+	if err != nil {
+		return jsonChunksEmpty(), nil
+	}
+	// Ground only the passages that survived keyword filtering and serialization.
+	if state, err := runtime.GetStateFromContext(ctx); err == nil && len(chunks) > 0 {
+		state.SetRetrievalReferences(referenceChunksFromRetrieval(chunks), referenceDocAggsFromRetrieval(chunks))
+	}
+	return string(result), nil
 }
 
 // narrowByKeywords narrows each chunk to keyword-bearing sentences (+/-1
@@ -301,7 +310,7 @@ func jsonChunksEmpty() string {
 	return `{"chunks":[]}`
 }
 
-func marshalSearchResult(chunks []RetrievalChunk) string {
+func marshalSearchResult(chunks []RetrievalChunk) ([]byte, error) {
 	type outChunk struct {
 		ID         string  `json:"id"`
 		Content    string  `json:"content"`
@@ -316,9 +325,5 @@ func marshalSearchResult(chunks []RetrievalChunk) string {
 			DocName: c.DocumentName, Score: c.Score,
 		})
 	}
-	b, err := json.Marshal(map[string]interface{}{"chunks": out})
-	if err != nil {
-		return jsonChunksEmpty()
-	}
-	return string(b)
+	return json.Marshal(map[string]interface{}{"chunks": out})
 }

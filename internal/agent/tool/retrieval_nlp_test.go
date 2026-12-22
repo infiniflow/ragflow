@@ -718,7 +718,11 @@ func TestImageDescriptionAgent(t *testing.T) {
 	out := renderChunks([]RetrievalChunk{c}, "ERR_10086")
 	refs := referenceChunksFromRetrieval([]RetrievalChunk{c})
 	narrowed := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
-	if !strings.Contains(marshalSearchResult(narrowed), "ERR_10086") || !strings.Contains(out, "ERR_10086") || refs[0]["content"] != "original" || len(entity.DecodeChunkImageRefs(refs[0])) == 0 {
+	result, err := marshalSearchResult(narrowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(result), "ERR_10086") || !strings.Contains(out, "ERR_10086") || refs[0]["content"] != "original" || len(entity.DecodeChunkImageRefs(refs[0])) == 0 {
 		t.Fatalf("content=%q refs=%v", out, refs[0]["image_refs"])
 	}
 }

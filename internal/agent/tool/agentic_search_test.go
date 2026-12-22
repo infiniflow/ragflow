@@ -17,6 +17,7 @@
 package tool
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -157,6 +158,59 @@ func TestAgenticSearchKeywordWeights(t *testing.T) {
 				t.Fatalf("VectorSimilarityWeight = %v, want %v", nlpRequest.VectorSimilarityWeight, testCase.wantVectorWeight)
 			}
 		})
+	}
+}
+
+func TestAgenticSearchReferences(t *testing.T) {
+	previous := GetRetrievalService()
+	t.Cleanup(func() { SetRetrievalService(previous) })
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{
+		{ID: "c1", DocumentID: "d1", DocumentName: "Timetable", DatasetID: "kb", Content: "The shuttle leaves at 09:00."},
+		{ID: "c2", DocumentID: "d2", DocumentName: "Forecast", DatasetID: "kb", Content: "Cloudy skies."},
+		{ID: "c3", DocumentID: "d3", DocumentName: "Copy", DatasetID: "kb", Content: "The shuttle leaves at 09:00."},
+	}})
+	ctx := permission.WithIdentity(t.Context(), "user", "tenant")
+	const args = `{"query":"schedule","kb_ids":["kb"],"keywords":"shuttle"}`
+	for _, mode := range []string{toolHybridSearch, toolVectorSearch, toolBM25Search} {
+		t.Run(mode, func(t *testing.T) {
+			state := runtime.NewCanvasState("run", "session")
+			search := NewAgenticSearchTool(mode)
+			out, err := search.InvokableRun(runtime.WithState(ctx, state), args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result agenticSearchResult
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatal(err)
+			}
+			const want = "...The *shuttle* leaves at 09:00...."
+			if len(result.Chunks) != 1 || result.Chunks[0]["id"] != "c1" || result.Chunks[0]["content"] != want {
+				t.Fatalf("tool output = %s", out)
+			}
+			chunks := state.GetRetrievalChunks()
+			if len(chunks) != 1 || chunks[0]["id"] != "c1" || chunks[0]["dataset_id"] != "kb" || chunks[0]["content"] != want {
+				t.Errorf("reference chunks = %v", chunks)
+			}
+			docs := state.GetRetrievalDocAggs()
+			if len(docs) != 1 || docs["d1"]["count"] != 1 {
+				t.Errorf("reference documents = %v", docs)
+			}
+			if plain, err := search.InvokableRun(ctx, args); err != nil || plain != out {
+				t.Errorf("without canvas state: output = %s, err = %v", plain, err)
+			}
+		})
+	}
+
+	search := NewAgenticSearchTool(toolHybridSearch)
+	state := runtime.NewCanvasState("run", "session")
+	ctx = runtime.WithState(ctx, state)
+	const noMatch = `{"query":"schedule","kb_ids":["kb"],"keywords":"rail"}`
+	if out, err := search.InvokableRun(ctx, noMatch); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
+		t.Fatalf("no match: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
+	}
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c4", DocumentID: "d4", DocumentName: "Invalid", Score: math.NaN()}}})
+	if out, err := search.InvokableRun(ctx, `{"query":"schedule","kb_ids":["kb"]}`); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
+		t.Fatalf("invalid score: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
 	}
 }
 
