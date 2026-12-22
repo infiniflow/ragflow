@@ -23,11 +23,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestCreateUserAfterCreateRollback(t *testing.T) {
