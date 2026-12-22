@@ -133,8 +133,8 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	return rows, err
 }
 
-func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -172,8 +172,8 @@ func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, ses
 
 // GetByID returns a conversation without requiring the caller to know its
 // agent. It is used when the session itself is the authorization resource.
-func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
