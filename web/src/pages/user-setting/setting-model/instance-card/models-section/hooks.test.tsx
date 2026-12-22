@@ -375,7 +375,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     },
   );
 
-  it.each(['MonkeyOCR', 'MonkeyOCRv2', 'Nace'])(
+  it.each(['MonkeyOCR', 'MonkeyOCRv2', 'Nace', 'Ki-OCR'])(
     'auto-fetches the %s draft model list on open without credentials',
     async (providerName) => {
       // These providers serve their models from the bundled catalog, so the

@@ -91,6 +91,7 @@ export enum LLMFactory {
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
   SoMark = 'SoMark',
+  KiOCR = 'Ki-OCR',
   N1n = 'n1n',
   Avian = 'Avian',
   RAGcon = 'RAGcon',

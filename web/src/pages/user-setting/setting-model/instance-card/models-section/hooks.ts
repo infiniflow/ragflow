@@ -99,6 +99,7 @@ export const STATIC_CATALOG_LIST_PROVIDERS: string[] = [
   'MonkeyOCR',
   'MonkeyOCRv2',
   LLMFactory.Nace,
+  LLMFactory.KiOCR,
 ];
 
 // ---------------------------------------------------------------------------

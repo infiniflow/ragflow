@@ -43,12 +43,16 @@ import (
 // hence AllowEmptyAPIKey. The same protocol is implemented by the DeepDoc
 // parser path (internal/parser/parser/pdf_parser_somark.go); this driver
 // serves the model-provider surface (connection verification and the
-// /v1/file/ocr route).
+// /v1/file/ocr route). Ki-OCR is served by the same SoMark-derived API and
+// reuses this driver through KiOCRModel, adding its required api_key form
+// field and page-block response mapping.
 type SoMarkModel struct {
-	baseModel BaseModel
+	baseModel     BaseModel
+	providerName  string
+	requireAPIKey bool
 }
 
-func NewSoMarkModel(baseURL map[string]string, urlSuffix URLSuffix) *SoMarkModel {
+func newSoMarkModel(baseURL map[string]string, urlSuffix URLSuffix, providerName string, requireAPIKey bool) *SoMarkModel {
 	return &SoMarkModel{
 		baseModel: BaseModel{
 			BaseURL:          baseURL,
@@ -56,15 +60,49 @@ func NewSoMarkModel(baseURL map[string]string, urlSuffix URLSuffix) *SoMarkModel
 			AllowEmptyAPIKey: true,
 			httpClient:       common.GetSSRFHTTPClient(),
 		},
+		providerName:  providerName,
+		requireAPIKey: requireAPIKey,
 	}
 }
 
+func NewSoMarkModel(baseURL map[string]string, urlSuffix URLSuffix) *SoMarkModel {
+	return newSoMarkModel(baseURL, urlSuffix, "somark", false)
+}
+
 func (s *SoMarkModel) NewInstance(baseURL map[string]string) ModelDriver {
-	return NewSoMarkModel(baseURL, s.baseModel.URLSuffix)
+	return newSoMarkModel(baseURL, s.baseModel.URLSuffix, s.Name(), s.requireAPIKey)
 }
 
 func (s *SoMarkModel) Name() string {
+	if strings.TrimSpace(s.providerName) != "" {
+		return s.providerName
+	}
 	return "somark"
+}
+
+// protocolName is the user-facing service name for errors and logs.
+func (s *SoMarkModel) protocolName() string {
+	if s.Name() == "ki-ocr" {
+		return "Ki-OCR"
+	}
+	return "SoMark"
+}
+
+func (s *SoMarkModel) errf(format string, args ...any) error {
+	return fmt.Errorf(s.protocolName()+format, args...)
+}
+
+// formAPIKey returns the api_key form value. Ki-OCR requires the field on
+// both requests even for a self-hosted server that does not check it.
+func (s *SoMarkModel) formAPIKey(apiConfig *APIConfig) string {
+	apiKey := ""
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		apiKey = strings.TrimSpace(*apiConfig.ApiKey)
+	}
+	if apiKey == "" && s.requireAPIKey {
+		return "ki-ocr"
+	}
+	return apiKey
 }
 
 // GetBaseURL resolves the configured region when an instance has no custom URL.
@@ -197,10 +235,10 @@ func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, conten
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", soMarkFormFileName(content))
 	if err != nil {
-		return "", fmt.Errorf("SoMark create file: %w", err)
+		return "", s.errf(" create file: %w", err)
 	}
 	if _, err := part.Write(content); err != nil {
-		return "", fmt.Errorf("SoMark write file: %w", err)
+		return "", s.errf(" write file: %w", err)
 	}
 	_ = writer.WriteField("output_formats", "json")
 	elementFormats, _ := json.Marshal(map[string]any{
@@ -224,35 +262,35 @@ func (s *SoMarkModel) soMarkSubmit(ctx context.Context, submitURL string, conten
 		_ = writer.WriteField("api_key", apiKey)
 	}
 	if err = writer.Close(); err != nil {
-		return "", fmt.Errorf("SoMark finalize form: %w", err)
+		return "", s.errf(" finalize form: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, submitURL, &body)
 	if err != nil {
-		return "", fmt.Errorf("SoMark request: %w", err)
+		return "", s.errf(" request: %w", err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := s.baseModel.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("SoMark submit: %w", err)
+		return "", s.errf(" submit: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("SoMark read submit: %w", err)
+		return "", s.errf(" read submit: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("SoMark submit failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
+		return "", s.errf(" submit failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
 	}
 	var payload soMarkSubmitResponse
 	if err = json.Unmarshal(raw, &payload); err != nil {
-		return "", fmt.Errorf("SoMark decode submit: %w", err)
+		return "", s.errf(" decode submit: %w", err)
 	}
 	if payload.Code != 0 {
 		return "", soMarkBusinessError(payload.Code)
 	}
 	taskID := payload.taskID()
 	if taskID == "" {
-		return "", fmt.Errorf("SoMark submit returned no task_id")
+		return "", s.errf(" submit returned no task_id")
 	}
 	return taskID, nil
 }
@@ -272,24 +310,24 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, strings.NewReader(form.Encode()))
 		if err != nil {
-			return nil, fmt.Errorf("SoMark poll request: %w", err)
+			return nil, s.errf(" poll request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp, err := s.baseModel.httpClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("SoMark poll: %w", err)
+			return nil, s.errf(" poll: %w", err)
 		}
 		raw, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("SoMark read poll: %w", readErr)
+			return nil, s.errf(" read poll: %w", readErr)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("SoMark poll failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
+			return nil, s.errf(" poll failed with status %d: %s", resp.StatusCode, soMarkErrorBody(raw))
 		}
 		var payload soMarkPollResponse
 		if err = json.Unmarshal(raw, &payload); err != nil {
-			return nil, fmt.Errorf("SoMark decode poll: %w", err)
+			return nil, s.errf(" decode poll: %w", err)
 		}
 		if payload.Code != 0 {
 			return nil, soMarkBusinessError(payload.Code)
@@ -297,14 +335,14 @@ func (s *SoMarkModel) soMarkPoll(ctx context.Context, pollURL, taskID, apiKey st
 		switch strings.ToUpper(strings.TrimSpace(payload.Data.Status)) {
 		case "SUCCESS":
 			if payload.Data.Result == nil {
-				return nil, fmt.Errorf("SoMark task %s SUCCESS without result", taskID)
+				return nil, s.errf(" task %s SUCCESS without result", taskID)
 			}
 			return payload.Data.Result, nil
 		case "FAILED", "ERROR":
 			if message := payload.taskFailureMessage(); message != "" {
-				return nil, fmt.Errorf("SoMark task %s failed with status=%s: %s", taskID, payload.Data.Status, message)
+				return nil, s.errf(" task %s failed with status=%s: %s", taskID, payload.Data.Status, message)
 			}
-			return nil, fmt.Errorf("SoMark task %s failed with status=%s; no task error details were returned", taskID, payload.Data.Status)
+			return nil, s.errf(" task %s failed with status=%s; no task error details were returned", taskID, payload.Data.Status)
 		}
 
 		common.Debug("somark poll: in progress",
@@ -404,20 +442,17 @@ func soMarkNumberValue(value any) float64 {
 	}
 }
 
-func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []byte, fileURL *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
+func (s *SoMarkModel) runOCR(ctx context.Context, modelName *string, content []byte, apiConfig *APIConfig) (map[string]any, error) {
 	if err := s.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
 	if len(content) == 0 {
 		// The SoMark API has no fetch-by-URL mode; the parser path uploads
 		// the file bytes directly.
-		return nil, fmt.Errorf("SoMark requires file content")
+		return nil, s.errf(" requires file content")
 	}
 
-	apiKey := ""
-	if apiConfig != nil && apiConfig.ApiKey != nil {
-		apiKey = *apiConfig.ApiKey
-	}
+	apiKey := s.formAPIKey(apiConfig)
 
 	// One generous deadline bounds the whole operation (submit + poll), so
 	// the poll loop below cannot spin forever.
@@ -456,14 +491,20 @@ func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []
 		common.Error("somark poll: failed", err, zap.String("task_id", taskID))
 		return nil, err
 	}
+	return result, nil
+}
 
+func (s *SoMarkModel) OCRFile(ctx context.Context, modelName *string, content []byte, fileURL *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
+	result, err := s.runOCR(ctx, modelName, content, apiConfig)
+	if err != nil {
+		return nil, err
+	}
 	// A SUCCESS task with no usable blocks still proves connectivity, which
 	// is what the provider connection check keys on (verifyOCRModel accepts
 	// any non-error response), so an empty extraction is returned as-is
 	// rather than as an error.
 	text := soMarkMarkdown(result)
 	common.Info("somark result: parsed",
-		zap.String("task_id", taskID),
 		zap.Int("text_len", len(text)))
 	return &OCRFileResponse{Text: &text}, nil
 }
@@ -497,10 +538,7 @@ func (s *SoMarkModel) VerifyOCRConnection(ctx context.Context, apiConfig *APICon
 	if err != nil {
 		return err
 	}
-	apiKey := ""
-	if apiConfig != nil && apiConfig.ApiKey != nil {
-		apiKey = *apiConfig.ApiKey
-	}
+	apiKey := s.formAPIKey(apiConfig)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	_, err = s.soMarkSubmit(ctx, submitURL, soMarkVerificationPNG, apiKey)

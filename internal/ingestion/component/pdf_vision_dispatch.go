@@ -1845,6 +1845,8 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		return "XiaomiOCR"
 	case "nace":
 		return "Nace"
+	case "ki-ocr", "ki_ocr", "kiocr":
+		return "Ki-OCR"
 	default:
 		return ""
 	}
