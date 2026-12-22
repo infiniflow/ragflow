@@ -21,7 +21,6 @@ import {
   ColumnFiltersState,
   SortingState,
   VisibilityState,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getSortedRowModel,
@@ -30,24 +29,14 @@ import {
 import { ArrowUpDown } from 'lucide-react';
 import * as React from 'react';
 
+import { DataTableContent } from '@/components/data-table';
+import { createSelectionColumn } from '@/components/data-table-selection-column';
 import { FileIcon } from '@/components/icon-font';
 import { PaginatedTableLayout } from '@/components/paginated-table-layout';
 import { RenameDialog } from '@/components/rename-dialog';
 import { ResourceMetadata } from '@/components/resource-metadata';
-import { TableEmpty, TableSkeleton } from '@/components/table-skeleton';
 import { Button } from '@/components/ui/button';
-import {
-  SelectAllCheckbox,
-  SelectRowCheckbox,
-} from '@/components/ui/selection-checkbox';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import {
   Tooltip,
   TooltipContent,
@@ -148,38 +137,7 @@ export function FilesTable({
   }, [files]);
 
   const columns: ColumnDef<IFile>[] = [
-    {
-      id: 'select',
-      header: ({ table }) => {
-        const isAllSelected = table.getIsAllPageRowsSelected();
-        const isSomeSelected = table.getIsSomePageRowsSelected();
-        return (
-          <SelectAllCheckbox
-            visible={isAllSelected || isSomeSelected}
-            checked={isAllSelected || (isSomeSelected && 'indeterminate')}
-            onCheckedChange={() =>
-              table.toggleAllPageRowsSelected(!isAllSelected && !isSomeSelected)
-            }
-            aria-label="Select all"
-          />
-        );
-      },
-      cell: ({ row, table }) => {
-        const isSelectionActive =
-          table.getIsAllPageRowsSelected() || table.getIsSomePageRowsSelected();
-        return (
-          <SelectRowCheckbox
-            selectionActive={isSelectionActive}
-            checked={row.getIsSelected()}
-            onCheckedChange={(value) => row.toggleSelected(!!value)}
-            aria-label="Select row"
-            disabled={!row.getCanSelect()}
-          />
-        );
-      },
-      enableSorting: false,
-      enableHiding: false,
-    },
+    createSelectionColumn<IFile>(),
     {
       accessorKey: 'name',
       header: ({ column }) => {
@@ -374,53 +332,14 @@ export function FilesTable({
         }
         floatingBar={bulkOperateBar}
       >
-        <TableHeader>
-          {table.getHeaderGroups().map((headerGroup) => (
-            <TableRow key={headerGroup.id}>
-              {headerGroup.headers.map((header) => {
-                return (
-                  <TableHead
-                    key={header.id}
-                    className={
-                      header.column.columnDef.meta?.headerCellClassName
-                    }
-                  >
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(
-                          header.column.columnDef.header,
-                          header.getContext(),
-                        )}
-                  </TableHead>
-                );
-              })}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody className="max-h-96 overflow-y-auto">
-          {loading ? (
-            <TableSkeleton columnsLength={columns.length}></TableSkeleton>
-          ) : table.getRowModel().rows?.length ? (
-            table.getRowModel().rows.map((row) => (
-              <TableRow
-                key={row.id}
-                data-state={row.getIsSelected() && 'selected'}
-                className="group"
-              >
-                {row.getVisibleCells().map((cell) => (
-                  <TableCell
-                    key={cell.id}
-                    className={cell.column.columnDef.meta?.cellClassName}
-                  >
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))
-          ) : (
-            <TableEmpty columnsLength={columns.length}></TableEmpty>
-          )}
-        </TableBody>
+        <DataTableContent
+          table={table}
+          columnsLength={columns.length}
+          bodyClassName="max-h-96 overflow-y-auto"
+          loading={loading}
+          applyColumnCellClassName
+          applyColumnHeaderClassName
+        />
       </PaginatedTableLayout>
 
       {connectToKnowledgeVisible && (
