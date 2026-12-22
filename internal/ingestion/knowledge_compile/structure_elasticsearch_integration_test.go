@@ -65,9 +65,9 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 	merge := func(doc, desc string, count int, v []float64) {
 		t.Helper()
 		rows := []map[string]any{
-			{"doc_id": doc, "id": doc + "a", "type_kwd": "entity", "name_kwd": "a", "content_with_weight": `{"name":"A","description":"` + desc + `"}`},
-			{"doc_id": doc, "id": doc + "b", "type_kwd": "entity", "name_kwd": "b", "content_with_weight": `{"name":"B","description":"` + desc + `"}`},
-			{"doc_id": doc, "id": doc + "r", "type_kwd": "relation", "from_entity_kwd": "a", "to_entity_kwd": "b", "content_with_weight": `{"from":"a","to":"b","type":"knows","description":"` + desc + `"}`},
+			{"doc_id": doc, "id": doc + "a", "type_kwd": "entity", "name_kwd": "a", "entity_type_kwd": "Person", "content_with_weight": `{"name":"A","description":"` + desc + `"}`},
+			{"doc_id": doc, "id": doc + "b", "type_kwd": "entity", "name_kwd": "b", "entity_type_kwd": "Company", "content_with_weight": `{"name":"B","description":"` + desc + `"}`},
+			{"doc_id": doc, "id": doc + "r", "type_kwd": "relation", "from_entity_kwd": "a", "to_entity_kwd": "b", "prop_kwd": "knows", "content_with_weight": `{"from":"a","to":"b","type":"met","description":"` + desc + `"}`},
 		}
 		for _, r := range rows {
 			r["scope_kwd"] = "doc"
@@ -94,8 +94,8 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 		res, err := eng.Search(ctx, &types.SearchRequest{
 			IndexNames:   []string{index},
 			KbIDs:        []string{kb},
-			Filter:       map[string]any{"scope_kwd": "dataset", "knowledge_graph_kwd": []string{"entity", "relation"}},
-			SelectFields: []string{"content_with_weight", "mention_count_int", "q_*_vec", "source_chunk_ids", "type_kwd"},
+			Filter:       map[string]any{"scope_kwd": "dataset", "type_kwd": []string{"entity", "relation"}},
+			SelectFields: []string{"content_with_weight", "mention_count_int", "q_*_vec", "source_chunk_ids", "type_kwd", "prop_kwd", "from_type_kwd", "to_type_kwd"},
 			Limit:        10,
 		})
 		if err != nil {
@@ -109,13 +109,23 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 		if len(rows) != 3 {
 			t.Fatalf("got %d rows", len(rows))
 		}
+		relations := 0
 		for _, r := range rows {
+			if structureRowType(r) == "relation" {
+				relations++
+				if r["prop_kwd"] != "knows" || r["from_type_kwd"] != "Person" || r["to_type_kwd"] != "Company" {
+					t.Errorf("lost property or endpoint class: %v", r)
+				}
+			}
 			m, _ := kccommon.MetaInt(r, "mention_count_int")
 			v, _ := kccommon.VectorFromChunkMap(r, 4)
 			if structureRowPayload(r)["description"] != desc || int(m) != count || len(v) != 4 || v[0] != first ||
 				!slices.Equal(firstStringSlice(r["source_chunk_ids"]), strings.Split(desc, "\n")) {
 				t.Errorf("unexpected row %v, want %s %d %g", r, desc, count, first)
 			}
+		}
+		if relations != 1 {
+			t.Fatalf("expected one directed relation, got %d", relations)
 		}
 	}
 	merge("doc1", "first", 2, []float64{1, 0, 0, 0})

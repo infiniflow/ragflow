@@ -502,7 +502,8 @@ type structureStore struct {
 }
 
 func (s *structureStore) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	if s.contributorErr != nil && req.Filter["scope_kwd"] == "doc" && req.Filter["knowledge_graph_kwd"] != nil {
+	rowTypes := docIDSet(req.Filter["type_kwd"])
+	if s.contributorErr != nil && req.Filter["scope_kwd"] == "doc" && rowTypes["entity"] {
 		return nil, s.contributorErr
 	}
 	if s.failRead && req.Filter["id"] != nil {
@@ -518,7 +519,7 @@ func (s *structureStore) Search(ctx context.Context, req *types.SearchRequest) (
 		if len(ids) > 0 && !ids[asString(row["id"])] {
 			continue
 		}
-		if typ, ok := req.Filter["type_kwd"].(string); ok && typ != row["type_kwd"] {
+		if len(rowTypes) > 0 && !rowTypes[asString(row["type_kwd"])] {
 			continue
 		}
 		rows = append(rows, row)
@@ -598,7 +599,7 @@ func TestMergeStructureRetriesMarkerCleanup(t *testing.T) {
 
 func TestMergeStructureRetriesUnconfirmedRemoval(t *testing.T) {
 	stub := installArtifactHistory(t, 9)
-	rebuilt := datasetLevelStructureID("tenant", "kb", "graph", "a", "", "graph", "")
+	rebuilt := datasetLevelStructureID("tenant", "kb", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
 	eng := &structureStore{failDelete: true, failRead: true, fakeEngine: &fakeEngine{engineType: "opensearch", searchChunks: []map[string]any{
 		{"id": "gone", "scope_kwd": "dataset", "type_kwd": "relation", "compile_kwd": "graph", "from_entity_kwd": "a", "to_entity_kwd": "missing", "source_doc_ids": []string{"other"}},
 		{"id": rebuilt, "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
@@ -673,7 +674,7 @@ func TestStructureRetractionAndReplacementShareOneBatch(t *testing.T) {
 	for _, keep := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replace_only_row_%t", keep), func(t *testing.T) {
 			stub := installArtifactHistory(t, 9)
-			id := datasetLevelStructureID("tenant", "kb", "graph", "a", "", "graph", "")
+			id := datasetLevelStructureID("tenant", "kb", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
 			rows := []map[string]any{{"id": id, "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"old"}}}
 			var wantRemoved []string
 			if !keep {
@@ -770,7 +771,7 @@ func TestStructureReplayKeepsRemovalVersion(t *testing.T) {
 		for _, next := range []int64{9, 12} {
 			t.Run(fmt.Sprintf("batch_%t_version_%d", batch, next), func(t *testing.T) {
 				stub := installArtifactHistory(t, 9)
-				id := datasetLevelStructureID("tenant", "kb", "graph", "a", "", "graph", "")
+				id := datasetLevelStructureID("tenant", "kb", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
 				eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
 					{"id": id, "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
 					{"id": "gone", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "b", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},

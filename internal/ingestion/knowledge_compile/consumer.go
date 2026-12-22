@@ -1674,9 +1674,15 @@ func structureEntityNavLine(payloadJSON string) string {
 }
 
 // structureProductBucket identifies the dataset row a document contributes to.
-// Entity types can become more specific. Relation types and direction are fixed.
 func structureProductBucket(p kccommon.Product) (structureBucket, bool) {
 	if p.Variant != kccommon.VariantStructure && p.Variant != kccommon.VariantMindmap {
+		return structureBucket{}, false
+	}
+	// Held assertions and hypergraph rows can carry the same names and
+	// endpoints. Only actual graph rows participate in the dataset fold.
+	switch kccommon.MetaString(p.Meta, "kind") {
+	case "", "entity", "relation":
+	default:
 		return structureBucket{}, false
 	}
 	kind := enginetypes.CanonicalCompilationKind(kccommon.FirstNonEmpty(p.Kind, kccommon.MetaString(p.Meta, "compile_kwd")))
@@ -1691,29 +1697,81 @@ func structureProductBucket(p kccommon.Product) (structureBucket, bool) {
 			return structureBucket{}, false
 		}
 		b.FromEntity, b.ToEntity = from, to
+		b.FromType = strings.TrimSpace(kccommon.MetaString(p.Meta, "from_type"))
+		b.ToType = strings.TrimSpace(kccommon.MetaString(p.Meta, "to_type"))
 		b.Name, b.Type = from+" -> "+to, "relation"
 		b.RelationType = kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "relation_type"), kccommon.MetaString(p.Meta, "type"), "related")
 	} else {
 		b.Name = strings.TrimSpace(kccommon.MetaString(p.Meta, "name"))
-		b.Type = kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "entity_type"), kccommon.MetaString(p.Meta, "type"))
+		b.Type = strings.TrimSpace(kccommon.MetaString(p.Meta, "entity_type"))
+		if typ := strings.TrimSpace(kccommon.MetaString(p.Meta, "type")); structureEntityTypeKey(b.Type) == "" && typ != "" {
+			b.Type = typ
+		}
 	}
 	return b, b.Name != ""
 }
 
+// structureEntities indexes the classes observed for a name within one
+// template and compilation kind. Keep the original spelling for display.
+type structureEntities map[string]map[string]structureClass
+
+type structureClass struct{ name, typ string }
+
+func (e structureEntities) add(b structureBucket) {
+	key, typ := b.entityKey(b.Name), structureEntityTypeKey(b.Type)
+	if e[key] == nil {
+		e[key] = make(map[string]structureClass)
+	}
+	if _, seen := e[key][typ]; !seen {
+		e[key][typ] = structureClass{b.Name, b.Type}
+	}
+}
+
+// An unclassified mention can join a named class only when it is unique.
+// An explicitly typed edge cannot use an unrelated namesake as an endpoint.
+func (e structureEntities) resolve(key, name, typ string) (string, string, bool) {
+	classes := e[key]
+	if len(classes) == 0 {
+		return "", "", false
+	}
+	if t := structureEntityTypeKey(typ); t != "" {
+		c, found := classes[t]
+		return c.name, typ, found
+	}
+	var only structureClass
+	for t, c := range classes {
+		if t == "" {
+			continue
+		}
+		if only.typ != "" {
+			return name, typ, true
+		}
+		only = c
+	}
+	if only.typ != "" {
+		return only.name, only.typ, true
+	}
+	return classes[""].name, typ, true
+}
+
 // structureBuckets folds current document products in a stable order, independent
-// of the order of batch delivery and of the engine's scan order. An edge may
-// reference an unchanged entity from an earlier batch.
-func structureBuckets(products []kccommon.Product, existing map[string]bool) []structureBucket {
-	products = kccommon.FilterOrphanRelations(products, func(p kccommon.Product, name string) bool {
-		b, ok := structureProductBucket(p)
-		return ok && existing[b.entityKey(name)]
-	})
+// of batch delivery and engine scan order. A relation can reference an unchanged
+// entity from an earlier batch.
+func structureBuckets(products []kccommon.Product, entities structureEntities) []structureBucket {
 	sort.SliceStable(products, func(i, j int) bool {
 		if products[i].DocID != products[j].DocID {
 			return products[i].DocID < products[j].DocID
 		}
 		return products[i].ID < products[j].ID
 	})
+	if entities == nil {
+		entities = structureEntities{}
+	}
+	for _, p := range products {
+		if b, ok := structureProductBucket(p); ok && b.FromEntity == "" {
+			entities.add(b)
+		}
+	}
 	index := make(map[string]int)
 	var buckets []structureBucket
 	var descriptions [][]string
@@ -1721,6 +1779,19 @@ func structureBuckets(products []kccommon.Product, existing map[string]bool) []s
 		b, ok := structureProductBucket(p)
 		if !ok {
 			continue
+		}
+		if b.FromEntity == "" {
+			_, b.Type, _ = entities.resolve(b.entityKey(b.Name), b.Name, b.Type)
+		} else {
+			b.FromEntity, b.FromType, ok = entities.resolve(b.entityKey(b.FromEntity), b.FromEntity, b.FromType)
+			if !ok {
+				continue
+			}
+			b.ToEntity, b.ToType, ok = entities.resolve(b.entityKey(b.ToEntity), b.ToEntity, b.ToType)
+			if !ok {
+				continue
+			}
+			b.Name = b.FromEntity + " -> " + b.ToEntity
 		}
 		key := b.key()
 		idx, found := index[key]
@@ -1732,7 +1803,7 @@ func structureBuckets(products []kccommon.Product, existing map[string]bool) []s
 		} else if b.FromEntity == "" {
 			buckets[idx].Type = preferredStructureEntityType(buckets[idx].Type, b.Type)
 		}
-		if desc := structureProductDescription(p); desc != "" {
+		if desc := structureProductDescription(p.Content); desc != "" {
 			descriptions[idx] = append(descriptions[idx], desc)
 		}
 		appendBucket(&buckets[idx], p)
@@ -1740,16 +1811,9 @@ func structureBuckets(products []kccommon.Product, existing map[string]bool) []s
 	for i := range buckets {
 		b := &buckets[i]
 		b.Description = strings.Join(descriptions[i], "\n")
-		if b.FromEntity == "" {
-			continue
+		if b.Description == "" {
+			b.Description = structureBucketFallbackDescription(*b)
 		}
-		if idx, ok := index[b.entityKey(b.FromEntity)]; ok {
-			b.FromEntity = buckets[idx].Name
-		}
-		if idx, ok := index[b.entityKey(b.ToEntity)]; ok {
-			b.ToEntity = buckets[idx].Name
-		}
-		b.Name = b.FromEntity + " -> " + b.ToEntity
 	}
 	sort.SliceStable(buckets, func(i, j int) bool {
 		if buckets[i].Name != buckets[j].Name {
@@ -1762,6 +1826,28 @@ func structureBuckets(products []kccommon.Product, existing map[string]bool) []s
 
 func normalizedStructureEntityName(name string) string {
 	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+}
+
+// structureEntityTypeKey normalises an entity or endpoint class for identity
+// keys. The class is part of the identity, not just a display label: folding
+// "apple" the fruit and "apple" the company into one row would leave that row
+// with a single entity_type_kwd, so a class filter would answer with one set and
+// silently drop the other (ontology2.md §3.2, 同名不同义). Case is folded so
+// "Person" and "person" stay the same class.
+//
+// "" and the model's "other" fallback both collapse to the empty key: they mean
+// "no class was assigned", which is a missing answer rather than a class of its
+// own. Keying them apart would give every unclassified instance a second row next
+// to its classified one. mindmap/mind_map are one class spelled two ways.
+func structureEntityTypeKey(typ string) string {
+	typ = strings.ToLower(strings.Join(strings.Fields(typ), " "))
+	if typ == "" || typ == "other" {
+		return ""
+	}
+	if typ == "mindmap" {
+		return "mind_map"
+	}
+	return typ
 }
 
 func preferredStructureEntityType(existing, incoming string) string {
@@ -1788,8 +1874,15 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 	return enginetypes.CanonicalCompilationKind(templateKind)
 }
 
-// appendBucket combines source references, mention counts and vector means.
+// appendBucket folds the metadata, source references, counts and vector mean.
 func appendBucket(b *structureBucket, p kccommon.Product) {
+	b.Attr = mergeBucketAttrs(b.Attr, chunkJSONObject(p.Meta["attr"]))
+	if action, ok := p.Meta["contract"].(common.ActionContract); ok {
+		b.Contract = b.Contract.MergeExtracted(action)
+	}
+	if v, ok := kccommon.MetaInt(p.Meta, "compilation_template_version"); ok && int(v) > b.TemplateVersion {
+		b.TemplateVersion = int(v)
+	}
 	b.SourceDocIDs = common.AppendUnique(b.SourceDocIDs, []string{p.DocID})
 	b.SourceChunkIDs = common.AppendUnique(b.SourceChunkIDs, kccommon.MetaStringSlice(p.Meta, "source_chunk_ids"))
 	// Sum counts from the source rows. Mind maps may have no mention count.
@@ -1813,33 +1906,115 @@ func appendBucket(b *structureBucket, p kccommon.Product) {
 	}
 }
 
-// structureProductDescription reads the plain text from a document payload.
-// For products without a description, use the entity name or relation label.
-func structureProductDescription(p kccommon.Product) string {
-	content := strings.TrimSpace(p.Content)
-	if strings.HasPrefix(content, "{") {
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(content), &payload); err == nil {
-			description, _ := payload["description"].(string)
-			content = strings.TrimSpace(description)
-		}
-	}
-	if content != "" {
-		return content
-	}
-	from := kccommon.MetaString(p.Meta, "from")
-	to := kccommon.MetaString(p.Meta, "to")
-	if kccommon.MetaString(p.Meta, "kind") == "relation" || (from != "" && to != "") {
-		relType := kccommon.MetaString(p.Meta, "relation_type")
-		if relType == "" {
-			relType = kccommon.MetaString(p.Meta, "type")
-		}
+// structureBucketFallbackDescription is the text a bucket gets when none of its
+// rows stated a description: mindmap entities carry only name/type, and their
+// dataset row still has to be searchable. A relation uses its endpoints and
+// property, an entity its name.
+func structureBucketFallbackDescription(b structureBucket) string {
+	if b.FromEntity != "" || b.ToEntity != "" {
+		relType := strings.TrimSpace(b.RelationType)
 		if relType == "" {
 			relType = "related"
 		}
-		return strings.TrimSpace(strings.Join([]string{from, relType, to}, " "))
+		return strings.TrimSpace(strings.Join([]string{b.FromEntity, relType, b.ToEntity}, " "))
 	}
-	return strings.TrimSpace(kccommon.MetaString(p.Meta, "name"))
+	return strings.TrimSpace(b.Name)
+}
+
+// mergeBucketAttrs folds one source of declared datatype attributes into a
+// bucket's set, keyed by attribute name.
+func mergeBucketAttrs(into, extra map[string]any) map[string]any {
+	if len(extra) == 0 {
+		return into
+	}
+	if into == nil {
+		into = make(map[string]any, len(extra))
+	}
+	for key, value := range extra {
+		if value == nil {
+			continue
+		}
+		existing, taken := into[key]
+		if !taken {
+			into[key] = value
+			continue
+		}
+		into[key] = foldBucketAttrValue(existing, value)
+	}
+	return into
+}
+
+// foldBucketAttrValue combines the values two rows state for one attribute.
+//
+// Two lists union their items, order-preserving and without duplicates: each
+// item is its own assertion, and the corpus states them all for the one
+// instance, so keeping only the first row's list would drop the rest. Anything
+// else keeps the value already held — first source wins, the rule every other
+// folded field follows, and the only honest choice for a scalar the documents
+// disagree about (the class panel flags the disagreement rather than picking).
+func foldBucketAttrValue(existing, incoming any) any {
+	first, firstIsList := bucketAttrList(existing)
+	second, secondIsList := bucketAttrList(incoming)
+	if !firstIsList || !secondIsList {
+		return existing
+	}
+	seen := make(map[string]bool, len(first)+len(second))
+	out := make([]any, 0, len(first)+len(second))
+	for _, list := range [][]any{first, second} {
+		for _, item := range list {
+			key := fmt.Sprint(item)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// bucketAttrList reports an attribute value as a list of items, accepting both
+// the []any a JSON payload decodes to and the []string a Go caller may hold.
+func bucketAttrList(value any) ([]any, bool) {
+	switch v := value.(type) {
+	case []any:
+		return v, true
+	case []string:
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			out = append(out, item)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+// structureProductDescription extracts the plain-text description from a structure
+// product's Content. In production Content is the doc row's content_with_weight
+// JSON ({"description":"…","name":"…","type":"…"}), so we parse it and return the
+// "description" field — the whole payload must NOT leak into the dataset row's
+// description (that is the bug: projectEntity then renders the raw JSON object).
+// When Content is NOT a JSON object (plain text, legacy/unit-test rows), it is
+// returned verbatim so existing folded-description behavior is preserved.
+func structureProductDescription(content string) string {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return ""
+	}
+	if content[0] == '{' {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(content), &m); err == nil {
+			if d, ok := m["description"].(string); ok {
+				if s := strings.TrimSpace(d); s != "" {
+					return s
+				}
+			}
+			// JSON object without a plain-text description: nothing to fold.
+			return ""
+		}
+	}
+	return content
 }
 
 // upsertNavLocked places the batch's Tree/PageIndex summaries into the dataset

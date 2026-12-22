@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -289,7 +290,7 @@ func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 			"compile_kwd":                   "hypergraph",
 			"compilation_template_ids":      []string{"tpl1"},
 			"compilation_template_kind_kwd": "knowledge_graph",
-			"knowledge_graph_kwd":           "entity",
+			"type_kwd":                      "entity",
 			"name_kwd":                      "Engine",
 			"entity_type_kwd":               "other",
 			"content_with_weight":           `{"name":"Engine","type":"other","description":"existing"}`,
@@ -350,13 +351,203 @@ func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 	}
 }
 
+// An unclassified mention joins a unique class. When another class arrives,
+// that mention must split back out until the name becomes unambiguous again.
+func TestWriteMergedStructureKeepsClassesApart(t *testing.T) {
+	eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch"}}
+	w := engineWriter{eng: eng}
+	merge := func(doc, class string) {
+		t.Helper()
+		var products []kccommon.Product
+		if class != "" {
+			row := map[string]any{
+				"id": doc + "-entity", "scope_kwd": "doc", "doc_id": doc, "available_int": 1,
+				"compile_kwd": "ontology", "compilation_template_ids": []string{"tpl1"}, "type_kwd": "entity",
+				"name_kwd": "engine", "entity_type_kwd": class, "content_with_weight": doc, "mention_count_int": 1,
+			}
+			eng.searchChunks = append(eng.searchChunks, row)
+			p, ok := productFromChunkMap(row, "t1", kccommon.VariantStructure)
+			if !ok {
+				t.Fatalf("could not decode entity: %v", row)
+			}
+			products = append(products, p)
+		}
+		if err := w.MergeStructure(t.Context(), "t1", "kb1", products, map[string][]string{doc: nil}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want map[string][]string) {
+		t.Helper()
+		for _, row := range eng.searchChunks {
+			if row["scope_kwd"] != "dataset" || row["type_kwd"] != "entity" {
+				continue
+			}
+			class := structureEntityTypeKey(asString(row["entity_type_kwd"]))
+			docs, ok := want[class]
+			if !ok || !slices.Equal(firstStringSlice(row["source_doc_ids"]), docs) ||
+				row["mention_count_int"] != len(docs) || structureRowPayload(row)["description"] != strings.Join(docs, "\n") {
+				t.Fatalf("unexpected aggregate for class %q: %v, want docs %v", class, row, docs)
+			}
+			delete(want, class)
+		}
+		if len(want) > 0 {
+			t.Fatalf("missing class rows: %v", want)
+		}
+	}
+	merge("d1", "other")
+	merge("d2", "component")
+	check(map[string][]string{"component": {"d1", "d2"}})
+	merge("d3", "pump")
+	check(map[string][]string{"": {"d1"}, "component": {"d2"}, "pump": {"d3"}})
+	if err := w.StripMergedSources(t.Context(), "t1", "kb1", []string{"d3"}); err != nil {
+		t.Fatal(err)
+	}
+	merge("d3", "")
+	check(map[string][]string{"component": {"d1", "d2"}})
+}
+
+func TestMergeStructureKeepsManualContractUntilFreshEvidence(t *testing.T) {
+	// The operator corrected d1's authorization after d1 and d2 were folded.
+	old := common.NewActionContract()
+	old.Set(common.AuthorizationField, "manager", "A manager must approve.")
+	edited := old.Clone()
+	edited.SetManual(common.AuthorizationField, "director")
+	edited.Set("failure_policy", "rollback", "Roll back on failure.")
+	id := datasetLevelStructureID("t1", "kb1", "tpl1", structureBucket{Name: "refund", Type: "action", CompileKwd: "ontology"})
+	eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "d1-entity", "scope_kwd": "doc", "doc_id": "d1", "available_int": 1,
+			"compile_kwd": "ontology", "compilation_template_ids": []string{"tpl1"}, "type_kwd": "entity",
+			"name_kwd": "refund", "entity_type_kwd": "action", "content_with_weight": "Refund", "contract": old},
+		{"id": id, "scope_kwd": "dataset", "source_doc_ids": []string{"d1", "d2"},
+			"compile_kwd": "ontology", "compilation_template_ids": []string{"tpl1"}, "type_kwd": "entity",
+			"name_kwd": "refund", "entity_type_kwd": "action", "contract": edited,
+			"review_status_kwd": "accepted", "review_by_kwd": "editor", "review_at_flt": 42.0, "review_note": "corrected"},
+	}}}
+	w := engineWriter{eng: eng}
+	merge := func(next common.ActionContract, replaced map[string][]string) common.ActionContract {
+		t.Helper()
+		p := kccommon.Product{DocID: "d3", TemplateID: "tpl1", Kind: "ontology", Variant: kccommon.VariantStructure,
+			Meta: map[string]any{"kind": "entity", "name": "refund", "entity_type": "action", "contract": next}}
+		if err := w.MergeStructure(t.Context(), "t1", "kb1", []kccommon.Product{p}, replaced); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range eng.searchChunks {
+			if row["id"] != id {
+				continue
+			}
+			if !slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d3"}) {
+				t.Fatalf("unexpected contributors: %v", row["source_doc_ids"])
+			}
+			if row["review_status_kwd"] != "accepted" || row["review_by_kwd"] != "editor" || row["review_at_flt"] != 42.0 || row["review_note"] != "corrected" {
+				t.Fatalf("lost review on the same action: %v", row)
+			}
+			got := common.ParseActionContract(row["contract"])
+			if got.Value("failure_policy") != nil || !slices.Contains(firstStringSlice(row["contract_missing_kwd"]), "failure_policy") {
+				t.Fatalf("retracted d2 still supplies failure policy: %v", row)
+			}
+			return got
+		}
+		t.Fatalf("missing action %s", id)
+		return common.ActionContract{}
+	}
+
+	next := common.NewActionContract()
+	next.Set("preconditions", "paid", "The order must be paid.")
+	got := merge(next, map[string][]string{"d2": nil, "d3": nil})
+	if got.Value("preconditions") != "paid" || got.Value(common.AuthorizationField) != "director" || got.Provenance(common.AuthorizationField) != common.ContractProvenanceManual {
+		t.Fatalf("unrelated change lost the edit or new evidence: %v", got)
+	}
+	next.Set(common.AuthorizationField, "owner", "The owner must approve.")
+	got = merge(next, map[string][]string{"d3": nil})
+	if got.Value(common.AuthorizationField) != "owner" || got.Quote(common.AuthorizationField) != "The owner must approve." {
+		t.Fatalf("fresh evidence did not replace the edit: %v", got)
+	}
+}
+
+// TestWriteMergedStructureStampsTheModelVersion covers the dataset row's model
+// version: a bucket extracted by a published version carries it, and a bucket
+// with no published version (0) writes no column at all, so "unversioned" stays
+// one state rather than "absent" plus "zero".
+func TestWriteMergedStructureStampsTheModelVersion(t *testing.T) {
+	eng := &fakeEngine{}
+	w := engineWriter{eng: eng}
+	if err := w.writeStructureBuckets(t.Context(), "t1", "kb1", []structureBucket{
+		{Name: "Acme Corp", Type: "organization", Description: "company", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph", TemplateID: "tpl1", TemplateVersion: 3},
+		{Name: "Beta Ltd", Type: "organization", Description: "company", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph", TemplateID: "tpl1"},
+	}); err != nil {
+		t.Fatalf("writeStructureBuckets: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] != "entity" {
+			continue
+		}
+		name, _ := row["name_kwd"].(string)
+		seen[name] = true
+		switch name {
+		case "acme corp":
+			if row["compilation_template_version_int"] != 3 {
+				t.Errorf("versioned row = %v, want 3", row["compilation_template_version_int"])
+			}
+		case "beta ltd":
+			if v, ok := row["compilation_template_version_int"]; ok {
+				t.Errorf("unversioned row = %v, want no column", v)
+			}
+		}
+	}
+	if !seen["acme corp"] || !seen["beta ltd"] {
+		t.Fatalf("inserted rows = %+v, want both entities", eng.insertedChunks)
+	}
+}
+
+// The previous document contributes its scalar and list entries even when
+// the new batch mentions only the list.
+func TestWriteMergedStructureKeepsStoredAttributes(t *testing.T) {
+	eng := &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "stored", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph",
+			"compilation_template_ids": []string{"tpl1"}, "name_kwd": "virginia woolf", "entity_type_kwd": "person", "source_doc_ids": []string{"d1"}},
+		{"id": "doc-entity", "scope_kwd": "doc", "doc_id": "d1", "type_kwd": "entity", "compile_kwd": "graph", "available_int": 1,
+			"compilation_template_ids": []string{"tpl1"}, "name_kwd": "virginia woolf", "entity_type_kwd": "person",
+			"content_with_weight": `{"name":"Virginia Woolf","type":"person"}`,
+			"attr":                map[string]any{"birth_date": "1882-01-25", "occupation": []any{"writer"}}},
+	}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "t1", "kb1", []kccommon.Product{{
+		DocID: "d2", TemplateID: "tpl1", Kind: "graph", Variant: kccommon.VariantStructure, Content: "English writer",
+		Meta: map[string]any{"name": "Virginia Woolf", "entity_type": "person", "attr": map[string]any{"occupation": []any{"writer", "publisher"}}},
+	}}, map[string][]string{"d2": nil}); err != nil {
+		t.Fatalf("MergeStructure: %v", err)
+	}
+	var entity map[string]interface{}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "entity" {
+			entity = row
+			break
+		}
+	}
+	if entity == nil {
+		t.Fatalf("inserted rows contain no entity: %+v", eng.insertedChunks)
+	}
+	if got := firstStringSlice(entity["source_doc_ids"]); len(got) != 2 {
+		t.Fatalf("the stored row was not folded at all: %v", got)
+	}
+	attrs, _ := entity["attr"].(map[string]any)
+	if attrs["birth_date"] != "1882-01-25" {
+		t.Errorf("stored-only attribute was dropped: %#v", entity["attr"])
+	}
+	occupations, ok := bucketAttrList(attrs["occupation"])
+	if !ok || len(occupations) != 2 || occupations[0] != "writer" || occupations[1] != "publisher" {
+		t.Errorf("occupation = %#v, want [writer publisher]", attrs["occupation"])
+	}
+}
+
 func TestWriteMergedStructureKeepsEntityKeywordLowercase(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
 	if err := w.writeStructureBuckets(context.Background(), "t1", "kb1", []structureBucket{{
 		Name: "Acme Corp", Type: "organization", Description: "company", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph",
 	}}); err != nil {
-		t.Fatalf("WriteMergedStructure: %v", err)
+		t.Fatalf("writeStructureBuckets: %v", err)
 	}
 	for _, row := range eng.insertedChunks {
 		if row["type_kwd"] != "entity" {
@@ -391,7 +582,7 @@ func TestWriteMergedStructurePreservesDistinctRelationTypes(t *testing.T) {
 		{Name: "Acme Corp -> Beta Ltd", Type: "relation", FromEntity: "Acme Corp", ToEntity: "Beta Ltd", RelationType: "owns", Description: "ownership", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph"},
 	}
 	if err := w.writeStructureBuckets(context.Background(), "t1", "kb1", buckets); err != nil {
-		t.Fatalf("WriteMergedStructure: %v", err)
+		t.Fatalf("writeStructureBuckets: %v", err)
 	}
 	relations := map[string]bool{}
 	for _, row := range eng.insertedChunks {
@@ -424,7 +615,7 @@ func TestWriteMergedStructureDoesNotDeleteForInvalidBucket(t *testing.T) {
 			"compile_kwd":                   "hypergraph",
 			"compilation_template_ids":      []string{"tpl1"},
 			"compilation_template_kind_kwd": "knowledge_graph",
-			"knowledge_graph_kwd":           "entity",
+			"type_kwd":                      "entity",
 			"name_kwd":                      "Engine",
 			"entity_type_kwd":               "component",
 			"content_with_weight":           `{"name":"Engine","type":"component","description":"existing"}`,
@@ -439,6 +630,61 @@ func TestWriteMergedStructureDoesNotDeleteForInvalidBucket(t *testing.T) {
 	}
 	if eng.lastDeleteCond != nil {
 		t.Fatalf("invalid bucket must not delete the existing row: %v", eng.lastDeleteCond)
+	}
+}
+
+// A later batch may not have resolved the endpoint classes. Rebuild the
+// assertion from both documents without losing the earlier classes.
+func TestWriteMergedStructureKeepsStoredClassesForClasslessBucket(t *testing.T) {
+	oldID := "dataset_structure_old_relation"
+	eng := &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": oldID, "scope_kwd": "dataset", "type_kwd": "relation", "compile_kwd": "graph",
+			"compilation_template_ids": []string{"tpl1"}, "source_doc_ids": []string{"d1"},
+			"from_entity_kwd": "acme corp", "to_entity_kwd": "beta ltd", "from_type_kwd": "organization", "to_type_kwd": "organization",
+			"content_with_weight": `{"type":"supplies","from":"Acme Corp","to":"Beta Ltd","description":"existing"}`},
+		{"id": "doc-relation", "scope_kwd": "doc", "doc_id": "d1", "available_int": 1, "type_kwd": "relation", "compile_kwd": "graph",
+			"compilation_template_ids": []string{"tpl1"}, "from_entity_kwd": "acme corp", "to_entity_kwd": "beta ltd",
+			"from_type_kwd": "organization", "to_type_kwd": "organization", "content_with_weight": `{"type":"supplies","description":"existing"}`},
+	}}
+	for _, name := range []string{"acme corp", "beta ltd"} {
+		eng.searchChunks = append(eng.searchChunks, map[string]any{
+			"id": name, "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": name,
+			"entity_type_kwd": "organization", "compilation_template_ids": []string{"tpl1"}, "source_doc_ids": []string{"d1"},
+		})
+	}
+	w := engineWriter{eng: eng}
+	err := w.MergeStructure(t.Context(), "t1", "kb1", []kccommon.Product{{
+		DocID: "d2", TemplateID: "tpl1", Kind: "graph", Variant: kccommon.VariantStructure, Content: "recompiled",
+		Meta: map[string]any{"kind": "relation", "from": "Acme Corp", "to": "Beta Ltd", "relation_type": "supplies"},
+	}}, map[string][]string{"d2": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relations []map[string]interface{}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "relation" {
+			relations = append(relations, row)
+		}
+	}
+	if len(relations) != 1 {
+		t.Fatalf("inserted %d relation rows, want exactly 1: %+v", len(relations), eng.insertedChunks)
+	}
+	row := relations[0]
+	if !slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d2"}) || structureRowPayload(row)["description"] != "existing\nrecompiled" {
+		t.Fatalf("lost a relation contribution: %v", row)
+	}
+	if row["from_type_kwd"] != "organization" || row["to_type_kwd"] != "organization" {
+		t.Fatalf("endpoint classes = %v/%v, want the stored organization/organization",
+			row["from_type_kwd"], row["to_type_kwd"])
+	}
+	// The superseded row is deleted, not left beside the new one: the two ids
+	// describe the same assertion.
+	if eng.lastDeleteCond == nil {
+		t.Fatal("the superseded relation row was not deleted")
+	}
+	deleted := firstStringSlice(eng.lastDeleteCond["id"])
+	if len(deleted) != 1 || deleted[0] != oldID {
+		t.Fatalf("deleted ids = %v, want the stored row only", deleted)
 	}
 }
 
@@ -589,8 +835,8 @@ func TestDeleteMergedForVariant_WikiPlusNavCoversNavRows(t *testing.T) {
 // a surviving source doc are kept.
 func TestMergeStructure_RemovesGhostOnly(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{"id": "row_ghost", "source_doc_ids": []any{"d1", "d2"}}, // all deleted -> ghost
-		{"id": datasetLevelStructureID("t1", "kb1", "graph", "a", "", "graph", ""), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
+		{"id": "row_ghost", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "ghost", "source_doc_ids": []any{"d1", "d2"}}, // all deleted -> ghost
+		{"id": datasetLevelStructureID("t1", "kb1", "graph", structureBucket{Name: "a", CompileKwd: "graph"}), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
 		{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"}, // d3 survives -> keep
 	}}
 	w := engineWriter{eng: eng}
@@ -610,7 +856,7 @@ func TestMergeStructure_RemovesGhostOnly(t *testing.T) {
 // still has a surviving source doc, no delete is issued.
 func TestMergeStructure_NoGhostsNoDelete(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{"id": datasetLevelStructureID("t1", "kb1", "graph", "a", "", "graph", ""), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
+		{"id": datasetLevelStructureID("t1", "kb1", "graph", structureBucket{Name: "a", CompileKwd: "graph"}), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
 		{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"},
 	}}
 	before := len(eng.deleteConds)
@@ -628,6 +874,45 @@ func TestMergeStructure_NoGhostsNoDelete(t *testing.T) {
 // compile_kwd via KwdToVariant and reject any row whose kwd does not map to the
 // expected variant, including unknown / malformed kinds (e.g. "artifact_page",
 // "garbage", empty). It must not silently fall back to a raw-string comparison.
+// TestProductFromChunkMapRestoresAttributes covers the reader side of the dataset
+// fold: the folded row's `attr` has to come back as Meta["attr"] so the bucket
+// fold can carry the values onto the next dataset row. Both shapes an engine may
+// hand a json column back in — the decoded object and its JSON text — must decode,
+// because the fold cannot depend on which one a deployment produces.
+func TestProductFromChunkMapRestoresAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		attr interface{}
+	}{
+		{"decoded object", map[string]interface{}{"occupation": []interface{}{"writer"}}},
+		{"json text", `{"occupation":["writer"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, ok := productFromChunkMap(map[string]interface{}{
+				"id":                  "dataset_structure_1",
+				"doc_id":              "kb1",
+				"compile_kwd":         "hypergraph",
+				"scope_kwd":           "dataset",
+				"knowledge_graph_kwd": "entity",
+				"name_kwd":            "virginia woolf",
+				"entity_type_kwd":     "person",
+				"content_with_weight": `{"name":"Virginia Woolf","type":"person"}`,
+				"attr":                tc.attr,
+			}, "t1", kccommon.VariantStructure)
+			if !ok {
+				t.Fatalf("productFromChunkMap returned not-ok")
+			}
+			attrs, _ := p.Meta["attr"].(map[string]any)
+			if len(attrs) != 1 {
+				t.Fatalf("meta[attr] = %#v, want the decoded object", p.Meta["attr"])
+			}
+			if list, ok := bucketAttrList(attrs["occupation"]); !ok || len(list) != 1 || list[0] != "writer" {
+				t.Errorf("occupation = %#v, want [writer]", attrs["occupation"])
+			}
+		})
+	}
+}
+
 func TestProductFromChunkMapRejectsDirtyKwd(t *testing.T) {
 	base := map[string]interface{}{
 		"id":                  "wiki/1",
@@ -922,7 +1207,7 @@ func TestMergeStructureRecoversUnreplacedVariant(t *testing.T) {
 func TestStripMergedSourcesPreservesStructureProvenance(t *testing.T) {
 	eng := &stripEngine{fakeEngine: &fakeEngine{}, rows: []map[string]any{
 		{"id": "shared", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "source_doc_ids": []string{"removed", "other"}},
-		{"id": "last", "scope_kwd": "dataset", "knowledge_graph_kwd": "relation", "compile_kwd": "mind_map", "source_doc_ids": []string{"removed"}},
+		{"id": "last", "scope_kwd": "dataset", "type_kwd": "relation", "compile_kwd": "mind_map", "source_doc_ids": []string{"removed"}},
 	}}
 	if err := (engineWriter{eng: eng}).StripMergedSources(t.Context(), "t", "kb", []string{"removed"}); err != nil {
 		t.Fatal(err)

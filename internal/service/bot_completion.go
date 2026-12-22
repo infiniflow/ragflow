@@ -376,7 +376,7 @@ func (s *BotService) ChatbotCompletion(
 		}
 	}
 
-	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID, dao.ConversationHistoryOptions{NoHistory: true})
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID, entity.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
 			return nil, common.CodeDataError, errors.New("session not found")
