@@ -561,7 +561,7 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 		update["outlinks_kwd"] = outlinks
 	}
 	if len(update) > 0 {
-		if err := populateWikiPageLexicalFields(ctx, docEngine, datasetID, update); err != nil {
+		if err := populateWikiPageLexicalFields(ctx, docEngine, tenantID, datasetID, id, update); err != nil {
 			return nil, err
 		}
 		cond := map[string]interface{}{"id": id, "kb_id": datasetID}
@@ -583,13 +583,26 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 
 // populateWikiPageLexicalFields keeps manual edits and version restores aligned
 // with the merged compiler's lexical index.
-func populateWikiPageLexicalFields(ctx context.Context, docEngine engine.DocEngine, datasetID string, fields map[string]interface{}) error {
+func populateWikiPageLexicalFields(ctx context.Context, docEngine engine.DocEngine, tenantID, datasetID, id string, fields map[string]interface{}) error {
 	if !kccommon.WikiPageUsesLexicalFields(docEngine) {
 		return nil
 	}
 	_, hasTitle := fields["title_kwd"]
 	_, hasContent := fields["content_with_weight"]
-	if !hasTitle && !hasContent {
+	var existing map[string]interface{}
+	if id != "" && (!hasTitle || !hasContent) {
+		raw, err := docEngine.GetChunk(ctx, wikiIndexName(tenantID), id, []string{datasetID})
+		if err != nil {
+			return err
+		}
+		var ok bool
+		existing, ok = raw.(map[string]interface{})
+		if !ok || existing == nil {
+			return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, id)
+		}
+	}
+	sources := kccommon.WikiPageLexicalSources(fields, existing)
+	if len(sources) == 0 {
 		return nil
 	}
 	language := ""
@@ -602,7 +615,7 @@ func populateWikiPageLexicalFields(ctx context.Context, docEngine engine.DocEngi
 			language = *kb.Language
 		}
 	}
-	return kccommon.PopulateWikiPageLexicalFields(tokenizer.New(language), fields)
+	return kccommon.PopulateWikiPageLexicalFields(tokenizer.New(language), fields, sources)
 }
 
 // restorableWikiPageFields are the page fields a restore writes back. They are
@@ -977,7 +990,7 @@ func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, 
 		return nil, nil
 	}
 	fields := wikiPageRestoreFields(page, snapshot)
-	if err := populateWikiPageLexicalFields(ctx, docEngine, datasetID, fields); err != nil {
+	if err := populateWikiPageLexicalFields(ctx, docEngine, tenantID, datasetID, id, fields); err != nil {
 		return nil, err
 	}
 	restoreWikiPageVector(ctx, tenantID, datasetID, page, fields, derivation)

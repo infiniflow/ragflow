@@ -19,6 +19,7 @@ package knowledge_compile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -128,6 +129,27 @@ func TestWriteMergedWikiPageRejectsTokenizerFailure(t *testing.T) {
 	page := kccommon.Product{Variant: kccommon.VariantWiki, Content: "Deep sea observation", Meta: map[string]any{"title": "Ocean Centre"}}
 	if err := writer.WriteMerged(t.Context(), "tenant", "kb", []kccommon.Product{page}); err == nil || len(eng.insertedChunks) != 0 {
 		t.Fatalf("failed tokenization must prevent the page insert: err=%v, inserted=%d", err, len(eng.insertedChunks))
+	}
+}
+
+// A later shard can fail after an earlier shard contained only valid empty
+// text. Tokenization must finish for every row before any insert is submitted.
+func TestWriteMergedRejectsLaterShardTokenizerFailureBeforeAnyInsert(t *testing.T) {
+	if tokenizer.IsInitialized() {
+		t.Fatal("test requires an uninitialized tokenizer pool")
+	}
+	eng := &fakeEngine{engineType: "elasticsearch"}
+	writer := engineWriter{eng: eng}
+	products := make([]kccommon.Product, 0, writeMergedBatchSize+1)
+	for i := 0; i < writeMergedBatchSize; i++ {
+		products = append(products, kccommon.Product{Variant: kccommon.VariantWiki, Meta: map[string]any{
+			"kind": "page", "slug": fmt.Sprintf("empty-%d", i),
+		}})
+	}
+	products = append(products, kccommon.Product{Variant: kccommon.VariantWiki,
+		Content: "Deep sea observation", Meta: map[string]any{"kind": "page", "slug": "failure"}})
+	if err := writer.WriteMerged(t.Context(), "tenant", "kb", products); err == nil || len(eng.insertedChunks) != 0 {
+		t.Fatalf("failed tokenization must precede every insert: err=%v, inserted=%d", err, len(eng.insertedChunks))
 	}
 }
 

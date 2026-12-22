@@ -281,4 +281,10 @@ func testMergedWikiPageLexicalSearch(t *testing.T, docEngine engine.DocEngine) {
 			}
 		})
 	}
+	t.Run("legacy_partial_writes", func(t *testing.T) {
+		testLegacyWikiPartialWrites(t, docEngine, db, tenant)
+	})
+	t.Run("legacy_backlink_retry", func(t *testing.T) {
+		testLegacyWikiBacklinkRetry(t, docEngine, tenant)
+	})
 }

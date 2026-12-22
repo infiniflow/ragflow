@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/tokenizer"
 )
@@ -31,24 +32,44 @@ func WikiPageUsesLexicalFields(eng engine.DocEngine) bool {
 	return kind == engine.EngineElasticsearch || kind == engine.EngineOpenSearch
 }
 
-// PopulateWikiPageLexicalFields derives the searchable fields from any title
-// or Markdown body present in a full page write or partial page update.
-// Return tokenization errors so the caller cannot persist a page with a stale
-// or unsegmented lexical index.
-func PopulateWikiPageLexicalFields(tok tokenizer.Tokenizer, fields map[string]interface{}) error {
-	for _, names := range [][3]string{
-		{"title_kwd", "title_tks", "title_sm_tks"},
-		{"content_with_weight", "content_ltks", "content_sm_ltks"},
-	} {
-		text, ok := fields[names[0]].(string)
+var wikiPageLexicalColumns = [...]struct{ raw, coarse, fine string }{
+	{"title_kwd", "title_tks", "title_sm_tks"},
+	{"content_with_weight", "content_ltks", "content_sm_ltks"},
+}
+
+// WikiPageLexicalSources selects changed text and stored text whose lexical
+// fields are missing. An unchanged title or body is only a tokenizer input;
+// it must not be added to the partial update itself.
+func WikiPageLexicalSources(fields, existing map[string]interface{}) map[string]string {
+	sources := make(map[string]string, len(wikiPageLexicalColumns))
+	for _, column := range wikiPageLexicalColumns {
+		value, found := fields[column.raw]
+		if !found {
+			if existing[column.coarse] != nil && existing[column.fine] != nil {
+				continue
+			}
+			value, found = existing[column.raw]
+		}
+		if found {
+			sources[column.raw] = appcommon.FirstEngineString(value)
+		}
+	}
+	return sources
+}
+
+// PopulateWikiPageLexicalFields writes the derived columns for the selected
+// title or body. Tokenization errors prevent an incomplete lexical write.
+func PopulateWikiPageLexicalFields(tok tokenizer.Tokenizer, fields map[string]interface{}, sources map[string]string) error {
+	for _, column := range wikiPageLexicalColumns {
+		text, ok := sources[column.raw]
 		if !ok {
 			continue
 		}
 		coarse, fine, err := tokenizeWikiPageText(tok, text)
 		if err != nil {
-			return fmt.Errorf("tokenize wiki page %s: %w", names[0], err)
+			return fmt.Errorf("tokenize wiki page %s: %w", column.raw, err)
 		}
-		fields[names[1]], fields[names[2]] = coarse, fine
+		fields[column.coarse], fields[column.fine] = coarse, fine
 	}
 	return nil
 }

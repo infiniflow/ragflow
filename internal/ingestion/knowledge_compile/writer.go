@@ -219,6 +219,14 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 		targets = append(targets, slug)
 	}
 	sort.Strings(targets)
+	selectFields := []string{
+		"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
+		"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
+		"outlinks_kwd", "related_kb_pages_kwd",
+	}
+	if lexicalFields {
+		selectFields = append(selectFields, "title_tks", "title_sm_tks", "content_ltks", "content_sm_ltks")
+	}
 	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
 		for {
 			result, err := w.eng.Search(ctx, &types.SearchRequest{
@@ -230,12 +238,8 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 					"kb_id":         kb,
 					field:           targets,
 				},
-				SelectFields: []string{
-					"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
-					"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
-					"outlinks_kwd", "related_kb_pages_kwd",
-				},
-				Limit: 1000,
+				SelectFields: selectFields,
+				Limit:        1000,
 			})
 			if err != nil {
 				return err
@@ -270,7 +274,8 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 					return fmt.Errorf("remove links to deleted Wiki page: search matched %s but found no matching link", id)
 				}
 				if lexicalFields {
-					if err := kccommon.PopulateWikiPageLexicalFields(tok, update); err != nil {
+					sources := kccommon.WikiPageLexicalSources(update, row)
+					if err := kccommon.PopulateWikiPageLexicalFields(tok, update, sources); err != nil {
 						return err
 					}
 				}
@@ -474,30 +479,28 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// Shard the rows and drive the inserts through the shared global pool
 	// (docengine-bounded) instead of one monolithic InsertChunks call.
 	jobs := make([]CompilerJob, 0, (len(products)+writeMergedBatchSize-1)/writeMergedBatchSize)
-	// written holds the rows each job hands to the engine, so they can be recorded
-	// in the version history once every shard is in. The shards run concurrently,
-	// so each job writes its own slot rather than appending to a shared slice.
-	written := make([][]map[string]interface{}, 0, len(jobs))
+	// Build every shard before submitting inserts. A tokenizer failure is a
+	// preparation error and must not leave sibling shards partly written.
+	// Keep the prepared rows for the history recorder after all inserts succeed.
+	written := make([][]map[string]interface{}, 0, cap(jobs))
 	for start := 0; start < len(products); start += writeMergedBatchSize {
 		end := start + writeMergedBatchSize
 		if end > len(products) {
 			end = len(products)
 		}
 		batch := products[start:end]
-		written = append(written, nil)
-		slot := len(written) - 1
-		jobs = append(jobs, func() error {
-			chunks := make([]map[string]interface{}, 0, len(batch))
-			for _, p := range batch {
-				row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
-				if lexicalFields && row["type_kwd"] == compileKwdWikiPage {
-					if err := kccommon.PopulateWikiPageLexicalFields(tok, row); err != nil {
-						return err
-					}
+		chunks := make([]map[string]interface{}, 0, len(batch))
+		for _, p := range batch {
+			row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
+			if lexicalFields && row["type_kwd"] == compileKwdWikiPage {
+				if err := kccommon.PopulateWikiPageLexicalFields(tok, row, kccommon.WikiPageLexicalSources(row, nil)); err != nil {
+					return err
 				}
-				chunks = append(chunks, row)
 			}
-			written[slot] = chunks
+			chunks = append(chunks, row)
+		}
+		written = append(written, chunks)
+		jobs = append(jobs, func() error {
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
 			// compile_kwd=wiki_page (vs the WriteMerged stats that only reflect
 			// the in-memory Variant). If this shows wiki_page but ES returns "",
