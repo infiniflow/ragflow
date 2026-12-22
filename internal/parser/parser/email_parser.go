@@ -440,8 +440,9 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 
 			filename := attachmentFilename(part)
 			// Re-parsing picks the parser by extension, and a forwarded mail is
-			// often named after its subject.
-			if partMedia == "message/rfc822" && utility.GetFileType(filename) != utility.FileTypeEMAIL {
+			// often named after its subject. ".msg" would select the Outlook
+			// parser, which cannot read it.
+			if partMedia == "message/rfc822" && !strings.EqualFold(filepath.Ext(filename), ".eml") {
 				filename += ".eml"
 			}
 			attachments = append(attachments, map[string]any{
