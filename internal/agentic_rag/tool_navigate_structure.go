@@ -36,6 +36,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -354,29 +355,63 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	return out, rels
 }
 
-// queryTerms tokenizes q into lowercase coarse word tokens ([a-z0-9_]) of
-// length >= 2 for keyword matching.
+func isCJKQueryRune(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
+}
+
+func isWordQueryRune(r rune) bool {
+	return (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') && !isCJKQueryRune(r)
+}
+
+// queryTerms tokenizes q into lowercase word tokens (non-CJK letter/digit/underscore
+// runs and overlapping CJK bigrams) of length >= 2 runes for keyword matching.
 func queryTerms(q string) []string {
 	if q == "" {
 		return nil
 	}
 	lower := strings.ToLower(q)
 	var out []string
-	var cur []byte
-	for i := 0; i < len(lower); i++ {
-		c := lower[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
-			cur = append(cur, c)
-			continue
+	seen := map[string]bool{}
+	add := func(term string) {
+		if term == "" || seen[term] {
+			return
 		}
-		if len(cur) >= 2 {
-			out = append(out, string(cur))
+		seen[term] = true
+		out = append(out, term)
+	}
+
+	var wordRunes []rune
+	var cjkRunes []rune
+	flushWord := func() {
+		if len(wordRunes) >= 2 {
+			add(string(wordRunes))
 		}
-		cur = cur[:0]
+		wordRunes = wordRunes[:0]
 	}
-	if len(cur) >= 2 {
-		out = append(out, string(cur))
+	flushCJK := func() {
+		if len(cjkRunes) >= 2 {
+			for i := 0; i+1 < len(cjkRunes); i++ {
+				add(string(cjkRunes[i : i+2]))
+			}
+		}
+		cjkRunes = cjkRunes[:0]
 	}
+
+	for _, r := range lower {
+		switch {
+		case isCJKQueryRune(r):
+			flushWord()
+			cjkRunes = append(cjkRunes, r)
+		case isWordQueryRune(r):
+			flushCJK()
+			wordRunes = append(wordRunes, r)
+		default:
+			flushWord()
+			flushCJK()
+		}
+	}
+	flushWord()
+	flushCJK()
 	return out
 }
 

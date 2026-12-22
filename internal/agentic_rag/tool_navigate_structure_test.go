@@ -19,6 +19,7 @@ package agentic_rag
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -206,6 +207,51 @@ func TestQueryTermsTokenizes(t *testing.T) {
 	}
 	if len(queryTerms("a  x")) != 0 { // sub-2-char tokens dropped
 		t.Errorf("sub-2-char tokens must be dropped")
+	}
+	if len(queryTerms("中")) != 0 { // single CJK rune dropped
+		t.Errorf("sub-2-rune CJK tokens must be dropped")
+	}
+	zhGot := queryTerms("TLS 证书轮换周期是多少")
+	if len(zhGot) < 2 || zhGot[0] != "tls" || !slices.Contains(zhGot, "证书") || !slices.Contains(zhGot, "轮换") {
+		t.Errorf("mixed-language queryTerms = %v, want tls and CJK terms", zhGot)
+	}
+}
+
+func TestRenderTocDrilldownChineseQuery(t *testing.T) {
+	nodes := []structureNode{
+		{name: "运维手册", nodeType: "section", desc: "证书轮换周期及其他运维配置"},
+		{name: "账号权限", nodeType: "section", sourceChunkIDs: []string{"c-account"}},
+		{name: "证书管理", nodeType: "section", desc: "证书轮换及周期配置"},
+		{name: "证书轮换", nodeType: "section", sourceChunkIDs: []string{"c-rotation"}},
+		{name: "轮换周期及配置", nodeType: "section", sourceChunkIDs: []string{"c-period"}},
+		{name: "备份策略", nodeType: "section", sourceChunkIDs: []string{"c-backup"}},
+	}
+	rels := []structureRel{
+		{from: "运维手册", to: "账号权限", relType: "include"},
+		{from: "运维手册", to: "证书管理", relType: "include"},
+		{from: "运维手册", to: "备份策略", relType: "include"},
+		{from: "证书管理", to: "证书轮换", relType: "include"},
+		{from: "证书管理", to: "轮换周期及配置", relType: "include"},
+	}
+
+	var loadedIDs []string
+	loader := func(ids []string) []chunkWithText {
+		loadedIDs = append(loadedIDs, ids...)
+		return []chunkWithText{
+			{id: "c-rotation", text: "每90天轮换一次客户端证书。"},
+			{id: "c-period", text: "证书轮换周期配置说明。"},
+		}
+	}
+
+	out := renderTocDrilldown("证书轮换周期是多少", nodes, rels, loader)
+	if !strings.Contains(out, "证书管理") || !strings.Contains(out, "证书轮换") {
+		t.Fatalf("expected certificate branch in drilldown output, got:\n%s", out)
+	}
+	if strings.Contains(out, "账号权限") || strings.Contains(out, "备份策略") {
+		t.Fatalf("expected unrelated branches omitted from drilldown output, got:\n%s", out)
+	}
+	if !slices.Contains(loadedIDs, "c-rotation") && !slices.Contains(loadedIDs, "c-period") {
+		t.Fatalf("expected relevant chunk IDs passed to loader, got %v", loadedIDs)
 	}
 }
 
