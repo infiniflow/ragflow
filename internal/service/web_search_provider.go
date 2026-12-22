@@ -441,7 +441,12 @@ func webSearchRequest(
 	defer response.Body.Close()
 
 	failed := response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices
-	if failed && len(observers) == 0 {
+	if failed {
+		for _, observe := range observers {
+			if observe != nil {
+				observe(response.StatusCode, response.Header, nil)
+			}
+		}
 		return nil, webSearchHTTPStatusError(response.StatusCode)
 	}
 	// Cap the body: a misbehaving or compromised provider must not be able to make
@@ -458,9 +463,6 @@ func webSearchRequest(
 		if observe != nil {
 			observe(response.StatusCode, response.Header, observedBody)
 		}
-	}
-	if failed {
-		return nil, webSearchHTTPStatusError(response.StatusCode)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
@@ -498,10 +500,11 @@ func retrieveAnySearchWebSearch(
 		"Accept":       "application/json",
 		"Content-Type": "application/json",
 	}
-	if key := strings.TrimSpace(apiKey); key != "" {
+	key := strings.TrimSpace(apiKey)
+	if key != "" {
 		headers["Authorization"] = "Bearer " + key
 	}
-	diagnostic := anySearchWebSearchDiagnostic{key: strings.TrimSpace(apiKey), query: query}
+	diagnostic := anySearchWebSearchDiagnostic{key: key, query: strings.TrimSpace(query)}
 	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, headers, bytes.NewReader(requestBody), diagnostic.observe)
 	if err != nil {
 		// Transport errors may contain credentials or request data. Only safe
@@ -529,20 +532,24 @@ func retrieveAnySearchWebSearch(
 	}
 	hits := make([]webSearchHit, 0, len(results))
 	for _, result := range results {
-		rawURL := strings.TrimSpace(result.URL)
-		parsed, err := url.ParseRequestURI(rawURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
-			continue
+		if hit, ok := anySearchChatHit(result); ok {
+			hits = append(hits, hit)
 		}
-		content := result.Content
-		if strings.TrimSpace(content) == "" {
-			content = result.Snippet
-		}
-		hits = append(hits, webSearchHit{
-			Title: result.Title, URL: rawURL, Content: content,
-		})
 	}
 	return webSearchPayload("anysearch", hits), nil
+}
+
+func anySearchChatHit(result anySearchWebSearchResult) (webSearchHit, bool) {
+	rawURL := strings.TrimSpace(result.URL)
+	parsed, err := url.ParseRequestURI(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return webSearchHit{}, false
+	}
+	content := strings.TrimSpace(result.Content)
+	if content == "" {
+		content = strings.TrimSpace(result.Snippet)
+	}
+	return webSearchHit{Title: result.Title, URL: rawURL, Content: content}, content != ""
 }
 
 func decodeAnySearchWebSearchResults(responseBody []byte) ([]anySearchWebSearchResult, error) {

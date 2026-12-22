@@ -54,6 +54,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 				} `json:"data"`
 			}
 			requests, status := 0, 0
+			var headerID string
 			client := *anySearchWebSearchHTTPClient
 			client.Transport = anySearchTestTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
@@ -82,6 +83,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 					return nil, err
 				}
 				status = res.StatusCode
+				headerID = res.Header.Get("X-Request-ID")
 				if status < 200 || status >= 300 {
 					return res, nil
 				}
@@ -132,15 +134,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 					t.Error("live citation is not scoped to AnySearch")
 				}
 			}
-			requestID := "redacted"
-			validID := anySearchDiagnosticID.MatchString(response.RequestID)
-			if validID && (tc.key == "" || !strings.Contains(strings.ToLower(response.RequestID), strings.ToLower(tc.key))) {
-				requestID = response.RequestID
-			}
-			events := logs.FilterMessage("AnySearch response").All()
-			if requestID == "redacted" || len(events) != 1 || events[0].ContextMap()["request_id"] != requestID || events[0].ContextMap()["http_status"] != int64(status) {
-				t.Fatal("ordinary diagnostics did not retain the real safe server request ID and status")
-			}
+			requestID := assertAnySearchLiveDiagnostics(t, logs, status, response.RequestID, headerID)
 			if tc.key != "" && strings.Contains(fmt.Sprint(logs.All()), tc.key) {
 				t.Fatal("ordinary diagnostics exposed the configured key")
 			}

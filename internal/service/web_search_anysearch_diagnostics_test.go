@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,8 +44,23 @@ func captureAnySearchLogs(t *testing.T, level zapcore.Level) *observer.ObservedL
 	return logs
 }
 
+func assertAnySearchLiveDiagnostics(t *testing.T, logs *observer.ObservedLogs, status int, observedIDs ...string) string {
+	t.Helper()
+	entries := logs.FilterMessage("AnySearch response").All()
+	if len(entries) != 1 {
+		t.Fatalf("got %d AnySearch diagnostic events, want one", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	id, _ := fields["request_id"].(string)
+	if id == "" || !slices.Contains(observedIDs, id) || fields["http_status"] != int64(status) {
+		t.Fatal("AnySearch diagnostics did not retain an observed request ID and status")
+	}
+	return id
+}
+
 func TestAnySearchProviderDiagnostics(t *testing.T) {
 	t.Run("DIAG-429", func(t *testing.T) {
+		const headerID = "77a0e1c91c954904b4cefe558f0acab0"
 		logs := captureAnySearchLogs(t, zapcore.InfoLevel)
 		calls := 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +68,7 @@ func TestAnySearchProviderDiagnostics(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer credential-secret" {
 				t.Error("configured bearer missing")
 			}
-			w.Header().Set("X-Request-ID", "different-header-id")
+			w.Header().Set("X-Request-ID", headerID)
 			w.WriteHeader(http.StatusTooManyRequests)
 			io.WriteString(w, `{"code":429,"request_id":"rid-rate","message":"credential-secret query-secret"}`)
 		}))
@@ -67,10 +83,10 @@ func TestAnySearchProviderDiagnostics(t *testing.T) {
 			t.Fatalf("ordinary diagnostic events = %d, want one safe request ID event", len(entries))
 		}
 		fields := entries[0].ContextMap()
-		if fields["http_status"] != int64(429) || fields["business_code"] != int64(429) || fields["request_id"] != "rid-rate" {
+		if fields["http_status"] != int64(429) || fields["business_code"] != nil || fields["request_id"] != headerID {
 			t.Fatalf("diagnostic fields = %#v", fields)
 		}
-		if !strings.Contains(err.Error(), "rid-rate") {
+		if !strings.Contains(err.Error(), headerID) {
 			t.Fatalf("returned HTTP failure lacks safe ID: %v", err)
 		}
 		for _, secret := range []string{"credential-secret", "query-secret"} {
@@ -108,16 +124,16 @@ func TestAnySearchProviderDiagnosticsSafeIDs(t *testing.T) {
 		status         int
 		redacted       bool
 	}{
-		{"success", `{"code":0,"request_id":"rid-success","data":{"results":[]}}`, "rid-success", 200, false},
+		{"success", `{"code":0,"request_id":"77a0e1c91c954904b4cefe558f0acab0","data":{"results":[]}}`, "77a0e1c91c954904b4cefe558f0acab0", 200, false},
 		{"uuid", `{"code":0,"request_id":"56f9d6d5-2b01-4688-8d4b-28110daecb91","data":{"results":[]}}`, "56f9d6d5-2b01-4688-8d4b-28110daecb91", 200, false},
-		{"business", `{"code":42,"request_id":"rid-business"}`, "rid-business", 200, false},
+		{"business", `{"code":42,"request_id":"77a0e1c91c954904b4cefe558f0acab0"}`, "77a0e1c91c954904b4cefe558f0acab0", 200, false},
 		{"missing", `{"code":0,"data":{"results":[]}}`, "", 200, false},
 		{"malformed", `{`, "", 429, false},
-		{"noninteger", `{"code":"0","request_id":"rid-code"}`, "rid-code", 200, false},
-		{"key echo", `{"code":401,"request_id":"credential-secret"}`, "", 401, true},
-		{"query echo", `{"code":400,"request_id":"query-secret"}`, "", 400, true},
-		{"control", `{"code":400,"request_id":"rid\nunsafe"}`, "", 400, false},
-		{"long", `{"code":400,"request_id":"` + strings.Repeat("a", 65) + `"}`, "", 400, false},
+		{"noninteger", `{"code":"0","request_id":"77a0e1c91c954904b4cefe558f0acab0"}`, "77a0e1c91c954904b4cefe558f0acab0", 200, false},
+		{"key echo", `{"code":401,"request_id":"credential-secret"}`, "", 200, true},
+		{"query echo", `{"code":400,"request_id":"query-secret"}`, "", 200, true},
+		{"control", `{"code":400,"request_id":"rid\nunsafe"}`, "", 200, false},
+		{"long", `{"code":400,"request_id":"` + strings.Repeat("a", 65) + `"}`, "", 200, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
@@ -148,28 +164,61 @@ func TestAnySearchProviderDiagnosticsSafeIDs(t *testing.T) {
 }
 
 func TestAnySearchProviderDiagnosticsRequestIDHeader(t *testing.T) {
+	const headerID = "77a0e1c91c954904b4cefe558f0acab0"
 	logs := captureAnySearchLogs(t, zapcore.InfoLevel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Request-ID", "header-id")
+		w.Header().Set("X-Request-ID", headerID)
 		w.WriteHeader(http.StatusBadGateway)
 		io.WriteString(w, `<html>bad gateway</html>`)
 	}))
 	defer server.Close()
 	_, err := retrieveAnySearchWebSearch(t.Context(), server.Client(), server.URL, "", "query-secret")
-	if err == nil || !strings.Contains(err.Error(), "header-id") {
+	if err == nil || !strings.Contains(err.Error(), headerID) {
 		t.Fatalf("error = %v, want header request ID", err)
 	}
 	entries := logs.FilterMessage("AnySearch response").All()
-	if len(entries) != 1 || entries[0].ContextMap()["request_id"] != "header-id" {
+	if len(entries) != 1 || entries[0].ContextMap()["request_id"] != headerID {
 		t.Fatal("missing request ID in diagnostics")
+	}
+}
+
+func TestAnySearchProviderDiagnosticsRejectedBodyIDFallback(t *testing.T) {
+	const headerID = "77a0e1c91c954904b4cefe558f0acab0"
+	for _, bodyID := range []string{"private-project", "004b482bd8c94db594882cdc253db06c"} {
+		t.Run(bodyID, func(t *testing.T) {
+			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Request-ID", headerID)
+				fmt.Fprintf(w, `{"code":42,"request_id":%q}`, bodyID)
+			}))
+			defer server.Close()
+			query := "  Details for private-project and 004b482bd8c94db594882cdc253db06c  "
+			_, err := retrieveAnySearchWebSearch(t.Context(), server.Client(), server.URL, "", query)
+			if err == nil || !strings.Contains(err.Error(), headerID) || strings.Contains(err.Error(), bodyID) {
+				t.Fatalf("expected only the safe header ID in the error, got %v", err)
+			}
+			entries := logs.FilterMessage("AnySearch response").All()
+			if len(entries) != 1 || entries[0].ContextMap()["request_id"] != headerID || entries[0].ContextMap()["request_id_redacted"] != true {
+				t.Fatalf("response diagnostic did not redact the body ID and retain the header ID: %v", entries)
+			}
+		})
+	}
+}
+
+func TestAnySearchProviderDiagnosticsMalformedBodyIDFallback(t *testing.T) {
+	const headerID = "77a0e1c91c954904b4cefe558f0acab0"
+	d := anySearchWebSearchDiagnostic{}
+	d.observe(200, http.Header{"X-Request-Id": {headerID}}, []byte(`{"code":42,"request_id":"56f9d6d5-2b01-4688-8d4b-28110daecb91","request_id":42}`))
+	if d.requestID != headerID {
+		t.Fatalf("request ID = %q, want header ID after the malformed body field", d.requestID)
 	}
 }
 
 func TestAnySearchProviderDiagnosticsWarnLevel(t *testing.T) {
 	logs := captureAnySearchLogs(t, zapcore.WarnLevel)
 	d := anySearchWebSearchDiagnostic{}
-	d.observe(200, nil, []byte(`{"code":0,"request_id":"rid-filtered"}`))
-	if logs.Len() != 0 || d.requestID != "rid-filtered" {
+	d.observe(200, nil, []byte(`{"code":0,"request_id":"77a0e1c91c954904b4cefe558f0acab0"}`))
+	if logs.Len() != 0 || d.requestID != "77a0e1c91c954904b4cefe558f0acab0" {
 		t.Fatal("info filtering changed safe diagnostic parsing")
 	}
 }
@@ -185,7 +234,7 @@ func TestAnySearchProviderDiagnosticsConcurrent(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		id := strings.Replace(body.Query, "query-", "rid-", 1)
+		id := strings.Repeat("0", 31) + strings.TrimPrefix(body.Query, "query-")
 		fmt.Fprintf(w, `{"code":0,"request_id":%q,"data":{"results":[]}}`, id)
 	}))
 	defer server.Close()
@@ -208,7 +257,7 @@ func TestAnySearchProviderDiagnosticsConcurrent(t *testing.T) {
 		ids[event.ContextMap()["request_id"]] = true
 	}
 	for i := range 8 {
-		if !ids[fmt.Sprintf("rid-%d", i)] {
+		if !ids[fmt.Sprintf("%032x", i)] {
 			t.Error("concurrent requests lost or mixed an ID")
 		}
 	}
@@ -239,8 +288,13 @@ func TestWebSearchRequestDiagnosticsFailureBody(t *testing.T) {
 					(status == 200 && oversized && !errors.Is(err, errWebSearchResponseTooLarge)) {
 					t.Fatalf("error=%v events=%d", err, observed)
 				}
-				if reader, ok := body.(*diagnosticUnreadBody); ok && reader.closes != 1 {
-					t.Fatal("response body not closed once")
+				if reader, ok := body.(*diagnosticUnreadBody); ok {
+					if status == 429 && reader.reads != 0 {
+						t.Fatal("HTTP failure waited on a response body read")
+					}
+					if reader.closes != 1 {
+						t.Fatal("response body not closed once")
+					}
 				}
 			})
 		}

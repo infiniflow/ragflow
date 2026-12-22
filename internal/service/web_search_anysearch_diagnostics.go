@@ -28,7 +28,7 @@ import (
 	"ragflow/internal/common"
 )
 
-var anySearchDiagnosticID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+var anySearchDiagnosticID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
 
 // anySearchWebSearchDiagnostic holds only one request's diagnostic state.
 type anySearchWebSearchDiagnostic struct {
@@ -38,30 +38,45 @@ type anySearchWebSearchDiagnostic struct {
 func (d *anySearchWebSearchDiagnostic) observe(status int, headers http.Header, body []byte) {
 	var envelope struct {
 		Code      json.RawMessage `json:"code"`
-		RequestID string          `json:"request_id"`
+		RequestID json.RawMessage `json:"request_id"`
 	}
 	fields := []zap.Field{zap.Int("http_status", status)}
-	id := headers.Get("X-Request-ID")
+	var bodyID string
 	if json.Unmarshal(body, &envelope) == nil {
 		var code *int64
 		if json.Unmarshal(envelope.Code, &code) == nil && code != nil {
 			fields = append(fields, zap.Int64("business_code", *code))
 		}
-		if envelope.RequestID != "" {
-			id = envelope.RequestID
+		_ = json.Unmarshal(envelope.RequestID, &bodyID)
+	}
+	redacted := false
+	key, query := strings.ToLower(d.key), strings.ToLower(d.query)
+	for _, id := range []string{bodyID, headers.Get("X-Request-ID")} {
+		if id == "" {
+			continue
+		}
+		foldedID := strings.ToLower(id)
+		if anySearchIDOverlapsRequest(foldedID, key) || anySearchIDOverlapsRequest(foldedID, query) {
+			redacted = true
+			continue
+		}
+		if anySearchDiagnosticID.MatchString(id) {
+			d.requestID = id
+			fields = append(fields, zap.String("request_id", id))
+			break
 		}
 	}
-	containsSecret := (d.key != "" && strings.Contains(id, d.key)) || (d.query != "" && strings.Contains(id, d.query))
-	if containsSecret {
+	if redacted {
 		fields = append(fields, zap.Bool("request_id_redacted", true))
-	} else if anySearchDiagnosticID.MatchString(id) {
-		d.requestID = id
-		fields = append(fields, zap.String("request_id", id))
 	}
 	if d.requestID == "" {
 		fields = append(fields, zap.Bool("request_id_unavailable", true))
 	}
 	common.Info("AnySearch response", fields...)
+}
+
+func anySearchIDOverlapsRequest(id, value string) bool {
+	return value != "" && (strings.Contains(value, id) || strings.Contains(id, value))
 }
 
 func (d *anySearchWebSearchDiagnostic) withRequestID(err error) error {

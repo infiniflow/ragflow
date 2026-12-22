@@ -136,7 +136,7 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 				if err := db.Create(chat).Error; err != nil {
 					t.Fatal(err)
 				}
-				requestID := "failed-entry-" + mode.name + "-" + failure.name
+				const requestID = "77a0e1c91c954904b4cefe558f0acab0"
 				original := anySearchWebSearchHTTPClient
 				t.Cleanup(func() { anySearchWebSearchHTTPClient = original })
 				anySearchWebSearchHTTPClient = &http.Client{Transport: anySearchTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -150,7 +150,8 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 					}
 					response, _ := json.Marshal(map[string]any{"code": failure.code, "message": "search refused " + key, "request_id": requestID,
 						"data": map[string]any{"results": []any{map[string]any{"title": "Rejected source", "url": poisonURL, "content": poison}}}})
-					return &http.Response{StatusCode: failure.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(response)))}, nil
+					headers := http.Header{"X-Request-Id": {requestID}}
+					return &http.Response{StatusCode: failure.status, Header: headers, Body: io.NopCloser(strings.NewReader(string(response)))}, nil
 				})}
 				ctx, cancel := context.WithTimeout(serviceTestContext(t, "user-1", "user-1"), 20*time.Second)
 				defer cancel()

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,7 +75,8 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 			}
 			var searches, toolResults, modelCalls atomic.Int32
 			var liveSource atomic.Value
-			var liveRequestID atomic.Value
+			var liveAgenticSnippet atomic.Value
+			var liveRequestIDs atomic.Value
 			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
 			llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				modelCalls.Add(1)
@@ -98,13 +100,11 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 						hasWeb = true
 					}
 				}
+				source, hasSource := liveSource.Load().(anySearchChatTestSource)
 				var sourceMarker string
-				if source, ok := liveSource.Load().(anySearchWebSearchResult); ok {
-					text := source.Content
-					if strings.TrimSpace(text) == "" {
-						text = source.Snippet
-					}
-					marker := []rune(strings.Join(strings.Fields(text), " "))
+				ref := source.index
+				if hasSource {
+					marker := []rune(strings.Join(strings.Fields(source.Content), " "))
 					if len(marker) > 80 {
 						marker = marker[:80]
 					}
@@ -113,20 +113,30 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 				var modelText []string
 				for _, msg := range req.Messages {
 					modelText = append(modelText, msg.Content)
-					if msg.Role == "tool" && ((live && sourceMarker != "" && strings.Contains(strings.Join(strings.Fields(msg.Content), " "), sourceMarker)) || (!live && strings.Contains(msg.Content, "Entry evidence"))) {
+					if msg.Role != "tool" {
+						continue
+					}
+					if !live && strings.Contains(msg.Content, "Entry evidence") {
 						hasResult = true
 						toolResults.Add(1)
+					}
+					if live && hasSource {
+						if index, snippet, ok := anySearchChatToolReference(msg.Content, source.URL, sourceMarker); ok {
+							ref, hasResult = index, true
+							liveAgenticSnippet.Store(snippet)
+							toolResults.Add(1)
+						}
 					}
 				}
 				if tc.agentic && !hasWeb {
 					t.Error("agentic model request did not advertise web_search")
 				}
-				if live && (!tc.agentic || hasResult) && (sourceMarker == "" || !strings.Contains(strings.Join(strings.Fields(strings.Join(modelText, " ")), " "), sourceMarker)) {
+				if live && !tc.agentic && (sourceMarker == "" || !strings.Contains(strings.Join(strings.Fields(strings.Join(modelText, " ")), " "), sourceMarker)) {
 					t.Error("model request did not receive the actual upstream text marker")
 				}
 				message := map[string]any{"role": "assistant", "content": "Entry evidence [ID:0]"}
-				if source, ok := liveSource.Load().(anySearchWebSearchResult); ok {
-					message["content"] = "Observed source: " + source.Title + " " + source.URL + " [ID:0]"
+				if hasSource {
+					message["content"] = fmt.Sprintf("Observed source: %s %s [ID:%d]", source.Title, source.URL, ref)
 				}
 				finish := "stop"
 				if tc.agentic && !hasResult {
@@ -215,16 +225,10 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 						var envelope struct {
 							RequestID string `json:"request_id"`
 						}
-						if json.Unmarshal(body, &envelope) == nil {
-							liveRequestID.Store(envelope.RequestID)
-						}
-						if hits, err := decodeAnySearchWebSearchResults(body); err == nil {
-							for _, hit := range hits {
-								if hit.URL != "" && utf8.RuneCountInString(strings.TrimSpace(hit.Content+hit.Snippet)) >= 10 {
-									liveSource.Store(hit)
-									break
-								}
-							}
+						_ = json.Unmarshal(body, &envelope)
+						liveRequestIDs.Store([2]string{envelope.RequestID, response.Header.Get("X-Request-ID")})
+						if hit, ok := selectAnySearchChatTestSource(body); ok {
+							liveSource.Store(hit)
 						}
 					}
 					return response, nil
@@ -259,7 +263,7 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 			}
 			wantAnswer := "Entry evidence"
 			if live {
-				source, ok := liveSource.Load().(anySearchWebSearchResult)
+				source, ok := liveSource.Load().(anySearchChatTestSource)
 				if !ok || source.URL == "" {
 					t.Fatal("live search delivered no usable source")
 				}
@@ -288,12 +292,20 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 				}
 				wantFields := []string{"Entry title", "https://example.com/entry", "Entry evidence"}
 				if live {
-					source := liveSource.Load().(anySearchWebSearchResult)
-					text := source.Content
-					if strings.TrimSpace(text) == "" {
-						text = source.Snippet
+					source := liveSource.Load().(anySearchChatTestSource)
+					title, content := source.Title, source.Content
+					if tc.agentic {
+						title = strings.Join(strings.Fields(title), " ")
+						if title == "" {
+							title = source.URL
+						}
+						var ok bool
+						content, ok = liveAgenticSnippet.Load().(string)
+						if !ok {
+							t.Fatal("no usable source reached the model's tool result")
+						}
 					}
-					wantFields = []string{source.Title, source.URL, strings.TrimSpace(text)}
+					wantFields = []string{title, source.URL, content}
 				}
 				for _, want := range wantFields {
 					encoded, _ := json.Marshal(want)
@@ -303,16 +315,84 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 				}
 			}
 			if live {
-				events := logs.FilterMessage("AnySearch response").All()
-				id, _ := liveRequestID.Load().(string)
-				if len(events) != 1 || id == "" || events[0].ContextMap()["request_id"] != id || events[0].ContextMap()["http_status"] != int64(200) {
-					t.Fatal("ordinary Chat diagnostics did not correlate with the real server response")
-				}
+				ids, _ := liveRequestIDs.Load().([2]string)
+				assertAnySearchLiveDiagnostics(t, logs, http.StatusOK, ids[:]...)
 				if key != "" && strings.Contains(fmt.Sprint(logs.All()), key) {
 					t.Fatal("ordinary runtime logs exposed the configured key")
 				}
 				t.Logf("real AnySearch through saved Chat AsyncChat: agentic=%v requests=%d model_calls=%d; local HTTP model is scripted, KB is authorized but unindexed", tc.agentic, searches.Load(), modelCalls.Load())
 			}
 		})
+	}
+}
+
+type anySearchChatTestSource struct {
+	webSearchHit
+	index int
+}
+
+func selectAnySearchChatTestSource(body []byte) (anySearchChatTestSource, bool) {
+	results, err := decodeAnySearchWebSearchResults(body)
+	if err != nil {
+		return anySearchChatTestSource{}, false
+	}
+	index := 0
+	for _, result := range results {
+		hit, ok := anySearchChatHit(result)
+		if !ok {
+			continue
+		}
+		if index == webSearchResultCount {
+			break
+		}
+		if utf8.RuneCountInString(hit.Content) >= 10 {
+			return anySearchChatTestSource{webSearchHit: hit, index: index}, true
+		}
+		index++
+	}
+	return anySearchChatTestSource{}, false
+}
+
+func anySearchChatToolReference(content, url, marker string) (int, string, bool) {
+	var result struct {
+		XMLName xml.Name `xml:"search_results"`
+		Chunks  []struct {
+			URL     string `xml:"url,attr"`
+			Ref     *int   `xml:"ref,attr"`
+			Snippet string `xml:"match_snippet"`
+		} `xml:"chunk"`
+	}
+	if marker != "" && xml.Unmarshal([]byte(content), &result) == nil {
+		for _, chunk := range result.Chunks {
+			if chunk.URL == url && chunk.Ref != nil && strings.Contains(strings.Join(strings.Fields(chunk.Snippet), " "), marker) {
+				return *chunk.Ref, chunk.Snippet, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+func TestSelectAnySearchChatTestSource(t *testing.T) {
+	body := []byte(`{"code":0,"data":{"results":[
+		{"title":"Unusable","url":"not-a-url","content":"Not a source Chat can deliver"},
+		{"title":"Too short","url":"https://example.com/short","content":"Short","snippet":"Long enough but not the delivered text"},
+		{"title":"Usable","url":" https://example.com/valid ","content":" ","snippet":"  Evidence from the provider  "}
+	]}}`)
+	hit, ok := selectAnySearchChatTestSource(body)
+	want := anySearchChatTestSource{webSearchHit: webSearchHit{Title: "Usable", URL: "https://example.com/valid", Content: "Evidence from the provider"}, index: 1}
+	if !ok || hit != want {
+		t.Fatalf("selected %#v, want %#v", hit, want)
+	}
+	short := `{"url":"https://example.com/short","content":"Short"},`
+	oversized := []byte(`{"code":0,"data":{"results":[` + strings.Repeat(short, webSearchResultCount) + `{"url":"https://example.com/late","content":"Outside the delivered result limit"}]}}`)
+	if hit, ok := selectAnySearchChatTestSource(oversized); ok {
+		t.Fatalf("selected a source outside the delivered result limit: %#v", hit)
+	}
+}
+
+func TestAnySearchChatToolReference(t *testing.T) {
+	const tool = `<search_results><chunk url="https://example.com/other" ref="0"><match_snippet>Other result</match_snippet></chunk><chunk url="https://example.com/valid?q=go&amp;v=1" ref="2"><match_snippet>Read &lt;Go&gt; &amp; docs.</match_snippet></chunk></search_results>`
+	if ref, snippet, ok := anySearchChatToolReference(tool, "https://example.com/valid?q=go&v=1", "Read <Go> & docs."); !ok || ref != 2 || snippet != "Read <Go> & docs." {
+		t.Fatalf("tool reference = (%d, %q, %t), want decoded evidence at handle 2", ref, snippet, ok)
 	}
 }
