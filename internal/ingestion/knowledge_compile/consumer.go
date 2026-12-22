@@ -725,6 +725,27 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		return nil
 	}
 
+	// A legacy dataset may know a document's page identities only through the
+	// current merged rows. Preserve the recovered baseline under the claim's
+	// write lock before deleting or rewriting those rows. A failed batch can
+	// then diff the same page identities on retry; commitWikiContributions
+	// replaces or removes these baselines after successful processing.
+	if len(wikiDiff.recoveredPrevious) > 0 {
+		if err := c.withWriteLock(ctx, kb, token, func() error {
+			if store, ok := c.contributions.(wikiContributionBatchStore); ok {
+				return store.PutMany(ctx, tenant, kb, wikiDiff.recoveredPrevious)
+			}
+			for _, previous := range wikiDiff.recoveredPrevious {
+				if err := c.contributions.Put(ctx, tenant, kb, previous); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("persist recovered Wiki contributions: %w", err)
+		}
+	}
+
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(deleted)))
 
 	// --- Retraction (sequential DocEngine calls, no in-memory load) ---

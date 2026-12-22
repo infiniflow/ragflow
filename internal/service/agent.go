@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/agent/component"
 	"ragflow/internal/agent/runtime"
 	agentsandbox "ragflow/internal/agent/sandbox"
+	"ragflow/internal/agent/templates"
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
@@ -388,7 +389,6 @@ var ErrAgentStorageError = errors.New("agent storage error")
 // AgentService agent service
 type AgentService struct {
 	canvasDAO                   *dao.UserCanvasDAO
-	canvasTemplateDAO           *dao.CanvasTemplateDAO
 	userDAO                     *dao.UserDAO
 	userTenantDAO               *dao.UserTenantDAO
 	versionDAO                  *dao.UserCanvasVersionDAO
@@ -519,7 +519,6 @@ func NewAgentServiceWithOptions(
 	}
 	return &AgentService{
 		canvasDAO:                   dao.NewUserCanvasDAO(),
-		canvasTemplateDAO:           dao.NewCanvasTemplateDAO(),
 		userDAO:                     dao.NewUserDAO(),
 		userTenantDAO:               dao.NewUserTenantDAO(),
 		versionDAO:                  dao.NewUserCanvasVersionDAO(),
@@ -535,9 +534,9 @@ func NewAgentServiceWithOptions(
 	}
 }
 
-// ListTemplates returns every canvas template from the template store.
+// ListTemplates returns the embedded agent template catalogue.
 func (s *AgentService) ListTemplates(ctx context.Context) ([]*entity.CanvasTemplate, error) {
-	return s.canvasTemplateDAO.GetAll(ctx, dao.DB)
+	return templates.List()
 }
 
 // AgentItem is one entry in the list response.
