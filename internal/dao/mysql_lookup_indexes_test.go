@@ -78,9 +78,9 @@ func explainQueryPlan(t *testing.T, db *gorm.DB, sql string, args ...any) string
 func TestEnsureDocumentLowerNameIndexAndNameExistsInKB(t *testing.T) {
 	db, _ := openLookupIndexTestDB(t, &entity.Document{})
 
-	ensureDocumentLowerNameIndex(t.Context(), db)
+	EnsureDocumentLowerNameIndex(t.Context(), db)
 	// Running a second time must be a no-op.
-	ensureDocumentLowerNameIndex(t.Context(), db)
+	EnsureDocumentLowerNameIndex(t.Context(), db)
 
 	if !db.Migrator().HasIndex(&entity.Document{}, documentLowerNameIndexName) {
 		t.Fatalf("expected index %s to exist after ensureDocumentLowerNameIndex", documentLowerNameIndexName)
@@ -168,8 +168,8 @@ func TestLatestEventsByPipelineLogIDsAvoidsGroupedSubquery(t *testing.T) {
 
 func TestFindAndGetRootFolderUsesIndexedLookupAndLegacyFallback(t *testing.T) {
 	db, _ := openLookupIndexTestDB(t, &entity.File{})
-	if err := ensureFileTenantNameIndex(t.Context(), db); err != nil {
-		t.Fatalf("ensureFileTenantNameIndex: %v", err)
+	if err := EnsureFileTenantNameIndex(t.Context(), db); err != nil {
+		t.Fatalf("EnsureFileTenantNameIndex: %v", err)
 	}
 	if !db.Migrator().HasIndex(&entity.File{}, fileTenantNameIndexName) {
 		t.Fatalf("expected index %s to exist", fileTenantNameIndexName)

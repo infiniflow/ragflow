@@ -1075,10 +1075,10 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 			}
 		}
 	}
-	if err = ensureFileTenantNameIndex(ctx, db); err != nil {
+	if err = EnsureFileTenantNameIndex(ctx, db); err != nil {
 		return err
 	}
-	ensureDocumentLowerNameIndex(ctx, db)
+	EnsureDocumentLowerNameIndex(ctx, db)
 	// Older databases may still need this column after legacy schema convergence.
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
@@ -1105,9 +1105,14 @@ const (
 	fileTenantNameIndexName    = "idx_file_tenant_name"
 )
 
-func ensureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
+// EnsureFileTenantNameIndex creates the composite (tenant_id, name) index on
+// file so root-folder lookups avoid scanning every file in a tenant.
+func EnsureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
 	migrator := db.WithContext(ctx).Migrator()
-	if !migrator.HasTable(&entity.File{}) || migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+	if !migrator.HasTable(&entity.File{}) ||
+		!migrator.HasColumn(&entity.File{}, "tenant_id") ||
+		!migrator.HasColumn(&entity.File{}, "name") ||
+		migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
 		return nil
 	}
 	if err := db.WithContext(ctx).Exec("CREATE INDEX " + fileTenantNameIndexName + " ON file (tenant_id, name)").Error; err != nil {
@@ -1118,13 +1123,16 @@ func ensureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
-// ensureDocumentLowerNameIndex creates a functional index on
+// EnsureDocumentLowerNameIndex creates a functional index on
 // (kb_id, LOWER(name)) so NameExistsInKB stays on an index instead of scanning
 // every document in a dataset. Older database servers that do not support
 // functional key parts degrade with a warning rather than failing startup.
-func ensureDocumentLowerNameIndex(ctx context.Context, db *gorm.DB) {
+func EnsureDocumentLowerNameIndex(ctx context.Context, db *gorm.DB) {
 	migrator := db.WithContext(ctx).Migrator()
-	if !migrator.HasTable(&entity.Document{}) || migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+	if !migrator.HasTable(&entity.Document{}) ||
+		!migrator.HasColumn(&entity.Document{}, "kb_id") ||
+		!migrator.HasColumn(&entity.Document{}, "name") ||
+		migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
 		return
 	}
 	ddl := documentLowerNameIndexDDL(db.Dialector.Name())
