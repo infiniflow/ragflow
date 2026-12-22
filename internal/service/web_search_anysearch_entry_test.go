@@ -295,10 +295,7 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 					source := liveSource.Load().(anySearchChatTestSource)
 					title, content := source.Title, source.Content
 					if tc.agentic {
-						title = strings.Join(strings.Fields(title), " ")
-						if title == "" {
-							title = source.URL
-						}
+						title = anySearchAgenticTitle(title, source.URL)
 						var ok bool
 						content, ok = liveAgenticSnippet.Load().(string)
 						if !ok {
@@ -353,6 +350,18 @@ func selectAnySearchChatTestSource(body []byte) (anySearchChatTestSource, bool) 
 	return anySearchChatTestSource{}, false
 }
 
+func anySearchAgenticTitle(title, url string) string {
+	// Match agentic_rag.collapseSpaces, which preserves internal tabs.
+	title = strings.ReplaceAll(title, "\n", " ")
+	for strings.Contains(title, "  ") {
+		title = strings.ReplaceAll(title, "  ", " ")
+	}
+	if title = strings.TrimSpace(title); title != "" {
+		return title
+	}
+	return url
+}
+
 func anySearchChatToolReference(content, url, marker string) (int, string, bool) {
 	var result struct {
 		XMLName xml.Name `xml:"search_results"`
@@ -394,5 +403,17 @@ func TestAnySearchChatToolReference(t *testing.T) {
 	const tool = `<search_results><chunk url="https://example.com/other" ref="0"><match_snippet>Other result</match_snippet></chunk><chunk url="https://example.com/valid?q=go&amp;v=1" ref="2"><match_snippet>Read &lt;Go&gt; &amp; docs.</match_snippet></chunk></search_results>`
 	if ref, snippet, ok := anySearchChatToolReference(tool, "https://example.com/valid?q=go&v=1", "Read <Go> & docs."); !ok || ref != 2 || snippet != "Read <Go> & docs." {
 		t.Fatalf("tool reference = (%d, %q, %t), want decoded evidence at handle 2", ref, snippet, ok)
+	}
+}
+
+func TestAnySearchAgenticTitle(t *testing.T) {
+	const url = "https://example.com/source"
+	for _, tc := range []struct{ title, want string }{
+		{" Go\tdocs\n  index ", "Go\tdocs index"},
+		{"\t\n ", url},
+	} {
+		if got := anySearchAgenticTitle(tc.title, url); got != tc.want {
+			t.Errorf("title = %q, want %q", got, tc.want)
+		}
 	}
 }

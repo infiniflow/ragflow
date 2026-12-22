@@ -20,6 +20,9 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -36,6 +39,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"ragflow/internal/entity/models"
 )
 
 // Requires a running Go API and actual OpenAI-compatible inference servers.
@@ -68,6 +73,7 @@ func TestAnySearchRealModelE2E(t *testing.T) {
 	}
 	chatModel, embedModel := required("RAGFLOW_TEST_LLM_MODEL"), required("RAGFLOW_TEST_EMBEDDING_MODEL")
 	observer, modelURL := newAnySearchModelObserver(t, required("RAGFLOW_TEST_LLM_BASE_URL"))
+	h.observerKey = observer.key
 	embedURL := required("RAGFLOW_TEST_EMBEDDING_BASE_URL")
 	nonce := fmt.Sprintf("%x", time.Now().UnixNano())
 	key := strings.TrimSpace(os.Getenv("ANYSEARCH_TEST_API_KEY"))
@@ -75,9 +81,9 @@ func TestAnySearchRealModelE2E(t *testing.T) {
 	// This is idempotent for an already added provider. Never remove the provider
 	// itself: it can own instances outside this run.
 	h.call(http.MethodPut, "/api/v1/providers", map[string]any{"provider_name": "OpenAI-API-Compatible"})
-	addModel := func(kind, name, base string, window int) string {
+	addModel := func(kind, name, base, apiKey string, window int) string {
 		instance := "anysearch_e2e_" + kind + nonce
-		h.call(http.MethodPost, provider+"/instances", map[string]any{"instance_name": instance, "api_key": "", "base_url": base,
+		h.call(http.MethodPost, provider+"/instances", map[string]any{"instance_name": instance, "api_key": apiKey, "base_url": base,
 			"model_info": []any{map[string]any{"model_name": name, "model_type": []string{kind}, "max_tokens": window, "extra": map[string]any{"is_tools": true}}}})
 		t.Cleanup(func() {
 			h.cleanup(http.MethodDelete, provider+"/instances", map[string]any{"instances": []string{instance}})
@@ -95,8 +101,8 @@ func TestAnySearchRealModelE2E(t *testing.T) {
 		t.Fatalf("created %s model not listed", kind)
 		return ""
 	}
-	modelID := addModel("chat", chatModel, modelURL, 4096)
-	embedID := addModel("embedding", embedModel, embedURL, 512)
+	modelID := addModel("chat", chatModel, modelURL, observer.key, 4096)
+	embedID := addModel("embedding", embedModel, embedURL, "", 512)
 	var kb struct {
 		ID string `json:"id"`
 	}
@@ -347,6 +353,7 @@ func (o *anySearchModelObserver) chatWebSourceURLs(t *testing.T, agentic bool, r
 type anySearchE2EHTTP struct {
 	t             *testing.T
 	origin, token string
+	observerKey   string
 	client        *http.Client
 }
 
@@ -360,7 +367,7 @@ func (h *anySearchE2EHTTP) receipt(name string, value any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	for _, secret := range []string{h.token, strings.TrimSpace(os.Getenv("ANYSEARCH_TEST_API_KEY")), strings.TrimSpace(os.Getenv("RAGFLOW_TEST_LLM_API_KEY"))} {
+	for _, secret := range []string{h.token, h.observerKey, strings.TrimSpace(os.Getenv("ANYSEARCH_TEST_API_KEY")), strings.TrimSpace(os.Getenv("RAGFLOW_TEST_LLM_API_KEY"))} {
 		if secret != "" && bytes.Contains(data, []byte(secret)) {
 			h.t.Fatal("receipt would expose a credential")
 		}
@@ -466,6 +473,7 @@ func (h *anySearchE2EHTTP) stream(path string, body any) []map[string]any {
 // The observer forwards bytes unchanged to the configured inference server and
 // retains only bounded, in-memory requests/responses for assertions.
 type anySearchModelObserver struct {
+	key                 string
 	mu                  sync.Mutex
 	requests, responses []string
 	captureError        string
@@ -506,12 +514,15 @@ func newAnySearchModelObserver(t *testing.T, base string) (*anySearchModelObserv
 	}
 	basePath := strings.TrimRight(target.Path, "/")
 	target.Path = ""
-	o := &anySearchModelObserver{}
+	target.RawPath = ""
+	o := &anySearchModelObserver{key: rand.Text()}
+	chatPath := basePath + "/chat/completions"
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	director := proxy.Director
 	proxy.Director = func(r *http.Request) {
 		director(r)
 		r.Host = target.Host
+		r.Header.Del("Authorization")
 		if apiKey != "" {
 			r.Header.Set("Authorization", "Bearer "+apiKey)
 		}
@@ -524,6 +535,14 @@ func newAnySearchModelObserver(t *testing.T, base string) (*anySearchModelObserv
 	}
 	proxy.FlushInterval = -1
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != chatPath || r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+o.key)) != 1 {
+			http.Error(w, "model observer authentication required", http.StatusUnauthorized)
+			return
+		}
 		raw, readErr := io.ReadAll(io.LimitReader(r.Body, (4<<20)+1))
 		r.Body.Close()
 		if readErr != nil || len(raw) > 4<<20 {
@@ -578,18 +597,23 @@ func TestAnySearchModelTarget(t *testing.T) {
 }
 
 func TestAnySearchModelObserverForwardsHost(t *testing.T) {
-	const body = `{"model":"test-model","messages":[]}`
+	t.Setenv("RAGFLOW_TEST_LLM_API_KEY", "test-upstream-key")
 	var expectedHost string
+	upstreamBody := make(chan []byte, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != expectedHost || r.URL.Path != "/v1/chat/completions" {
 			t.Errorf("forwarded authority/path = %q %q", r.Host, r.URL.Path)
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		got, err := io.ReadAll(r.Body)
-		if err != nil || string(got) != body {
-			t.Error("forwarding changed the model request body")
+		if r.Header.Get("Authorization") != "Bearer test-upstream-key" {
+			t.Error("expected only the configured upstream authorization")
 		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		upstreamBody <- got
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	}))
@@ -599,18 +623,62 @@ func TestAnySearchModelObserverForwardsHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectedHost = parsed.Host
-	_, base := newAnySearchModelObserver(t, upstream.URL+"/v1")
-	client := &http.Client{Timeout: 5 * time.Second}
-	response, err := client.Post(base+"/chat/completions", "application/json", strings.NewReader(body))
+	observer, base := newAnySearchModelObserver(t, upstream.URL+"/v1")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	model := models.NewOpenAIAPICompatibleModel(nil, models.URLSuffix{Chat: "chat/completions"})
+	response, err := model.ChatWithMessages(ctx, "test-model", []models.Message{{Role: "user", Content: "Hello"}},
+		&models.APIConfig{ApiKey: &observer.key, BaseURL: &base}, &models.ChatConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("forwarded model status = %d", response.StatusCode)
+	if response.Answer == nil || *response.Answer != "ok" {
+		t.Fatal("configured model did not receive the upstream response")
 	}
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatal(err)
+	captured := observer.snapshot()["requests"]
+	select {
+	case got := <-upstreamBody:
+		if len(captured) != 1 || captured[0] != string(got) {
+			t.Fatal("forwarding changed the model request body")
+		}
+	default:
+		t.Fatal("observer did not reach the upstream server")
+	}
+}
+
+func TestAnySearchModelObserverRejectsUnauthenticatedRequest(t *testing.T) {
+	t.Setenv("RAGFLOW_TEST_LLM_API_KEY", "test-upstream-key")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("observer forwarded a request without its fixture credential")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	observer, base := newAnySearchModelObserver(t, upstream.URL+"/v1")
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, tc := range []struct {
+		method, route, authorization string
+		want                         int
+	}{
+		{http.MethodPost, "/chat/completions", "", http.StatusUnauthorized},
+		{http.MethodPost, "/chat/completions", "Bearer wrong-key", http.StatusUnauthorized},
+		{http.MethodGet, "/chat/completions", "Bearer " + observer.key, http.StatusNotFound},
+		{http.MethodPost, "/other", "Bearer " + observer.key, http.StatusNotFound},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), tc.method, base+tc.route, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.authorization != "" {
+			request.Header.Set("Authorization", tc.authorization)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != tc.want {
+			t.Errorf("observer status for %s %s = %d, want %d", tc.method, tc.route, response.StatusCode, tc.want)
+		}
 	}
 }
 

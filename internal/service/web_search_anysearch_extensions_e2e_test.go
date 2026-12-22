@@ -52,11 +52,12 @@ func TestAnySearchAgentExtensionsE2E(t *testing.T) {
 	h := &anySearchE2EHTTP{t: t, origin: strings.TrimRight(origin, "/"), token: required("RAGFLOW_TEST_API_TOKEN"), client: &http.Client{Timeout: 10 * time.Minute}}
 	model := required("RAGFLOW_TEST_LLM_MODEL")
 	observer, base := newAnySearchModelObserver(t, required("RAGFLOW_TEST_LLM_BASE_URL"))
+	h.observerKey = observer.key
 	key := strings.TrimSpace(os.Getenv("ANYSEARCH_TEST_API_KEY"))
 	provider := "/api/v1/providers/OpenAI-API-Compatible"
 	h.call(http.MethodPut, "/api/v1/providers", map[string]any{"provider_name": "OpenAI-API-Compatible"})
 	instance := fmt.Sprintf("anysearch_extensions_%x", time.Now().UnixNano())
-	h.call(http.MethodPost, provider+"/instances", map[string]any{"instance_name": instance, "api_key": "", "base_url": base,
+	h.call(http.MethodPost, provider+"/instances", map[string]any{"instance_name": instance, "api_key": observer.key, "base_url": base,
 		"model_info": []any{map[string]any{"model_name": model, "model_type": []string{"chat"}, "max_tokens": 16384, "extra": map[string]any{"is_tools": true}}}})
 	t.Cleanup(func() {
 		h.cleanup(http.MethodDelete, provider+"/instances", map[string]any{"instances": []string{instance}})
