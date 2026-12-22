@@ -26,6 +26,8 @@ type fakeDocEngine struct {
 	existsArgs     [][2]string      // [indexName, datasetID]
 }
 
+func (f *fakeDocEngine) GetType() string { return "infinity" }
+
 func (f *fakeDocEngine) ChunkStoreExists(_ context.Context, indexName, datasetID string) (bool, error) {
 	f.existsArgs = append(f.existsArgs, [2]string{indexName, datasetID})
 	if f.existsDatasets != nil {
