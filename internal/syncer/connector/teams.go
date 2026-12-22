@@ -213,13 +213,18 @@ func (c *TeamsConnector) messagesPage(ctx context.Context, apiURL string) (teams
 
 // threadReplies returns the replies of a channel post. Replies that Graph returned
 // inline with the post are used as they are, and only the ones that did not fit are
-// fetched. A post read without $expand=replies, for example from a page URL saved in
-// a checkpoint before the expand was added, falls back to listing its replies.
+// fetched. A post that Graph marks with hasReplies=false needs no request at all.
+// Otherwise, for example for a post read from a page URL saved in a checkpoint
+// before the expand was added, it falls back to listing the replies.
 func (c *TeamsConnector) threadReplies(ctx context.Context, teamID, channelID string, message teamsMessage) ([]teamsMessage, error) {
-	if message.Replies == nil {
+	switch {
+	case message.Replies != nil:
+		return c.collectReplies(ctx, message.RepliesNextLink, *message.Replies)
+	case message.HasReplies != nil && !*message.HasReplies:
+		return nil, nil
+	default:
 		return c.listReplies(ctx, teamID, channelID, message.ID)
 	}
-	return c.collectReplies(ctx, message.RepliesNextLink, *message.Replies)
 }
 
 // listReplies returns every reply of a channel message, following pages.
@@ -920,6 +925,10 @@ type teamsMessage struct {
 	Replies *[]teamsMessage `json:"replies,omitempty"`
 	// RepliesNextLink points at the replies that did not fit in Replies.
 	RepliesNextLink string `json:"replies@odata.nextLink,omitempty"`
+	// HasReplies is the @microsoft.graph.hasReplies instance annotation. Graph may
+	// omit an empty replies collection, so false is what tells a post without
+	// replies apart from one whose replies were not requested. nil means unknown.
+	HasReplies *bool `json:"@microsoft.graph.hasReplies,omitempty"`
 }
 
 // teamsMessageBody carries message content.
