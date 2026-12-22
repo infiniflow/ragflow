@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { NextMessageInput } from '@/components/message-input/next';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import PdfSheet from '@/components/pdf-drawer';
@@ -7,7 +23,13 @@ import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IClientConversation, IMessage } from '@/interfaces/database/chat';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   useGetSendButtonDisabled,
   useSendButtonDisabled,
@@ -105,6 +127,10 @@ export function SingleChatBox({ conversation }: IProps) {
       : null;
   const highlightTimerRef = useRef<number | null>(null);
   const jumpRefineTimerRef = useRef<number | null>(null);
+  const messagesRef = useRef(messages);
+  useLayoutEffect(() => {
+    messagesRef.current = messages;
+  });
 
   useEffect(() => {
     return () => {
@@ -136,7 +162,12 @@ export function SingleChatBox({ conversation }: IProps) {
       }
     };
     const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY === 0 && event.deltaX !== 0) return;
+      if (
+        event.deltaX !== 0 &&
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ) {
+        return;
+      }
       cancelRefine();
     };
     container.addEventListener('wheel', handleWheel, { passive: true });
@@ -155,7 +186,7 @@ export function SingleChatBox({ conversation }: IProps) {
       if (virtualizer && typeof virtualizer.scrollToIndex === 'function') {
         virtualizer.scrollToIndex(messageIndex, {
           align: 'start',
-          behavior: 'smooth',
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         });
         // Re-align once after far unmeasured items render and settle their heights.
         if (jumpRefineTimerRef.current !== null) {
@@ -163,7 +194,14 @@ export function SingleChatBox({ conversation }: IProps) {
         }
         jumpRefineTimerRef.current = window.setTimeout(() => {
           jumpRefineTimerRef.current = null;
-          virtualizer.scrollToIndex(messageIndex, {
+          const resolvedIndex = (messagesRef.current ?? []).findIndex(
+            (msg) =>
+              msg.role === MessageType.User &&
+              (msg.clientKey ?? msg.id) === messageId,
+          );
+          if (resolvedIndex < 0) return;
+          pauseAutoFollow?.();
+          virtualizer.scrollToIndex(resolvedIndex, {
             align: 'start',
             behavior: 'auto',
           });
@@ -324,6 +362,10 @@ export function SingleChatBox({ conversation }: IProps) {
       );
       const isLiveAnswer =
         message.role === MessageType.Assistant && sendLoading && isLast;
+      const isRestoringTurn =
+        Boolean(restoring) &&
+        isLast &&
+        message.turn_id === conversation.active_turn_id;
 
       return (
         <ChatMessageRow
@@ -332,6 +374,7 @@ export function SingleChatBox({ conversation }: IProps) {
           isLast={isLast}
           showProcessView={showProcessView}
           isLiveAnswer={isLiveAnswer}
+          isRestoringTurn={isRestoringTurn}
           sendLoading={sendLoading}
           chatId={currentDialog.id}
           sessionId={conversationId}
@@ -355,6 +398,8 @@ export function SingleChatBox({ conversation }: IProps) {
     [
       messages,
       sendLoading,
+      restoring,
+      conversation.active_turn_id,
       currentDialog.id,
       currentDialog.icon,
       conversationId,
@@ -469,5 +514,13 @@ export function SingleChatBox({ conversation }: IProps) {
         )}
       </div>
     </section>
+  );
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }

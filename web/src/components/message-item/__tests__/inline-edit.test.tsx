@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MessageType } from '@/constants/chat';
 import { fireEvent, render, screen } from '@testing-library/react';
 import MessageItem from '../index';
@@ -25,9 +41,20 @@ jest.mock('../../next-message-item/uploaded-message-files', () => ({
 }));
 jest.mock('../group-button', () => ({
   AssistantGroupButton: () => null,
-  UserGroupButton: ({ onEdit }: { onEdit?: () => void }) =>
+  UserGroupButton: ({
+    onEdit,
+    editButtonRef,
+  }: {
+    onEdit?: () => void;
+    editButtonRef?: React.RefObject<HTMLButtonElement>;
+  }) =>
     onEdit ? (
-      <button type="button" data-testid="user-message-edit" onClick={onEdit}>
+      <button
+        ref={editButtonRef}
+        type="button"
+        data-testid="user-message-edit"
+        onClick={onEdit}
+      >
         edit
       </button>
     ) : null,
@@ -102,14 +129,32 @@ describe('User message inline edit and resend', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('user-message-edit'));
-    const textarea = screen.getByTestId('user-message-edit-textarea');
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    try {
+      fireEvent.click(screen.getByTestId('user-message-edit'));
+      while (rafQueue.length) rafQueue.shift()?.(0);
+      const textarea = screen.getByTestId('user-message-edit-textarea');
 
-    fireEvent.change(textarea, { target: { value: '   ' } });
-    expect(screen.getByTestId('user-message-edit-submit')).toBeDisabled();
+      fireEvent.change(textarea, { target: { value: '   ' } });
+      expect(screen.getByTestId('user-message-edit-submit')).toBeDisabled();
 
-    fireEvent.keyDown(textarea, { key: 'Escape' });
-    expect(screen.queryByTestId('user-message-editor')).not.toBeInTheDocument();
-    expect(regenerateMessage).not.toHaveBeenCalled();
+      fireEvent.keyDown(textarea, { key: 'Escape' });
+      while (rafQueue.length) rafQueue.shift()?.(0);
+      expect(
+        screen.queryByTestId('user-message-editor'),
+      ).not.toBeInTheDocument();
+      expect(regenerateMessage).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(
+        screen.getByTestId('user-message-edit'),
+      );
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });

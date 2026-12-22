@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { ChevronRight } from 'lucide-react';
@@ -22,6 +38,8 @@ interface ChatCollapsibleProps {
   contentClassName?: string;
   /** Keep chevron hidden when the caller renders its own indicator. */
   hideChevron?: boolean;
+  /** Animate from 0fr -> 1fr on initial mount when opened during live streaming. */
+  animateOnMount?: boolean;
   testId?: string;
 }
 
@@ -39,13 +57,34 @@ export const ChatCollapsible = memo(function ChatCollapsible({
   triggerClassName,
   contentClassName,
   hideChevron = false,
+  animateOnMount = false,
   testId,
 }: ChatCollapsibleProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const [entered, setEntered] = useState(
+    () => !animateOnMount || typeof requestAnimationFrame === 'undefined',
+  );
   const isControlled = controlledOpen !== undefined;
   const expanded = isControlled ? controlledOpen : uncontrolledOpen;
+  const visuallyExpanded = expanded && entered;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (entered) return;
+    let innerFrameId = 0;
+    const outerFrameId = requestAnimationFrame(() => {
+      innerFrameId = requestAnimationFrame(() => {
+        setEntered(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outerFrameId);
+      if (innerFrameId) {
+        cancelAnimationFrame(innerFrameId);
+      }
+    };
+  }, [entered]);
 
   // Set DOM `inert` imperatively (React 18 does not forward boolean `inert`
   // cleanly) so keyboard Tab focus cannot enter collapsed panels, and return
@@ -76,7 +115,14 @@ export const ChatCollapsible = memo(function ChatCollapsible({
   }, [expanded, isControlled, onToggle]);
 
   return (
-    <div className={cn('min-w-0', className)} data-testid={testId}>
+    <div
+      className={cn(
+        'min-w-0',
+        animateOnMount && 'motion-safe:animate-chat-status-in',
+        className,
+      )}
+      data-testid={testId}
+    >
       <Button
         ref={triggerRef}
         variant="static"
@@ -94,7 +140,7 @@ export const ChatCollapsible = memo(function ChatCollapsible({
             size={14}
             className={cn(
               'shrink-0 text-text-disabled transition-transform duration-200 ease-chat-smooth group-hover/disclosure:text-text-secondary motion-reduce:transition-none',
-              expanded && 'rotate-90',
+              visuallyExpanded && 'rotate-90',
             )}
           />
         )}
@@ -106,7 +152,7 @@ export const ChatCollapsible = memo(function ChatCollapsible({
         aria-hidden={!expanded}
         className={cn(
           'grid transition-[grid-template-rows,opacity] duration-200 ease-chat-smooth motion-reduce:transition-none',
-          expanded
+          visuallyExpanded
             ? 'grid-rows-[1fr] opacity-100'
             : 'pointer-events-none grid-rows-[0fr] opacity-0',
         )}

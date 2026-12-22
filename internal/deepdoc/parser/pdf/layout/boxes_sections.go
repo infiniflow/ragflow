@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package layout
 
 import (
@@ -47,10 +63,8 @@ func ResolvePageSpan(pageNum int, bottom float64, pageHeights map[int]float64) (
 // BoxesToSections converts layout boxes to section format with position tags.
 //
 // pageHeights provides the PDF-point height of each page (image height / zoom).
-// Boxes that extend beyond their page produce multi-page position tags
-// (Python's _line_tag while-loop detection via resolvePageSpan).
-//
-// Python equivalent: output consumed by naive.py::chunk()
+// Boxes that extend beyond their page produce multi-page position tags via
+// ResolvePageSpan.
 func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Section {
 	sections := make([]pdf.Section, 0, len(boxes))
 	for _, b := range boxes {
@@ -120,8 +134,8 @@ func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Sec
 // by parsing PositionTag when Positions is empty. Sections that already have
 // Positions populated are left unchanged.
 //
-// This mirrors the Python normalize_pdf_items_metadata — canonicalizing
-// position metadata from the string tag format into the typed []Position form.
+// This canonicalizes position metadata from the string tag format into the
+// typed []Position form.
 //
 // Callers should invoke this AFTER Parse() returns, just before consuming
 // Sections (e.g., before serialization to JSON or passing to the chunker).
@@ -165,13 +179,12 @@ func InlinePNGDataURL(raw string) string {
 	return "data:image/png;base64," + cleaned
 }
 
-// SectionsToJSON converts Sections to a Python-compatible JSON dict format.
+// SectionsToJSON converts Sections to the JSON dict format consumed by the
+// chunker.
 //
 // Each dict has keys: text, layout_type, doc_type_kwd, _pdf_positions, image.
-// The _pdf_positions key mirrors Python's PDF_POSITIONS_KEY constant —
-// the canonical position format consumed by the chunker's extract_pdf_positions.
-//
-// This mirrors the Python parser.py:662 set_output("json", bboxes) path.
+// _pdf_positions carries the canonical position tuples [[pages, left, right,
+// top, bottom], ...].
 func SectionsToJSON(sections []pdf.Section) []map[string]any {
 	result := make([]map[string]any, len(sections))
 	for i, s := range sections {
@@ -194,6 +207,9 @@ func SectionsToJSON(sections []pdf.Section) []map[string]any {
 			"doc_type_kwd":   s.DocTypeKwd,
 			"_pdf_positions": positions,
 			"image":          s.Image,
+		}
+		if s.FigureCaption != "" {
+			result[i]["figure_caption"] = s.FigureCaption
 		}
 	}
 	return result

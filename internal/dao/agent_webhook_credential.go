@@ -18,7 +18,6 @@ package dao
 
 import (
 	"context"
-	"time"
 
 	"ragflow/internal/entity"
 
@@ -26,29 +25,24 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// SaveAgentWebhookCredential creates or rotates the credential for one
-// (canvas, user, tenant) identity. Reissuing replaces the old hash atomically.
-func SaveAgentWebhookCredential(ctx context.Context, db *gorm.DB, credential *entity.AgentWebhookCredential) error {
-	now := time.Now().Local()
-	createTime := now.UnixMilli()
-	createDate := now.Truncate(time.Second)
-	updateTime := createTime
-	updateDate := createDate
-	credential.CreateTime = &createTime
-	credential.CreateDate = &createDate
-	credential.UpdateTime = &updateTime
-	credential.UpdateDate = &updateDate
+type AgentWebhookCredentialDAO struct{}
 
+func NewAgentWebhookCredentialDAO() *AgentWebhookCredentialDAO {
+	return &AgentWebhookCredentialDAO{}
+}
+
+// Save creates or rotates a credential without replacing its stored identity.
+func (dao *AgentWebhookCredentialDAO) Save(ctx context.Context, db *gorm.DB, credential *entity.AgentWebhookCredential) error {
 	return db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "canvas_id"}, {Name: "user_id"}, {Name: "tenant_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"token_hash", "revoked_at", "update_time", "update_date"}),
 	}).Create(credential).Error
 }
 
-// GetActiveAgentWebhookCredential resolves a stored hash for the requested
+// GetActive resolves a stored hash for the requested
 // canvas. Explicit predicates keep the lookup scoped to both the URL canvas
 // and the unguessable credential.
-func GetActiveAgentWebhookCredential(ctx context.Context, db *gorm.DB, canvasID, tokenHash string) (*entity.AgentWebhookCredential, error) {
+func (dao *AgentWebhookCredentialDAO) GetActive(ctx context.Context, db *gorm.DB, canvasID, tokenHash string) (*entity.AgentWebhookCredential, error) {
 	var credential entity.AgentWebhookCredential
 	err := db.WithContext(ctx).
 		Where("canvas_id = ? AND token_hash = ? AND revoked_at IS NULL", canvasID, tokenHash).
@@ -59,13 +53,9 @@ func GetActiveAgentWebhookCredential(ctx context.Context, db *gorm.DB, canvasID,
 	return &credential, nil
 }
 
-// RevokeAgentWebhookCredential revokes only the specified user's credential
-// for a canvas. It is safe to call repeatedly.
-func RevokeAgentWebhookCredential(ctx context.Context, db *gorm.DB, canvasID, userID string) error {
-	now := time.Now().Local()
-	updateTime := now.UnixMilli()
-	updateDate := now.Truncate(time.Second)
+// Revoke applies the prepared revocation to the user's active credentials.
+func (dao *AgentWebhookCredentialDAO) Revoke(ctx context.Context, db *gorm.DB, credential *entity.AgentWebhookCredential) error {
 	return db.WithContext(ctx).Model(&entity.AgentWebhookCredential{}).
-		Where("canvas_id = ? AND user_id = ? AND revoked_at IS NULL", canvasID, userID).
-		Updates(map[string]any{"revoked_at": now, "update_time": updateTime, "update_date": updateDate}).Error
+		Where("canvas_id = ? AND user_id = ? AND revoked_at IS NULL", credential.CanvasID, credential.UserID).
+		Updates(map[string]any{"revoked_at": credential.RevokedAt, "update_time": credential.UpdateTime, "update_date": credential.UpdateDate}).Error
 }

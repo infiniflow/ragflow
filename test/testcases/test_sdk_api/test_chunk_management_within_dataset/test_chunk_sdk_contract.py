@@ -66,12 +66,23 @@ def test_delete_chunk_payload(sdk, document, monkeypatch, payload, expected):
     delete.assert_called_once_with("/datasets/dataset/documents/document/chunks", expected)
 
 
-def test_list_chunk_query_and_response(sdk, document, monkeypatch):
-    get = Mock(return_value=response({"code": 0, "data": {"chunks": [{"id": "chunk", "content": "text"}]}}))
+@pytest.mark.parametrize(
+    "fields, expected_type",
+    [
+        ({}, ""),
+        ({"doc_type_kwd": []}, ""),
+        ({"doc_type_kwd": "image"}, "image"),
+        ({"doc_type_kwd": "text"}, "text"),
+        ({"doc_type": "table", "doc_type_kwd": "text"}, "table"),
+    ],
+)
+def test_list_chunk_query_and_response(sdk, document, monkeypatch, fields, expected_type):
+    get = Mock(return_value=response({"code": 0, "data": {"chunks": [{"id": "chunk", "content": "text", **fields}]}}))
     monkeypatch.setattr(sdk, "get", get)
     rows = document.list_chunks(page=2, page_size=3, keywords="key", id="chunk")
     get.assert_called_once_with("/datasets/dataset/documents/document/chunks", {"page": 2, "page_size": 3, "keywords": "key", "id": "chunk"})
     assert [(row.id, row.content) for row in rows] == [("chunk", "text")]
+    assert rows[0].doc_type == expected_type
 
 
 @pytest.mark.parametrize("body", [{"code": 0}, {"code": 102, "message": "invalid", "details": {"field": "tag_kwd"}}])
@@ -120,7 +131,6 @@ def test_sdk_propagates_api_error(sdk, document, monkeypatch, operation):
             "keyword": True,
             "cross_languages": ["English"],
             "metadata_condition": {"logic": "and", "conditions": []},
-            "use_kg": True,
         },
     ],
 )
@@ -141,7 +151,6 @@ def test_retrieve_payload_and_response(sdk, monkeypatch, options):
         "keyword": False,
         "cross_languages": None,
         "metadata_condition": None,
-        "use_kg": False,
         **options,
     }
     post.assert_called_once_with("/retrieval", json=expected)

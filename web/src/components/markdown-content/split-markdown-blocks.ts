@@ -1,14 +1,30 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 const ReferenceDefReg = /(?:^|\n)[ \t]*(?:>[ \t]*)*\[[^\]]+\]:\s*\S/;
-const FenceStartReg = /^ {0,3}(`{3,}|~{3,})/;
+const FenceStartReg = /^ {0,3}(`{3,}|~{3,})([^\r]*)\r?$/;
 const MathDollarOpenReg = /^ {0,3}(\${2,})(?:[^$\n]*)?$/;
 const MathDollarCloseReg = /^ {0,3}(\${2,})\s*$/;
-const MathBracketOpenReg = /^\s*\\\[\s*$/;
-const MathBracketCloseReg = /^\s*\\\]\s*$/;
+const MathBracketOpenReg = /^\s*\\{1,2}\[\s*$/;
+const MathBracketCloseReg = /^\s*\\{1,2}\]\s*$/;
 const HtmlBlockOpenReg =
   /<(?:details|table|div|section|article|aside|header|footer|main|nav|figure|figcaption|ul|ol|dl|pre|blockquote|form|fieldset|address|hgroup|search)\b/gi;
 const HtmlBlockCloseReg =
   /<\/(?:details|table|div|section|article|aside|header|footer|main|nav|figure|figcaption|ul|ol|dl|pre|blockquote|form|fieldset|address|hgroup|search)>/gi;
-const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
+const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])(?:\s|$)/;
 const IndentedContinuationReg = /^(?: {2,}|\t)/;
 const IndentedCodeLineReg = /^(?: {4}|\t)/;
 const BlockquoteLineReg = /^\s{0,3}>/;
@@ -191,7 +207,10 @@ export function splitMarkdownBlocks(content: string): string[] {
 
     if (!inHtmlComment) {
       const fenceMatch = FenceStartReg.exec(line);
-      if (fenceMatch) {
+      if (
+        fenceMatch &&
+        (fenceMatch[1][0] !== '`' || !fenceMatch[2].includes('`'))
+      ) {
         fenceChar = fenceMatch[1][0];
         fenceLen = fenceMatch[1].length;
         continue;

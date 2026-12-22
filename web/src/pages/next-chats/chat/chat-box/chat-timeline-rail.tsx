@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { MessageType } from '@/constants/chat';
 import type { MessageVirtualizer } from '@/hooks/use-virtual-messages';
@@ -89,6 +105,31 @@ function HighlightedPreview({ text, query }: { text: string; query: string }) {
         {match}
       </mark>
       {after}
+    </>
+  );
+}
+
+function HighlightedTurnNumber({
+  turnNumber,
+  query,
+}: {
+  turnNumber: number;
+  query: string;
+}) {
+  const label = String(turnNumber).padStart(2, '0');
+  if (!query) return <>{label}</>;
+
+  const normalizedQuery = query.startsWith('#') ? query.slice(1) : query;
+  const matchIdx = label.indexOf(normalizedQuery);
+  if (matchIdx === -1) return <>{label}</>;
+
+  return (
+    <>
+      {label.slice(0, matchIdx)}
+      <mark className="rounded bg-accent-primary/15 px-0.5 text-text-primary">
+        {label.slice(matchIdx, matchIdx + normalizedQuery.length)}
+      </mark>
+      {label.slice(matchIdx + normalizedQuery.length)}
     </>
   );
 }
@@ -402,6 +443,9 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
 
   const handleSearchKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === 'Escape') {
         event.stopPropagation();
         if (searchQuery) {
@@ -602,7 +646,10 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
                             : 'text-text-disabled',
                         )}
                       >
-                        {String(turn.turnNumber).padStart(2, '0')}
+                        <HighlightedTurnNumber
+                          turnNumber={turn.turnNumber}
+                          query={trimmedQuery}
+                        />
                       </span>
                       <span className="line-clamp-2 min-w-0 flex-1 break-words leading-snug">
                         <HighlightedPreview

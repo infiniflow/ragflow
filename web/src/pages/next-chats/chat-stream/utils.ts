@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MessageType } from '@/constants/chat';
 import { IAnswer, IMessage } from '@/interfaces/database/chat';
 import { buildMessageUuid } from '@/utils/chat';
@@ -50,10 +66,20 @@ export function buildQuestionAndPlaceholder(message: IMessage): IMessage[] {
  * Server messages don't carry the locally uploaded `File` instances or the
  * local `clientKey` assigned before the server issued a turn ID. Re-attach
  * both so attachments and virtualizer keys survive a server refresh.
+ *
+ * When a receipt is the first source of the server message ID (e.g. stream
+ * dropped before the first SSE frame), `idAliases` maps that server message ID
+ * back to the optimistic pair's `clientMessageId` so its keys stay stable.
+ *
+ * Never carry over `local.turn_view` across history refreshes: server history
+ * carries `has_turn_view` so `ChatTurnView` fetches the authoritative,
+ * access-checked view on demand rather than displaying a stale partial stream
+ * snapshot or bypassing dataset access revalidation.
  */
 export function mergeLocalFiles(
   serverMessages: IMessage[],
   localMessages: IMessage[],
+  idAliases?: Record<string, string>,
 ): IMessage[] {
   const localByRoleId = new Map(
     localMessages.map((x) => [`${x.role}_${x.id}`, x] as const),
@@ -64,15 +90,15 @@ export function mergeLocalFiles(
   }
 
   return serverMessages.map((x) => {
-    const local = localByRoleId.get(`${x.role}_${x.id}`);
+    const aliasId = idAliases?.[x.id];
+    const local =
+      localByRoleId.get(`${x.role}_${x.id}`) ??
+      (aliasId ? localByRoleId.get(`${x.role}_${aliasId}`) : undefined);
     if (!local) return x;
     return {
       ...x,
       ...(local.clientKey ? { clientKey: local.clientKey } : {}),
       ...(local.files?.length ? { files: local.files } : {}),
-      ...(!x.turn_view && !x.has_turn_view && local.turn_view?.blocks?.length
-        ? { turn_view: local.turn_view }
-        : {}),
     };
   });
 }
@@ -98,4 +124,46 @@ export function isLiveTurnPhase(phase?: string): boolean {
 
 export function buildPrologueMessageId(conversationId: string) {
   return `${PrologueMessageIdPrefix}${conversationId}`;
+}
+
+// Preserve live timer start baselines outside virtualized rows so scrolling
+// away from a running reply and returning does not restart the clock at 0.0s,
+// while clearing them explicitly from the stream request lifecycle.
+const MaxTrackedTurnStarts = 64;
+const turnStartTimes = new Map<string, number>();
+
+export function getOrSeedTurnStart(
+  turnKey: string,
+  serverElapsedMs: number,
+): number {
+  const now = Date.now();
+  const existing = turnStartTimes.get(turnKey);
+  if (existing !== undefined) {
+    const adjusted = Math.min(existing, now - serverElapsedMs);
+    turnStartTimes.set(turnKey, adjusted);
+    return adjusted;
+  }
+  if (turnStartTimes.size >= MaxTrackedTurnStarts) {
+    const oldestKey = turnStartTimes.keys().next().value;
+    if (oldestKey !== undefined) {
+      turnStartTimes.delete(oldestKey);
+    }
+  }
+  const seeded = now - serverElapsedMs;
+  turnStartTimes.set(turnKey, seeded);
+  return seeded;
+}
+
+export function setTurnStartTime(turnKey: string, startedAt: number): void {
+  turnStartTimes.set(turnKey, startedAt);
+}
+
+export function clearTurnStartTime(
+  ...turnKeys: Array<string | undefined>
+): void {
+  for (const key of turnKeys) {
+    if (key) {
+      turnStartTimes.delete(key);
+    }
+  }
 }

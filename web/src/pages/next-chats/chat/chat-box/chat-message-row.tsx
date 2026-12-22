@@ -1,5 +1,20 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import MessageItem from '@/components/message-item';
-import { MessageType } from '@/constants/chat';
 import type {
   IMessage,
   IReference,
@@ -17,6 +32,7 @@ interface ChatMessageRowProps {
   isLast: boolean;
   showProcessView: boolean;
   isLiveAnswer: boolean;
+  isRestoringTurn?: boolean;
   sendLoading: boolean;
   chatId: string;
   sessionId: string;
@@ -43,6 +59,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   isLast,
   showProcessView,
   isLiveAnswer,
+  isRestoringTurn = false,
   sendLoading,
   chatId,
   sessionId,
@@ -58,9 +75,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   regenerateMessage,
   highlighted,
 }: ChatMessageRowProps) {
-  const isAssistant = message.role === MessageType.Assistant;
+  // Only treat `message.phase` as live when an active lifecycle (streaming or
+  // server-turn polling) is tracking this turn; otherwise a disconnected stream
+  // whose reconciliation failed would leave the working bar stuck running.
   const isTurnLive =
-    isLiveAnswer || (isAssistant && isLiveTurnPhase(message.phase));
+    isLiveAnswer || (isRestoringTurn && isLiveTurnPhase(message.phase));
 
   const processView = showProcessView ? (
     <ChatTurnView

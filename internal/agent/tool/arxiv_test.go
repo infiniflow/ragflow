@@ -18,6 +18,7 @@ package tool
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -119,6 +120,68 @@ func TestArxiv_ParseAtomEntry(t *testing.T) {
 	}
 	if len(r1.Authors) != 1 || r1.Authors[0] != "Carol Danvers" {
 		t.Errorf("r1.Authors = %v, want [Carol Danvers]", r1.Authors)
+	}
+}
+
+type arxivResponse struct {
+	status int
+	body   string
+}
+
+func (r arxivResponse) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: r.status, Body: io.NopCloser(strings.NewReader(r.body))}, nil
+}
+
+func TestArxiv_AtomError(t *testing.T) {
+	t.Parallel()
+
+	// arXiv API User's Manual §3.4: a query error is a single Atom entry.
+	const feed = `<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+	  <id>http://arxiv.org/api/errors#invalid_query</id>
+	  <title>Error</title><summary>invalid   search query</summary>
+	</entry></feed>`
+	withSummary := func(summary string) string {
+		return strings.Replace(feed, "invalid   search query", summary, 1)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"bad request", 400, feed, "arxiv: upstream returned 400: invalid search query"},
+		{"successful status", 200, strings.Replace(feed, "http://arxiv.org", "https://arxiv.org", 1), "arxiv: invalid search query"},
+		{"unrelated body", 400, "<html>proxy details</html>", "arxiv: upstream returned 400"},
+		{"ordinary entry", 400, strings.Replace(feed, "api/errors#invalid_query", "abs/2501.12345", 1), "arxiv: upstream returned 400"},
+		{"empty summary", 200, withSummary(" "), "arxiv: query failed"},
+		{"long summary", 400, withSummary(strings.Repeat("界", 300)), "arxiv: upstream returned 400: " + strings.Repeat("界", 256)},
+		{"oversized error", 400, withSummary(strings.Repeat("x", 16<<10)), "arxiv: upstream returned 400"},
+		{"rate limited", 429, feed, "arxiv: upstream returned 429"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helper := NewHTTPHelper().WithClient(&http.Client{Transport: arxivResponse{tc.status, tc.body}})
+			out, err := NewArxivToolWith(helper).InvokableRun(t.Context(), `{"query":"rag"}`)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("error = %v, want %q; output = %s", err, tc.want, out)
+			}
+			var env arxivEnvelope
+			if err := json.Unmarshal([]byte(out), &env); err != nil {
+				t.Fatal(err)
+			}
+			if env.Error != tc.want || len(env.Results) != 0 {
+				t.Fatalf("unexpected tool output: %s", out)
+			}
+		})
+	}
+}
+
+func TestArxiv_PaperTitledError(t *testing.T) {
+	t.Parallel()
+	results, err := parseArxivAtom([]byte(`<feed xmlns="http://www.w3.org/2005/Atom">
+	  <entry><id>http://arxiv.org/abs/2501.12345</id><title>Error</title></entry>
+	</feed>`))
+	if err != nil || len(results) != 1 || results[0].Title != "Error" {
+		t.Fatalf("results = %v, err = %v", results, err)
 	}
 }
 

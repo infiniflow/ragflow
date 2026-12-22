@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { ArrowDown } from 'lucide-react';
@@ -35,7 +51,7 @@ export const ScrollToBottomButton = memo(function ScrollToBottomButton({
         onClick={onClick}
         data-testid="chat-scroll-to-bottom"
         className={cn(
-          'pointer-events-auto h-8 gap-1.5 rounded-full border-border-default bg-bg-card/95 px-3 text-xs text-text-secondary shadow-md backdrop-blur-md transition-colors hover:border-border-accent hover:text-text-primary',
+          'pointer-events-auto h-8 gap-1.5 rounded-full border-border-default bg-[color-mix(in_srgb,var(--bg-card)_95%,transparent)] px-3 text-xs text-text-secondary shadow-md backdrop-blur-md transition-colors hover:border-border-accent hover:text-text-primary',
           !visible && 'pointer-events-none',
         )}
       >

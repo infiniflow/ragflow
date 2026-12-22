@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MessageType } from '@/constants/chat';
 import { submitInteraction } from '@/ee/services/chat-interaction';
 import type { ChatTurn, IDialog, IMessage } from '@/interfaces/database/chat';
@@ -175,11 +191,16 @@ export async function checkQueuedMessage(item: QueuedMessage) {
     if (receipt.creation !== 'deleted' && !receipt.released) return;
     const messages = await fetchSessionHistory(chatId, id);
     if (!owns(id) || session(id).isStreaming || !findItem(id, key)) return;
+    const idAliases =
+      receipt.creation === 'created' && receipt.id
+        ? { [receipt.id]: key }
+        : undefined;
     changeQueue(id, key);
     store().patchSession(id, {
       messages: mergeLocalFiles(
         buildMessageListWithUuid(messages) as IMessage[],
         session(id)?.messages ?? [],
+        idAliases,
       ),
       dispatchBlocked: receipt.creation !== 'deleted' && !receipt.saved,
       priority: undefined,
@@ -492,10 +513,15 @@ async function reconcile(
       () => undefined,
     );
     if (messages && active()) {
+      const idAliases =
+        receipt.creation === 'created' && receipt.id
+          ? { [receipt.id]: clientMessageId }
+          : undefined;
       store().patchSession(id, {
         messages: mergeLocalFiles(
           buildMessageListWithUuid(messages) as IMessage[],
           session(id)?.messages ?? [],
+          idAliases,
         ),
         paused: true,
         priority: undefined,

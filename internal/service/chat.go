@@ -63,6 +63,7 @@ type ChatService struct {
 	kbDAO             *dao.KnowledgebaseDAO
 	tenantDAO         *dao.TenantDAO
 	permissionChecker *permission.Checker
+	userTenantDAO     *dao.UserTenantDAO
 }
 
 // NewChatService create chat service
@@ -72,6 +73,7 @@ func NewChatService() *ChatService {
 		kbDAO:             dao.NewKnowledgebaseDAO(),
 		tenantDAO:         dao.NewTenantDAO(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
+		userTenantDAO:     dao.NewUserTenantDAO(),
 	}
 }
 
@@ -285,7 +287,7 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	if _, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID); err != nil {
 		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
-	membership, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+	membership, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
 	if err != nil {
 		return nil, common.CodeForbidden, err
 	}
@@ -1612,15 +1614,14 @@ func (s *ChatService) GetChat(ctx context.Context, chatID string) (*GetChatRespo
 	chat.OperatorPermission = access.PermissionMask
 	version := chatConfigVersion(ctx, chat)
 
-	// Step 4: Build response with kb_names (same as Python _build_chat_response)
+	// Step 4: Build response with kb_names
 	// Resolve kb_ids to kb_names
 	kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 
 	// Normalize fields that the frontend chat-setting form schema requires to
-	// be present and valid. The Python API returns these defaults; the Go
-	// port previously omitted them (rerank_candidates_count=0,
-	// reference_metadata=null), which made the form invalid and silently
-	// blocked Save (no request sent). Mirror Python's defaults without
+	// be present and valid. Omitting them (rerank_candidates_count=0,
+	// reference_metadata=null) makes the form invalid and silently blocks Save
+	// (no request sent). Populate these defaults on the response without
 	// touching the persisted DB row.
 	if chat.RerankCandidatesCount <= 0 {
 		chat.RerankCandidatesCount = 64

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { ChatCollapsible } from '@/components/chat-collapsible';
 import MarkdownContent from '@/components/markdown-content';
 import { Button } from '@/components/ui/button';
@@ -25,7 +41,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStreamStore } from './store';
 import { isLiveTurnPhase, ToolLabelKeys } from './utils';
@@ -155,6 +171,42 @@ const ProcessBlock = memo(function ProcessStep({
   );
 
   const duration = formatDuration(block.duration_ms);
+  const reasoningPreviewRef = useRef<HTMLDivElement>(null);
+  const isReasoningBlock =
+    block.kind !== 'truncated' &&
+    block.kind !== 'error' &&
+    block.kind !== 'interaction' &&
+    block.kind !== 'answer' &&
+    block.kind !== 'tool';
+  const reasoningOpen = userExpanded ?? isLiveStep;
+
+  // Keep the compact live reasoning preview scrolled to the newest text line.
+  useEffect(() => {
+    if (
+      isReasoningBlock &&
+      isLiveStep &&
+      reasoningOpen &&
+      reasoningPreviewRef.current
+    ) {
+      reasoningPreviewRef.current.scrollTop =
+        reasoningPreviewRef.current.scrollHeight;
+    }
+
+    if (!isReasoningBlock || !isLiveStep || !reasoningOpen) return;
+    const preview = reasoningPreviewRef.current;
+    if (!preview || typeof MutationObserver === 'undefined') return;
+
+    const followRenderedGrowth = () => {
+      preview.scrollTop = preview.scrollHeight;
+    };
+    const observer = new MutationObserver(followRenderedGrowth);
+    observer.observe(preview, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    return () => observer.disconnect();
+  }, [isReasoningBlock, isLiveStep, reasoningOpen, block.text]);
 
   if (block.kind === 'truncated') {
     return (
@@ -230,6 +282,7 @@ const ProcessBlock = memo(function ProcessStep({
         <ChatCollapsible
           open={userExpanded ?? isLiveStep}
           onToggle={handleToggle}
+          animateOnMount={isLiveStep}
           triggerClassName="w-full py-1"
           testId={`process-step-${block.block_id}`}
           trigger={
@@ -303,6 +356,7 @@ const ProcessBlock = memo(function ProcessStep({
       <ChatCollapsible
         open={userExpanded ?? isLiveStep}
         onToggle={handleToggle}
+        animateOnMount={isLiveStep}
         triggerClassName="w-full py-1"
         testId={`process-step-${block.block_id}`}
         trigger={
@@ -348,12 +402,11 @@ const ProcessBlock = memo(function ProcessStep({
 
   // Reasoning block: stays compactly previewed only while actively streaming
   // as the current step; auto-collapses once finished or superseded.
-  const reasoningOpen = userExpanded ?? isLiveStep;
-
   return (
     <ChatCollapsible
       open={reasoningOpen}
       onToggle={handleToggle}
+      animateOnMount={isLiveStep}
       triggerClassName="w-full py-1"
       testId={`process-step-${block.block_id}`}
       trigger={
@@ -375,6 +428,7 @@ const ProcessBlock = memo(function ProcessStep({
       }
     >
       <div
+        ref={reasoningPreviewRef}
         className={cn(
           'text-xs leading-relaxed text-text-secondary',
           isLiveStep && 'max-h-28 overflow-y-auto pr-1 scrollbar-auto',
@@ -382,7 +436,7 @@ const ProcessBlock = memo(function ProcessStep({
       >
         <MarkdownContent
           structured
-          loading={false}
+          loading={isLiveStep}
           content={block.text ?? ''}
           reference={reference}
           clickDocumentButton={clickDocumentButton}
@@ -540,6 +594,7 @@ export function ChatTurnView({
         <ChatCollapsible
           open={open}
           onToggle={handleToggleTurn}
+          animateOnMount={isProcessActive}
           className="mb-1"
           testId="chat-turn-activity"
           trigger={

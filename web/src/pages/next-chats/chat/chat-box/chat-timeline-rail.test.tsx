@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MessageType } from '@/constants/chat';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ChatTimelineRail, extractTimelineTurns } from './chat-timeline-rail';
@@ -152,6 +168,10 @@ describe('ChatTimelineRail', () => {
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-timeline-item-1')).toBeInTheDocument();
 
+    // IME composition Enter must not jump prematurely.
+    fireEvent.keyDown(searchInput, { key: 'Enter', isComposing: true });
+    expect(onJumpToMessage).not.toHaveBeenCalled();
+
     // Pressing Enter jumps to the first matching turn.
     fireEvent.keyDown(searchInput, { key: 'Enter' });
     expect(onJumpToMessage).toHaveBeenCalledWith(3, 'q2');
@@ -165,6 +185,27 @@ describe('ChatTimelineRail', () => {
     fireEvent.click(screen.getByTestId('chat-timeline-search-clear'));
     expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent('3');
     expect(screen.getByTestId('chat-timeline-item-0')).toBeInTheDocument();
+  });
+
+  it.each(['02', '#2'])('highlights numeric search matches for %s', (query) => {
+    render(
+      <ChatTimelineRail
+        messages={makeTranscript()}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+
+    const searchInput = screen.getByTestId('chat-timeline-search');
+    fireEvent.focus(searchInput);
+    fireEvent.change(searchInput, { target: { value: query } });
+
+    expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent('1/3');
+    expect(
+      screen.getByTestId('chat-timeline-item-1').querySelector('mark'),
+    ).toBeInTheDocument();
   });
 
   it('does not re-bind the scroll listener on streaming text updates', () => {

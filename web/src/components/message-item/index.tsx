@@ -98,6 +98,7 @@ const MessageItem = ({
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
 
   const uploadedFiles = useMemo(() => {
     return item.files ?? [];
@@ -129,6 +130,9 @@ const MessageItem = ({
 
   const handleCancelEdit = useCallback(() => {
     setIsEditing(false);
+    requestAnimationFrame(() => {
+      editButtonRef.current?.focus();
+    });
   }, []);
 
   const handleEditDraftChange = useCallback(
@@ -274,6 +278,9 @@ const MessageItem = ({
                 <div
                   className={cn(
                     isAssistant ? styles.messageText : styles.messageUserText,
+                    isAssistant &&
+                      loading &&
+                      'motion-safe:animate-chat-status-in',
                     !isAssistant &&
                       'rounded-2xl bg-bg-card px-4 py-2.5 text-left',
                     !isAssistant &&
@@ -353,6 +360,7 @@ const MessageItem = ({
                       messageId={item.id}
                       removeMessageById={removeMessageById}
                       onEdit={regenerateMessage ? handleStartEdit : undefined}
+                      editButtonRef={editButtonRef}
                       regenerateMessage={
                         regenerateMessage && handleRegenerateMessage
                       }

@@ -1,8 +1,32 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { splitReasoningSegments } from '@/components/markdown-content/reasoning-segment';
+import { MessageType } from '@/constants/chat';
 import type { IMessage, TurnBlock } from '@/interfaces/database/chat';
 import { cn } from '@/lib/utils';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isLiveTurnPhase, ToolLabelKeys } from './utils';
+import {
+  clearTurnStartTime,
+  getOrSeedTurnStart,
+  isLiveTurnPhase,
+  setTurnStartTime,
+  ToolLabelKeys,
+} from './utils';
 
 interface ChatWorkingBarProps {
   item: IMessage;
@@ -83,16 +107,21 @@ function deriveWorkingLabel(
     };
   }
 
-  if (item.content && item.content.trim().length > 0) {
-    const lastThinkOpen = item.content.lastIndexOf('<think>');
-    const lastThinkClose = item.content.lastIndexOf('</think>');
-    if (lastThinkOpen > lastThinkClose) {
-      return { key: 'thinking', label: t('chat.thinking') };
-    }
-    const lastRetOpen = item.content.lastIndexOf('<retrieving>');
-    const lastRetClose = item.content.lastIndexOf('</retrieving>');
-    if (lastRetOpen > lastRetClose) {
-      return { key: 'retrieving', label: t('chat.searching') };
+  if (
+    item.role === MessageType.Assistant &&
+    item.content &&
+    item.content.trim().length > 0
+  ) {
+    const segments = splitReasoningSegments(item.content);
+    const trailingSegment = segments.at(-1);
+    if (
+      trailingSegment &&
+      trailingSegment.kind !== 'markdown' &&
+      !trailingSegment.closed
+    ) {
+      return trailingSegment.kind === 'retrieving'
+        ? { key: 'retrieving', label: t('chat.searching') }
+        : { key: 'thinking', label: t('chat.thinking') };
     }
     return { key: 'writing', label: t('chat.turn.writing') };
   }
@@ -103,30 +132,6 @@ function deriveWorkingLabel(
   }
 
   return { key: 'running', label: t('chat.turn.running') };
-}
-
-// Preserve live timer start baselines outside virtualized rows so scrolling
-// away from a running reply and returning does not restart the clock at 0.0s.
-const MaxTrackedTurnStarts = 64;
-const turnStartTimes = new Map<string, number>();
-
-function getOrSeedTurnStart(turnKey: string, serverElapsedMs: number): number {
-  const now = Date.now();
-  const existing = turnStartTimes.get(turnKey);
-  if (existing !== undefined) {
-    const adjusted = Math.min(existing, now - serverElapsedMs);
-    turnStartTimes.set(turnKey, adjusted);
-    return adjusted;
-  }
-  if (turnStartTimes.size >= MaxTrackedTurnStarts) {
-    const oldestKey = turnStartTimes.keys().next().value;
-    if (oldestKey !== undefined) {
-      turnStartTimes.delete(oldestKey);
-    }
-  }
-  const seeded = now - serverElapsedMs;
-  turnStartTimes.set(turnKey, seeded);
-  return seeded;
 }
 
 /**
@@ -152,7 +157,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
 
   useEffect(() => {
     if (!isLive) {
-      turnStartTimes.delete(turnKey);
+      clearTurnStartTime(turnKey);
       return;
     }
 
@@ -162,7 +167,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
       const localElapsed = now - startedAt;
       if (serverElapsedRef.current > localElapsed) {
         startedAt = now - serverElapsedRef.current;
-        turnStartTimes.set(turnKey, startedAt);
+        setTurnStartTime(turnKey, startedAt);
         setElapsedMs(serverElapsedRef.current);
       } else {
         setElapsedMs(localElapsed);
@@ -187,7 +192,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
   return (
     <div
       data-testid="chat-working-bar"
-      className="mt-1.5 flex min-w-0 items-center gap-2 py-1 text-xs select-none"
+      className="mt-1.5 flex min-w-0 items-center gap-2 py-1 text-xs select-none motion-safe:animate-chat-status-in"
     >
       <RagflowBreathingLogo isWaitingInput={status.isWaitingInput} />
 

@@ -1,6 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import Image from '@/components/image';
 import { Card } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
+import { SelectRowCheckbox } from '@/components/ui/selection-checkbox';
 import {
   Popover,
   PopoverContent,
@@ -18,6 +34,7 @@ import styles from './index.module.less';
 interface IProps {
   item: IChunk;
   checked: boolean;
+  selectionActive: boolean;
   switchChunk: (available?: number, chunkIds?: string[]) => void;
   editChunk: (chunkId: string) => void;
   handleCheckboxClick: (chunkId: string, checked: boolean) => void;
@@ -29,6 +46,7 @@ interface IProps {
 const ChunkCard = ({
   item,
   checked,
+  selectionActive,
   handleCheckboxClick,
   editChunk,
   switchChunk,
@@ -62,13 +80,17 @@ const ChunkCard = ({
   const [open, setOpen] = useState<boolean>(false);
   return (
     <Card
-      className={classNames('rounded-lg w-full py-3 px-3', {
+      className={classNames('group rounded-lg w-full py-3 px-3', {
         'bg-bg-title': selected,
         'bg-bg-input': !selected,
       })}
     >
       <div className="flex items-start justify-between gap-2">
-        <Checkbox onCheckedChange={handleCheck} checked={checked}></Checkbox>
+        <SelectRowCheckbox
+          selectionActive={selectionActive}
+          onCheckedChange={handleCheck}
+          checked={checked}
+        />
         {item.image_id && (
           <Popover open={open}>
             <PopoverTrigger

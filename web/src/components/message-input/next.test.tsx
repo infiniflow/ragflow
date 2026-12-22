@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { fireEvent, render, screen } from '@testing-library/react';
 import { NextMessageInput } from './next';
 
@@ -280,5 +296,31 @@ describe('NextMessageInput', () => {
     expect(fallbackStop).toBeEnabled();
     fireEvent.click(fallbackStop);
     expect(stopOutputMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps textarea focusable as read-only while busy without queue/draft so Escape can stop generation', () => {
+    const stopOutputMessage = jest.fn();
+    render(
+      <NextMessageInput
+        disabled={false}
+        value=""
+        sendDisabled={false}
+        sendLoading
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    const textarea = screen.getByTestId('chat-textarea');
+    expect(textarea).not.toBeDisabled();
+    expect(textarea).toHaveAttribute('readonly');
+
+    fireEvent.keyDown(textarea, { key: 'Escape', isComposing: true });
+    expect(stopOutputMessage).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(stopOutputMessage).toHaveBeenCalledTimes(1);
   });
 });

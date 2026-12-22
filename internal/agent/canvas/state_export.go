@@ -14,20 +14,11 @@
 //  limitations under the License.
 //
 
-// Package canvas — public re-export of withState for cross-package tests.
+// Package canvas — public re-export of runtime.WithState.
 //
-// The package-internal withState attaches *CanvasState to a context so
-// GetStateFromContext can retrieve it. It is unexported because the
-// production call site is exactly one: the orchestrator's compile entry
-// (compile.go). External callers should never need to inject state
-// themselves.
-//
-// Cross-package unit tests (e.g. internal/agent/component/*_test.go) do
-// need a way to set up a state for component Invoke() calls. This file
-// exposes a single thin re-export — WithState — that the test code in
-// other packages can call. Production code paths are not affected:
-// nothing in the production binary calls WithState; the orchestrator
-// keeps using the unexported withState directly.
+// WithState attaches *CanvasState to ctx so GetStateFromContext can retrieve
+// it. Used by cross-package callers (such as internal/ingestion/pipeline) and
+// cross-package component tests.
 package canvas
 
 import (
@@ -37,9 +28,7 @@ import (
 )
 
 // WithState attaches *CanvasState to ctx for retrieval by
-// GetStateFromContext. Intended ONLY for cross-package test setup
-// (production code uses the unexported withState via compile.go).
-// Both entry points delegate to runtime.WithState.
+// GetStateFromContext. Delegates to runtime.WithState.
 func WithState(ctx context.Context, s *CanvasState) context.Context {
 	return runtime.WithState(ctx, s)
 }

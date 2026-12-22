@@ -436,8 +436,10 @@ export function NextMessageInput({
           className="
               min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
               !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
+              read-only:cursor-not-allowed read-only:opacity-50
             "
-          disabled={isUploading || disabled || (busy && !allowDraft)}
+          disabled={isUploading || disabled}
+          readOnly={busy && !allowDraft}
           onKeyDown={handleKeyDown}
           resize={resize === 'vertical' ? 'none' : resize}
           autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
@@ -521,10 +523,10 @@ export function NextMessageInput({
       >
         <div className="flex flex-col items-center gap-1 text-center">
           <div className="flex items-center justify-center rounded-full border p-2.5">
-            <Upload className="size-6 text-muted-foreground" />
+            <Upload className="size-6 text-text-secondary" />
           </div>
           <p className="font-medium text-sm">Drag & drop files here</p>
-          <p className="text-muted-foreground text-xs">
+          <p className="text-text-secondary text-xs">
             Upload max 5 files each up to 5MB
           </p>
         </div>

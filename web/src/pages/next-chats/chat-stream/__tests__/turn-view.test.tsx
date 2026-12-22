@@ -1,5 +1,27 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MessageType } from '@/constants/chat';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { useChatStreamStore } from '../store';
 import { ChatTurnView } from '../turn-view';
 import { ChatWorkingBar } from '../working-bar';
@@ -114,6 +136,81 @@ describe('ChatTurnView auto-collapse', () => {
       />,
     );
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('follows live reasoning preview growth while smoothing rendered text', async () => {
+    const { rerender } = render(
+      <ChatTurnView
+        item={makeTurnMessage({
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'r1',
+                attempt_id: 'a1',
+                kind: 'reasoning',
+                text: 'First chunk',
+              },
+            ],
+          },
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    const preview = screen
+      .getByTestId('process-step-r1')
+      .querySelector('.max-h-28');
+    expect(preview).toBeInstanceOf(HTMLDivElement);
+    if (!(preview instanceof HTMLDivElement)) return;
+
+    let scrollHeight = 100;
+    let scrollTop = 0;
+    Object.defineProperty(preview, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(preview, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    scrollHeight = 220;
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'r1',
+                attempt_id: 'a1',
+                kind: 'reasoning',
+                text: 'First chunk with rendered growth',
+              },
+            ],
+          },
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    await waitFor(() => expect(scrollTop).toBe(220));
   });
 
   it('respects manual user toggle over automatic collapse', () => {

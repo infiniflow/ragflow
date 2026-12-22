@@ -103,9 +103,8 @@ func placeholderLambda(_ context.Context, in map[string]any) (map[string]any, er
 // workflow still compiles.
 //
 // The lookup is case-insensitive: legacyNoOpNames stores keys
-// lowercase, but the DSL preserves user case (see canvas.go
-// "matches agent/component/<name>.py's class name
-// (case-insensitive)"). All callers go through this predicate so
+// lowercase, but the DSL preserves user case (matching registered
+// component names case-insensitively). All callers go through this predicate so
 // the case-normalization is in exactly one place.
 //
 // Note: the canvas package cannot import internal/agent/component
@@ -390,7 +389,7 @@ func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentNa
 
 // BuildWorkflow assembles a *compose.Workflow from a Canvas DSL.
 //
-// Topology rules (per plan §1.1, §2.4):
+// Topology rules:
 //
 //   - For every cpn_id in c.Components: add a Lambda node.
 //   - For every (cpn_id, upstream) edge: cpn.AddInput(upstream).
