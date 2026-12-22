@@ -150,6 +150,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		for i := range products {
 			if i < len(vectors) {
 				products[i].Vector = vectors[i]
+				products[i].EmbeddedText = texts[i]
 			}
 		}
 	}

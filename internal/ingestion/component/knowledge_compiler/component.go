@@ -247,6 +247,7 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 			return nil, err
 		}
 		deps.Progress.Report(ctx, 1)
+		embeddedModel := strings.TrimSpace(specParam.EmbeddingModel)
 		for i := range o.Products {
 			if o.Products[i].Meta == nil {
 				o.Products[i].Meta = map[string]any{}
@@ -255,6 +256,9 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 			o.Products[i].Kind = spec.Kind
 			o.Products[i].TemplateID = spec.ID
 			o.Products[i].Variant = variant
+			if len(o.Products[i].Vector) > 0 && o.Products[i].EmbeddedModel == "" && embeddedModel != "" {
+				o.Products[i].EmbeddedModel = embeddedModel
+			}
 		}
 		out.Products = append(out.Products, o.Products...)
 		out.AffectedPageSlugs = append(out.AffectedPageSlugs, o.AffectedPageSlugs...)
@@ -521,6 +525,14 @@ func productsToChunkDocs(products []common.Product, language string) ([]schema.C
 		if len(p.Vector) > 0 {
 			if err := doc.SetExtraValue(clog.VectorColumnName(len(p.Vector)), p.Vector); err != nil {
 				return nil, err
+			}
+			if p.EmbeddedModel != "" && p.EmbeddedText != "" {
+				if err := doc.SetExtraValue(schema.PrecomputedVectorModelKey, p.EmbeddedModel); err != nil {
+					return nil, err
+				}
+				if err := doc.SetExtraValue(schema.PrecomputedVectorTextKey, p.EmbeddedText); err != nil {
+					return nil, err
+				}
 			}
 		}
 		// Provenance columns shared by all compiled rows.

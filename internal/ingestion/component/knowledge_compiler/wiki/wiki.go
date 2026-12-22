@@ -354,6 +354,7 @@ func assignWikiProductVectors(products []common.Product, vectors [][]float32) er
 	}
 	for i := range products {
 		products[i].Vector = vectors[i]
+		products[i].EmbeddedText = products[i].Content
 	}
 	return nil
 }

@@ -335,13 +335,14 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 			vec = embedding[0]
 		}
 		*products = append(*products, common.Product{
-			ID:       nodeID,
-			DocID:    docID,
-			TenantID: tenantID,
-			Variant:  common.VariantTree,
-			Content:  summary,
-			Vector:   vec,
-			ParentID: task.parentID,
+			ID:           nodeID,
+			DocID:        docID,
+			TenantID:     tenantID,
+			Variant:      common.VariantTree,
+			Content:      summary,
+			Vector:       vec,
+			EmbeddedText: summary,
+			ParentID:     task.parentID,
 			Meta: map[string]any{
 				"title":            titleOf(summary),
 				"kind":             "summary",
@@ -431,14 +432,15 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		return nil
 	}
 	*products = append(*products, common.Product{
-		ID:       rootID,
-		DocID:    docID,
-		TenantID: tenantID,
-		Variant:  common.VariantTree,
-		Content:  rootSummary,
-		Vector:   embedding[0],
-		ParentID: "",
-		Meta:     map[string]any{"title": titleOf(rootSummary), "kind": "root", "level": -1},
+		ID:           rootID,
+		DocID:        docID,
+		TenantID:     tenantID,
+		Variant:      common.VariantTree,
+		Content:      rootSummary,
+		Vector:       embedding[0],
+		EmbeddedText: rootSummary,
+		ParentID:     "",
+		Meta:         map[string]any{"title": titleOf(rootSummary), "kind": "root", "level": -1},
 	})
 	return nil
 }
