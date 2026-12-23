@@ -283,4 +283,7 @@ func TestFirstParagraphKeepsValidUTF8AtTheByteLimit(t *testing.T) {
 	if got := firstParagraph(strings.Repeat("a", 301)); len(got) != 300 {
 		t.Fatalf("ASCII paragraph length = %d bytes, want 300", len(got))
 	}
+	if got := firstParagraph(strings.Repeat("\x80", 301)); got != "" {
+		t.Fatalf("malformed UTF-8 paragraph = %q, want empty", got)
+	}
 }

@@ -266,7 +266,7 @@ func firstParagraph(md string) string {
 		}
 		if len(s) > 300 {
 			end := 300
-			for !utf8.RuneStart(s[end]) {
+			for end > 0 && !utf8.RuneStart(s[end]) {
 				end--
 			}
 			return s[:end]
