@@ -153,7 +153,9 @@
     --bg-component: #202025;
     --bg-input: rgba(255, 255, 255, 0.05);
     --bg-canvas: 0 0 0;
-    --bg-list: 56 56 58;
+    /* Panel surface a step above the page base, so sidebars stay darker than
+       content instead of jumping to the old toolbar grey. */
+    --bg-list: 28 28 31;
     --bg-chat-user: rgba(255, 255, 255, 0.06);
 
     /* #f6f6f7 */
@@ -163,6 +165,12 @@
     --border-default: rgba(255, 255, 255, 0.2);
     --border-accent: #ffffff;
     --border-button: rgba(255, 255, 255, 0.1);
+    /* Brighter accent + semantic hues so the indigo scale keeps contrast on
+       the dark base instead of inheriting the light-theme values. */
+    --accent-primary: 110 134 255;
+    --state-success: 74 190 138;
+    --state-warning: 224 168 76;
+    --state-error: 235 118 110;
 
     /* *-inverse: colors in light mode */
     --text-primary-inverse: 22 22 24;
