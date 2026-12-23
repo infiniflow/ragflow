@@ -25,14 +25,15 @@ import (
 	"time"
 
 	"ragflow/internal/agent/canvas"
-	_ "ragflow/internal/agent/component"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/mediacache"
 	"ragflow/internal/parser/media"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -43,6 +44,7 @@ var _ mediacache.Backend = (*kvrocks.Client)(nil)
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
 	taskID     string
+	runID      string // ingestion run identity (pipeline operation log id)
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
 	canvas  *canvas.Canvas
@@ -70,6 +72,12 @@ func WithRunTracker(t *canvas.RunTracker) PipelineOption {
 // rule). A nil client disables the RunTracker fallback.
 func WithKV(kv *kvrocks.Client) PipelineOption {
 	return func(p *Pipeline) { p.kv = kv }
+}
+
+// WithRunID binds the ingestion run identity (the pipeline operation log id)
+// so components can scope per-run work; a retried task gets a fresh run id.
+func WithRunID(runID string) PipelineOption {
+	return func(p *Pipeline) { p.runID = runID }
 }
 
 // WithDocumentID binds the pipeline's owning document so numeric progress can
@@ -171,12 +179,15 @@ func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipel
 	return p
 }
 
-// imageContextOverrides gives a shared parser the smallest image window
-// requested by its immediate consumers. Each chunker still applies its own
-// window. A consumer without a GeneralChunker window opts out of VLM context.
-func (p *Pipeline) imageContextOverrides(overrides map[string]any) map[string]any {
+// componentOverrides prepares run-level overrides against the selected canvas.
+func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 	result := cloneMapOrEmpty(overrides)
 	for id, node := range p.canvas.Components {
+		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
+			result[id] = normalizeExtractorOverrides(params, node.Obj.Params)
+		}
+
+		// Give a shared parser the smallest image window its consumers request.
 		if !strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameParser) || len(node.Downstream) == 0 {
 			continue
 		}
@@ -189,13 +200,21 @@ func (p *Pipeline) imageContextOverrides(overrides map[string]any) map[string]an
 			}
 			v := child.Obj.Params["image_context_size"]
 			childOverride, _ := overrides[target].(map[string]any)
+			strategy := child.Obj.Params[schema.ImageStrategyKey]
+			if selected, ok := childOverride[schema.ImageStrategyKey]; ok {
+				strategy = selected
+			}
+			if strategy == schema.ImageReferences {
+				budget = 0
+				break
+			}
 			if n, ok := childOverride["image_context_size"]; ok {
 				v = n
 			}
 			n, _ := schema.NumericFromAny(v)
 			budget = min(budget, max(0, int(n)))
 		}
-		orig, _ := overrides[id].(map[string]any)
+		orig, _ := result[id].(map[string]any)
 		params := cloneMapOrEmpty(orig)
 		params[schema.DOCXImageContextSize] = budget
 		result[id] = params
@@ -265,7 +284,16 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if effective := p.imageContextOverrides(overrideParams); len(effective) > 0 {
+	effective := p.componentOverrides(overrideParams)
+	enabled, err := p.prepareImageNodes(effective)
+	if err != nil {
+		return nil, err
+	}
+	if run := component.ImageUploadRunFromContext(ctx); enabled && run != nil {
+		run.Enabled = true
+		ctx = parser.WithInlineImages(ctx)
+	}
+	if len(effective) > 0 {
 		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
@@ -308,6 +336,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	// this the manifest is never populated and PurgeTask on success becomes a
 	// no-op, leaving orphaned cache entries until TTL expiry.
 	globals.SetTaskID(runCtx, p.taskID)
+	globals.SetRunID(runCtx, p.runID)
 	mediaCache := p.media
 	if mediaCache == nil && p.kv != nil {
 		mediaCache = mediacache.New(p.kv, p.taskID)

@@ -23,7 +23,7 @@ If the model provider you need is not listed, don't feel disheartened. The list 
 
 ### Select a Model Provider
 
-Go to **User settings** **>** **Model providers**. In **Available models**, select the provider you want to configure.
+Go to **Integrations > Models**. In **Available models**, select the provider you want to configure.
 
 ![Select model provider](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/select_model_provider.jpeg)
 
@@ -94,7 +94,9 @@ To add a custom model:
 
 Verify the models you plan to use with the instance's current credentials and endpoint.
 
-1. Open **User settings > Model providers**, select a provider, and open the instance you want to check.
+Verification can send actual model requests using the configured provider credentials, rather than just listing models. These requests may consume quota or incur charges; check your provider's pricing and use the search and type filters to limit batch verification to the models you need. A successful check does not guarantee every advertised capability: for example, the chat and VLM checks send a short text prompt, not an image or a tool call.
+
+1. Open **Integrations > Models**, select a provider, and open the instance you want to check.
 2. Complete the required connection fields, such as **API Key** and **Base URL**, and make sure the required models are in the instance's model list.
 3. To check one model, click the circular-arrow verification icon on its row. The button is identified as **Verify** followed by the model name.
 4. To check multiple models, use the model search and type tabs to narrow the list, then click **Verify all models**. This checks the models displayed by the active filters. Clear the search and select **All models** if you want to check the full list.
@@ -118,11 +120,11 @@ If you have configured a rerank model, it is also recommended to set a default r
 
 **Decision model** selects the default model used to judge whether retrieved passages are relevant enough to pass to the LLM. It is separate from the LLM that generates the answer and from the rerank model that scores and orders candidates. Leave it unset if you do not need this filtering.
 
-1. Add and verify a model that supports the **Decision** type under **User settings > Model providers**.
+1. Add and verify a model that supports the **Decision** type under **Integrations > Models**.
 2. Open **Set default models** and select the model in **Decision model**.
 3. Check that the selected model and provider instance are displayed in the field.
 
-For a particular Chat, you can select its decision model under **Chat setting > Advanced settings > Agentic > Decision model** and save the Chat settings. See [Chat Configuration](../chat/chat_configuration.md#agentic-settings).
+For a particular Chat, you can select its decision model under **Configuration > Advanced settings > Agentic > Decision model** and save the Configurations. See [Chat Configuration](../chat/chat_configuration.md#agentic-settings).
 
 ## Model Types and Usage
 
@@ -145,10 +147,12 @@ The following model types serve different parts of retrieval, generation, and mu
 
 ## Decision Models
 
-Decision models return typed yes/no probabilities, choices, or scores instead of chat text. Configure them under their actual provider and select the **Decision** model type. OpenAI, Gemini, AI/ML API, OpenRouter, Shengsuanyun, Nace, and local Ollama decision models use their provider-specific decision endpoints. A chat model or an OpenAI-compatible chat endpoint alone does not establish decision support.
+Decision models return typed yes/no probabilities, choices, or scores instead of chat text. Configure them under their actual provider and select the **Decision** model type. OpenAI, Gemini, AI/ML API, OpenRouter, Shengsuanyun, SiliconFlow, Nace, and local Ollama decision models use their provider-specific decision endpoints. A chat model or an OpenAI-compatible chat endpoint alone does not establish decision support.
+
+SiliconFlow supports `Kev-4b` and `SemIf` through its `/v1/systemone` endpoint. Add either model under **SILICONFLOW** with the **Decision** type. See the [SiliconFlow decision API documentation](https://docs.siliconflow.cn/docs/api/systemone-post) for availability and API status.
 
 The Categorize component and agentic-RAG relevance filter use the selected decision model's provider and instance credentials. Model verification sends a decision question and requires a valid probability before the model can be saved. A failed configured model does not silently send its input to the environment-configured remote provider.
 
-For a custom System One service, enter its base URL, use **Add custom model**, select **Decision**, and enter the actual model ID. RAGFlow does not infer which `/models` entries support System One, so the SystemOne picker may be empty until you add the model manually. The optional environment-configured RAG judge requires `RAGFLOW_DECISION_BACKEND=decision-api`, an explicit `RAGFLOW_DECISION_URL` (the complete System One endpoint), `RAGFLOW_DECISION_MODEL`, and `RAGFLOW_DECISION_KEY`.
+SystemOne defaults to the Qwen AI Platform at `https://maas.qianwenaiapi.com/compatible-mode/v1` and lists `decision-model-preview` as a **Decision** model. For a custom System One service, enter its base URL. If your model is missing from the list, use **Add custom model**, select **Decision**, and enter the model ID. The optional environment-configured RAG judge requires `RAGFLOW_DECISION_BACKEND=decision-api`, an explicit `RAGFLOW_DECISION_URL` (the complete System One endpoint), `RAGFLOW_DECISION_MODEL`, and `RAGFLOW_DECISION_KEY`.
 
 Relevance thresholds are workload- and model-dependent. Evaluate them on representative labeled passages before using a different decision model to discard retrieval results. A probability or confidence score does not authorize an external action; application rules determine what happens next.

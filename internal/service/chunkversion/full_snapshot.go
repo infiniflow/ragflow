@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
 
@@ -261,6 +262,12 @@ func ClientSnapshot(snapshot entity.JSONMap) entity.JSONMap {
 		}
 		if vectorFieldPattern.MatchString(key) {
 			continue
+		}
+		if key == "extra" && value != nil {
+			value = types.StripChunkEmbeddingInput(value)
+			if value == nil {
+				continue
+			}
 		}
 		row[key] = value
 	}

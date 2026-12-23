@@ -19,7 +19,6 @@ package indexdoc
 import (
 	"fmt"
 
-	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
@@ -120,34 +119,6 @@ func DeepCopyChunks(chunks []map[string]any) []map[string]any {
 		out[i] = cp
 	}
 	return out
-}
-
-// PrepareTextsForPipelineEmbedding extracts texts for embedding from chunks.
-// Priority: questions > summary > text.
-// Mirrors EmbeddingUtils.prepare_texts_for_dataflow_embedding()
-func PrepareTextsForPipelineEmbedding(chunks []map[string]any) []string {
-	if chunks == nil {
-		return nil
-	}
-	texts := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		text, _ := chunk["questions"].(string)
-		if text == "" {
-			text, _ = chunk["summary"].(string)
-		}
-		if text == "" {
-			chunkText, err := GetChunkTextString(chunk)
-			if err != nil {
-				common.Error("chunk[text] is not string", err)
-			} else {
-				text = chunkText
-			}
-		}
-		if text != "" {
-			texts = append(texts, text)
-		}
-	}
-	return texts
 }
 
 // GetChunkTextString returns chunk["text"] when it is a string.

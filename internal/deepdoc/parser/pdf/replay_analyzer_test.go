@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo && manual
 
 package pdf
@@ -7,6 +23,7 @@ import (
 	"image"
 	"path/filepath"
 	"sort"
+	"testing"
 
 	"ragflow/internal/deepdoc/parser/pdf/table"
 	"ragflow/internal/deepdoc/parser/pdf/tool"
@@ -213,24 +230,17 @@ func compactInts(in []int) []int {
 	return out
 }
 
-// GroupCells uses the production cross-product grouping so the replay
-// measures Go's grid assembly against Python's raw TSR components.
-func (b *PythonIntermediateTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
-	// DeepDocTableBuilder.GroupCells is receiver-independent (it only reads
-	// the passed cells), so a zero builder delegates to production logic.
-	return (&table.DeepDocTableBuilder{}).GroupCells(cells)
+// TSR exposes the replay cells through the narrow tsrClient surface so the
+// production DeepDocTableBuilder can drive assembly with them.
+func (b *PythonIntermediateTableBuilder) TSR(ctx context.Context, img image.Image) ([]pdf.TSRCell, error) {
+	return b.DetectCells(ctx, img)
 }
 
-// FinalizeGrid returns annotGrid unchanged (identity). The fake carries no
-// deferred OCR-overlay behavior, matching the production DeepDoc builder.
-func (b *PythonIntermediateTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return annotGrid
+// BuildTable satisfies the single-method TableBuilder contract by delegating
+// assembly to the production builder with the replay TSR source injected.
+func (b *PythonIntermediateTableBuilder) BuildTable(ctx context.Context, scale float64, croppedImg image.Image, match pdf.TableMatch, boxes []pdf.TextBox) pdf.TableItem {
+	return table.NewDeepDocTableBuilder(b).BuildTable(ctx, scale, croppedImg, match, boxes)
 }
-
-// AttachSpanInfo is a no-op for the fake builder.
-func (b *PythonIntermediateTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
-
-func (b *PythonIntermediateTableBuilder) Name() string { return "py-intermediate" }
 
 func maxf(a, b float64) float64 {
 	if a > b {
@@ -246,16 +256,22 @@ func minf(a, b float64) float64 {
 	return b
 }
 
-// RegisterReplayTableBuilder installs a TableBuilder factory that returns the
-// replay builder whenever the DocAnalyzer is a PythonIntermediateDocAnalyzer,
-// and otherwise falls back to the production DeepDoc builder. Safe to call
-// repeatedly; the factory is keyed on the analyzer type so it never alters
-// behavior for non-replay parses.
-func RegisterReplayTableBuilder() {
-	RegisterTableBuilder(func(doc pdf.DocAnalyzer) pdf.TableBuilder {
-		if a, ok := doc.(*PythonIntermediateDocAnalyzer); ok {
-			return &PythonIntermediateTableBuilder{analyzer: a}
-		}
-		return table.NewDeepDocTableBuilder(doc)
-	})
+// Table returns the replay table builder so parity tests inject Python's TSR
+// intermediates through the DocAnalyzer.Table() seam, without a package-level
+// TableBuilder factory.
+func (a *PythonIntermediateDocAnalyzer) Table() pdf.TableBuilder {
+	return &PythonIntermediateTableBuilder{analyzer: a}
+}
+
+// TestReplayAnalyzerTableIsReplayBuilder guards decision 3 (approach B): the
+// replay analyzer exposes its own table builder via Table(), so parity tests no
+// longer need RegisterTableBuilder to inject a factory. Today Table() returns
+// NoopTableBuilder, so no table is assembled — this test is RED until Table()
+// returns a PythonIntermediateTableBuilder.
+func TestReplayAnalyzerTableIsReplayBuilder(t *testing.T) {
+	a := &PythonIntermediateDocAnalyzer{}
+	tb := a.Table()
+	if _, ok := tb.(*PythonIntermediateTableBuilder); !ok {
+		t.Fatalf("replay analyzer Table() = %T, want *PythonIntermediateTableBuilder", tb)
+	}
 }

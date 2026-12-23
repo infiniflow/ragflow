@@ -20,8 +20,8 @@ const CanvasBackgroundStyle = {
 
 const CanvasDotsStyle = {
   backgroundImage:
-    'radial-gradient(circle, rgb(var(--text-primary)) 1px, transparent 1px)',
-  backgroundSize: '40px 40px',
+    'radial-gradient(circle, rgb(var(--text-secondary)) 1px, transparent 1px)',
+  backgroundSize: '16px 16px',
   filter: 'blur(1px)',
 };
 

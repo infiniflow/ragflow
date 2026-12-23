@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -240,5 +241,61 @@ func TestAPIListIngestionTasksOmitsDatasetIDWhenAbsent(t *testing.T) {
 		}
 	default:
 		t.Fatal("no request was sent")
+	}
+}
+
+// TestGetDatasetIDByNameSendsTheNameFilter keeps the lookup from depending on
+// the first page of an unfiltered list: past 30 datasets a match outside that
+// page was reported as missing, and the command then sent nothing at all.
+func TestGetDatasetIDByNameSendsTheNameFilter(t *testing.T) {
+	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/datasets" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query().Get("name"); got != "target" {
+			t.Errorf("name filter = %q, want %q", got, "target")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"code":0,"data":[{"id":"dataset-1","name":"target"}]}`)
+	}))
+	client.useAPIKey = true
+	c := &CLI{
+		Config: &CommandLineConfig{
+			CLIMode:         APIMode,
+			APIClientConfig: &APIModeConfig{CurrentAPIServer: "test"},
+		},
+		APIServerClientMap: map[string]*HTTPClient{"test": client},
+	}
+
+	id, err := c.getDatasetIDByName("target")
+	if err != nil {
+		t.Fatalf("getDatasetIDByName: %v", err)
+	}
+	if id != "dataset-1" {
+		t.Fatalf("id = %q, want dataset-1", id)
+	}
+}
+
+// TestGetDatasetIDByNameRejectsAmbiguousNames pins the refusal: the name is
+// unique only within a tenant, and the caller may go on to rebuild or delete
+// whatever this resolves to, so picking one of several matches is not safe.
+func TestGetDatasetIDByNameRejectsAmbiguousNames(t *testing.T) {
+	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"code":0,"data":[{"id":"dataset-1","name":"shared"},{"id":"dataset-2","name":"shared"}]}`)
+	}))
+	client.useAPIKey = true
+	c := &CLI{
+		Config: &CommandLineConfig{
+			CLIMode:         APIMode,
+			APIClientConfig: &APIModeConfig{CurrentAPIServer: "test"},
+		},
+		APIServerClientMap: map[string]*HTTPClient{"test": client},
+	}
+
+	if _, err := c.getDatasetIDByName("shared"); err == nil {
+		t.Fatal("a name matching two datasets must be rejected")
+	} else if !strings.Contains(err.Error(), "matches 2 datasets") {
+		t.Fatalf("err = %v, want it to report both matches", err)
 	}
 }

@@ -1,4 +1,6 @@
 //
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
 //  You may obtain a copy of the License at
@@ -18,9 +20,10 @@ package deepdoc
 
 import (
 	"context"
+	"ragflow/internal/common"
 	"ragflow/internal/server/bootstrap"
 )
 
-func StartServer(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs) error {
+func StartServer(ctx context.Context, serverName string, serverType common.ServerType, arguments *bootstrap.ServerArgs) error {
 	return nil
 }

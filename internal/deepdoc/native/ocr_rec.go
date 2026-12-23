@@ -20,9 +20,8 @@ package native
 
 // ocr_rec.go — OCR text recognition (PP-OCRv4 CTC) recognizer.
 //
-// Ports deepdoc/vision/ocr.py TextRecognizer.resize_norm_img and
-// deepdoc/vision/postprocess.py CTCLabelDecode, emitting the wire format from
-// deepdoc/server/adapters/ocr_adapter.py (recognize mode).
+// Implements proportional resize/pad preprocessing, CTC decoding, and wire
+// encoding for cropped text lines.
 
 import (
 	"context"
@@ -58,9 +57,7 @@ type OCRRecResult struct {
 
 // RunOCRRec recognizes a single cropped text-line image. It is equivalent to a
 // one-line batch (see RunOCRRecBatchReal): the line is resized against its own
-// wh_ratio floored at 320/48, never the batch-max, so a caller recognizing
-// lines independently gets the same result as a standalone Python
-// TextRecognizer call.
+// wh_ratio floored at 320/48, never a multi-line batch max.
 func RunOCRRec(ctx context.Context, modelDir string, img *Image) (OCRRecResult, error) {
 	chars, err := loadCharDict(filepath.Join(modelDir, "ocr.res"))
 	if err != nil {
@@ -282,10 +279,10 @@ func ocrRecCTCDecode(out []float32, chars []string) OCRRecResult {
 	for _, p := range probs {
 		meanAcc += p
 	}
-	// Match deepdoc/vision/postprocess.py CTCLabelDecode: an empty decode
-	// (no characters recognized) yields confidence 0.0, not 1.0. The old 1.0
-	// sentinel made an unreadable/blank orientation outscore a real reading,
-	// which corrupted rotation selection and any max-confidence picker.
+	// An empty CTC decode (no characters recognized) yields confidence 0.0, not
+	// 1.0. Returning a 1.0 sentinel would make an unreadable/blank orientation
+	// outscore a real reading and corrupt rotation selection or any
+	// max-confidence picker.
 	score := float32(0.0)
 	if len(probs) > 0 {
 		score = meanAcc / float32(len(probs))
@@ -296,8 +293,7 @@ func ocrRecCTCDecode(out []float32, chars []string) OCRRecResult {
 // Wire emits the Go DocAnalyzer OCR-rec format: {"output": [[[text, score]]]}.
 func (r OCRRecResult) Wire() string {
 	// Emit the real recognition confidence (mean per-char softmax prob from
-	// ocrRecCTCDecode) so the wire schema matches ocr.py's
-	// recognize_batch_with_score, 4-level nesting.
+	// ocrRecCTCDecode) in the 4-level nested recognize-batch wire schema.
 	pair := []any{r.Text, r.Score}
 	arr1 := []any{pair}
 	arr2 := []any{arr1}

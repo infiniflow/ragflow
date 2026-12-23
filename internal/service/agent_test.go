@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -959,7 +961,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 		{"default", nil, "new"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 1, tc.terms, nil, "", "", nil)
+			resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 1, tc.terms, nil, "", "", nil, 0)
 			if err != nil || code != common.CodeSuccess || resp.Total != 2 || len(resp.Canvas) != 1 {
 				t.Fatalf("merge: response=%+v code=%v err=%v", resp, code, err)
 			}
@@ -977,7 +979,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 func createAgentSessionTestConversation(t *testing.T, id, agentID, userID string, updateTime int64) {
 	t.Helper()
 	updateDate := time.UnixMilli(updateTime)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), dao.DB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), dao.DB, &entity.API4Conversation{
 		ID:       id,
 		DialogID: agentID,
 		UserID:   userID,
@@ -1101,7 +1103,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	createAgentSessionTestConversation(t, "session-1", "canvas-1", "user-1", 1000)
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", "user-1", nil, dao.ConversationHistoryUpdate{
+	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, dao.ConversationHistoryUpdate{
 		Message: map[string]interface{}{"role": "assistant", "content": "answer", "reference": map[string]interface{}{
 			"chunks":   []interface{}{map[string]interface{}{"chunk_id": "chunk", "doc_id": "document", "content_with_weight": "evidence"}},
 			"doc_aggs": []interface{}{},
@@ -1109,7 +1111,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, dao.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}
@@ -2497,7 +2499,7 @@ func TestListAgentsIncludesReleaseTime(t *testing.T) {
 		t.Fatalf("failed to seed released version: %v", err)
 	}
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil)
+	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents failed: code=%v err=%v", code, err)
 	}
@@ -2547,7 +2549,7 @@ func TestListAgents_MultiCategoryFilter(t *testing.T) {
 	}
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "dataflow_canvas,agent_canvas", "", nil)
+	resp, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "dataflow_canvas,agent_canvas", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents failed: code=%v err=%v", code, err)
 	}
@@ -2555,7 +2557,7 @@ func TestListAgents_MultiCategoryFilter(t *testing.T) {
 		t.Fatalf("multi-category filter returned total=%d rows=%d, want 3/3", resp.Total, len(resp.Canvas))
 	}
 
-	single, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "agent_canvas", "", nil)
+	single, code, err := NewAgentService().ListAgents(ctx, "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "agent_canvas", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents (single category) failed: code=%v err=%v", code, err)
 	}
@@ -2609,7 +2611,7 @@ func TestListAgents_MergesCompilationTemplateGroups(t *testing.T) {
 		t.Fatalf("failed to seed builtin group: %v", err)
 	}
 
-	resp, code, err := NewAgentService().ListAgents(serviceTestContext(t, "user-1", "tenant-1"), "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil)
+	resp, code, err := NewAgentService().ListAgents(serviceTestContext(t, "user-1", "tenant-1"), "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, "", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListAgents failed: code=%v err=%v", code, err)
 	}
@@ -2716,7 +2718,7 @@ func TestListAgents_MergedPagesKeepTimestampTiesAndTotal(t *testing.T) {
 		{[]dao.OrderTerm{{Column: "create_time"}, {Column: "id", Desc: true}}, []string{"canvas-c", "canvas-b", "canvas-a", "group-a", "group-b", "group-c"}},
 	} {
 		for page := 1; page <= 4; page++ {
-			resp, code, err := NewAgentService().ListAgents(ctx, "", page, 2, tc.terms, nil, "", "", nil)
+			resp, code, err := NewAgentService().ListAgents(ctx, "", page, 2, tc.terms, nil, "", "", nil, 0)
 			if err != nil || code != common.CodeSuccess {
 				t.Fatalf("page %d with %v: code=%v, err=%v", page, tc.terms, code, err)
 			}
@@ -2745,7 +2747,7 @@ func TestMergedAgentsPaginationRejectsOverflow(t *testing.T) {
 	createAgentSessionTestCanvas(t, "canvas", "user-1")
 	createAgentSessionTestCompilationGroup(t, "group", "user-1", "user-1", 10)
 	for _, category := range []string{"", CompilationTemplateGroupCategory} {
-		resp, code, err := NewAgentService().ListAgents(ctx, "", 1<<40, 1<<40, nil, nil, category, "", nil)
+		resp, code, err := NewAgentService().ListAgents(ctx, "", 1<<40, 1<<40, nil, nil, category, "", nil, 0)
 		if err != nil || code != common.CodeSuccess || len(resp.Canvas) != 0 || resp.Total == 0 {
 			t.Fatalf("overflow page for category %q: response=%+v code=%v err=%v", category, resp, code, err)
 		}
@@ -2931,9 +2933,8 @@ func TestUpdateAgentDSLDoesNotOverwriteLatestReleasedVersion(t *testing.T) {
 // TestResetAgentServiceOtherTenant asserts the access-denied path:
 // a canvas owned by user-2 is not visible to user-1, so the same
 // not-found error type is returned. The service layer does not
-// distinguish "missing" from "not yours" because the Python
-// handler at api/apps/restful_apis/agent_api.py:1002 emits
-// "canvas not found." for both.
+// distinguish "missing" from "not yours": both surface as
+// "canvas not found."
 func TestResetAgentServiceOtherTenant(t *testing.T) {
 	setupAgentSessionServiceTest(t)
 	createAgentSessionTestCanvas(t, "canvas-1", "user-2")
@@ -3190,5 +3191,29 @@ func TestDeleteAgentSessionItem_CanvasOwnerCanDeleteAnySession(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("canvas owner should be able to delete any session of the shared agent")
+	}
+}
+
+func TestImageStrategyDraftRelease(t *testing.T) {
+	setupAgentSessionServiceTest(t)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	svc := NewAgentService()
+	dsl := entity.JSONMap{"components": map[string]any{
+		"TokenChunker:c": map[string]any{"obj": map[string]any{"component_name": "TokenChunker", "params": map[string]any{"image_strategy": "references"}}},
+	}}
+	row, _, err := svc.CreateAgent(ctx, &CreateAgentRequest{Title: sptr("Images"), DSL: dsl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateAgent(ctx, row.ID, map[string]any{"dsl": dsl, "autosave": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []map[string]any{{"release": true, "dsl": dsl}, {"release": "true"}} {
+		if err := svc.UpdateAgent(ctx, row.ID, patch); err == nil || !strings.Contains(err.Error(), "TokenChunker:c") {
+			t.Errorf("released disconnected chunker with %v: %v", patch, err)
+		}
+	}
+	if _, err := svc.PublishAgent(ctx, row.ID, nil); err == nil || !strings.Contains(err.Error(), "TokenChunker:c") {
+		t.Errorf("published saved draft: %v", err)
 	}
 }

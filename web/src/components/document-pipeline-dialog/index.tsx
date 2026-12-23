@@ -82,20 +82,14 @@ export function DocumentPipelineDialog({
 
   const handleParserSelect = useParserSelectHandler(form);
 
-  // A pinned version that was deleted entirely is covered by the select's
-  // missing display plus the parserOptionMissing guard below, so no separate
-  // Missing banner lives here.
   const onSubmit = useCallback(
     async (data: Parameters<typeof buildSubmitData>[0]) => {
-      // A deleted pinned version/parser never reaches the backend; the
-      // missing message beside the select is already visible.
-      if (parserOptionMissing) return;
       const ret = await onOk?.(buildSubmitData(data));
       if (ret) {
         hideModal?.();
       }
     },
-    [buildSubmitData, hideModal, onOk, parserOptionMissing],
+    [buildSubmitData, hideModal, onOk],
   );
 
   const onInvalid = useCallback(
@@ -140,7 +134,7 @@ export function DocumentPipelineDialog({
                     invalid={fieldState.invalid || parserOptionMissing}
                     disabled={readOnly}
                   />
-                  <FormMessage />
+                  {!parserOptionMissing && <FormMessage />}
                   {parserOptionMissing && (
                     <p className="text-sm font-medium text-state-error">
                       {t(
@@ -153,6 +147,7 @@ export function DocumentPipelineDialog({
             />
             {showOperatorTabs && (
               <PipelineOperatorTabs
+                key={parserSelectValue}
                 nodes={operatorNodes}
                 activeTab={activeTab}
                 onTabChange={setActiveTab}
@@ -173,11 +168,9 @@ export function DocumentPipelineDialog({
           <ButtonLoading
             type="submit"
             form={FormId}
-            disabled={readOnly || saveDisabled}
+            disabled={readOnly || saveDisabled || parserOptionMissing}
             className={readOnly ? 'hidden' : undefined}
-            loading={
-              loading || (operatorNodesLoading && operatorNodes.length === 0)
-            }
+            loading={loading || operatorNodesLoading}
           >
             {t('common.save')}
           </ButtonLoading>

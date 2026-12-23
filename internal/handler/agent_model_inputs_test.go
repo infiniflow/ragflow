@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package handler
 
 import (
@@ -17,7 +35,9 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/service"
 )
 
 type modelInputDebugEnvelope struct {
@@ -64,6 +84,10 @@ func setupModelInputDebug(t *testing.T, endpoint string) (*AgentHandler, *entity
 // runModelInputDebug invokes Agent debug with the supplied raw JSON flag and
 // decodes the response envelope; an empty flag omits the option.
 func runModelInputDebug(t *testing.T, handler *AgentHandler, flag string) modelInputDebugEnvelope {
+	return runModelInputDebugAs(t, handler, flag, "u-1")
+}
+
+func runModelInputDebugAs(t *testing.T, handler *AgentHandler, flag, userID string) modelInputDebugEnvelope {
 	t.Helper()
 	extra := ""
 	if flag != "" {
@@ -71,6 +95,9 @@ func runModelInputDebug(t *testing.T, handler *AgentHandler, flag string) modelI
 	}
 	body := `{"params":{"source@content":{"value":"resolved"}}` + extra + `}`
 	c, w := componentCtx(t, http.MethodPost, "/api/v1/agents/c1/components/agent/debug", body)
+	c.Set("user", &entity.User{ID: userID})
+	c.Set("user_id", userID)
+	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), userID, "u-1"))
 	c.Params = gin.Params{{Key: "canvas_id", Value: "c1"}, {Key: "component_id", Value: "agent"}}
 	handler.DebugComponent(c)
 	var envelope modelInputDebugEnvelope
@@ -169,7 +196,7 @@ func TestDebugAgentModelInputsDefaultAndErrorContracts(t *testing.T) {
 }
 
 // TestDebugAgentModelInputsRejectsInvalidFlagAndUnauthorizedExecution checks
-// strict boolean validation and update authorization before provider execution.
+// strict boolean validation and read authorization before provider execution.
 func TestDebugAgentModelInputsRejectsInvalidFlagAndUnauthorizedExecution(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,12 +210,13 @@ func TestDebugAgentModelInputsRejectsInvalidFlagAndUnauthorizedExecution(t *test
 			t.Fatalf("flag %s accepted: %+v", flag, response)
 		}
 	}
-	// The read-side loader deliberately succeeds. The debug endpoint must still
-	// check Update against the stored canvas before any Agent/model execution.
-	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "c1").Update("user_id", "another-owner").Error; err != nil {
+	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, "u-1", "u-2"); err != nil {
 		t.Fatal(err)
 	}
-	response := runModelInputDebug(t, handler, "true")
+	// Exercise the production loader so a non-owner without a canvas read grant
+	// is rejected before the Agent component can invoke its provider.
+	handler.loader = service.NewAgentService()
+	response := runModelInputDebugAs(t, handler, "true", "u-2")
 	if response.Code != int(common.CodeOperatingError) || response.Message != canvasNoAccessMessage || response.Data != nil {
 		t.Fatalf("unauthorized result: %+v", response)
 	}

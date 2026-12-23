@@ -42,7 +42,7 @@ type ListAgentSessionsParams struct {
 	UserID         string
 	TenantID       string
 	NoHistory      bool
-	HistoryOptions ConversationHistoryOptions
+	HistoryOptions entity.ConversationHistoryOptions
 	Keywords       string
 	FromDate       *time.Time
 	ToDate         *time.Time
@@ -55,8 +55,8 @@ func NewChatSessionDAO() *ChatSessionDAO {
 }
 
 // GetByID gets chat session by ID
-func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...ConversationHistoryOptions) (*entity.ChatSession, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -72,8 +72,8 @@ func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, 
 }
 
 // GetBySessionIDAndChatID gets a chat session by session ID and chat ID.
-func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...ConversationHistoryOptions) (*entity.ChatSession, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -90,12 +90,7 @@ func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm
 
 // Create creates a new chat session
 func (dao *ChatSessionDAO) Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(conv).Error; err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, conversationMessageTable, "message", conv.ID, conv.Message)
-	})
+	return db.WithContext(ctx).Create(conv).Error
 }
 
 // UpdateByID updates a chat session by ID
@@ -148,12 +143,15 @@ func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, []string{id}); err != nil {
 			return err
 		}
+		if err := DeleteChatTurns(tx, []string{id}); err != nil {
+			return err
+		}
 		return tx.Where("id = ?", id).Delete(&entity.ChatSession{}).Error
 	})
 }
 
 // ListByResourceIDs lists sessions for a chat, optionally restricted to sessionIDs.
-func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []OrderTerm, page, pageSize int, options ...ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
+func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
 	if sessionIDs != nil && len(sessionIDs) == 0 {
 		return []*entity.ChatSession{}, 0, nil
 	}
@@ -189,7 +187,7 @@ func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, c
 	if err != nil {
 		return nil, 0, err
 	}
-	historyOptions := ConversationHistoryOptions{}
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -225,7 +223,10 @@ func (dao *ChatSessionDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.DB, d
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, ids); err != nil {
 			return err
 		}
-		result := tx.Unscoped().Where("dialog_id IN ?", dialogIDs).Delete(&entity.ChatSession{})
+		if err := DeleteChatTurns(tx, ids); err != nil {
+			return err
+		}
+		result := tx.Unscoped().Where("id IN ?", ids).Delete(&entity.ChatSession{})
 		rowsAffected = result.RowsAffected
 		return result.Error
 	})

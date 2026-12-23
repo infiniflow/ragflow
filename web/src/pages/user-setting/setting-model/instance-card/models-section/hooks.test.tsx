@@ -338,7 +338,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     );
   });
 
-  it.each(['RAGcon', 'Nace'])(
+  it.each(['RAGcon'])(
     'defers the %s draft auto-fetch without an API key',
     async (providerName) => {
       let apiKey = '';
@@ -370,6 +370,36 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
           provider_name: providerName,
           api_key: apiKey,
           base_url: baseUrl,
+        }),
+      );
+    },
+  );
+
+  it.each(['MonkeyOCR', 'MonkeyOCRv2', 'Nace'])(
+    'auto-fetches the %s draft model list on open without credentials',
+    async (providerName) => {
+      // These providers serve their models from the bundled catalog, so the
+      // draft card lists them immediately even before an api_key / base_url
+      // is entered.
+      const resolveCreds = () => ({ apiKey: '', baseUrl: undefined });
+
+      renderHook(() =>
+        useModelsCatalog({
+          providerName,
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          hideActions: false,
+          resolveCreds,
+          instanceModels: undefined,
+          apiKeyValue: '',
+          baseUrlValue: undefined,
+        }),
+      );
+
+      await waitFor(() =>
+        expect(mockListProviderModels).toHaveBeenCalledWith({
+          provider_name: providerName,
+          api_key: '',
+          base_url: undefined,
         }),
       );
     },
@@ -695,6 +725,7 @@ describe('model edit tool-calling default', () => {
         name: 'model',
         model_types: ['chat'],
         max_tokens: 0,
+        features: null,
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual(['is_tools']);
@@ -707,6 +738,7 @@ describe('model edit tool-calling default', () => {
         name: 'model',
         model_types: ['chat'],
         max_tokens: 0,
+        features: null,
         extra: { is_tools: false },
       });
     });
@@ -720,6 +752,7 @@ describe('model edit tool-calling default', () => {
         name: 'model',
         model_types: ['chat'],
         max_tokens: 0,
+        features: null,
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual([]);

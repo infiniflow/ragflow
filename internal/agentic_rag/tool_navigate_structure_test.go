@@ -12,14 +12,18 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package agentic_rag
 
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+
+	"ragflow/internal/tokenizer"
 )
 
 // fakeStructureReader returns canned compiled-structure rows per document.
@@ -113,6 +117,47 @@ func TestNavigateStructureToolDrillsStructure(t *testing.T) {
 	}
 }
 
+func TestNavigateStructuresTokenizesQueryOnce(t *testing.T) {
+	row := structureRow{KnowledgeGraphKwd: "graph", Content: `{
+		"entities":[
+			{"name":"证书管理","type":"section","description":"证书轮换周期","source_chunk_ids":["c1"]},
+			{"name":"备份策略","type":"section","source_chunk_ids":["c2"]}
+		]
+	}`}
+	reader := fakeStructureReader{byDoc: map[string][]structureRow{"d1": {row}, "d2": {row}}}
+	for _, tt := range []struct {
+		name       string
+		query      string
+		docs       []string
+		wantCalls  int
+		wantCount  string
+		wantBackup bool
+	}{
+		{"two readable documents", "证书轮换周期", []string{"missing", "d1", "d2"}, 1, `count="2"`, false},
+		{"empty terms", "...", []string{"d1", "d2"}, 1, `count="2"`, true},
+		{"no readable document", "证书轮换周期", []string{"missing"}, 0, `count="0"`, false},
+		{"no document IDs", "证书轮换周期", nil, 0, `count="0"`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			out := navigateStructures(context.Background(), "tenant", tt.query, tt.docs, []string{"kb1"}, "", reader, func(query string) []string {
+				calls++
+				return queryTerms(query)
+			})
+			t.Logf("tokenize calls = %d, want %d", calls, tt.wantCalls)
+			if calls != tt.wantCalls {
+				t.Errorf("tokenize calls = %d, want %d", calls, tt.wantCalls)
+			}
+			if !strings.Contains(out, tt.wantCount) || strings.Contains(out, "备份策略") != tt.wantBackup {
+				t.Errorf("unexpected navigation result:\n%s", out)
+			}
+			if tt.wantCount == `count="2"` && strings.Count(out, "证书管理 (section)") != 2 {
+				t.Errorf("expected relevant section in both documents:\n%s", out)
+			}
+		})
+	}
+}
+
 // TestNavigateStructureToolFlatFallback renders the whole outline when the query
 // carries no usable terms (the documented no-keyword fallback).
 func TestNavigateStructureToolFlatFallback(t *testing.T) {
@@ -198,14 +243,175 @@ func TestNavigateStructureToolRespectsDatasetScope(t *testing.T) {
 // --- Pure-function tests (no engine, no reader) ---
 
 func TestQueryTermsTokenizes(t *testing.T) {
-	got := queryTerms("The 2023 Revenue, by Segment!")
-	want := []string{"the", "2023", "revenue", "by", "segment"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("queryTerms = %v, want %v", got, want)
+	for _, tt := range []struct {
+		query string
+		want  []string
+	}{
+		{"The 2023 Revenue, by Segment!", []string{"the", "2023", "revenue", "by", "segment"}},
+		{"RUNNING running TLS_01 90", []string{"running", "running", "tls_01", "90"}},
+		{"a  x", nil},
+		{"", nil},
+		{"……！？", nil},
+		{"中", nil},
+		{"café договор", []string{"café", "договор"}},
+		{"किताब के बाद", []string{"किताब", "के", "बाद"}},
+		{"cafe\u0301", []string{"cafe\u0301"}},
+		{"\u0301\u0947", nil},
+		{"\u0301किताब", []string{"किताब"}},
+		{"か\u3099", []string{"か\u3099"}},
+	} {
+		if got := queryTerms(tt.query); !slices.Equal(got, tt.want) {
+			t.Errorf("queryTerms(%q) = %q, want %q", tt.query, got, tt.want)
+		}
 	}
-	if len(queryTerms("a  x")) != 0 { // sub-2-char tokens dropped
-		t.Errorf("sub-2-char tokens must be dropped")
+}
+
+func TestRenderTocDrilldownMultilingual(t *testing.T) {
+	nodes := []structureNode{
+		{name: "服务维护指南", desc: "Certificate rotation interval, 证书轮换周期"},
+		{name: "证书管理", desc: "TLS certificate rotation, 证书轮换及周期配置"},
+		{name: "证书轮换", desc: "Certificate rotation", sourceChunkIDs: []string{"rotation"}},
+		{name: "轮换周期", desc: "Rotation interval", sourceChunkIDs: []string{"period"}},
+		{name: "账号权限", desc: "Account access", sourceChunkIDs: []string{"account"}},
+		{name: "备份策略", desc: "Backup policy", sourceChunkIDs: []string{"backup"}},
 	}
+	rels := []structureRel{
+		{from: "服务维护指南", to: "证书管理", relType: "include"},
+		{from: "服务维护指南", to: "账号权限", relType: "include"},
+		{from: "服务维护指南", to: "备份策略", relType: "include"},
+		{from: "证书管理", to: "证书轮换", relType: "include"},
+		{from: "证书管理", to: "轮换周期", relType: "include"},
+	}
+	checkQueries := func(t *testing.T) {
+		if got := queryTerms("TLS证书，周期90天"); !slices.Contains(got, "tls") || !slices.Contains(got, "90") || nodeRelevance(got, "证书轮换周期", "") < 2 {
+			t.Errorf("mixed query terms should match TLS, 90 and the Chinese heading: %q", got)
+		}
+		for _, query := range []string{"证书轮换周期是多少", "TLS证书轮换周期", "certificate rotation interval"} {
+			t.Run(query, func(t *testing.T) {
+				var loaded []string
+				out := renderTocDrilldown(queryTerms(query), nodes, rels, func(ids []string) []chunkWithText {
+					loaded = append(loaded, ids...)
+					if slices.Contains(ids, "period") {
+						return []chunkWithText{{id: "period", text: "每90天轮换一次证书。"}}
+					}
+					return nil
+				})
+				slices.Sort(loaded)
+				t.Logf("loaded chunk IDs for %q: %v", query, loaded)
+				if !slices.Equal(loaded, []string{"period", "rotation"}) {
+					t.Errorf("loaded chunk IDs = %v, want [period rotation]; outline:\n%s", loaded, out)
+				}
+				for _, want := range []string{"证书管理", "证书轮换", "轮换周期", "[chunk period]: 每90天轮换一次证书。"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("outline missing %q:\n%s", want, out)
+					}
+				}
+				if strings.Contains(out, "账号权限") || strings.Contains(out, "备份策略") {
+					t.Errorf("outline contains unrelated branches:\n%s", out)
+				}
+			})
+		}
+		for _, query := range []string{"", "……！？", "火山喷发"} {
+			t.Run("fallback/"+query, func(t *testing.T) {
+				out := renderTocDrilldown(queryTerms(query), nodes, rels, func(ids []string) []chunkWithText {
+					t.Errorf("flat outline should not load chunks: %v", ids)
+					return nil
+				})
+				if want := renderOutline(nodes, rels); out != want {
+					t.Errorf("expected flat outline for %q, got:\n%s", query, out)
+				}
+			})
+		}
+		if got := queryTerms("RUNNING TLS_01 90 running"); !slices.Equal(got, []string{"running", "tls_01", "90", "running"}) {
+			t.Errorf("English terms = %q, want original lowercase words, numbers and duplicates", got)
+		}
+	}
+	if tokenizer.IsInitialized() {
+		t.Fatal("test requires an uninitialized tokenizer pool")
+	}
+	t.Run("no analyzer", checkQueries)
+	if got := queryTerms("证书轮换"); !slices.Equal(got, []string{"证书", "书轮", "轮换"}) {
+		t.Errorf("CJK fallback terms = %q, want overlapping bigrams", got)
+	}
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tokenizer.Close)
+	t.Cleanup(func() { tokenizer.SetEngineType("") })
+	for _, engine := range []string{"elasticsearch", "infinity"} {
+		t.Run(engine, func(t *testing.T) {
+			tokenizer.SetEngineType(engine)
+			checkQueries(t)
+			// A dictionary word longer than two characters distinguishes the
+			// real analyzer result from the CJK bigram fallback.
+			got := queryTerms("上海自来水来自长江")
+			t.Logf("dictionary terms: %q", got)
+			if !slices.Contains(got, "自来水") {
+				t.Errorf("expected dictionary term 自来水, got %q", got)
+			}
+			if got := queryTerms("自来水"); !slices.Equal(got, []string{"自来水"}) {
+				t.Errorf("single dictionary word must stay whole, got %q", got)
+			}
+			if got := queryTerms("臺灣憑證輪換"); nodeRelevance(got, "臺灣憑證", "") == 0 || nodeRelevance(got, "憑證輪換", "") == 0 {
+				t.Errorf("traditional Chinese terms must match original headings: %q", got)
+			}
+		})
+	}
+}
+
+func TestRenderTocDrilldownUnicodeEdges(t *testing.T) {
+	checkQueries := func(t *testing.T) {
+		for _, tt := range []struct {
+			query    string
+			children []structureNode
+			wantIDs  []string
+		}{
+			{
+				query: "किताब",
+				children: []structureNode{
+					{name: "किताब", sourceChunkIDs: []string{"book"}},
+					{name: "पत्रिका", sourceChunkIDs: []string{"magazine"}},
+				},
+				wantIDs: []string{"book"},
+			},
+			{
+				query: "メールサーバー",
+				children: []structureNode{
+					{name: "メール", sourceChunkIDs: []string{"mail"}},
+					{name: "サーバー", sourceChunkIDs: []string{"server"}},
+					{name: "ウルサイ", sourceChunkIDs: []string{"noise"}},
+				},
+				wantIDs: []string{"mail", "server"},
+			},
+		} {
+			t.Run(tt.query, func(t *testing.T) {
+				nodes := append([]structureNode{{name: "Manual", desc: tt.query}}, tt.children...)
+				var rels []structureRel
+				for _, child := range tt.children {
+					rels = append(rels, structureRel{from: "Manual", to: child.name, relType: "include"})
+				}
+				var loaded []string
+				out := renderTocDrilldown(queryTerms(tt.query), nodes, rels, func(ids []string) []chunkWithText {
+					loaded = append(loaded, ids...)
+					return nil
+				})
+				slices.Sort(loaded)
+				t.Logf("query=%q terms=%q loaded=%v", tt.query, queryTerms(tt.query), loaded)
+				if !slices.Equal(loaded, tt.wantIDs) {
+					t.Fatalf("loaded chunk IDs = %v, want %v; outline:\n%s", loaded, tt.wantIDs, out)
+				}
+			})
+		}
+	}
+	if tokenizer.IsInitialized() {
+		t.Fatal("test requires an uninitialized tokenizer pool")
+	}
+	t.Run("no analyzer", checkQueries)
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tokenizer.Close)
+	t.Run("native analyzer", checkQueries)
 }
 
 func TestExtractJSONObjectToleratesProse(t *testing.T) {
@@ -383,7 +589,7 @@ func TestNavigateStructureQueryOnlyAppliesBoundDocumentScope(t *testing.T) {
 	installFakeStructureReader(t, fakeStructureReader{byDoc: map[string][]structureRow{"d1": {graphRow()}}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	if _, err := tool.InvokableRun(ctx, `{"query":"q"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -400,7 +606,7 @@ func TestNavigateStructureQueryOnlyWithEmptyDocumentScopeSkipsTheRoute(t *testin
 	installFakeStructureReader(t, fakeStructureReader{byDoc: map[string][]structureRow{"d1": {graphRow()}}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := WithConversationKey(withDocumentScope(context.Background(), []string{}), "test-nav-structure-empty-doc-scope")
+	ctx := WithConversationKey(WithDocumentScope(context.Background(), []string{}), "test-nav-structure-empty-doc-scope")
 	out, err := tool.InvokableRun(ctx, `{"query":"q"}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
@@ -572,7 +778,7 @@ func TestNavigateStructureToolRejectsDocumentOutsideBoundScope(t *testing.T) {
 	}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_ids":["d2"]}`)
 	if err != nil {
 		t.Fatalf("out-of-scope document must not abort the loop: %v", err)
@@ -591,7 +797,7 @@ func TestNavigateStructureToolReadsOnlyTheBoundDocument(t *testing.T) {
 	}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_ids":["d1"]}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)

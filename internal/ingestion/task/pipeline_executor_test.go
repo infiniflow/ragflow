@@ -27,7 +27,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
@@ -35,6 +34,7 @@ import (
 	"ragflow/internal/ingestion"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	indexdoc "ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/testutil"
 )
 
 // =============================================================================
@@ -191,7 +191,7 @@ func makeTaskCtx() *TaskContext {
 
 func setupPipelineExecutorTestDB(t *testing.T) func() {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

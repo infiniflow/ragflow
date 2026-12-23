@@ -19,6 +19,7 @@ package agentic_rag
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,8 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
 
 // resetDecisionBackend clears the memoised backend so a test can choose the
@@ -403,5 +406,61 @@ func TestDecisionJudgeDispatchesToDecisionBackend(t *testing.T) {
 	v = decisionJudge(context.Background(), "q", []string{"passage"})
 	if v[0].Judged || !v[0].Useful {
 		t.Errorf("a timed-out judgement must keep the passage: %+v", v[0])
+	}
+}
+
+// usageCaptureDriver records the usage passed into Decide. Embedding the
+// interface satisfies the rest of ModelDriver; the error stops askBatch right
+// after the call, before any response parsing is needed.
+type usageCaptureDriver struct {
+	models.ModelDriver
+	got *common.ModelUsage
+}
+
+func (d *usageCaptureDriver) Decide(_ context.Context, _ *string, _ *models.DecideRequest, _ *models.APIConfig, usage *common.ModelUsage) (*models.DecideResponse, error) {
+	d.got = usage
+	return nil, errors.New("stop after capturing usage")
+}
+
+func TestDecisionBackendUsageAttribution(t *testing.T) {
+	b := &decisionBackend{
+		model:        "decision-model",
+		key:          "sk-test",
+		providerName: "openai",
+		instanceID:   "inst-1",
+	}
+
+	ctx := withDecisionScope(context.Background(), "tenant-scope", "chat-1", "user-scope")
+	usage := b.usageForCall(ctx)
+	if usage.UserID != "user-scope" || usage.TenantID != "tenant-scope" {
+		t.Fatalf("scope identity = %q/%q, want user-scope/tenant-scope", usage.UserID, usage.TenantID)
+	}
+	if usage.ModelName != "decision-model" || usage.ProviderName != "openai" || usage.InstanceID != "inst-1" {
+		t.Fatalf("model attribution = %+v", usage)
+	}
+	if usage.APIKey != "sk-test" || usage.Type != "decision" || usage.StartAt.IsZero() {
+		t.Fatalf("usage metadata = %+v", usage)
+	}
+
+	ctx = permission.WithIdentity(context.Background(), "user-perm", "tenant-perm")
+	usage = b.usageForCall(ctx)
+	if usage.UserID != "user-perm" || usage.TenantID != "tenant-perm" {
+		t.Fatalf("permission fallback = %q/%q, want user-perm/tenant-perm", usage.UserID, usage.TenantID)
+	}
+
+	ctx = permission.WithIdentity(withDecisionScope(context.Background(), "tenant-scope", "chat-1", "user-scope"), "user-perm", "tenant-perm")
+	usage = b.usageForCall(ctx)
+	if usage.UserID != "user-scope" || usage.TenantID != "tenant-scope" {
+		t.Fatalf("scope must override permission identity: got %q/%q", usage.UserID, usage.TenantID)
+	}
+
+	capture := &usageCaptureDriver{}
+	b.driver = capture
+	_, _ = b.askBatch(withDecisionScope(context.Background(), "tenant-1", "chat-1", "user-7"), "q", "", []string{"passage"})
+	if capture.got == nil {
+		t.Fatal("askBatch must pass a non-nil ModelUsage to the driver")
+	}
+	if capture.got.UserID != "user-7" || capture.got.TenantID != "tenant-1" {
+		t.Fatalf("driver usage = %q/%q, want user-7/tenant-1", capture.got.UserID, capture.got.TenantID)
 	}
 }

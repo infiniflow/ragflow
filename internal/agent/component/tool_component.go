@@ -75,6 +75,13 @@ func (c *ToolBackedComponent) Outputs() map[string]string { return c.spec.Output
 func (c *ToolBackedComponent) GetInputForm() map[string]any { return c.spec.InputForm }
 
 func (c *ToolBackedComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	if resolver, ok := c.tool.(agenttool.ComponentInputResolver); ok {
+		resolved, err := resolver.ResolveComponentInputs(ctx, inputs)
+		if err != nil {
+			return nil, fmt.Errorf("agent: %s: %w", c.name, err)
+		}
+		inputs = resolved
+	}
 	argsJSON, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, fmt.Errorf("agent: %s: encode inputs: %w", c.name, err)
@@ -143,22 +150,27 @@ var toolComponentRegistrations = []struct {
 	{componentName: "Datacircle", toolName: "datacircle"},
 	{componentName: "DuckDuckGo", toolName: "duckduckgo"},
 	{componentName: "Email", toolName: "email"},
+	{componentName: "ExaSearch", toolName: "exa"},
 	{componentName: "ExeSQL", toolName: "execute_sql"},
+	{componentName: "GainflowSearch", toolName: "gainflow"},
 	{componentName: "Google", toolName: "google"},
 	{componentName: "GoogleScholar", toolName: "google_scholar"},
 	{componentName: "KeenableSearch", toolName: "keenable"},
+	{componentName: "OctenSearch", toolName: "octen"},
 	{componentName: "PerplexitySearch", toolName: "perplexity"},
 	{componentName: "PubMed", toolName: "pubmed"},
 	{componentName: "QueritContents", toolName: "querit_contents"},
 	{componentName: "QueritSearch", toolName: "querit_search"},
 	{componentName: "Search1APICrawl", toolName: "search1api_crawl"},
 	{componentName: "Search1APISearch", toolName: "search1api"},
+	{componentName: "SearchApiSearch", toolName: "searchapi"},
 	{componentName: "SearXNG", toolName: "searxng"},
 	{componentName: "SofyaSearch", toolName: "sofya"},
 	{componentName: "SpecStreamExtract", toolName: "specstream_extract"},
 	{componentName: "SpecStreamSearch", toolName: "specstream"},
 	{componentName: "TavilySearch", toolName: "tavily"},
 	{componentName: "TavilyExtract", toolName: "tavily_extract"},
+	{componentName: "TinyFishSearch", toolName: "tinyfish"},
 	{componentName: "WenCai", toolName: "wencai"},
 	{componentName: "Wikipedia", toolName: "wikipedia"},
 	{componentName: "YahooFinance", toolName: "yahoo_finance"},

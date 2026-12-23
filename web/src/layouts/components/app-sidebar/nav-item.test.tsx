@@ -1,9 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { LucidePlug } from 'lucide-react';
 import { Link, MemoryRouter } from 'react-router';
-import { CollapsibleNavGroup } from './nav-item';
+import { CollapsibleNavGroup, NavItemLink } from './nav-item';
 import { McpIcon, ModelIcon } from './nav-icons';
+import { NavItems, NavItemKey } from './navigation';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -50,6 +67,27 @@ function renderGroup(initialPath: string) {
   );
 }
 
+describe('NavItemLink', () => {
+  it('opens Studio with the Compilation tab selected', () => {
+    const studioItem = NavItems.find((item) => item.key === NavItemKey.Studio)!;
+
+    render(
+      <MemoryRouter initialEntries={['/agents?canvas_category=agent_canvas']}>
+        <TooltipProvider>
+          <NavItemLink item={studioItem} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'sidebar.studio' }),
+    ).toHaveAttribute(
+      'href',
+      '/agents?canvas_category=compilation_template_group',
+    );
+  });
+});
+
 describe('CollapsibleNavGroup children', () => {
   it('renders each child with its own icon', () => {
     renderGroup('/integrations/model');
@@ -61,7 +99,7 @@ describe('CollapsibleNavGroup children', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'MCP' }).querySelector('svg'),
-    ).toHaveClass('size-4', 'scale-[1.2]');
+    ).toHaveClass('size-5', 'scale-[1.2]');
     expect(
       screen
         .getByRole('link', { name: 'Model' })
@@ -92,6 +130,11 @@ describe('CollapsibleNavGroup children', () => {
     expect(
       document.getElementById('integrations-nav-children'),
     ).not.toHaveClass('md:ps-2.5');
+    // Children share the top-level rail geometry so their icons line up.
+    expect(screen.getByRole('link', { name: 'Model' })).toHaveClass('size-10');
+    expect(
+      screen.getByRole('link', { name: 'Model' }).querySelector('svg'),
+    ).toHaveClass('size-5');
   });
 });
 

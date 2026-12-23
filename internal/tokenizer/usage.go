@@ -22,12 +22,6 @@
 // via RecordRunTokenUsage. At the end of the run, the service layer
 // reads the accumulated totals and emits them in the workflow_finished
 // SSE event.
-//
-// This mirrors Python's common.token_utils:
-//   - token_usage_sink ContextVar → context.Context + runUsageKey
-//   - langfuse_run_attrs ContextVar → context.Context + runAttrsKey
-//   - record_run_token_usage() → RecordRunTokenUsage(ctx, ...)
-//   - usage_from_response() → UsageFromMap(raw)
 package tokenizer
 
 import (
@@ -245,7 +239,6 @@ func UsagePhase(ctx context.Context) string {
 // spelling (promptTokens/completionTokens/totalTokens) that some providers
 // return. Missing fields default to 0; total_tokens falls back to
 // prompt+completion when absent. Returns zeros when no usage found.
-// Mirrors Python's common.token_utils.usage_from_response().
 func UsageFromMap(raw map[string]interface{}) (promptTokens, completionTokens, totalTokens int) {
 	if raw == nil {
 		return 0, 0, 0

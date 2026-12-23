@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package handler
 
@@ -31,7 +32,9 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 // setupGroupHandlerDB migrates the minimal schema for the compilation template
@@ -42,7 +45,7 @@ func setupGroupHandlerDB(t *testing.T) *gorm.DB {
 	// A shared-cache memory database keeps the transaction's connection and the
 	// pool's other connections on the same schema.
 	dsn := "file:" + url.QueryEscape(t.Name()) + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -52,6 +55,9 @@ func setupGroupHandlerDB(t *testing.T) *gorm.DB {
 		&entity.Tenant{},
 	); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
+	}
+	if err = testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare compilation template group permission fixture: %v", err)
 	}
 	origDB := dao.DB
 	dao.DB = db
@@ -64,6 +70,7 @@ func newCompilationTemplateGroupHandlerRouter() *gin.Engine {
 	h := NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
 	r := gin.New()
 	r.POST("/api/v1/compilation-template-groups", func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "user-1"})
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 		h.Save(c)
 	})

@@ -19,8 +19,10 @@ package dao
 import (
 	"context"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // File2DocumentDAO file to document mapping data access object
@@ -35,13 +37,13 @@ func NewFile2DocumentDAO() *File2DocumentDAO {
 func (dao *File2DocumentDAO) GetKBInfoByFileID(ctx context.Context, db *gorm.DB, fileID string) ([]map[string]interface{}, error) {
 	var results []map[string]interface{}
 
-	rows, err := db.WithContext(ctx).Model(&entity.File{}).
+	query := db.WithContext(ctx).Model(&entity.File{}).
 		Select("knowledgebase.id, knowledgebase.name, file2document.document_id").
 		Joins("JOIN file2document ON file2document.file_id = ?", fileID).
 		Joins("JOIN document ON document.id = file2document.document_id").
 		Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").
-		Where("file.id = ?", fileID).
-		Rows()
+		Where("file.id = ?", fileID)
+	rows, err := permission.ApplyDatasetAvailability(ctx, db, query, "knowledgebase.id").Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -88,5 +90,15 @@ func (dao *File2DocumentDAO) DeleteByDocumentID(ctx context.Context, db *gorm.DB
 
 // Create inserts a new file2document mapping record.
 func (dao *File2DocumentDAO) Create(ctx context.Context, db *gorm.DB, mapping *entity.File2Document) error {
-	return db.WithContext(ctx).Create(mapping).Error
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if mapping.FileID != nil {
+			var file entity.File
+			// Serialize new links with File Manager rename and deletion.
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+				Select("id").Where("id = ?", *mapping.FileID).Take(&file).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(mapping).Error
+	})
 }

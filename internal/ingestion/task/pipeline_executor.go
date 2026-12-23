@@ -157,6 +157,10 @@ type noRefreshChunkInserter interface {
 // fulltext analyzer, so the dataset language has to travel with it.
 func insertChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language string, meta chunkversion.SnapshotMeta, anchor *parseBaselineAnchor) InsertFunc {
 	return func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error) {
+		// Compiled rows ride in this stream and are replaced whole on every
+		// recompile. Their review verdict is written by the review endpoint, not
+		// by the compiler, so it has to be handed back before the write.
+		kccommon.CarryOver(ctx, eng, baseName, datasetID, chunks)
 		var (
 			ids []string
 			err error
@@ -176,6 +180,9 @@ func insertChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language string
 // document task is acknowledged and its completion event is published.
 func insertFinalChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language string, meta chunkversion.SnapshotMeta, anchor *parseBaselineAnchor) InsertFunc {
 	return func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error) {
+		// Same reason as the incremental path: the final batch can still carry
+		// compiled rows, and writing them whole would drop their verdict.
+		kccommon.CarryOver(ctx, eng, baseName, datasetID, chunks)
 		ids, err := eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
 		recordParseBaseline(ctx, db, anchor, datasetID, meta, chunks, err)
 		return ids, err
@@ -188,9 +195,10 @@ func insertFinalChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language s
 // It is reserved once per run and shared by every batch: a parse writes its
 // chunks batch by batch, and a reservation per batch would spend a number each
 // time, pushing the dataset's version far past the few history rows it actually
-// gains. The version that closes the run is recorded on this same number (see
-// docStateUpdater.apply), so one parse advances the dataset by one version and
-// the history has no gap.
+// gains. The version row itself is written only when the run closes and succeeds
+// (see docStateUpdater.apply), on this same number: a parse that fails leaves no
+// version behind, and the baselines it did write are rows no version names, which
+// a replay ignores (see chunkversion.LatestRowsAt).
 //
 // Batches may be written concurrently, so the number is taken under a lock: two
 // batches must not reserve twice.
@@ -275,6 +283,8 @@ func NewPipelineExecutor(
 	if deps == nil {
 		return nil, fmt.Errorf("pipeline executor: nil dependency bundle")
 	}
+	// The anchor only carries the number, never the row: a parse writes its version
+	// when it closes and succeeds, so a failed run leaves no version behind.
 	anchor := &parseBaselineAnchor{}
 	svc := &PipelineExecutor{
 		taskCtx:       taskCtx,
@@ -362,12 +372,32 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		s.canvasID = correctedID
 	}
 	var savePreview func(context.Context)
+	var run *component.ImageUploadRun
+	pipelineCtx := ctx
 	if !s.taskCtx.IsDebug() {
 		s.persistResolvedPipeline(context.WithoutCancel(ctx))
 		ctx, savePreview = component.PrepareDocumentPreview(ctx, s.deps.DB, s.taskCtx.Doc)
+		var cache chunkcache.Store
+		if s.deps.KV != nil {
+			cache = s.deps.KV
+		}
+		run = component.NewImageUploadRun(s.taskCtx.IngestionTask, cache)
+		pipelineCtx = component.WithImageUploadRun(ctx, run)
 	}
-
-	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
+	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(pipelineCtx, dsl)
+	if run != nil && run.Enabled {
+		ctx = pipelineCtx
+		var previous []entity.ImageRefOwner
+		if doc := s.taskCtx.Doc; err == nil && doc.ChunkNum > 0 {
+			var collectErr error
+			previous, collectErr = chunkversion.CollectImageRefs(ctx, s.deps.Engine, s.indexWriter.baseName, doc.KbID, doc.ID)
+			if collectErr != nil {
+				s.finishImageRun(ctx, run, nil)
+				return nil, fmt.Errorf("collect previous chunk image references: %w", collectErr)
+			}
+		}
+		defer s.finishImageRun(ctx, run, previous)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -434,15 +464,14 @@ func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) cont
 }
 
 func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
-	if pipelineOutput == nil {
-		s.purgeRunState(ctx)
-		return nil, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	chunks := indexdoc.NormalizeChunks(pipelineOutput)
+	if err := s.prepareRecordChunks(ctx, chunks); err != nil {
+		return nil, err
+	}
 	if len(chunks) == 0 {
 		s.purgeRunState(ctx)
 		return nil, nil
@@ -508,10 +537,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
 	if indexWriteErr != nil {
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
+			component.ImageUploadRunFromContext(ctx).DeferSettlement()
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
 		}
 		return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
 	}
+	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
 	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
 		return nil, err
 	}
@@ -634,6 +665,11 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	started := time.Now()
+	if run := component.ImageUploadRunFromContext(ctx); run != nil && run.Enabled {
+		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName); err != nil {
+			return err
+		}
+	}
 	finish := agentruntime.TrackIO(ctx, "Indexer", "Delete partial write", fmt.Sprintf("count=%d", len(ids)))
 	_, err := s.deleteChunksFunc(
 		cleanupCtx,
@@ -675,8 +711,14 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 			defer historyCancel()
 			// No actor: the chunks are cancelled by a failed index write, not by a
 			// user's removal.
-			chunkversion.AppendTombstones(
-				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, "")
+			if err := chunkversion.AppendTombstones(
+				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, ""); err != nil {
+				common.Warn("Ingestion: failed to record the chunks a failed index write cancelled",
+					zap.String("dataset_id", s.taskCtx.Doc.KbID),
+					zap.String("document_id", s.taskCtx.Doc.ID),
+					zap.Int64("dataset_version", datasetVersion),
+					zap.Error(err))
+			}
 		}
 	}
 	return nil
@@ -994,7 +1036,13 @@ func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context
 		// one. Without it the previous baseline would keep describing products the
 		// parse just dropped, and a restore would resurrect them.
 		if version := s.historyAnchor.Version(); version > 0 {
-			chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], "")
+			if err := chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], ""); err != nil {
+				common.Warn("Ingestion: failed to record the stale compiled rows a parse dropped",
+					zap.String("dataset_id", s.taskCtx.Doc.KbID),
+					zap.String("document_id", s.taskCtx.Doc.ID),
+					zap.Int64("dataset_version", version),
+					zap.Error(err))
+			}
 		}
 	}
 	return nil
@@ -1241,8 +1289,8 @@ var ErrMissingRunIdentity = errors.New("pipeline log id is required")
 
 // ErrPipelineVersionMissing is the single multi-version Missing sentinel. It is
 // defined once in the dao package (dao.ErrPipelineVersionMissing) and re-exported
-// here so the service and task layers share one identity (review: merge the
-// duplicate service/task sentinels into one implementation).
+// here so the service and task layers share one identity instead of duplicating
+// sentinels across packages.
 var ErrPipelineVersionMissing = dao.ErrPipelineVersionMissing
 
 // RecordPipelineLog persists a pipeline operation log without requiring
@@ -1465,15 +1513,11 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, canvasID strin
 	}
 	common.Info(fmt.Sprintf("load canvas %s, name %s", canvasID, canvasTitle))
 
-	// dataflow canvases are versioned (design section 6.2). An explicit pin
-	// resolves that exact version; an empty pin resolves the latest version.
-	// A missing or mis-owned version maps to ErrPipelineVersionMissing so the
-	// parse task fails and the file enters an unparseable Missing state (C4).
 	if canvas.CanvasCategory == "dataflow_canvas" {
-		// Dataflow canvases are versioned (design section 6.2). An explicit pin
-		// resolves that exact version; an empty pin resolves the latest published
-		// version. A missing or mis-owned version returns ErrPipelineVersionMissing
-		// so the parse task fails and the file enters an unparseable Missing state.
+		// Dataflow canvases are versioned. An explicit pin resolves that exact
+		// version; an empty pin resolves the latest published version. A missing
+		// or mis-owned version returns ErrPipelineVersionMissing so the parse
+		// task fails and the file enters an unparseable Missing state.
 		raw, resolvedVersionID, verr := dao.LoadCanvasVersionDSL(ctx, s.deps.DB, canvasID, s.taskCtx.PipelineVersionID)
 		if verr != nil {
 			return "", "", verr
@@ -1559,9 +1603,14 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
 		pipelineID = s.taskCtx.IngestionTask.ID
 	}
+	runID := ""
+	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.PipelineLogID != nil {
+		runID = *s.taskCtx.IngestionTask.PipelineLogID
+	}
 	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID,
 		pipelinepkg.WithProgressSink(s.progressSink),
 		pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID),
+		pipelinepkg.WithRunID(runID),
 		pipelinepkg.WithKV(s.deps.KV))
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
@@ -1651,5 +1700,21 @@ func datasetSnapshotMeta(taskCtx *TaskContext) chunkversion.SnapshotMeta {
 	return chunkversion.SnapshotMeta{
 		EmbeddingID: taskCtx.KB.EmbdID,
 		Language:    datasetLanguage(taskCtx),
+	}
+}
+
+func (s *PipelineExecutor) finishImageRun(ctx context.Context, run *component.ImageUploadRun, previous []entity.ImageRefOwner) {
+	doc := s.taskCtx.Doc
+	index := s.indexWriter.baseName
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	reclaim := func(refs []entity.ImageRefOwner) error {
+		return chunkversion.ReclaimImageRefs(cleanupCtx, s.deps.Engine, index, doc.KbID, doc.ID, refs)
+	}
+	if err := run.Settle(cleanupCtx, reclaim); err != nil {
+		common.Warn("Failed to settle chunk image uploads", zap.Error(err))
+	}
+	if err := reclaim(previous); err != nil {
+		common.Warn("Could not reclaim replaced chunk image references", zap.Error(err))
 	}
 }

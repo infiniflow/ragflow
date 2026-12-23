@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Media dispatch runs image OCR, table structure recognition, optional vision
@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -36,6 +37,8 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	imageparser "ragflow/internal/deepdoc/parser/image"
+	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
+	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
@@ -102,12 +105,12 @@ func maybeDispatchImage(
 	if !ok {
 		return parser.ParseResult{}, false, nil
 	}
-	method := getStringOr(setup, "parse_method", "")
-	_, hasOCRFlag := setup["ocr_enabled"].(bool)
-	// ocr_enabled is the OCR switch. Legacy setups omit it and encode the same
-	// choice in parse_method: "ocr"/empty selects local OCR, any other value is
-	// a VLM model reference that also implies OCR is off. The selection itself
-	// lives in imageSetupRunsOCR (parser.go), shared with Check().
+	// The image setup reaches this point in the unified contract (normalized at
+	// the parser boundary): parse_method is an engine token, layout_recognizer
+	// is the engine's instance/model reference, and image_vision_model_id is the
+	// per-image VLM override. Direct callers must supply the same shape.
+	engine := strings.TrimSpace(getStringOr(setup, "parse_method", "deepdoc"))
+	instanceRef := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
 	useOCR := imageSetupRunsOCR(setup)
 	release, err := parser.AcquireImageMedia(ctx)
 	if err != nil {
@@ -136,7 +139,6 @@ func maybeDispatchImage(
 	var rasterizedMIME string
 	var rasterizedData []byte
 	var svgTranscodeErr error
-	ocrModelID := strings.TrimSpace(getStringOr(setup, "ocr_model_id", ""))
 	if isSVG {
 		text, err = extractSVGText(ctx, binary)
 		if err != nil {
@@ -159,20 +161,20 @@ func maybeDispatchImage(
 		}
 		if len(rasterizedData) > 0 && useOCR && strings.TrimSpace(text) == "" {
 			var img image.Image
-			if ocrModelID == "" {
+			if engine == "deepdoc" {
 				img, ocrErr = decodeDispatchImage(rasterizedData, true)
 			}
 			if ocrErr == nil {
-				text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, rasterizedData, release)
+				text, blocks, ocrErr = runImageOCR(ctx, db, engine, instanceRef, inputs, img, rasterizedData, release)
 			}
 		}
 	} else {
-		img, err := decodeDispatchImage(binary, useOCR && ocrModelID == "")
+		img, err := decodeDispatchImage(binary, useOCR && engine == "deepdoc")
 		if err != nil {
 			return parser.ParseResult{}, true, err
 		}
 		if useOCR {
-			text, blocks, ocrErr = runImageOCR(ctx, db, ocrModelID, inputs, img, binary, release)
+			text, blocks, ocrErr = runImageOCR(ctx, db, engine, instanceRef, inputs, img, binary, release)
 		}
 	}
 	release()
@@ -203,6 +205,9 @@ func maybeDispatchImage(
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image SVG rasterization unavailable: %v", svgTranscodeErr))
 	}
 	if ocrErr != nil {
+		if errors.Is(ocrErr, errImageInstanceResolution) {
+			return parsed, true, ocrErr
+		}
 		parsed.Warnings = append(parsed.Warnings, fmt.Sprintf("image OCR unavailable: %v", ocrErr))
 	} else if isSVG && strings.TrimSpace(text) == "" && !hasTables {
 		parsed.Warnings = append(parsed.Warnings, "image SVG contains no text")
@@ -225,12 +230,17 @@ func maybeDispatchImage(
 		// Vision providers take raster images; raw SVG is not sent to them.
 		parsed.Warnings = append(parsed.Warnings, "image VLM enhancement skipped: SVG is not rasterized for vision models")
 	} else if enableVisionEnhancement {
-		// A setup with an explicit ocr_enabled switch always uses the global
-		// vision settings. Only legacy setups (no switch) carry the VLM model
-		// reference in parse_method, which also disabled OCR by construction.
+		// The per-image VLM reference overrides the global model only while OCR
+		// is off — that is what the control's help text promises, and OCR-on
+		// captions should follow the global choice. The stored override is kept
+		// so turning OCR off again restores it. Empty means "use the global
+		// vlm.llm_id"; parse_method is an engine token, never a VLM selector.
+		// describeImage resolves the tenant default when neither is set.
 		imageVision := vision
-		if !hasOCRFlag && !useOCR {
-			imageVision.modelID = method
+		if !useOCR {
+			if ref := strings.TrimSpace(getStringOr(setup, "image_vision_model_id", "")); ref != "" {
+				imageVision.modelID = ref
+			}
 		}
 		description, warnings := describeImage(ctx, db, imageData, getStringOr(inputs, "tenant_id", ""), setup, inputs, imageVision)
 		parsed.Warnings = append(parsed.Warnings, warnings...)
@@ -262,31 +272,62 @@ func maybeDispatchImage(
 // runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
 // model against one image. When a remote OCR model is selected, release is
 // called early so media admission does not span database lookup or network I/O.
+// errImageInstanceResolution marks a failure to resolve an explicitly selected
+// DeepDoc instance. Unlike an OCR execution failure it is a configuration error
+// and must fail the parse instead of being downgraded to a warning. A failure
+// with an empty reference is treated as an OCR execution failure and degrades to
+// a warning at the dispatch boundary (maybeDispatchImage).
+var errImageInstanceResolution = errors.New("deepdoc instance resolution failed")
+
+// resolveImagePageServiceHook resolves a page-level parser for the image path.
+// A nil result keeps the in-process analyzer path; a routing build installs it
+// so remote instances use the unified /parse/page protocol.
+var resolveImagePageServiceHook = func(_ context.Context, _ *gorm.DB, _ string, _ string) (deepdocpdf.PageParser, error) {
+	// The default (non-routing) build parses images in-process through the same
+	// PageParser seam as PDF; a local parser here keeps runImageOCR on the single
+	// unified pipeline. A routing build replaces this hook to select remote.
+	return deepdocpdf.NewLocalPageParser(
+		deepdocpdf.NewParser(deepdoctype.DefaultParserConfig()),
+		deepdoctype.NativeDocAnalyzerFactory,
+	), nil
+}
+
 func runImageOCR(
 	ctx context.Context,
 	db *gorm.DB,
-	ocrModelID string,
+	engine string,
+	instanceRef string,
 	inputs map[string]any,
 	img image.Image,
 	rawBytes []byte,
 	release func(),
 ) (string, []imageparser.Block, error) {
-	if ocrModelID == "" {
-		analyzer, err := parser.GetDocAnalyzer()
-		if err != nil {
-			return "", nil, err
+	if engine != "paddleocr" {
+		ref := strings.TrimSpace(instanceRef)
+		tenantID := getStringOr(inputs, "tenant_id", "")
+		// Remote instances use the unified page-level service. A nil parser
+		// violates the hook contract and fails loud below.
+		if pageParser, perr := resolveImagePageServiceHook(ctx, db, tenantID, ref); perr != nil {
+			if ref != "" {
+				return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, perr)
+			}
+			return "", nil, perr
+		} else if pageParser != nil {
+			finish := agentruntime.TrackIO(ctx, "DeepDOC", "image page parse", "media=image")
+			blocks, err := imageparser.ParseViaPageService(ctx, img, pageParser)
+			finish()
+			if err != nil {
+				return "", nil, err
+			}
+			return imageBlockText(blocks), blocks, nil
 		}
-		finish := agentruntime.TrackIO(ctx, "DeepDOC", "image OCR", "media=image")
-		blocks, err := imageparser.Parse(ctx, img, analyzer)
-		finish()
-		if err != nil {
-			return "", nil, err
-		}
-		return imageBlockText(blocks), blocks, nil
+		// The unified page-service hook always returns a parser, so reaching
+		// here would mean a resolver returned (nil, nil) — fail loud.
+		return "", nil, fmt.Errorf("%w: no image page parser resolved", errImageInstanceResolution)
 	}
 	release()
 	finish := agentruntime.TrackIO(ctx, "Parser", "OCR model", "media=image backend=selected")
-	text, err := extractSelectedImageOCR(ctx, db, getStringOr(inputs, "tenant_id", ""), ocrModelID, rawBytes)
+	text, err := extractSelectedImageOCR(ctx, db, getStringOr(inputs, "tenant_id", ""), instanceRef, rawBytes)
 	finish()
 	return text, nil, err
 }
@@ -396,9 +437,8 @@ func describeImage(
 	// --- Optional VLM description ---
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
-	// setup's lang is not consulted here: it is an OCR engine input (see
-	// pdf_vision_dispatch.go) and its old implicit default was the subject of
-	// issue #20727.
+	// setup's lang is not consulted here because it is an OCR engine input
+	// (see pdf_vision_dispatch.go).
 	lang := resolveVisionLanguage(inputs, vision.language)
 	if tenantID == "" {
 		return "", []string{"image VLM enhancement skipped: tenant ID is missing"}
@@ -619,38 +659,4 @@ func writeTempAudioFile(filename string, binary []byte) (string, error) {
 		return "", err
 	}
 	return tmp.Name(), nil
-}
-
-// videoMIME maps common video filename extensions to MIME types
-// for constructing base64 data URIs. Retained as a reference for the
-// future real video-parsing implementation (provider-specific frame
-// extraction / inline_data / file://); not currently used because
-// maybeDispatchVideo returns an explicit unsupported error.
-func videoMIME(filename string) string {
-	dot := strings.LastIndex(filename, ".")
-	if dot == -1 {
-		return "video/mp4"
-	}
-	switch strings.ToLower(filename[dot+1:]) {
-	case "mp4":
-		return "video/mp4"
-	case "avi":
-		return "video/x-msvideo"
-	case "mkv":
-		return "video/x-matroska"
-	case "mov":
-		return "video/quicktime"
-	case "wmv":
-		return "video/x-ms-wmv"
-	case "flv":
-		return "video/x-flv"
-	case "webm":
-		return "video/webm"
-	case "mpeg", "mpg":
-		return "video/mpeg"
-	case "3gp":
-		return "video/3gpp"
-	default:
-		return "video/mp4"
-	}
 }

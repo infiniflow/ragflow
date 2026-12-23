@@ -216,6 +216,22 @@ func TestMemoryStorage_CopyMove(t *testing.T) {
 		t.Fatalf("destination missing after Move")
 	}
 
+	// Move onto itself keeps the object and reports success; a self-move
+	// of a missing object still reports failure.
+	if !ms.Move(ctx, "dst2", "k3", "dst2", "k3") {
+		t.Fatalf("Move onto itself returned false on existing object")
+	}
+	got, err = ms.Get(ctx, "dst2", "k3")
+	if err != nil {
+		t.Fatalf("object missing after Move onto itself: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("content after Move onto itself = %q, want payload", got)
+	}
+	if ms.Move(ctx, "dst2", "missing", "dst2", "missing") {
+		t.Fatalf("Move onto itself returned true on missing object")
+	}
+
 	// Copy/Move on missing source returns false.
 	if ms.Copy(ctx, "src", "k", "dst", "k4") {
 		t.Fatalf("Copy on missing source returned true")

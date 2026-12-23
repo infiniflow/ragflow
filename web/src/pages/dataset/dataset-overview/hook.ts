@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import {
   useGetPaginationWithRouter,
@@ -8,7 +24,7 @@ import {
   listDataPipelineLogDocument,
 } from '@/services/knowledge-service';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { LogTabs } from './dataset-common';
 import { IFileLogList, IOverviewTotal } from './interface';
@@ -47,17 +63,27 @@ const useFetchOverviewTotal = () => {
 };
 
 const useFetchFileLogList = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { searchString, handleInputChange } = useHandleSearchChange();
   const { pagination, setPagination } = useGetPaginationWithRouter();
   const { filterValue, setFilterValue, handleFilterSubmit } =
     useHandleFilterSubmit();
   const { id } = useParams();
-  const [active, setActive] = useState<(typeof LogTabs)[keyof typeof LogTabs]>(
-    LogTabs.FILE_LOGS,
+  const type = searchParams.get('type');
+  const active =
+    type === LogTabs.DATASET_LOGS || type === LogTabs.DATASOURCE_LOGS
+      ? type
+      : LogTabs.FILE_LOGS;
+  const setActive = useCallback(
+    (tab: LogTabs) => {
+      if (tab === active) return;
+      const params = new URLSearchParams(searchParams);
+      params.set('type', tab);
+      setSearchParams(params);
+    },
+    [active, searchParams, setSearchParams],
   );
   const knowledgeBaseId = searchParams.get('id') || id;
-  const logType = active === LogTabs.DATASET_LOGS ? 'dataset' : 'file';
   const isDataSourceLogs = active === LogTabs.DATASOURCE_LOGS;
   const { data } = useQuery<IFileLogList>({
     queryKey: DatasetOverviewKeys.logs(
@@ -84,7 +110,7 @@ const useFetchFileLogList = () => {
           page: pagination.current,
           page_size: pagination.pageSize,
           keywords: searchString,
-          log_type: logType,
+          log_type: active,
           ...filterValue,
         },
       );

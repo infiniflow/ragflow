@@ -50,7 +50,7 @@ import (
 // is deliberately DB-independent: it owns the compile schema but not the model
 // resolution or the storage engine. The DepsResolver seam is injected here, at
 // the task-package level, so the component never imports internal/service
-// directly (which would invert the dependency direction — see PORT_PLAN.md §4).
+// directly (which would invert the dependency direction).
 //
 // The component returns its compiled knowledge units as chunk-aligned docs merged
 // into the upstream chunk stream, so it needs no separate writer: the caller
@@ -84,6 +84,7 @@ func init() {
 	kc.SetDepsResolver(newKnowledgeCompilerDepsResolver())
 	kc.SetGroupResolver(newKnowledgeCompilerGroupResolver())
 	kc.SetTemplateResolver(newKnowledgeCompilerTemplateResolver())
+	kc.SetBuiltinCompilerResolver(newKnowledgeCompilerBuiltinResolver())
 	knowledge_compile.SetWikiDirtyCompiler(compileDirtyWikiDocument)
 	// The four version recorders are installed by the build that keeps dataset
 	// history. Without them the compile batches record nothing, and the batch
@@ -298,6 +299,9 @@ func findCompilerParams(value any) map[string]any {
 	case entity.JSONMap:
 		return findCompilerParams(map[string]any(typed))
 	case map[string]any:
+		if _, hasBuiltin := typed["builtin_compiler_id"]; hasBuiltin {
+			return copyStringAnyMap(typed)
+		}
 		if _, hasGroup := typed["compilation_template_group_id"]; hasGroup {
 			return copyStringAnyMap(typed)
 		}
@@ -322,7 +326,35 @@ func findCompilerParams(value any) map[string]any {
 	return nil
 }
 
+// isWikiCompilerKind reports whether a resolved template kind selects the wiki
+// compiler. wiki_page is the legacy spelling kept in older template rows.
+func isWikiCompilerKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "wiki", "wiki_page":
+		return true
+	}
+	return false
+}
+
 func resolveWikiTemplateIDs(ctx context.Context, tenantID string, params map[string]any) ([]string, error) {
+	// builtin_compiler_id wins over the template selectors, exactly as the
+	// component resolves it. It must be answered here too: otherwise an
+	// incremental wiki recompile would see "no wiki template" and clear the
+	// document's wiki rows.
+	if builtinID, ok := params["builtin_compiler_id"].(string); ok && strings.TrimSpace(builtinID) != "" {
+		builtin, err := service.BuiltinTemplateByID(strings.TrimSpace(builtinID))
+		if err != nil {
+			return nil, err
+		}
+		kind := builtin.Kind
+		if configured, ok := builtin.Config["kind"].(string); ok && strings.TrimSpace(configured) != "" {
+			kind = configured
+		}
+		if !isWikiCompilerKind(kind) {
+			return nil, nil
+		}
+		return []string{builtin.ID}, nil
+	}
 	ids := make([]string, 0)
 	if templateID, ok := params["compilation_template_id"].(string); ok && strings.TrimSpace(templateID) != "" {
 		ids = append(ids, strings.TrimSpace(templateID))
@@ -351,7 +383,7 @@ func resolveWikiTemplateIDs(ctx context.Context, tenantID string, params map[str
 		if configured, ok := template.Config["kind"].(string); ok && strings.TrimSpace(configured) != "" {
 			kind = configured
 		}
-		if strings.EqualFold(strings.TrimSpace(kind), "wiki") || strings.EqualFold(strings.TrimSpace(kind), "wiki_page") {
+		if isWikiCompilerKind(kind) {
 			wikiIDs = append(wikiIDs, template.ID)
 		}
 	}
@@ -724,20 +756,23 @@ func wikiMapVectorSizeResolver(tenantID, datasetID string) func(context.Context)
 		if err != nil {
 			return 0, fmt.Errorf("Wiki MAP chunk store: load dataset %s: %w", datasetID, err)
 		}
-		embedder := &kcEmbedder{factory: modelFactory, tenantID: tenantID, embdID: datasetEmbeddingID(kb)}
+		embedder := &kcEmbedder{
+			factory:  modelFactory,
+			tenantID: tenantID,
+			embdID:   datasetEmbeddingID(kb),
+			db:       kcWiringDeps.DB,
+		}
 		return embedderVectorSize(ctx, embedder)
 	}
 }
 
-// datasetEmbeddingID mirrors embedding binding for a compile task
-// kb.tenant_embd_id wins, else kb.embd_id, and an empty id leaves the embedder to
-// its tenant-default fallback.
+// datasetEmbeddingID returns the dataset's embedding model reference for a
+// compile task. embd_id is the authoritative column (backfilled to a
+// tenant_model row id); an empty value leaves the embedder to its tenant-default
+// fallback.
 func datasetEmbeddingID(kb *entity.Knowledgebase) string {
 	if kb == nil {
 		return ""
-	}
-	if kb.TenantEmbdID != nil && strings.TrimSpace(*kb.TenantEmbdID) != "" {
-		return *kb.TenantEmbdID
 	}
 	return kb.EmbdID
 }
@@ -803,17 +838,66 @@ func newKnowledgeCompilerGroupResolver() kc.GroupResolver {
 // returns its id, kind (which selects the Go variant via common.KindToVariant),
 // and config (the template "content"). Without it, any config carrying
 // compilation_template_id would fail loudly at runtime.
+//
+// A published model compiles from its immutable snapshot rather than from the
+// working config. That is the whole point of the version table: an edit takes
+// effect when it is published, not when it is saved, so a draft in progress
+// cannot silently change what the corpus is extracted against. Version 0 means
+// nothing has ever been published (every template that predates the model
+// lifecycle), and those still compile from the config they carry.
 func newKnowledgeCompilerTemplateResolver() kc.TemplateResolver {
 	tmplDAO := dao.NewCompilationTemplateDAO()
+	versionDAO := dao.NewCompilationTemplateVersionDAO()
 	return func(ctx context.Context, db *gorm.DB, tenantID, templateID string) (kc.TemplateInfo, error) {
 		t, err := tmplDAO.GetTemplate(ctx, db, tenantID, templateID)
 		if err != nil {
+			// Built-in templates live on disk, not in the table. A canvas node
+			// that references one by id (the memory pipeline selects
+			// memory_notes / memory_facts this way) resolves here instead of
+			// failing because the row was never materialized.
+			if builtin, berr := service.BuiltinTemplateByID(templateID); berr == nil {
+				return kc.TemplateInfo{
+					ID:     builtin.ID,
+					Kind:   builtin.Kind,
+					Config: map[string]any(builtin.Config),
+				}, nil
+			}
 			return kc.TemplateInfo{}, err
 		}
+		config := map[string]any(t.Config)
+		if t.Version > 0 {
+			snapshot, err := versionDAO.GetByVersion(ctx, db, tenantID, templateID, t.Version)
+			if err != nil {
+				return kc.TemplateInfo{}, fmt.Errorf("knowledge_compiler: load published model %s@%d: %w", templateID, t.Version, err)
+			}
+			config = map[string]any(snapshot.Config)
+		}
 		return kc.TemplateInfo{
-			ID:     t.ID,
-			Kind:   t.Kind,
-			Config: map[string]any(t.Config),
+			ID:      t.ID,
+			Kind:    t.Kind,
+			Config:  config,
+			Version: t.Version,
+		}, nil
+	}
+}
+
+// newKnowledgeCompilerBuiltinResolver builds the production
+// BuiltinCompilerResolver. A builtin_compiler_id names a compiler definition
+// shipped with the product (the YAML templates under
+// internal/ingestion/knowledge_compile/templates), so it resolves from disk and
+// never from the tenant's compilation_template table: the same saved canvas must
+// compile the same way for every tenant, and a user template that happens to
+// share the id must not shadow it.
+func newKnowledgeCompilerBuiltinResolver() kc.BuiltinCompilerResolver {
+	return func(_ context.Context, id string) (kc.TemplateInfo, error) {
+		builtin, err := service.BuiltinTemplateByID(id)
+		if err != nil {
+			return kc.TemplateInfo{}, fmt.Errorf("knowledge_compiler: unknown builtin_compiler_id %q: %w", id, err)
+		}
+		return kc.TemplateInfo{
+			ID:     builtin.ID,
+			Kind:   builtin.Kind,
+			Config: map[string]any(builtin.Config),
 		}, nil
 	}
 }
@@ -1043,11 +1127,15 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 	// Group failover: a gp- reference whose member fails any batch flips
 	// inactive and the whole Encode replays once on the next member. A
 	// rejected payload fails identically on any member and must not flip
-	// one — hence the shared failover canRetry predicate. An empty
-	// embdID resolves the tenant default (never a group reference), so the
-	// failover call degrades to a plain resolve+invoke.
+	// one — hence the shared failover canRetry predicate. When embdID is
+	// empty, use the tenant default reference itself so a gp- default keeps
+	// its failover provenance instead of being collapsed to one member.
+	modelRef, err := e.failoverModelRef(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out [][]float32
-	err := dao.InvokeWithGroupFailover(ctx, e.db, e.tenantID, entity.ModelTypeEmbedding, e.embdID,
+	err = dao.InvokeWithGroupFailover(ctx, e.db, e.tenantID, entity.ModelTypeEmbedding, modelRef,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
 			return e.resolveModel(ctx)
 		}, nil,
@@ -1076,10 +1164,9 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 // kcEncodeBatches slices inputs into per-provider batches: providers cap the
 // per-request input count and reject larger batches rather than chunking
 // internally. The batch size is resolved from the model's capability
-// (all_models.json batch_size, added by #17877/#17878) via
-// EmbeddingModel.ResolveBatchSize, which falls back to a conservative default.
-// Batches are fanned out on the shared compiler pool and concatenated back in
-// input order.
+// (batch_size in all_models.json) via EmbeddingModel.ResolveBatchSize, which
+// falls back to a conservative default. Batches are fanned out on the shared
+// compiler pool and concatenated back in input order.
 func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []string) ([][]float32, error) {
 	config := &models.EmbeddingConfig{}
 	batchSize := mdl.ResolveBatchSize()
@@ -1124,29 +1211,43 @@ func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []st
 	return out, nil
 }
 
-// resolveModel returns the embedding model to embed with. It prefers the
-// explicitly configured embedding_model; when the caller left it unset, it falls
-// back to the tenant's default embedding model (mirrors , which uses the
-// KB/tenant's configured embedding model for wiki compilation). A clear error is
-// returned only when neither is available, so a KB with no embedding model fails
-// loudly instead of silently producing empty vectors.
-func (e *kcEmbedder) resolveModel(ctx context.Context) (*models.EmbeddingModel, error) {
-	if embdID := strings.TrimSpace(e.embdID); embdID != "" {
-		embeddingModel, err := e.factory.NewEmbeddingModel(permission.WithTenantID(ctx, e.tenantID), embdID)
-		if err != nil {
-			return nil, fmt.Errorf("knowledge_compiler: resolve embedding model: %w", err)
-		}
-		if embeddingModel == nil {
-			return nil, fmt.Errorf("knowledge_compiler: embedding model %q is unavailable", embdID)
-		}
-		return embeddingModel, nil
+// failoverModelRef returns the reference used by the group failover
+// orchestrator. A configured embedding_model wins. When it is empty, the
+// tenant default is read as a raw reference so a gp- default stays eligible
+// for failover instead of being silently pinned to its first member.
+func (e *kcEmbedder) failoverModelRef(ctx context.Context) (string, error) {
+	if ref := strings.TrimSpace(e.embdID); ref != "" {
+		return ref, nil
 	}
-	embeddingModel, err := e.factory.NewDefaultEmbeddingModel(permission.WithTenantID(ctx, e.tenantID))
+	ref, err := e.factory.DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, e.tenantID), entity.ModelTypeEmbedding)
 	if err != nil {
-		return nil, fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set: %w", err)
+		return "", fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set: %w", err)
+	}
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set")
+	}
+	return strings.TrimSpace(ref), nil
+}
+
+// resolveModel returns the embedding model to embed with. It prefers the
+// explicitly configured embedding_model; when the caller left it unset, it uses
+// the tenant's default embedding model reference. A clear error is returned only
+// when neither is available, so a KB with no embedding model fails loudly
+// instead of silently producing empty vectors.
+func (e *kcEmbedder) resolveModel(ctx context.Context) (*models.EmbeddingModel, error) {
+	ref, err := e.failoverModelRef(ctx)
+	if err != nil {
+		return nil, err
+	}
+	embeddingModel, err := e.factory.NewEmbeddingModel(permission.WithTenantID(ctx, e.tenantID), ref)
+	if err != nil {
+		if embdID := strings.TrimSpace(e.embdID); embdID == "" {
+			return nil, fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set: %w", err)
+		}
+		return nil, fmt.Errorf("knowledge_compiler: resolve embedding model: %w", err)
 	}
 	if embeddingModel == nil {
-		return nil, fmt.Errorf("knowledge_compiler: embedding_model is required (tenant default embedding model unavailable)")
+		return nil, fmt.Errorf("knowledge_compiler: embedding model %q is unavailable", ref)
 	}
 	return embeddingModel, nil
 }
@@ -1386,8 +1487,13 @@ func canonicalWikiStagingValue(value any) string {
 }
 
 // recordWikiStagingVersions puts the regenerated staging rows on the dataset
-// timeline at the version of the edit that caused the regeneration, not at the
-// version current when the worker eventually runs.
+// timeline.
+//
+// Inside a compile batch they wait for the version the batch closes, together with
+// the dataset-level rows, the retractions and the compile pointer: a restore of
+// that version then finds the pages, the plan they came from and the rows beside
+// them. Outside a batch - a caller that writes pages without one - they take the
+// version of the edit, which is the only version they can name.
 func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.WikiDirtyRequest, rows []map[string]any) error {
 	if kcWiringDeps.DB == nil || len(rows) == 0 {
 		return nil
@@ -1399,6 +1505,13 @@ func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.Wi
 	if kb == nil {
 		return nil
 	}
+	language := ""
+	if kb.Language != nil {
+		language = *kb.Language
+	}
+	if knowledge_compile.RecordWikiStagingChanges(ctx, request.DatasetID, request.DocumentID, kb.EmbdID, language, rows) {
+		return nil
+	}
 	version := request.SourceVersion
 	if version <= 0 {
 		// A row written before the column existed: the dataset's current version
@@ -1408,19 +1521,20 @@ func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.Wi
 	if version <= 0 {
 		return nil
 	}
-	language := ""
-	if kb.Language != nil {
-		language = *kb.Language
-	}
 	return chunkversion.AppendWikiStagingVersions(ctx, kcWiringDeps.DB, request.DatasetID, version,
 		chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID, Language: language}, rows)
 }
 
-// recordWikiStagingRemovals puts the retracted staging pages on the timeline at
-// the version of the edit that caused the regeneration, the same version their
-// rewritten siblings carry.
+// recordWikiStagingRemovals puts the retracted staging pages on the timeline.
+//
+// Inside a compile batch they wait for the version the batch closes, under the same
+// number as the pages it rewrote; outside one they take the version of the edit,
+// the same version their rewritten siblings carried before the batch owned this.
 func recordWikiStagingRemovals(ctx context.Context, request knowledge_compile.WikiDirtyRequest, ids []string) error {
 	if kcWiringDeps.DB == nil || len(ids) == 0 {
+		return nil
+	}
+	if knowledge_compile.RecordWikiStagingRemovals(ctx, request.DatasetID, request.DocumentID, ids) {
 		return nil
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, request.DatasetID)
@@ -1437,6 +1551,12 @@ func recordWikiStagingRemovals(ctx context.Context, request knowledge_compile.Wi
 	if version <= 0 {
 		return nil
 	}
-	chunkversion.AppendTombstones(ctx, kcWiringDeps.DB, request.DatasetID, request.DocumentID, version, ids, "")
+	if err := chunkversion.AppendTombstones(ctx, kcWiringDeps.DB, request.DatasetID, request.DocumentID, version, ids, ""); err != nil {
+		appcommon.Warn("Wiki dirty compile: failed to record the removed products",
+			zap.String("dataset_id", request.DatasetID),
+			zap.String("document_id", request.DocumentID),
+			zap.Int64("dataset_version", version),
+			zap.Error(err))
+	}
 	return nil
 }

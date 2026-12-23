@@ -37,6 +37,7 @@ type DocumentService struct {
 	ingestionTaskSvc    *service.IngestionTaskService
 	docEngine           engine.DocEngine
 	metadataSvc         *service.MetadataService
+	metadataFieldDAO    *dao.DatasetMetadataFieldDAO
 	taskDAO             *dao.TaskDAO
 	file2DocumentDAO    *dao.File2DocumentDAO
 	fileDAO             *dao.FileDAO
@@ -61,6 +62,7 @@ func NewDocumentService() *DocumentService {
 		kbDAO:               dao.NewKnowledgebaseDAO(),
 		docEngine:           engine.Get(),
 		metadataSvc:         service.NewMetadataService(),
+		metadataFieldDAO:    dao.NewDatasetMetadataFieldDAO(),
 		taskDAO:             dao.NewTaskDAO(),
 		file2DocumentDAO:    dao.NewFile2DocumentDAO(),
 		fileDAO:             dao.NewFileDAO(),
@@ -79,26 +81,30 @@ type UpdateDocumentRequest struct {
 
 // DocumentResponse document response
 type DocumentResponse struct {
-	ID                      string                      `json:"id"`
-	Name                    *string                     `json:"name,omitempty"`
-	KbID                    string                      `json:"kb_id"`
-	ParserID                string                      `json:"parser_id"`
-	PipelineID              *string                     `json:"pipeline_id,omitempty"`
-	PipelineVersionID       *string                     `json:"pipeline_version_id,omitempty"`
-	PipelineVersionOutdated bool                        `json:"pipeline_version_outdated"`
-	Type                    string                      `json:"type"`
-	SourceType              string                      `json:"source_type"`
-	CreatedBy               string                      `json:"created_by"`
-	Location                *string                     `json:"location,omitempty"`
-	Size                    int64                       `json:"size"`
-	TokenNum                int64                       `json:"token_num"`
-	ChunkNum                int64                       `json:"chunk_num"`
-	Progress                float64                     `json:"progress"`
-	ProgressMsg             *string                     `json:"progress_msg,omitempty"`
-	LatestIngestionEvent    *service.IngestionEventItem `json:"latest_ingestion_event,omitempty"`
-	ProcessBeginAt          *time.Time                  `json:"process_begin_at,omitempty"`
-	ProcessDuration         float64                     `json:"process_duration"`
-	Suffix                  string                      `json:"suffix"`
+	ID                      string  `json:"id"`
+	Name                    *string `json:"name,omitempty"`
+	KbID                    string  `json:"kb_id"`
+	ParserID                string  `json:"parser_id"`
+	PipelineID              *string `json:"pipeline_id,omitempty"`
+	PipelineVersionID       *string `json:"pipeline_version_id,omitempty"`
+	PipelineVersionOutdated bool    `json:"pipeline_version_outdated"`
+	Type                    string  `json:"type"`
+	SourceType              string  `json:"source_type"`
+	CreatedBy               string  `json:"created_by"`
+	Location                *string `json:"location,omitempty"`
+	// SourceLocator is the document's path inside a zero-copy source. The
+	// dataset list shows its directory part so a flat list still reveals the
+	// folder structure the source has.
+	SourceLocator        *string                     `json:"source_locator,omitempty"`
+	Size                 int64                       `json:"size"`
+	TokenNum             int64                       `json:"token_num"`
+	ChunkNum             int64                       `json:"chunk_num"`
+	Progress             float64                     `json:"progress"`
+	ProgressMsg          *string                     `json:"progress_msg,omitempty"`
+	LatestIngestionEvent *service.IngestionEventItem `json:"latest_ingestion_event,omitempty"`
+	ProcessBeginAt       *time.Time                  `json:"process_begin_at,omitempty"`
+	ProcessDuration      float64                     `json:"process_duration"`
+	Suffix               string                      `json:"suffix"`
 	// RestoredVersion is the dataset version the content was replayed from, null
 	// for content a parse produced. Read with ChunkNum it says whether the
 	// restore brought chunks back.
@@ -141,8 +147,8 @@ type UpdateDatasetDocumentRequest struct {
 	// the template stands in.
 	ParserConfigDefaults map[string]any `json:"parser_config_defaults,omitempty"`
 	MetaFields           map[string]any `json:"meta_fields"`
-	// PipelineVersionID pins the document to a specific dataflow canvas version
-	// (design section 5/C2). Empty/omitted means the latest version is used.
+	// PipelineVersionID pins the document to a specific dataflow canvas version.
+	// Empty/omitted means the latest version is used.
 	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
@@ -189,12 +195,11 @@ var (
 
 	// ErrPreviewDocumentNotFound covers both "document row missing" and
 	// "caller may not read this document" so the preview endpoint cannot be
-	// used to probe foreign document IDs. Mirrors the Python preview route.
+	// used to probe foreign document IDs.
 	ErrPreviewDocumentNotFound = errors.New("document not found")
 	// ErrPreviewFileEmpty marks a document whose backing object has zero
-	// bytes; the handler maps it to Python's "This file is empty."
-	// preview response, so the sentinel text itself is never sent to
-	// clients.
+	// bytes; the handler maps it to the "This file is empty." preview
+	// response, so the sentinel text itself is never sent to clients.
 	ErrPreviewFileEmpty = errors.New("preview file empty")
 	// ErrPreviewNotReady marks a type whose preview artifact has not been
 	// generated yet, typically because ingestion is still running or failed.
@@ -239,6 +244,30 @@ type IngestDocumentRequest struct {
 	Run     interface{} `json:"run" binding:"required"`
 	Delete  bool        `json:"delete"`
 	ApplyKB bool        `json:"apply_kb"`
+	// Outcome, when set, receives what this call actually did per document.
+	// Ingest skips documents that already hold an active task, and completed
+	// ones when Delete is false, so a caller that reports progress cannot count
+	// the request instead of the result.
+	Outcome *IngestOutcome `json:"-"`
+}
+
+// IngestOutcome is the per-document result of one Ingest call. Started holds
+// the ids a new parse was enqueued for; Skipped holds the ids left alone.
+type IngestOutcome struct {
+	Started []string
+	Skipped []string
+}
+
+func (o *IngestOutcome) start(id string) {
+	if o != nil {
+		o.Started = append(o.Started, id)
+	}
+}
+
+func (o *IngestOutcome) skip(id string) {
+	if o != nil {
+		o.Skipped = append(o.Skipped, id)
+	}
 }
 
 // StartParseOptions controls StartParseDocuments behavior.
@@ -255,6 +284,9 @@ type StartParseOptions struct {
 	ApplyKB bool
 	// RerunWithDelete clears prior chunks/tasks/counters before reparsing.
 	RerunWithDelete bool
+	// ContinueOnRequestCancel lets an HTTP reparse finish cleanup and enqueue
+	// after the request is canceled. It applies only with RerunWithDelete.
+	ContinueOnRequestCancel bool
 }
 
 // GetMetadataSummaryRequest request for metadata summary
@@ -283,7 +315,7 @@ type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
-	ValueType string      `json:"valueType,omitempty"`
+	ValueType string      `json:"value_type,omitempty"`
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.

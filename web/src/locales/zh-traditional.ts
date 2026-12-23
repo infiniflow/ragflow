@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -12,7 +28,7 @@ export default {
       namePlaceholder: '請輸入名稱',
       nameSlashError: '名稱不能包含 "/"',
       next: '下一步',
-      create: '創建',
+      create: '建立',
       edit: '編輯',
       configuration: '配置',
       upload: '上傳',
@@ -45,6 +61,74 @@ export default {
       add: '添加',
       owner: '擁有者',
       running: '執行中...',
+      confirm: '確認',
+      back: '返回',
+      noResults: '找不到結果',
+      selectPlaceholder: '請選擇',
+      selectAll: '全選',
+      deleteThem: '確定要刪除這些項目嗎？',
+      removeIt: '確定要移除此項目嗎？',
+      removeThem: '確定要移除這些項目嗎？',
+      yes: '是',
+      no: '否',
+      top: '前 {{top}} 筆',
+      renameDescription: '為此項目輸入新名稱。',
+      stop: '停止',
+      resume: '繼續',
+      descriptionPlaceholder: '請輸入描述',
+      descriptionMaxLength: '描述最多 {{max}} 個字元。',
+      prev: '上一頁',
+      createdAt: '建立時間',
+      russian: '俄語',
+      indonesian: '印尼語',
+      indonesia: '印尼語',
+      spanish: '西班牙語',
+      vietnamese: '越南語',
+      japanese: '日語',
+      german: '德語',
+      french: '法語',
+      italian: '義大利語',
+      turkish: '土耳其語',
+      dutch: '荷蘭語',
+      slovak: '斯洛伐克語',
+      czech: '捷克語',
+      readOnly: '唯讀',
+      viewMore: '查看更多',
+      viewLess: '收合',
+      modelUnavailable: '所選模型無法使用（已刪除或沒有權限），請改選其他模型',
+      clear: '清除',
+      previous: '上一步',
+      remove: '移除',
+      search: '搜尋',
+      reset: '重設',
+      noDataFound: '找不到資料。',
+      searchOrEnterToAdd: '搜尋，或輸入後按 Enter 新增',
+      noData: '目前沒有資料',
+      promptPlaceholder: '請輸入內容，或用 / 快速插入變數。',
+      selected: '已選取',
+      seeAll: '查看全部',
+      bulkOperate: '批次操作',
+      documentPreview: {
+        htmlTitle: 'HTML 文件預覽',
+        emailHtmlTitle: '電子郵件 HTML 內文預覽',
+        decodeFailed: '文件內容解碼失敗',
+        emailParseFallback: '無法解析這封電子郵件，已改為顯示原始內容。',
+        from: '寄件者',
+        to: '收件者',
+        cc: '副本',
+        date: '日期',
+        noSubject: '（無主旨）',
+        emptyEmailBody: '（沒有內文）',
+        attachments: '附件（{{count}}）',
+        unnamedAttachment: '未命名的附件',
+      },
+      mcp: {
+        namePlaceholder: '我的 MCP 伺服器',
+        nameRequired:
+          '長度須為 1–64 個字元，只能包含英文字母、數字、連字號和底線。',
+        urlPlaceholder: 'https://api.example.com/v1/mcp',
+        tokenPlaceholder: '例如 eyJhbGciOiJIUzI1Ni...',
+      },
     },
     login: {
       login: '登入',
@@ -60,12 +144,16 @@ export default {
       signUpTip: '已經有帳戶？',
       nicknameLabel: '名稱',
       nicknamePlaceholder: '請輸入名稱',
-      register: '創建賬戶',
+      register: '建立帳戶',
       continue: '繼續',
       title: '開始構建您的智能助手',
       description:
-        '免費註冊以探索頂級 RAG 技術。創建知識庫和人工智能來增強您的業務',
+        '免費註冊以探索頂級 RAG 技術。建立知識庫和人工智慧來增強您的業務',
       review: '來自 500 多條評論',
+      loginTitle: '登入您的帳戶',
+      signUpTitle: '建立帳戶',
+      start: '立即開始',
+      seeAll: '查看全部',
     },
     header: {
       knowledgeBase: '知識庫',
@@ -73,22 +161,54 @@ export default {
       register: '註冊',
       signin: '登入',
       home: '首頁',
-      setting: '用戶設置',
+      setting: '用戶設定',
       logout: '登出',
       fileManager: '文件管理',
       flow: '智能體',
       search: '搜尋',
       welcome: '歡迎來到',
+      skills: 'Skills',
+      dataset: '知識庫',
+      memories: '記憶',
+      discord: 'Discord',
+      github: 'GitHub',
+      help: '說明',
+      teamInvitation: '團隊邀請',
     },
     knowledgeList: {
       welcome: '歡迎回來',
       description: '今天我們要使用哪個知識庫？',
-      createKnowledgeBase: '創建知識庫',
+      createKnowledgeBase: '建立知識庫',
       name: '名稱',
       namePlaceholder: '請輸入名稱',
       doc: '文件',
-      searchKnowledgePlaceholder: '搜索',
+      searchKnowledgePlaceholder: '搜尋',
       noMoreData: `That's all. Nothing more.`,
+      builtInTemplate: '內建模板',
+      ingestionPipeline: 'Ingestion pipeline',
+      parserRequired: '請選擇分塊方法',
+      dataFlowRequired: '請選擇資料流',
+      dataSource: '資料來源',
+      dataSourceStandard: '標準',
+      dataSourceStandardHint: '建立後再上傳檔案',
+      dataSourceFolder: '本機資料夾',
+      dataSourceFolderHint: '就地建立索引，不複製檔案（桌面版）',
+      folderPath: '資料夾',
+      folderPathPlaceholder: '請選擇資料夾',
+      pickFolder: '選擇…',
+      pickFolderUnavailable: '這裡無法開啟資料夾選擇視窗，請直接輸入絕對路徑。',
+      folderBrowserTitle: '選擇資料夾',
+      folderBrowserHint:
+        '瀏覽執行桌面版後端的電腦，選擇要就地建立索引的資料夾。',
+      folderBrowserRoots: '磁碟區',
+      folderBrowserUp: '上一層',
+      folderBrowserSelect: '選擇這個資料夾',
+      folderBrowserEmpty: '沒有子資料夾',
+      folderBrowserLoading: '正在讀取資料夾…',
+      folderBrowserFailed: '無法讀取這個資料夾。',
+      attachFolderFailed:
+        '知識庫已建立，但無法連結資料夾；請開啟知識庫重新新增來源。',
+      folderPathRequired: '請先選擇本機資料夾',
     },
     knowledgeDetails: {
       infoFields: {
@@ -110,7 +230,7 @@ export default {
       doc: '文件',
       datasetDescription: '😉 解析成功後才能問答哦。',
       addFile: '新增文件',
-      searchFiles: '搜索文件',
+      searchFiles: '搜尋文件',
       localFiles: '本地文件',
       emptyFiles: '新建空文件',
       webCrawl: '網頁抓取',
@@ -127,7 +247,7 @@ export default {
       processDuration: '過程持續時間',
       progressMsg: '進度消息',
       testingDescription:
-        '執行檢索：確保你的設定可以從資料庫正確地召回文字區塊。請注意這裡的改動不會被自動保存。如果你調整了這裡的默認設置，比如關鍵詞相似度權重，請務必在聊天助手設置或者召回算子設置處同步更新相關設置。',
+        '執行檢索：確保你的設定可以從資料庫正確地召回文字區塊。請注意這裡的改動不會被自動保存。如果你調整了這裡的預設設定，比如關鍵詞相似度權重，請務必在聊天助手設定或者召回算子設定處同步更新相關設定。',
       similarityThreshold: '相似度閾值',
       similarityThresholdTip:
         'RAGFlow 在檢索時會使用加權關鍵詞相似度與加權向量餘弦相似度的組合；選擇重排序模型時，則使用加權關鍵詞相似度與加權重排序分數的組合。此參數設定使用者查詢與文字區塊之間的相似度閾值。相似度分數低於此閾值的文字區塊將從結果中排除。預設閾值為 20，這表示只有混合相似度分數達到 20 或以上的文字區塊才會被檢索。如果向量相似度權重設定為 0，則此閾值不適用。',
@@ -162,7 +282,7 @@ export default {
       toMessage: '缺少結束頁碼（不包含）',
       layoutRecognize: 'PDF解析器',
       layoutRecognizeTip:
-        '使用視覺模型進行 PDF 布局分析，以更好地識別文檔結構，找到標題、文字塊、圖像和表格的位置。若選擇 Naive 選項，則只能取得 PDF 的純文字。請注意此功能僅適用於 PDF 文檔，對其他文檔不生效。如需更多資訊，請參閱 https://ragflow.io/docs/dataset_configuration#document-parsing-configuration。',
+        '使用視覺模型進行 PDF 布局分析，以更好地識別文件結構，找到標題、文字塊、圖像和表格的位置。若選擇 Naive 選項，則只能取得 PDF 的純文字。請注意此功能僅適用於 PDF 文件，對其他文件不生效。如需更多資訊，請參閱 https://ragflow.io/docs/dataset_configuration#document-parsing-configuration。',
       addPage: '新增頁面',
       greaterThan: '當前值必須大於起始值！',
       greaterThanPrevious: '當前值必須大於之前的值！',
@@ -170,22 +290,22 @@ export default {
       changeSpecificCategory: '更改特定類別',
       uploadTitle: '點擊或拖拽文件至此區域即可上傳',
       uploadDescription:
-        '支持單次或批量上傳。本地部署的單次上傳檔案總大小上限為 1GB，單次批量上傳檔案數不超過 32，單個帳戶不限檔案數量。對於 cloud.ragflow.io，每次上傳的文件總大小限制為 10MB，每個文件不得超過 10MB，且每個帳戶最多可上傳 128 個文件。',
+        '支援單次或批量上傳。本地部署的單次上傳檔案總大小上限為 1GB，單次批量上傳檔案數不超過 32，單個帳戶不限檔案數量。對於 cloud.ragflow.io，每次上傳的文件總大小限制為 10MB，每個文件不得超過 10MB，且每個帳戶最多可上傳 128 個文件。',
       chunk: '解析塊',
       bulk: '批量',
       cancel: '取消',
       rerankModel: 'rerank模型',
       rerankPlaceholder: '請選擇',
-      rerankTip: `非必選項：若不選擇 rerank 模型，系統將默認採用關鍵詞相似度與向量餘弦相似度相結合的混合查詢方式；如果設定了 rerank 模型，則混合查詢中的向量相似度部分將被 rerank 打分替代。請注意：採用 rerank 模型會非常耗時。`,
+      rerankTip: `非必選項：若不選擇 rerank 模型，系統將預設採用關鍵詞相似度與向量餘弦相似度相結合的混合查詢方式；如果設定了 rerank 模型，則混合查詢中的向量相似度部分將被 rerank 打分替代。請注意：採用 rerank 模型會非常耗時。`,
       topK: 'Top-K',
       topKTip: `與 Rerank 模型配合使用，用於設定傳給 Rerank 模型的文本塊數量。`,
       delimiter: `文字分段標識符`,
       delimiterTip:
-        '支持多字符作為分隔符，多字符用兩個反引號 \\`\\` 分隔符包裹。若配置成：\\n`##`; 系統將首先使用換行符、兩個#號以及分號先對文本進行分割，隨後再對分得的小文本塊按照「建议文本块大小」設定的大小進行拼裝。在设置文本分段標識符之前，請確保您已理解上述文本分段切片機制。',
+        '支援多字元作為分隔符，多字元用兩個反引號 \\`\\` 分隔符包裹。若配置成：\\n`##`; 系統將首先使用換行符、兩個#號以及分號先對文本進行分割，隨後再對分得的小文本塊按照「建议文本块大小」設定的大小進行拼裝。在设置文本分段標識符之前，請確保您已理解上述文本分段切片機制。',
       enableChildrenDelimiter: '子文本塊用於檢索',
       childrenDelimiter: '文字分段標識符',
       childrenDelimiterTip:
-        '支持多字符作為分隔符，多字符用兩個反引號 \\`\\` 分隔符包裹。若配置成：\\n`##`; 系統將首先使用換行符、兩個#號以及分號先對文本進行分割，隨後再對分得的小文本塊按照「建議文字塊大小」設定的大小進行拼裝。在設定文字分段標識符前請確保理解上述文字分段切片機制。',
+        '支援多字元作為分隔符，多字元用兩個反引號 \\`\\` 分隔符包裹。若配置成：\\n`##`; 系統將首先使用換行符、兩個#號以及分號先對文本進行分割，隨後再對分得的小文本塊按照「建議文字塊大小」設定的大小進行拼裝。在設定文字分段標識符前請確保理解上述文字分段切片機制。',
       autoKeywords: '自動關鍵字擷取數',
       autoKeywordsTip: `自動為每個文字區塊中提取 N 個關鍵詞，以提升查詢精度。請注意：此功能採用「系統模型設定」中設定的預設聊天模型提取關鍵詞，因此也會產生更多 Token 消耗。此外，你也可以手動更新生成的關鍵詞。詳情請參見 https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration。`,
       autoQuestions: '自動問題擷取數',
@@ -203,7 +323,7 @@ export default {
   }
 </code><br>
 <b>提示將是：</b><br>
-<p>文檔：文檔名稱</p>
+<p>文件：文件名稱</p>
 <p>作者：Alex Dowson</p>
 <p>日期：2024-11-12</p>
 <p>相關片段如下：</p>
@@ -217,15 +337,22 @@ export default {
         '該文件與知識圖譜相關聯。刪除後，相關節點和關係資訊將被刪除，但圖不會立即更新。更新圖動作是在解析承載知識圖譜提取任務的新文件的過程中執行的。 ',
       plainText: 'Naive',
       reRankModelWaring: '重排序模型非常耗時。',
-      theDocumentBeingParsedCannotBeDeleted: '正在解析的文檔不能被刪除',
+      theDocumentBeingParsedCannotBeDeleted: '正在解析的文件不能被刪除',
     },
     knowledgeConfiguration: {
+      imageStrategy: '圖片處理策略',
+      imageStandard: '標準',
+      imageStandardDescription:
+        '沿用目前分塊器預設的圖片處理方式。變更後需重新解析現有文件。',
+      imageReferences: '圖片引用',
+      imageReferencesDescription:
+        '將圖片與所在內文建立關聯，在檢索結果和聊天引用中一併顯示。視覺模型產生的圖片描述會以獨立子區塊參與檢索。變更後需重新解析現有文件。',
       parsingMode: '解析方式',
       builtInSuffix: ' (built in)',
-      settings: '設置',
+      settings: '設定',
       autoMetadataTip:
         '自動生成元數據。適用於解析新文件。現有文件需要重新解析才能更新（ chunk 將保留）。請注意，配置中指定的索引模型將消耗額外的 Token。',
-      titleDescription: '在這裡更新您的知識庫詳細信息，尤其是切片方法。',
+      titleDescription: '在這裡更新您的知識庫詳細資訊，尤其是切片方法。',
       imageTableContextWindow: '影像與表格上下文視窗',
       imageTableContextWindowTip:
         '擷取影像與表格上下方的 N 個 token，為該 chunk 提供更豐富的背景上下文。',
@@ -241,7 +368,7 @@ export default {
       chunkTokenNumber: '推薦分塊大小',
       chunkTokenNumberMessage: '塊Token數是必填項',
       embeddingModelTip:
-        '知識庫採用的默認嵌入模型。一旦知識庫內已經產生了文本塊，更換嵌入模型時，系統將隨機抽取若干 chunk 進行兼容性校驗，使用新嵌入模型重新編碼並計算新舊向量的餘弦相似度，樣本平均相似度需 ≥ 0.9 方可切換。否則，必須刪除知識庫內的所有文本塊後才能更改。',
+        '知識庫採用的預設嵌入模型。一旦知識庫內已經產生了文本塊，更換嵌入模型時，系統將隨機抽取若干 chunk 進行相容性校驗，使用新嵌入模型重新編碼並計算新舊向量的餘弦相似度，樣本平均相似度需 ≥ 0.9 方可切換。否則，必須刪除知識庫內的所有文本塊後才能更改。',
       permissionsTip: '如果權限是“團隊”，則所有團隊成員都可以操作知識庫。',
       chunkTokenNumberTip:
         '建議的生成文本塊的 token 數閾值。如果切分得到的小文本段 token 數達不到這一閾值，系統就會不斷與之後的文本段合併，直至再合併下一個文本段會超過這一閾值為止，此時產生一個最終文本塊。如果系統在切分文本段時始終沒有遇到文本分段標識符，即便文本段 token 數已經超過這一閾值，系統也不會生成新文本塊。',
@@ -265,34 +392,34 @@ export default {
 <p>本方法解析電子郵件檔案，擷取標頭欄位（如寄件者、收件者、副本、主旨和日期）、內文以及附件。</p>`,
       knowledgeCompiler: `<p>本 pipeline 先解析檔案並分塊，然後透過 Knowledge Compiler 元件將分塊編譯為結構化知識單元（知識圖譜、百科、RAPTOR、心智圖或資料集導航）。</p>
 <p>編譯後的知識單元以分塊形式合併進分塊流輸出，適合在分塊文件之上構建可檢索的知識層。</p>`,
-      book: `<p>支持的文件格式為<b>DOCX</b>、<b>PDF</b>、<b>TXT</b>。</p><p>
+      book: `<p>支援的文件格式為<b>DOCX</b>、<b>PDF</b>、<b>TXT</b>。</p><p>
         由於一本書很長，並不是所有部分都有用，如果是 PDF，
-        請為每本書設置<i>頁面範圍</i>，以消除負面影響並節省分析計算時間。</p>`,
-      laws: `<p>支持的文件格式為<b>DOCX</b>、<b>PDF</b>、<b>TXT</b>。</p><p>
+        請為每本書設定<i>頁面範圍</i>，以消除負面影響並節省分析計算時間。</p>`,
+      laws: `<p>支援的文件格式為<b>DOCX</b>、<b>PDF</b>、<b>TXT</b>。</p><p>
         法律文件有非常嚴格的書寫格式。我們使用文本特徵來檢測分割點。
         </p><p>
         chunk的粒度與'文章'一致，所有上層文本都會包含在chunk中。
         </p>`,
-      manual: `<p>僅支持<b>PDF</b>。</p><p>
-        我們假設手冊具有分層部分結構。我們使用最低的部分標題作為對文檔進行切片的樞軸。
+      manual: `<p>僅支援<b>PDF</b>。</p><p>
+        我們假設手冊具有分層部分結構。我們使用最低的部分標題作為對文件進行切片的樞軸。
         因此，同一部分中的圖和表不會被分割，並且塊大小可能會很大。
         </p>`,
-      naive: `<p>支持的文件格式為<b>MD、MDX、DOCX、XLSX、XLS (Excel 97-2003)、PPT、PDF、TXT、JPEG、JPG、PNG、TIF、GIF、CSV、JSON、EML、HTML</b>。</p>
+      naive: `<p>支援的文件格式為<b>MD、MDX、DOCX、XLSX、XLS (Excel 97-2003)、PPT、PDF、TXT、JPEG、JPG、PNG、TIF、GIF、CSV、JSON、EML、HTML</b>。</p>
         <p>此方法將簡單的方法應用於塊文件：</p>
         <p>
         <li>系統將使用視覺檢測模型將連續文本分割成多個片段。</li>
         <li>接下來，這些連續的片段被合併成Token數不超過“Token數”的塊。</li></p>`,
-      paper: `<p>僅支持<b>PDF</b>文件。</p><p>
+      paper: `<p>僅支援<b>PDF</b>文件。</p><p>
         如果我們的模型運行良好，論文將按其部分進行切片，例如<i>摘要、1.1、1.2</i>等。</p><p>
         這樣做的好處是LLM可以更好的概括論文中相關章節的內容，
         產生更全面的答案，幫助讀者更好地理解論文。
         缺點是它增加了 LLM 對話的背景並增加了計算成本，
-        所以在對話過程中，你可以考慮減少‘<b>topN</b>’的設置。</p>`,
-      presentation: `<p>支持的文件格式為<b>PDF</b>、<b>PPTX</b>。</p><p>
-        每個頁面都將被視為一個塊。並且每個頁面的縮略圖都會被存儲。</p><p>
-        <i>您上傳的所有PPT文件都會使用此方法自動分塊，無需為每個PPT文件進行設置。</i></p>`,
+        所以在對話過程中，你可以考慮減少‘<b>topN</b>’的設定。</p>`,
+      presentation: `<p>支援的文件格式為<b>PDF</b>、<b>PPTX</b>。</p><p>
+        每個頁面都將被視為一個塊。並且每個頁面的縮圖都會被儲存。</p><p>
+        <i>您上傳的所有PPT文件都會使用此方法自動分塊，無需為每個PPT文件進行設定。</i></p>`,
       qa: `<p>
-      此塊方法支持<b> excel </b>和<b> csv/txt </b>文件格式。
+      此塊方法支援<b> excel </b>和<b> csv/txt </b>文件格式。
     </p>
     <li>
       如果文件是<b> excel </b>格式，則應由兩個列組成
@@ -309,27 +436,27 @@ export default {
         未能遵循上述規則的文本行將被忽略，並且
         每個問答對將被認為是一個獨特的部分。
       </i>`,
-      resume: `<p>支持的文件格式為<b>DOCX</b>、<b>PDF</b>、<b>TXT</b>。
+      resume: `<p>支援的文件格式為<b>DOCX</b>、<b>PDF</b>、<b>TXT</b>。
         </p><p>
-        簡歷有多種格式，就像一個人的個性一樣，但我們經常必須將它們組織成結構化數據，以便於搜索。
+        簡歷有多種格式，就像一個人的個性一樣，但我們經常必須將它們組織成結構化數據，以便於搜尋。
         </p><p>
         我們不是將簡歷分塊，而是將簡歷解析為結構化數據。作為HR，你可以扔掉所有的簡歷，
         您只需與<i>'ragflow'</i>交談即可列出所有符合資格的候選人。
         </p>
           `,
-      table: `支持<p><b>XLSX</b>和<b>csv/txt</b>格式文件。</p><p>以下是一些提示： <ul> <li>对于Csv或Txt文件，列之间的分隔符为 <em><b>tab</b></em>。</li> <li>第一行必须是列标题。</li> <li>列标题必须是有意义的术语，以便我们的大語言模型能够理解。列举一些同义词时最好使用斜杠<i>'/'</i>来分隔，甚至更好使用方括号枚举值，例如 <i>“性別/性別（男性，女性）”</i>.<p>以下是标题的一些示例：<ol> <li>供应商/供货商<b>'tab'</b>顏色（黃色、紅色、棕色）<b>'tab'</b>性別（男、女）<b>'tab'</B>尺码（m、l、xl、xxl）</li> <li>姓名/名字<b>'tab'</b>電話/手機/微信<b>'tab'</b>最高学历（高中，职高，硕士，本科，博士，初中，中技，中专，专科，专升本，mpa，mba，emba）</li> </ol> </p> </li> <li>表中的每一行都将被视为一个块。</li> </ul>`,
+      table: `支援<p><b>XLSX</b>和<b>csv/txt</b>格式文件。</p><p>以下是一些提示： <ul> <li>对于Csv或Txt文件，列之间的分隔符为 <em><b>tab</b></em>。</li> <li>第一行必须是列标题。</li> <li>列标题必须是有意义的术语，以便我们的大語言模型能够理解。列举一些同义词时最好使用斜杠<i>'/'</i>来分隔，甚至更好使用方括号枚举值，例如 <i>“性別/性別（男性，女性）”</i>.<p>以下是标题的一些示例：<ol> <li>供应商/供货商<b>'tab'</b>顏色（黃色、紅色、棕色）<b>'tab'</b>性別（男、女）<b>'tab'</B>尺码（m、l、xl、xxl）</li> <li>姓名/名字<b>'tab'</b>電話/手機/微信<b>'tab'</b>最高学历（高中，职高，硕士，本科，博士，初中，中技，中专，专科，专升本，mpa，mba，emba）</li> </ol> </p> </li> <li>表中的每一行都将被视为一个块。</li> </ul>`,
       picture: `
-       <p>支持圖像文件。視頻即將推出。</p><p>
+       <p>支援圖像文件。影片即將推出。</p><p>
         如果圖片中有文字，則應用 OCR 提取文字作為其文字描述。
         </p><p>
-        如果OCR提取的文本不夠，可以使用視覺LLM來獲取描述。
+        如果OCR提取的文本不夠，可以使用視覺LLM來取得描述。
         </p>`,
       one: `
-      <p>支持的文件格式為<b>DOCX、EXCEL、PDF、TXT</b>。
+      <p>支援的文件格式為<b>DOCX、EXCEL、PDF、TXT</b>。
         </p><p>
-        對於一個文檔，它將被視為一個完整的塊，根本不會被分割。
+        對於一個文件，它將被視為一個完整的塊，根本不會被分割。
         </p><p>
-        如果你要總結的東西需要一篇文章的全部上下文，並且所選LLM的上下文長度覆蓋了文檔長度，你可以嘗試這種方法。
+        如果你要總結的東西需要一篇文章的全部上下文，並且所選LLM的上下文長度覆蓋了文件長度，你可以嘗試這種方法。
         </p>`,
       knowledgeGraph: `<p>支援的檔案格式為<b>DOCX、EXCEL、PPT、IMAGE、PDF、TXT、MD、JSON、EML</b>
 
@@ -369,10 +496,10 @@ export default {
       maxTokenTip: '用於設定每個被總結的文字塊的最大 token 數。',
       thresholdTip:
         '在 RAPTOR 中，數據塊會根據它們的語義相似性進行聚類。閾值參數設定了數據塊被分到同一組所需的最小相似度。閾值越高，每個聚類中的數據塊越少；閾值越低，則每個聚類中的數據塊越多。',
-      maxClusterTip: '最多可創建的聚類數。',
+      maxClusterTip: '最多可建立的聚類數。',
       entityTypes: '實體類型',
       pageRank: 'PageRank 權重',
-      pageRankTip: `知識庫檢索時，你可以為特定知識庫設置較高的 PageRank 分數，該知識庫中匹配文本塊的混合相似度得分會自動疊加 PageRank 分數，從而提升排序權重。詳見 https://ragflow.io/docs/dataset_configuration#basic-information。`,
+      pageRankTip: `知識庫檢索時，你可以為特定知識庫設定較高的 PageRank 分數，該知識庫中匹配文本塊的混合相似度得分會自動疊加 PageRank 分數，從而提升排序權重。詳見 https://ragflow.io/docs/dataset_configuration#basic-information。`,
       tagName: '標籤',
       frequency: '頻次',
       frequencyMinMessage: '頻次最小為 {{min}}',
@@ -422,6 +549,10 @@ export default {
         '區塊被聚集成層次化的社區，其中實體和關係透過更高層次的抽象將每個部分連接起來。然後，我們使用 LLM 產生每個社群的摘要，即社群報告。更多資訊：https://www.microsoft.com/en-us/research/blog/graphrag-improving-global-search-via-dynamic-community-selection/',
     },
     chunk: {
+      imageDescription: '圖片描述',
+      documentFigure: '文件圖片',
+      figureUnavailable: '圖片暫不可用',
+      fullFigureContent: '展開完整正文',
       chunk: '解析塊',
       createChunk: '建立解析塊',
       editChunk: '編輯解析塊',
@@ -455,9 +586,9 @@ export default {
       typeYourMessage: '輸入您的訊息...',
       newConversation: '新會話',
       createAssistant: '新建助理',
-      assistantSetting: '助理設置',
+      assistantSetting: '助理設定',
       promptEngine: '提示引擎',
-      modelSetting: '模型設置',
+      modelSetting: '模型設定',
       chat: '聊天',
       newChat: '新建聊天',
       send: '發送',
@@ -472,7 +603,7 @@ export default {
       emptyResponse: '空回复',
       emptyResponseTip: `如果在知識庫中沒有檢索到用戶的問題，它將使用它作為答案。如果您希望 LLM 在未檢索到任何內容時提出自己的意見，請將此留空。`,
       emptyResponseMessage: `當知識庫中沒有檢索到任何相關內容時，將觸發空響應。由於未選擇任何知識庫，因此刪除“空響應”。`,
-      setAnOpener: '設置開場白',
+      setAnOpener: '設定開場白',
       setAnOpenerInitial: `你好！我是你的助理，有什麼可以幫到你的嗎？`,
       setAnOpenerTip: '您想如何歡迎您的客戶？',
       knowledgeBases: '知識庫',
@@ -486,7 +617,7 @@ export default {
       以上是知識庫。`,
       systemMessage: '請輸入',
       systemTip:
-        '當LLM回答問題時，你需要LLM遵循的說明，比如角色設計、答案長度和答案語言等。如果您的模型原生支持推理，您可以在提示中加入 //no_thinking 以停止推理。',
+        '當LLM回答問題時，你需要LLM遵循的說明，比如角色設計、答案長度和答案語言等。如果您的模型原生支援推理，您可以在提示中加入 //no_thinking 以停止推理。',
       topN: 'Top N',
       topNTip: `並非所有相似度得分高於“相似度閾值”的塊都會被提供給法學碩士。LLM 只能看到這些“Top N”塊。`,
       variable: '變量',
@@ -513,11 +644,11 @@ export default {
       topP: '頂級P',
       topPMessage: 'Top P 是必填項',
       topPTip:
-        '該參數也稱為“核心採樣”，它設置一個閾值來選擇較小的單詞集進行採樣。它專注於最可能的單詞，剔除不太可能的單詞。',
+        '該參數也稱為“核心採樣”，它設定一個閾值來選擇較小的單詞集進行採樣。它專注於最可能的單詞，剔除不太可能的單詞。',
       presencePenalty: '存在處罰',
       presencePenaltyMessage: '存在處罰是必填項',
       presencePenaltyTip:
-        '這會通過懲罰對話中已經出現的單詞來阻止模型重複相同的信息。',
+        '這會通過懲罰對話中已經出現的單詞來阻止模型重複相同的資訊。',
       frequencyPenalty: '頻率懲罰',
       frequencyPenaltyMessage: '頻率懲罰是必填項',
       frequencyPenaltyTip:
@@ -548,21 +679,21 @@ export default {
       embedded: '嵌入',
       serviceApiEndpoint: '服務 API 端點',
       apiKey: 'API Key',
-      apiReference: 'API 文檔',
+      apiReference: 'API 文件',
       dateRange: '日期範圍：',
       backendServiceApi: 'API 伺服器',
-      createNewKey: '創建新密鑰',
-      created: '創建於',
+      createNewKey: '建立新密鑰',
+      created: '建立於',
       action: '操作',
       embedModalTitle: '嵌入網站',
       comingSoon: '即將推出',
       fullScreenTitle: '全屏嵌入',
       fullScreenDescription: '將以下iframe嵌入您的網站處於所需位置',
       partialTitle: '部分嵌入',
-      extensionTitle: 'Chrome 插件',
-      tokenError: '請先創建 API Token!',
+      extensionTitle: 'Chrome 擴充功能',
+      tokenError: '請先建立 API Token!',
       betaError: '請先在系統設定中申請API密鑰。',
-      searching: '搜索中',
+      searching: '搜尋中',
       parsing: '解析中',
       uploading: '上傳中',
       uploadFailed: '上傳失敗',
@@ -579,9 +710,6 @@ export default {
       description: '助理描述',
       descriptionPlaceholder:
         '例如 你是一個專業的簡曆助手，隻能回答簡曆的問題。',
-      useKnowledgeGraph: '使用知識圖譜',
-      useKnowledgeGraph提示:
-        '它將檢索相關實體、關係和社區報告的描述，這將增強多跳和複雜問題的推理。',
       keyword: '關鍵字分析',
       keywordTip: `應用LLM分析使用者的問題，提取在相關性計算中需要強調的關鍵字。對於長查詢效果良好，但會增加回應時間。`,
       reasoning: '推理',
@@ -623,7 +751,7 @@ export default {
       youcomApiKeyTip:
         '可選。You.com 在限速端點上無需 API Key 即可使用；填寫 Key 可解除限速。',
       youcomApiKeyMessage: '可選 —— 留空則使用免費額度',
-      webSearchApiKeyHelp: '如何獲取？',
+      webSearchApiKeyHelp: '如何取得？',
       crossLanguage: '跨語言搜尋',
       crossLanguageTip: `選擇一種或多種語言進行跨語言搜尋。如果沒有選擇語言，系統將使用原始查詢進行搜尋。 `,
       showChunkMetadata: '顯示區塊中繼資料',
@@ -636,7 +764,7 @@ export default {
       profile: '概述',
       avatar: '头像',
       avatarTip: '這會在你的個人主頁展示',
-      profileDescription: '在此更新您的照片和個人詳細信息。',
+      profileDescription: '在此更新您的照片和個人詳細資訊。',
       gitlabDescription:
         '連接 GitLab，同步儲存庫、Issue、合併請求（MR）及相關文件內容。',
       bedrockCredentialsHint:
@@ -658,7 +786,7 @@ export default {
       password: '密碼',
       passwordDescription: '請輸入您當前的密碼以更改您的密碼。',
       model: '模型供应商',
-      modelDescription: '在此設置模型參數和 API Key。',
+      modelDescription: '在此設定模型參數和 API Key。',
       modelTypeFilter: '按模型類型過濾',
       team: '團隊',
       api: 'API',
@@ -683,7 +811,7 @@ export default {
       newPassword: '新密碼',
       changePassword: '修改密碼',
       newPasswordMessage: '請輸入新密碼',
-      newPasswordDescription: '您的新密碼必須超過 8 個字符。',
+      newPasswordDescription: '您的新密碼必須超過 8 個字元。',
       confirmPassword: '確認新密碼',
       confirmPasswordMessage: '請確認新密碼',
       confirmPasswordNonMatchMessage: '您輸入的新密碼不匹配！',
@@ -693,7 +821,7 @@ export default {
       addTheModel: '添加模型',
       apiKey: 'API Key',
       apiKeyMessage: '請輸入API Key（如果是本地部署的模型，請忽略它）',
-      apiKeyTip: 'API Key可以通過註冊相應的LLM供應商來獲取。',
+      apiKeyTip: 'API Key可以通過註冊相應的LLM供應商來取得。',
       showMoreModels: '展示更多模型',
       hideModels: '隱藏模型',
       baseUrl: 'Base URL',
@@ -709,21 +837,21 @@ export default {
       modify: '修改',
       systemModelSettings: '設定預設模型',
       chatModel: '聊天模型',
-      chatModelTip: '所有新創建的知識庫都會使用默認的聊天模型。',
+      chatModelTip: '所有新建立的知識庫都會使用預設的聊天模型。',
       ttsModel: '語音合成模型',
       ttsModelTip:
-        '默認的tts模型會被用於在對話過程中請求語音生成時使用。如未显示可选模型，請前往「模型供應商」頁面，確認你的模型供应商是否提供该模型。',
+        '預設的tts模型會被用於在對話過程中請求語音生成時使用。如未显示可选模型，請前往「模型供應商」頁面，確認你的模型供应商是否提供该模型。',
       embeddingModel: '嵌入模型',
       embeddingModelTip:
         '如未顯示可選模型，前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
       img2txtModel: 'img2Txt模型',
       img2txtModelTip:
-        '所有新創建的知識庫都將使用默認的 img2txt 模型。它可以描述圖片或視頻。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
+        '所有新建立的知識庫都將使用預設的 img2txt 模型。它可以描述圖片或影片。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
       sequence2txtModel: 'speech2Txt模型',
       sequence2txtModelTip:
-        '所有新創建的知識庫都將使用默認的 ASR 模型。使用此模型將語音翻譯為相應的文本。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
+        '所有新建立的知識庫都將使用預設的 ASR 模型。使用此模型將語音翻譯為相應的文本。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。',
       rerankModel: 'rerank模型',
-      rerankModelTip: `默認的 reranking 模型。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。`,
+      rerankModelTip: `預設的 reranking 模型。如未顯示可選模型，請前往「模型供應商」頁面，確認你的模型供應商是否提供該模型。`,
       workspace: '工作空間',
       upgrade: '升級',
       addLlmTitle: '添加Llm',
@@ -733,7 +861,7 @@ export default {
       modelUid: '模型uid',
       modelType: '模型類型',
       addLlmBaseUrl: '基礎 URL',
-      vision: '是否支持 Vision',
+      vision: '是否支援 Vision',
       modelNameMessage: '請輸入模型名稱！',
       modelTypeMessage: '請輸入模型類型！',
       baseUrlNameMessage: '請輸入基礎 URL',
@@ -755,7 +883,7 @@ export default {
       addEndpointID: '模型 ID',
       endpointIDMessage: '請輸入模型 ID',
       addArkApiKey: '火山 ARK_API_KEY',
-      ArkApiKeyMessage: '請輸入火山創建的ARK_API_KEY',
+      ArkApiKeyMessage: '請輸入火山建立的ARK_API_KEY',
       bedrockModelNameMessage: '請輸入名稱',
       addBedrockEngineAK: 'ACCESS KEY',
       bedrockAKMessage: '請輸入 ACCESS KEY',
@@ -792,7 +920,7 @@ export default {
       addFishAudioAK: 'Fish Audio API Key',
       addFishAudioAKMessage: '請輸入 API Key',
       addFishAudioRefID: 'FishAudio Reference ID',
-      addFishAudioRefIDMessage: '請輸入引用模型的ID（留空表示使用默認模型）',
+      addFishAudioRefIDMessage: '請輸入引用模型的ID（留空表示使用預設模型）',
       GoogleModelIDMessage: '請輸入 model ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: '請輸入 Project ID',
@@ -821,12 +949,12 @@ export default {
       hostMessage: '請輸入 host',
       configuration: '配置',
       langfuseDescription:
-        '追蹤、評估、提示管理和指標以調試和改進您的 LLM 應用程式。',
-      viewLangfuseSDocumentation: '查看 Langfuse 的文檔',
+        '追蹤、評估、提示管理和指標以偵錯和改進您的 LLM 應用程式。',
+      viewLangfuseSDocumentation: '查看 Langfuse 的文件',
       view: '查看',
       modelsToBeAddedTooltip:
         '若您的模型供應商未列於此處，但宣稱與 OpenAI 相容，可透過選擇「OpenAI-API-compatible」卡片來設定相關模型。',
-      dropboxDescription: '連接 Dropbox，同步指定帳號下的文件與文件夾。',
+      dropboxDescription: '連接 Dropbox，同步指定帳號下的文件與資料夾。',
       sitemapDescription:
         '連接公開的 sitemap.xml，將其中列出的網頁和 PDF 文件同步到知識庫。',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
@@ -847,6 +975,8 @@ export default {
       bitbucketDescription: '連接 Bitbucket，同步 PR 內容。',
       zendeskDescription: '連接 Zendesk，同步工單、文章及其他內容。',
       maydayDescription: '連接 Mayday 知識庫，同步客戶服務文章和合集。',
+      taskadeDescription:
+        '連接 Taskade，將專案及其任務和任務備註同步為 Markdown 文件。',
       bitbucketTopWorkspaceTip:
         '要索引的 Bitbucket 工作區（例如：https://bitbucket.org/atlassian/workspace 中的 "atlassian"）',
       bitbucketWorkspaceTip: '此連接器將索引工作區下的所有倉庫。',
@@ -859,36 +989,40 @@ export default {
     message: {
       registered: '註冊成功',
       logout: '登出成功',
-      logged: '登錄成功',
+      logged: '登入成功',
       pleaseSelectChunk: '請選擇解析塊',
       modified: '更新成功',
-      created: '創建成功',
+      created: '建立成功',
       deleted: '刪除成功',
       noLangfuseConfigToDelete: '沒有可刪除的 Langfuse 配置',
       renamed: '重命名成功',
       operated: '操作成功',
       updated: '更新成功',
       uploaded: '上傳成功',
-      200: '服務器成功返回請求的數據。',
+      200: '伺服器成功返回請求的數據。',
       201: '新建或修改數據成功。',
       202: '一個請求已經進入後台排隊（異步任務）。',
       204: '刪除數據成功。',
-      400: '發出的請求有錯誤，服務器沒有進行新建或修改數據的操作。',
+      400: '發出的請求有錯誤，伺服器沒有進行新建或修改數據的操作。',
       401: '請重新登入。',
       403: '用戶得到授權，但是訪問是被禁止的。',
-      404: '發出的請求針對的是不存在的記錄，服務器沒有進行操作。',
+      404: '發出的請求針對的是不存在的記錄，伺服器沒有進行操作。',
       406: '請求的格式不可得。',
       410: '請求的資源被永久刪除，且不會再得到的。',
       413: '上傳的檔案總大小太大',
-      422: '當創建一個對象時，發生一個驗證錯誤。',
-      500: '服務器發生錯誤，請檢查服務器。',
+      422: '當建立一個物件時，發生一個驗證錯誤。',
+      500: '伺服器發生錯誤，請檢查伺服器。',
       502: '網關錯誤。',
-      503: '服務不可用，服務器暫時過載或維護。',
+      503: '服務不可用，伺服器暫時過載或維護。',
       504: '網關超時。',
       requestError: '請求錯誤',
-      networkAnomalyDescription: '您的網絡發生異常，無法連接服務器',
-      networkAnomaly: '網絡異常',
+      networkAnomalyDescription: '您的網路發生異常，無法連接伺服器',
+      networkAnomaly: '網路異常',
       hint: '提示',
+      registerDisabled: '已停用使用者註冊',
+      deleteIncomplete: '無法確認是否已全部刪除。請先檢查剩下的文件再重試。',
+      compileAutoGenerated: '解析文件時會自動進行知識編譯，不需要手動觸發。',
+      compileNotSupported: '這裡不支援手動編譯；解析文件時會自動進行知識編譯。',
     },
     fileManager: {
       name: '名稱',
@@ -896,16 +1030,16 @@ export default {
       knowledgeBase: '知識庫',
       size: '大小',
       action: '操作',
-      addToKnowledge: '鏈接知識庫',
+      addToKnowledge: '連結知識庫',
       pleaseSelect: '請選擇',
-      newFolder: '新建文件夾',
+      newFolder: '新建資料夾',
       uploadFile: '上傳文件',
-      parseOnCreation: '創建時解析',
+      parseOnCreation: '建立時解析',
       uploadTitle: '點擊或拖拽文件至此區域即可上傳',
       uploadDescription:
-        '支持單次或批量上傳。本地部署的單次上傳檔案總大小上限為 1GB，單次批量上傳檔案數不超過 32，單個帳戶不限檔案數量。對於 cloud.ragflow.io，每次上傳的文件總大小限制為 10MB，每個文件不得超過 10MB，且每個帳戶最多可上傳 128 個文件。',
+        '支援單次或批量上傳。本地部署的單次上傳檔案總大小上限為 1GB，單次批量上傳檔案數不超過 32，單個帳戶不限檔案數量。對於 cloud.ragflow.io，每次上傳的文件總大小限制為 10MB，每個文件不得超過 10MB，且每個帳戶最多可上傳 128 個文件。',
       file: '文件',
-      directory: '文件夾',
+      directory: '資料夾',
       local: '本地上傳',
       s3: 'S3 上傳',
       preview: '預覽',
@@ -913,8 +1047,20 @@ export default {
       uploadLimit:
         '本地部署的單次上傳檔案總大小上限為 1GB，單次批量上傳檔案數不超過 32，單個帳戶不限檔案數量。',
       destinationFolder: '目標資料夾',
+      uploadFolderTitle: '上傳資料夾',
+      folder: '資料夾',
+      files: '檔案',
+      allFiles: '所有檔案',
+      pleaseUploadAtLeastOneFile: '請至少上傳一個檔案',
     },
     flow: {
+      pageChunkerDescription: '保留解析器提供的頁面或投影片邊界。',
+      qAChunkerDescription: '每組問題和答案產生一個分塊。',
+      oneChunkerDescription: '將整篇文件合為一個分塊。',
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       historyVersion: '版本',
       setting: '設定',
       line: '單行文本',
@@ -928,7 +1074,7 @@ export default {
       allModels: '所有模型',
       codeExecDescription: '用 Python 或者 Javascript 編寫自定義邏輯',
       stringTransformDescription:
-        '修改文本内容，目前支持文本分割、文本拼接操作',
+        '修改文本内容，目前支援文本分割、文本拼接操作',
       foundation: '基礎',
       tools: '工具',
       dataManipulation: '數據操控',
@@ -978,13 +1124,13 @@ export default {
       messageDescription:
         '此元件用來傳回工作流程最後產生的資料內容和原先設定的文字內容。',
       keywordDescription: `該組件用於從用戶的問題中提取關鍵字。 Top N指定需要提取的關鍵字數量。`,
-      switchDescription: `該組件用於根據前面組件的輸出評估條件，並相應地引導執行流程。通過定義各種情況並指定操作，或在不滿足條件時採取默認操作，實現複雜的分支邏輯。`,
+      switchDescription: `該組件用於根據前面組件的輸出評估條件，並相應地引導執行流程。通過定義各種情況並指定操作，或在不滿足條件時採取預設操作，實現複雜的分支邏輯。`,
       wikipediaDescription: `此元件用於從 https://www.wikipedia.org/ 取得搜尋結果。通常，它作為知識庫的補充。 Top N 指定您需要調整的搜尋結果數。`,
       promptText: `請總結以下段落。注意數字，不要胡編亂造。段落如下：
 {input}
 以上就是你需要總結的內容。`,
-      createGraph: '創建智能體',
-      createFromTemplates: '從模板創建',
+      createGraph: '建立智能體',
+      createFromTemplates: '從模板建立',
       retrieval: '知識檢索',
       generate: '生成回答',
       answer: '對話',
@@ -1009,7 +1155,7 @@ export default {
       searXNG: 'SearXNG',
       searXNGDescription:
         '此組件透過您提供的 SearXNG 實例 URL 進行搜尋。請設定 Top N 和實例 URL。',
-      docGenerator: '文檔生成器',
+      docGenerator: '文件生成器',
       docGeneratorDescription: `從 Markdown 內容產生檔案。`,
       subtitle: '副標題',
       logoImage: '標誌圖片',
@@ -1217,7 +1363,7 @@ export default {
       wenCai: '問財',
       queryType: '查詢類型',
       wenCaiDescription:
-        '該組件可用於獲取廣泛的金融領域的o息，包括但不限於股票、基金等...',
+        '該組件可用於取得廣泛的金融領域的o息，包括但不限於股票、基金等...',
       wenCaiQueryTypeOptions: {
         stock: '股票',
         zhishu: '指數',
@@ -1251,7 +1397,7 @@ export default {
       cashFlowStatement: '現金流量表',
       jin10: '金十',
       jin10Description:
-        '此組件可用於從金十開放平台獲取金融領域的信息，包括快訊、日曆、行情、參考。 ',
+        '此組件可用於從金十開放平台取得金融領域的資訊，包括快訊、日曆、行情、參考。 ',
       flashType: '閃光類型',
       filter: '篩選',
       contain: '包含',
@@ -1298,7 +1444,7 @@ export default {
         '此組件可用於連接多個下游組件。它接收來自上游組件的輸入並將其傳遞給每個下游組件。 ',
       tuShare: 'TuShare',
       tuShareDescription:
-        '該組件可用於從主流金融網站獲取金融新聞簡報，輔助行業和量化研究。 ',
+        '該組件可用於從主流金融網站取得金融新聞簡報，輔助行業和量化研究。 ',
       tuShareSrcOptions: {
         sina: '新浪財經',
         wallstreetcn: '華爾街見聞',
@@ -1340,7 +1486,7 @@ export default {
       testRun: '試運行',
       template: '模板轉換',
       templateDescription:
-        '此元件用於排版各種元件的輸出。1、支持Jinja2模板，會先將輸入轉為對象後進行模板渲染2、同時保留原使用{參數}字符串替換的方式',
+        '此元件用於排版各種元件的輸出。1、支援Jinja2模板，會先將輸入轉為物件後進行模板渲染2、同時保留原使用{參數}字串替換的方式',
       jsonUploadTypeErrorMessage: '請上傳json檔',
       jsonUploadContentErrorMessage: 'json 檔案錯誤',
       iterationDescription: `此元件首先透過「分隔符號」將輸入拆分為陣列。
@@ -1354,7 +1500,7 @@ export default {
         tab: '製表符',
         underline: '底線',
         diagonal: '斜線',
-        minus: '連字符',
+        minus: '連字號',
         semicolon: '分號',
       },
       addVariable: '新增變數',
@@ -1399,6 +1545,15 @@ export default {
       arabic: '阿拉伯語',
       turkish: '土耳其語',
       korean: '韓語',
+      portuguese: '葡萄牙語',
+      spanish: '西班牙語',
+      french: '法語',
+      german: '德語',
+      japanese: '日語',
+      vietnamese: '越南語',
+      dutch: '荷蘭語',
+      slovak: '斯洛伐克語',
+      czech: '捷克語',
     },
     modal: {
       okText: '確認',
@@ -1414,6 +1569,27 @@ export default {
       copySuccess: '複製成功',
       welcomeBack: '歡迎回來',
       selectLocalePlaceholder: '選擇語言',
+      searchApps: '搜尋應用',
+      searchSettings: '搜尋設定',
+      name: '名稱',
+      nameRequired: '請輸入名稱',
+      avatar: '頭像',
+      description: '描述',
+      datasets: '知識庫',
+      datasetRequired: '請至少選擇一個知識庫',
+      rerankModel: 'Rerank 模型',
+      rerankModelRequired: '啟用 Rerank 時，請選擇 Rerank 模型',
+      AISummary: 'AI 總結',
+      modelRequired: '啟用 AI 總結、相關搜尋或查詢心智圖時，請選擇模型',
+      enableWebSearch: '啟用網路搜尋',
+      enableRelatedSearch: '啟用相關搜尋',
+      showQueryMindmap: '顯示查詢心智圖',
+      embedApp: '嵌入應用',
+      relatedSearch: '相關搜尋',
+      descriptionValue: '你是一位智慧助理。',
+      okText: '儲存',
+      cancelText: '取消',
+      chooseDataset: '請先選擇知識庫',
     },
 
     admin: {
@@ -1578,6 +1754,93 @@ export default {
       alive: '存活',
       timeout: '逾時',
       fail: '失敗',
+    },
+    home: {
+      banner: '精選動態',
+      slide: '第 {{number}} 張投影片',
+      recents: '最近使用',
+      noRecents: '沒有最近使用的應用',
+      templates: '模板',
+      loading: '正在載入模板...',
+      noTemplates: '沒有可用的模板',
+    },
+    sidebar: {
+      context: '上下文',
+      application: '應用',
+      studio: 'Studio',
+      library: '檔案庫',
+      integrations: '整合',
+      team: '團隊',
+      mcp: 'MCP',
+      theme: '主題',
+      darkTheme: '深色主題',
+      lightTheme: '淺色主題',
+      systemTheme: '跟隨系統',
+      docs: '說明文件',
+      language: '語言',
+      version: '版本',
+      collapseSidebar: '收合側邊欄',
+      expandSidebar: '展開側邊欄',
+    },
+    pagination: {
+      total: '總共 {{total}} 筆',
+      page: '{{page}} 筆/頁',
+    },
+    datasetOverview: {
+      downloadTip: '正在從資料來源下載檔案。',
+      processingTip: '正在由 Ingestion pipeline 處理檔案。',
+      totalFiles: '檔案總數',
+      downloading: '下載中',
+      downloadSuccessTip: '下載成功總數',
+      downloadFailedTip: '下載失敗總數',
+      processingSuccessTip: '處理成功的檔案總數',
+      processingFailedTip: '處理失敗的檔案總數',
+      processing: '處理中',
+      noData: '目前沒有日誌',
+    },
+    deleteModal: {
+      delAgent: '刪除智能體',
+      delDataset: '刪除知識庫',
+      delSearch: '刪除搜尋',
+      delFile: '刪除檔案',
+      delFiles: '刪除檔案',
+      delFilesContent: '已選取 {{count}} 個檔案',
+      delChat: '刪除聊天',
+      delMember: '刪除成員',
+      delMemory: '刪除記憶',
+    },
+    empty: {
+      noMCP: '沒有可用的 MCP 伺服器',
+      agentTitle: '還沒有建立智能體',
+      notFoundAgent: '找不到智能體',
+      datasetTitle: '還沒有建立知識庫',
+      notFoundDataset: '找不到知識庫',
+      chatTitle: '還沒有建立聊天應用',
+      notFoundChat: '找不到聊天應用',
+      searchTitle: '還沒有建立搜尋應用',
+      notFoundSearch: '找不到搜尋應用',
+      memoryTitle: '還沒有建立記憶',
+      notFoundMemory: '找不到記憶',
+      skillsTitle: '還沒有建立 Skills 空間',
+      notFoundSkills: '找不到 Skills 空間',
+      addNow: '立即新增',
+    },
+    explore: {
+      title: '啟動',
+      sessions: '對話',
+      newSession: '新對話',
+      newSessionLabel: '開始新對話',
+      deleteSession: '刪除對話',
+      searchSessions: '搜尋對話...',
+      noSessionSelected: '請選擇一個對話，或建立新對話',
+      noSessionsFound: '找不到對話',
+      createFirstSession: '建立您的第一個對話',
+      deleteSelectedConfirm: '確定要刪除 {{count}} 個對話嗎？',
+      batchDeleteSessions: '刪除對話',
+      beginParametersRequired:
+        '這個智能體需要先填寫 {{count}} 個參數才能執行。',
+      fillBeginParameters: '填寫',
+      beginParameters: '參數',
     },
   },
 };

@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package infinity
 
@@ -540,6 +542,22 @@ func TestDecodeVarcharJSONFieldsRoundTripsTagFeatures(t *testing.T) {
 	}
 	if want := float64(8); got["售后服务"] != want {
 		t.Errorf("tag_feas[售后服务] = %#v, want %#v", got["售后服务"], want)
+	}
+}
+
+func TestFormatRankFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		weight float64
+		want   string
+	}{
+		{0.25, "tag_feas^finance^0.25"},
+		{0.75, "tag_feas^finance^0.75"},
+		{1.125, "tag_feas^finance^1.125"},
+		{4, "tag_feas^finance^4"},
+	} {
+		if got := formatRankFeatures(map[string]float64{"finance": tc.weight}); got != tc.want {
+			t.Errorf("query weight %g formatted as %q, want %q", tc.weight, got, tc.want)
+		}
 	}
 }
 
@@ -1225,5 +1243,17 @@ func TestDecodeVarcharJSONFieldsKeepsTheLegacyObjectForm(t *testing.T) {
 	want := map[string]interface{}{"物流查询": float64(7)}
 	if !reflect.DeepEqual(row["tag_feas"], want) {
 		t.Errorf("legacy tag_feas = %#v, want %#v", row["tag_feas"], want)
+	}
+}
+
+// TestBuildChunkTableNameDoesNotAppendTheMemoryIDTwice pins the fix for a silent
+// no-op: memory rows pass memory_<tenant>_<memory_id> as baseName together with
+// the memory id, and appending the id again targeted memory_<tenant>_<id>_<id>.
+func TestBuildChunkTableNameDoesNotAppendTheMemoryIDTwice(t *testing.T) {
+	if got := buildChunkTableName("memory_tenant_mem1", "mem1"); got != "memory_tenant_mem1" {
+		t.Fatalf("memory table = %q, want memory_tenant_mem1", got)
+	}
+	if got := buildChunkTableName("ragflow", "kb1"); got != "ragflow_kb1" {
+		t.Fatalf("chunk table = %q, want ragflow_kb1", got)
 	}
 }

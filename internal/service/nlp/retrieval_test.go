@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package nlp
 
 import (
@@ -6,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +33,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -210,7 +228,7 @@ func TestRetrievalRejectsPageBeyondCandidateWindow(t *testing.T) {
 	result, err := service.Retrieval(t.Context(), &RetrievalRequest{
 		Question:               "alpha",
 		TenantIDs:              []string{"tenant-1"},
-		Page:                   7,
+		Page:                   8,
 		PageSize:               10,
 		KNNTopK:                &top,
 		SimilarityThreshold:    &threshold,
@@ -446,7 +464,7 @@ func TestRetrievalRerankCandidatesGuardPrecedesPaginationGuard(t *testing.T) {
 	_, err := service.Retrieval(t.Context(), &RetrievalRequest{
 		Question:               "alpha",
 		TenantIDs:              []string{"tenant-1"},
-		Page:                   7,
+		Page:                   8,
 		PageSize:               10,
 		RerankModel:            modelModule.NewRerankModel(&captureDriver{}, nil, nil, 0),
 		KNNTopK:                &top,
@@ -493,6 +511,7 @@ func TestRetrievalFirstPageWithRerankModelCallsReranker(t *testing.T) {
 	}
 }
 
+// TestRetrievalPreservesCompilationKindWhenPresent verifies that compile_kwd and source_doc_ids are preserved in compiled chunks.
 func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	newRetrievalTestDB(t, "doc-1")
 	oldQueryBuilder := globalQueryBuilder
@@ -500,7 +519,7 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
 
 	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
-		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "_score": 0.9},
+		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "source_doc_ids": []string{"doc-1", "doc-2"}, "_score": 0.9},
 		{"id": "ordinary", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.8},
 	}}
 	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
@@ -523,6 +542,9 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 		if !slices.Contains(fields, "compile_kwd") {
 			t.Fatalf("search fields = %v, want compile_kwd", fields)
 		}
+		if !slices.Contains(fields, "source_doc_ids") {
+			t.Fatalf("search fields = %v, want source_doc_ids", fields)
+		}
 	}
 	if len(result.Chunks) != 2 {
 		t.Fatalf("chunks = %#v, want compiled and ordinary chunks", result.Chunks)
@@ -530,8 +552,132 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	if got := result.Chunks[0]["compile_kwd"]; got != "page_index" {
 		t.Fatalf("compiled chunk compile_kwd = %v, want page_index", got)
 	}
+	if got, ok := result.Chunks[0]["source_doc_ids"].([]string); !ok || !reflect.DeepEqual(got, []string{"doc-1", "doc-2"}) {
+		t.Fatalf("compiled chunk source_doc_ids = %v, want [doc-1 doc-2]", result.Chunks[0]["source_doc_ids"])
+	}
 	if _, ok := result.Chunks[1]["compile_kwd"]; ok {
 		t.Fatalf("ordinary chunk unexpectedly has compile_kwd: %#v", result.Chunks[1])
+	}
+	if _, ok := result.Chunks[1]["source_doc_ids"]; ok {
+		t.Fatalf("ordinary chunk unexpectedly has source_doc_ids: %#v", result.Chunks[1])
+	}
+}
+
+// TestRetrievalPreservesSourceDocIDsShapes tests that source_doc_ids is correctly normalized across different raw input shapes.
+func TestRetrievalPreservesSourceDocIDsShapes(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	shapes := []struct {
+		name string
+		raw  interface{}
+		want []string
+	}{
+		{name: "string slice", raw: []string{"doc-1", "doc-2"}, want: []string{"doc-1", "doc-2"}},
+		{name: "any slice", raw: []interface{}{"doc-1", "doc-2"}, want: []string{"doc-1", "doc-2"}},
+		{name: "csv string", raw: "doc-1, doc-2", want: []string{"doc-1", "doc-2"}},
+		{name: "json array string", raw: `["doc-1", "doc-2"]`, want: []string{"doc-1", "doc-2"}},
+		{name: "single string", raw: "doc-1", want: []string{"doc-1"}},
+	}
+
+	for _, tt := range shapes {
+		t.Run(tt.name, func(t *testing.T) {
+			docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+				{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "source_doc_ids": tt.raw, "_score": 0.9},
+			}}
+			service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+			threshold := 0.0
+			vectorWeight := 1.0
+			aggs := false
+			result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+				Question:               "alpha",
+				TenantIDs:              []string{"tenant-1"},
+				Page:                   1,
+				PageSize:               1,
+				SimilarityThreshold:    &threshold,
+				VectorSimilarityWeight: &vectorWeight,
+				Aggs:                   &aggs,
+			})
+			if err != nil {
+				t.Fatalf("Retrieval failed: %v", err)
+			}
+			if len(result.Chunks) != 1 {
+				t.Fatalf("chunks count = %d, want 1", len(result.Chunks))
+			}
+			got, ok := result.Chunks[0]["source_doc_ids"].([]string)
+			if !ok {
+				t.Fatalf("source_doc_ids type = %T, want []string", result.Chunks[0]["source_doc_ids"])
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("source_doc_ids = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRetrievalReturnsProjectedAssertionColumns pins the pass-through the ABox
+// digest depends on: the row view mirrors the Python response shape, so columns a
+// caller explicitly projected have to survive it. The L1 retrieval projects
+// type_kwd/name_kwd/prop_kwd/attr/source_chunk_ids and reads them back to build
+// the digest; dropping them here emptied every assertion and every citation count.
+func TestRetrievalReturnsProjectedAssertionColumns(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+		{
+			"id": "assertion", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.9,
+			"type_kwd": "entity", "name_kwd": "virginia woolf", "entity_type_kwd": "person",
+			"attr":               map[string]interface{}{"occupation": "writer"},
+			"source_chunk_ids":   []string{"chunk-1"},
+			"unprojected_column": "not requested, so not returned",
+		},
+	}}
+	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+	threshold := 0.0
+	vectorWeight := 1.0
+	aggs := false
+	result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+		Question:               "alpha",
+		TenantIDs:              []string{"tenant-1"},
+		Page:                   1,
+		PageSize:               1,
+		SimilarityThreshold:    &threshold,
+		VectorSimilarityWeight: &vectorWeight,
+		Aggs:                   &aggs,
+		SelectFields: []string{
+			"content_ltks", "content_with_weight", "type_kwd", "name_kwd",
+			"entity_type_kwd", "attr", "source_chunk_ids",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Retrieval failed: %v", err)
+	}
+	if len(result.Chunks) != 1 {
+		t.Fatalf("chunks = %#v, want the assertion row", result.Chunks)
+	}
+	chunk := result.Chunks[0]
+	if got := chunk["type_kwd"]; got != "entity" {
+		t.Fatalf("type_kwd = %#v, want entity", got)
+	}
+	if got := chunk["name_kwd"]; got != "virginia woolf" {
+		t.Fatalf("name_kwd = %#v, want virginia woolf", got)
+	}
+	if got := chunk["entity_type_kwd"]; got != "person" {
+		t.Fatalf("entity_type_kwd = %#v, want person", got)
+	}
+	if got, want := fmt.Sprintf("%v", chunk["attr"]), "map[occupation:writer]"; got != want {
+		t.Fatalf("attr = %s, want %s", got, want)
+	}
+	if got, want := fmt.Sprintf("%v", chunk["source_chunk_ids"]), "[chunk-1]"; got != want {
+		t.Fatalf("source_chunk_ids = %s, want %s", got, want)
+	}
+	if _, ok := chunk["unprojected_column"]; ok {
+		t.Fatalf("column the caller did not project leaked into the result: %#v", chunk)
 	}
 }
 
@@ -742,7 +888,7 @@ func TestRetrievalReturnsRegexHighlightWithoutFallbackOrCleanup(t *testing.T) {
 }
 
 func TestRetrievalPreservesDatasetCompilationChunks(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,6 +947,93 @@ func TestRetrievalPreservesDatasetCompilationChunks(t *testing.T) {
 				t.Fatalf("doc_aggs=%v, want doc-1 with count 1", result.DocAggs)
 			}
 		})
+	}
+}
+
+func TestRetrievalAggregatesDocumentsByID(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	docs := []entity.Document{
+		{ID: "doc-1", KbID: "kb-1", ParserConfig: entity.JSONMap{}},
+		{ID: "doc-2", KbID: "kb-1", ParserConfig: entity.JSONMap{}},
+		{ID: "doc-3", KbID: "kb-2", ParserConfig: entity.JSONMap{}},
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	oldDB, oldQueryBuilder := dao.DB, globalQueryBuilder
+	dao.DB, globalQueryBuilder = db, NewQueryBuilder()
+	defer func() { dao.DB, globalQueryBuilder = oldDB, oldQueryBuilder }()
+
+	var rows []map[string]interface{}
+	for i, docID := range []string{"doc-1", "doc-2", "doc-3", "doc-1", "doc-3", "doc-1"} {
+		kbID := "kb-1"
+		if docID == "doc-3" {
+			kbID = "kb-2"
+		}
+		rows = append(rows, map[string]interface{}{
+			"id": fmt.Sprintf("chunk-%d", i), "doc_id": docID, "kb_id": kbID,
+			"docnm_kwd": "report.pdf", "content_ltks": "alpha", "_score": 0.9,
+		})
+	}
+	// Display names may vary, but chunks still belong to the same document.
+	rows[3]["docnm_kwd"] = "renamed.pdf"
+	eng := &projectedRetrievalEngine{retrievalCountEngine: retrievalCountEngine{rows: rows}}
+	result, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1", "kb-2"}, Page: 1, PageSize: 1,
+		VectorSimilarityWeight: new(1.0), SimilarityThreshold: new(0.0), Aggs: new(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 1 || result.Total != int64(len(rows)) {
+		t.Fatalf("chunks=%d total=%d, want one paginated chunk and total %d", len(result.Chunks), result.Total, len(rows))
+	}
+	want := []map[string]interface{}{
+		{"doc_id": "doc-1", "doc_name": "report.pdf", "count": 3},
+		{"doc_id": "doc-3", "doc_name": "report.pdf", "count": 2},
+		{"doc_id": "doc-2", "doc_name": "report.pdf", "count": 1},
+	}
+	if !slices.EqualFunc(result.DocAggs, want, func(got, want map[string]interface{}) bool {
+		return maps.Equal(got, want)
+	}) {
+		t.Fatalf("doc_aggs=%v, want separate documents ordered by chunk count: %v", result.DocAggs, want)
+	}
+}
+
+func TestAggregateDocumentsWithoutIDsByName(t *testing.T) {
+	result := &RetrievalSearchResult{
+		IDs: []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4"},
+		Field: map[string]map[string]interface{}{
+			"chunk-1": {"docnm_kwd": "first.pdf"},
+			"chunk-2": {"docnm_kwd": "second.pdf"},
+			"chunk-3": {"doc_id": "", "docnm_kwd": "first.pdf"},
+			"chunk-4": {"doc_id": "doc-1", "docnm_kwd": "first.pdf"},
+		},
+	}
+	// Retrieval prunes missing IDs upstream. Exercise the aggregation fallback directly.
+	aggs := aggregateDocuments(result, []int{0, 1, 2, 3})
+	if len(aggs) != 3 || !maps.Equal(aggs[0], map[string]interface{}{"doc_id": "", "doc_name": "first.pdf", "count": 2}) {
+		t.Fatalf("doc_aggs=%v, want three distinct groups with first.pdf (no ID) first", aggs)
+	}
+	want := map[string]string{"doc-1": "first.pdf", "": "second.pdf"}
+	for _, agg := range aggs[1:] {
+		id, _ := agg["doc_id"].(string)
+		name, ok := want[id]
+		if !ok || agg["doc_name"] != name || agg["count"] != 1 {
+			t.Fatalf("doc_aggs=%v, want separate one-chunk groups for second.pdf and doc-1", aggs)
+		}
+		delete(want, id)
 	}
 }
 
@@ -1050,6 +1283,9 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	} {
 		docEngine.engineType = tc.engineType
 		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
+		if tc.engineType == engine.EngineInfinity && !slices.Contains(docEngine.parentSearch.SelectFields, "extra") {
+			t.Fatal("Infinity parent lookup must request stored image references")
+		}
 		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
 		}
@@ -1597,7 +1833,7 @@ func TestSearchDefaultsDenseFallbackOn(t *testing.T) {
 // rebuilds the result. PruneDeletedChunks returns the caller's struct untouched
 // when there is nothing to prune, so only the rebuild branch can drop a field.
 func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1640,7 +1876,7 @@ func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
 // replaces the filter-only fallback: chunks that exist but are not relevant
 // yield nothing, rather than a whole document of 0.0 rows (infinity#3523).
 func TestRetrievalReturnsNothingWhenDocumentScopeHasNoRelevantContent(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1709,4 +1945,447 @@ func (e *unscoredDocScopeEngine) Search(_ context.Context, req *types.SearchRequ
 		rows = append(rows, maps.Clone(row))
 	}
 	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+
+// TestRetrievalLastPartialPageNotRejected is the regression test for the
+// floor-division off-by-one in the page validation. With rerankCandidatesCount
+// not a multiple of pageSize, the last partial page must still return its
+// remainder. The old `page > rerankCandidatesCount/pageSize` check floored
+// 64/10 to 6 and rejected page 7, even though page 7 starts at offset 60 and
+// holds 4 of the 64 candidates.
+func TestRetrievalLastPartialPageNotRejected(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	// 70 rows so the engine can satisfy a candidate pool of 64.
+	rows := make([]map[string]interface{}, 70)
+	for i := range rows {
+		rows[i] = map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%02d", i),
+			"doc_id":              "doc-1",
+			"content_ltks":        "alpha",
+			"content_with_weight": "alpha",
+			"_score":              0.9,
+		}
+	}
+	engine := &retrievalCountEngine{rows: rows}
+	service := NewRetrievalService(engine, &dao.DocumentDAO{})
+	top := 100
+	threshold := 0.5
+	vectorWeight := 1.0
+	aggs := false
+	rerankCandidatesCount := 64
+
+	result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+		Question:               "alpha",
+		TenantIDs:              []string{"tenant-1"},
+		Page:                   7, // last partial page: offset 60, 4 of 64
+		PageSize:               10,
+		KNNTopK:                &top,
+		SimilarityThreshold:    &threshold,
+		VectorSimilarityWeight: &vectorWeight,
+		Aggs:                   &aggs,
+		Filter:                 map[string]interface{}{"must_not": map[string]interface{}{"exists": "compile_kwd"}},
+		RerankCandidatesCount:  &rerankCandidatesCount,
+	})
+	if err != nil {
+		t.Fatalf("Retrieval page 7 failed (last partial page must not be rejected): %v", err)
+	}
+	if len(result.Chunks) != 4 {
+		t.Fatalf("page 7 chunk count = %d, want 4 (64 candidates, offset 60): %v", len(result.Chunks), result.Chunks)
+	}
+	if result.Total != 64 {
+		t.Fatalf("total = %d, want 64 (candidate pool size)", result.Total)
+	}
+}
+
+// TestRetrievalPageBeyondCandidatePoolRejected confirms the validation still
+// rejects a page whose start offset is at or beyond the candidate pool — the
+// fix must not admit pages that contain no candidates.
+func TestRetrievalPageBeyondCandidatePoolRejected(t *testing.T) {
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	rows := make([]map[string]interface{}, 70)
+	for i := range rows {
+		rows[i] = map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%02d", i),
+			"content_ltks":        "alpha",
+			"content_with_weight": "alpha",
+			"_score":              0.9,
+		}
+	}
+	engine := &retrievalCountEngine{rows: rows}
+	service := NewRetrievalService(engine, &dao.DocumentDAO{})
+	top := 100
+	threshold := 0.5
+	vectorWeight := 1.0
+	aggs := false
+	rerankCandidatesCount := 64
+
+	// Page 8 starts at offset 70 >= 64: no candidates, must be rejected.
+	_, err := service.Retrieval(t.Context(), &RetrievalRequest{
+		Question:               "alpha",
+		TenantIDs:              []string{"tenant-1"},
+		Page:                   8,
+		PageSize:               10,
+		KNNTopK:                &top,
+		SimilarityThreshold:    &threshold,
+		VectorSimilarityWeight: &vectorWeight,
+		Aggs:                   &aggs,
+		Filter:                 map[string]interface{}{"must_not": map[string]interface{}{"exists": "compile_kwd"}},
+		RerankCandidatesCount:  &rerankCandidatesCount,
+	})
+	if err == nil {
+		t.Fatal("Retrieval page 8 (offset 70 >= 64 candidates) must be rejected, got nil error")
+	}
+}
+
+// TestRetrievalHugePageRejectedNoPanic guards against the overflow path an
+// earlier multiplication-based bounds check had: a page so large that
+// (page-1)*pageSize overflows. The division-based check must reject it cleanly
+// instead of letting a negative offset reach the validIdx slice (which would
+// panic).
+func TestRetrievalHugePageRejectedNoPanic(t *testing.T) {
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	rows := make([]map[string]interface{}, 70)
+	for i := range rows {
+		rows[i] = map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%02d", i),
+			"content_ltks":        "alpha",
+			"content_with_weight": "alpha",
+			"_score":              0.9,
+		}
+	}
+	engine := &retrievalCountEngine{rows: rows}
+	service := NewRetrievalService(engine, &dao.DocumentDAO{})
+	top := 100
+	threshold := 0.5
+	vectorWeight := 1.0
+	aggs := false
+	rerankCandidatesCount := 64
+
+	// (1<<62 - 1) * 10 would overflow a 64-bit int; the division-based check
+	// must reject this before any slicing happens.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Retrieval panicked on a huge page: %v", r)
+		}
+	}()
+	_, err := service.Retrieval(t.Context(), &RetrievalRequest{
+		Question:               "alpha",
+		TenantIDs:              []string{"tenant-1"},
+		Page:                   1<<62 + 1,
+		PageSize:               10,
+		KNNTopK:                &top,
+		SimilarityThreshold:    &threshold,
+		VectorSimilarityWeight: &vectorWeight,
+		Aggs:                   &aggs,
+		Filter:                 map[string]interface{}{"must_not": map[string]interface{}{"exists": "compile_kwd"}},
+		RerankCandidatesCount:  &rerankCandidatesCount,
+	})
+	if err == nil {
+		t.Fatal("Retrieval with a huge page must be rejected, got nil error")
+	}
+}
+
+func TestDiversifyDatasets(t *testing.T) {
+	ids := []string{"a", "b", "c", "d"}
+	fields := map[string]map[string]any{"a": {"kb_id": "x"}, "b": {"kb_id": "x"}, "c": {"kb_id": "y"}, "d": {"kb_id": "y"}}
+	got := diversifyDatasets([]int{1, 0, 3, 2}, ids, fields)
+	if !reflect.DeepEqual(got, []int{1, 3, 0, 2}) {
+		t.Fatal(got)
+	}
+}
+
+func TestEvidenceWordBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		text, term string
+		want       int
+	}{
+		{"1234567", "123456", -1}, {"invoice 123456", "123456", 8},
+		{"scarcity", "car", -1}, {"cars", "car", -1}, {"scarcity: car", "car", 10},
+		{"中文car说明", "car", 6}, {"差旅报销制度", "报销", 6},
+	} {
+		if got := evidenceIndex(tc.text, tc.term); got != tc.want {
+			t.Errorf("%q in %q: got %d, want %d", tc.term, tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestEvidenceRank(t *testing.T) {
+	terms := []string{"travel", "expenses"}
+	heading, ok := evidenceRank("仓库管理中的盘点", []string{"仓库管理"}, map[string]any{"content_with_weight": "# 仓库管理\n## 第二节 盘点\n操作步骤"}, 0.4)
+	mention, _ := evidenceRank("仓库管理中的盘点", []string{"仓库管理"}, map[string]any{"content_with_weight": "# 仓库管理\n## 附录\n参见盘点"}, 0.5)
+	if !ok || heading <= mention {
+		t.Fatal("matching section must precede passing mention")
+	}
+	rank := func(body, title string, score float64) (float64, bool) {
+		return evidenceRank("travel expenses", terms, map[string]any{"content_with_weight": body, "docnm_kwd": title}, score)
+	}
+	if _, ok := rank("history", "stock", 1); ok {
+		t.Fatal("unrelated high-scoring row passed")
+	}
+	a, ok := rank("Travel expenses", "rules", 0.3)
+	b, partial := rank("rates for expenses", "travel", 0.8)
+	if !ok || !partial || a <= b {
+		t.Fatal("exact phrase should precede partial body support")
+	}
+	// Query terms are analyzer tokens (stemmed). Matching them against the
+	// analyzed passage fields keeps a term such as "compani" (company) from
+	// discarding a passage whose raw text spells "Company".
+	if _, ok := evidenceRank("company policy", []string{"compani"}, map[string]any{
+		"content_with_weight": "The company handbook",
+		"content_ltks":        "the compani handbook",
+		"docnm_kwd":           "Rules",
+		"title_tks":           "rule",
+	}, 0.3); !ok {
+		t.Fatal("stemmed term must match analyzed passage tokens")
+	}
+	if _, ok := evidenceRank("company policy", []string{"compani"}, map[string]any{
+		"content_with_weight": "The company handbook",
+		"docnm_kwd":           "Company Rules",
+		"title_tks":           "compani rule",
+	}, 0.3); !ok {
+		t.Fatal("stemmed term must match analyzed title tokens")
+	}
+	// Infinity aliases content_ltks/title_tks to the raw strings, so raw text
+	// matching (including CJK substrings) must keep working when the fields are
+	// not tokenized.
+	if _, ok := evidenceRank("差旅怎么报销", []string{"差旅"}, map[string]any{
+		"content_with_weight": "差旅报销制度",
+		"content_ltks":        "差旅报销制度",
+		"docnm_kwd":           "制度",
+		"title_tks":           "制度",
+	}, 0.3); !ok {
+		t.Fatal("raw analyzer fields must still match CJK substrings")
+	}
+}
+
+func TestEvidenceRankEnglishStemmedRawText(t *testing.T) {
+	// Infinity aliases content_ltks/title_tks to the raw columns. Stemmed
+	// analyzer terms alone cannot match the raw passage; the unstemmed word
+	// forms carried by the caller must keep this exact question eligible.
+	chunk := map[string]any{
+		"content_with_weight": "How do I update company policy?",
+		"content_ltks":        "How do I update company policy?",
+		"docnm_kwd":           "Company Rules",
+		"title_tks":           "Company Rules",
+	}
+	rank, ok := evidenceRank("company policy", []string{"updat", "compani", "polici", "update", "company", "policy"}, chunk, 0.3)
+	if !ok || rank <= 0.3+3 {
+		t.Fatalf("exact English question must stay eligible, got %v %v", rank, ok)
+	}
+	unsupported, ok := evidenceRank("company policy", []string{"compani", "polici"}, map[string]any{
+		"content_with_weight": "The company handbook",
+		"content_ltks":        "The company handbook",
+		"docnm_kwd":           "Rules",
+		"title_tks":           "Rules",
+	}, 0.9)
+	if ok || unsupported != 0.9 {
+		t.Fatalf("stemmed-only terms must not boost a raw passage: %v %v", unsupported, ok)
+	}
+}
+
+type infinityEvidenceEngine struct{ retrievalCountEngine }
+
+func (e *infinityEvidenceEngine) GetType() string { return string(engine.EngineInfinity) }
+
+func TestRetrievalEvidenceRanking(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	for _, tc := range []struct{ question, expanded, body, tokens string }{
+		{"company policy", "", "How do I update company policy?", "how do i updat compani polici"},
+		{"123456", "", "invoice 123456", "invoice 123456"},
+		{"123456", "123456,123456", "invoice 123456", "invoice 123456"},
+		{"差旅报销", "", "公司差旅报销制度", "公司 差旅 报销 制度"},
+	} {
+		searchQuery := tc.question
+		if tc.expanded != "" {
+			searchQuery = tc.expanded
+		}
+		for _, backend := range []string{"elasticsearch", "infinity"} {
+			t.Run(backend+"/"+searchQuery, func(t *testing.T) {
+				rows := []map[string]any{
+					{"id": "semantic", "doc_id": "doc-1", "content_with_weight": "Vector neighbour", "content_ltks": "vector neighbour", "_score": 0.9},
+					{"id": "exact", "doc_id": "doc-1", "content_with_weight": tc.body, "content_ltks": tc.tokens, "_score": 0.4},
+				}
+				var de engine.DocEngine = &retrievalCountEngine{rows: rows}
+				if backend == "infinity" {
+					rows[1]["content_ltks"] = tc.body
+					de = &infinityEvidenceEngine{retrievalCountEngine{rows: rows}}
+				}
+				svc := NewRetrievalService(de, &dao.DocumentDAO{})
+				threshold, weight, aggs := 0.0, 0.9, false
+				pageSize := 2
+				run := func(boost bool) []map[string]any {
+					t.Helper()
+					req := &RetrievalRequest{
+						Question: searchQuery, TenantIDs: []string{"tenant-1"}, Page: 1, PageSize: pageSize,
+						SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight, Aggs: &aggs,
+					}
+					if boost {
+						req.EvidenceQuery = tc.question
+					}
+					result, err := svc.Retrieval(t.Context(), req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return result.Chunks
+				}
+				before, after := run(false), run(true)
+				if len(before) != 2 || len(after) != 2 || before[0]["chunk_id"] != "semantic" || after[0]["chunk_id"] != "exact" || after[1]["chunk_id"] != "semantic" {
+					t.Fatalf("expected only a change in order: before=%v after=%v", before, after)
+				}
+				if before[0]["similarity"] != after[1]["similarity"] || before[1]["similarity"] != after[0]["similarity"] {
+					t.Fatal("ranking changed reported similarities")
+				}
+				pageSize = 1
+				if got := run(true); len(got) != 1 || got[0]["chunk_id"] != "exact" {
+					t.Fatalf("expected exact match on first page: %v", got)
+				}
+				threshold = (before[0]["similarity"].(float64) + before[1]["similarity"].(float64)) / 2
+				if got := run(true); len(got) != 1 || got[0]["chunk_id"] != "semantic" {
+					t.Fatalf("boost bypassed threshold: %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestRetrievalByChildrenKeepingOrderPreservesEvidenceOrder(t *testing.T) {
+	docEngine := &parentChunkScopeEngine{
+		engineType: engine.EngineElasticsearch,
+		parentChunk: map[string]interface{}{
+			"id": "parent", "doc_id": "doc-a", "kb_id": "kb-1", "content_with_weight": "parent text",
+		},
+	}
+	chunks := []map[string]interface{}{
+		{"chunk_id": "child", "mom_id": "parent", "doc_id": "doc-a", "kb_id": "kb-1", "similarity": 0.4, "term_similarity": 0.4, "vector_similarity": 0.4},
+		{"chunk_id": "plain", "doc_id": "doc-b", "kb_id": "kb-1", "content_with_weight": "plain text", "similarity": 0.9},
+	}
+	got := RetrievalByChildrenKeepingOrder(chunks, []string{"tenant-1"}, docEngine, t.Context())
+	if len(got) != 2 || got[0]["chunk_id"] != "parent" || got[1]["chunk_id"] != "plain" {
+		t.Fatalf("ordered result = %#v, want parent then plain", got)
+	}
+	sorted := RetrievalByChildren(chunks, []string{"tenant-1"}, docEngine, t.Context())
+	if len(sorted) != 2 || sorted[0]["chunk_id"] != "plain" || sorted[1]["chunk_id"] != "parent" {
+		t.Fatalf("similarity-sorted result = %#v, want plain then parent", sorted)
+	}
+}
+
+func TestImageDescriptionRetrieval(t *testing.T) {
+	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "Original text"}
+	entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-A"}, {ImageID: "kb-B"}})
+	parent["chunk_order_int"] = common.ParentChunkOrderBase
+	parent["available_int"] = 0
+	eng := &parentChunkScopeEngine{engineType: engine.EngineInfinity, parentChunk: parent}
+	hit := func(id, text string, score float64) map[string]any {
+		return map[string]any{"mom_id": "p", "doc_id": "d", "kb_id": "kb", "source_image_id": id, "content_with_weight": text, "similarity": score}
+	}
+	got := RetrievalByChildren([]map[string]any{hit("kb-B", "ERR_10086", 0.95), hit("kb-B", "ERR_10086", 0.9), hit("kb-foreign", "unrelated", 0.96), hit("kb-A", "ERR_200", 0.8), hit("", "body", 0.6)}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 1 || got[0]["content_with_weight"] != "Original text" || !reflect.DeepEqual(got[0]["matched_image_descriptions"], []string{"ERR_10086", "ERR_200"}) {
+		t.Fatalf("wrong evidence %v", got)
+	}
+	refs := entity.DecodeChunkImageRefs(got[0])
+	if len(refs) != 2 || refs[0].MatchRank != 2 || refs[1].MatchRank != 1 {
+		t.Fatalf("image order/rank: %v", refs)
+	}
+}
+
+func TestImageDescriptionPagination(t *testing.T) {
+	owner := map[string]any{"id": "p", "doc_id": "doc-1", "kb_id": "kb", "available_int": 0}
+	entity.SetChunkImageRefs(owner, []entity.ChunkImageRef{{ImageID: "kb-A"}})
+	result := &RetrievalSearchResult{
+		IDs: []string{"child", "text"},
+		Chunks: []map[string]interface{}{
+			{"id": "child", "_id": "child", "_index": "ragflow_kb", "q_4_vec": []float64{0, 1, 0, 0}},
+			{"id": "text", "_id": "text", "_index": "ragflow_kb", "q_4_vec": []float64{1, 0, 0, 0}},
+		},
+		Field: map[string]map[string]interface{}{
+			"child": {"id": "child", "doc_id": "doc-1", "kb_id": "kb", "mom_id": "p", "extra": map[string]any{"source_image_id": "kb-A"}, "content_with_weight": "chart"},
+			"text":  {"id": "text", "doc_id": "doc-1", "kb_id": "kb", "content_with_weight": "chart"},
+		},
+		IndexNames: []string{"idx"},
+	}
+	service := &RetrievalService{docEngine: &parentChunkScopeEngine{parentChunk: owner}}
+	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.IDs, []string{"text"}) {
+		t.Fatalf("filtered ids = %v, want [text]", result.IDs)
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0]["_id"] != "text" || result.Chunks[0]["_index"] != "ragflow_kb" || !reflect.DeepEqual(result.Chunks[0]["q_4_vec"], []float64{1, 0, 0, 0}) {
+		t.Fatalf("raw chunk fields were lost: %#v", result.Chunks)
+	}
+}
+
+func TestImageDescriptionVisibleOwner(t *testing.T) {
+	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "available_int": 1, "doc_type_kwd": "table", "img_id": "kb-preview"}
+	refs := []entity.ChunkImageRef{{ImageID: "kb-A"}}
+	entity.SetChunkImageRefs(parent, refs)
+	eng := &parentChunkScopeEngine{engineType: engine.EngineInfinity, parentChunk: parent}
+	hit := map[string]any{"mom_id": "p", "doc_id": "d", "kb_id": "kb", "source_image_id": "kb-A", "content_with_weight": "ERR_10086", "similarity": 0.9, "vector": []float64{1, 0, 0, 0}}
+	body := map[string]any{"chunk_id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "image_id": "kb-preview", "doc_type_kwd": "table", "image_refs": refs, "similarity": 0.6}
+	for _, rows := range [][]map[string]any{{hit}, {hit, body}, {body, hit}} {
+		got := RetrievalByChildren(rows, []string{"tenant"}, eng, t.Context())
+		if len(got) != 1 || got[0]["image_id"] != "kb-preview" || got[0]["doc_type_kwd"] != "table" || !reflect.DeepEqual(got[0]["matched_image_descriptions"], []string{"ERR_10086"}) {
+			t.Errorf("missing or duplicate owner: %d", len(got))
+			continue
+		}
+		if !reflect.DeepEqual(got[0]["vector"], hit["vector"]) || got[0]["similarity"] != 0.9 {
+			t.Error("lost winning vector or score")
+		}
+	}
+	qHit := maps.Clone(hit)
+	delete(qHit, "vector")
+	qHit["q_4_vec"] = []float64{1, 0, 0, 0}
+	got := RetrievalByChildren([]map[string]any{qHit, body}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 1 || !reflect.DeepEqual(got[0]["vector"], qHit["q_4_vec"]) {
+		t.Fatalf("lost vector column from image description: %v", got)
+	}
+	plain := map[string]any{"chunk_id": "plain", "similarity": 0.99}
+	stale := maps.Clone(hit)
+	stale["source_image_id"] = "kb-removed"
+	for _, tc := range []struct {
+		rows  []map[string]any
+		first string
+	}{
+		{[]map[string]any{hit, plain, body}, "p"},
+		{[]map[string]any{body, plain, hit}, "p"},
+		{[]map[string]any{stale, plain, hit, body}, "plain"},
+	} {
+		got := RetrievalByChildrenKeepingOrder(tc.rows, []string{"tenant"}, eng, t.Context())
+		if len(got) != 2 || got[0]["chunk_id"] != tc.first || got[0]["chunk_id"] == got[1]["chunk_id"] {
+			t.Fatalf("wrong order: %v", got)
+		}
+	}
+	if body["similarity"] != 0.6 || body["matched_image_descriptions"] != nil {
+		t.Error("retrieval mutated original hit")
+	}
+	weak := maps.Clone(hit)
+	weak["source_image_id"], weak["similarity"], weak["vector"] = "kb-B", 0.3, []float64{0, 1}
+	body["image_refs"] = append(refs, entity.ChunkImageRef{ImageID: "kb-B"})
+	got = RetrievalByChildrenKeepingOrder([]map[string]any{weak, plain, hit, body}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 2 || got[0]["chunk_id"] != "p" || got[0]["similarity"] != 0.9 || !reflect.DeepEqual(got[0]["vector"], hit["vector"]) {
+		t.Fatalf("wrong winning evidence: %v", got)
+	}
+	orphan := maps.Clone(hit)
+	delete(orphan, "mom_id")
+	if len(RetrievalByChildren([]map[string]any{orphan}, []string{"tenant"}, eng, t.Context())) != 0 {
+		t.Error("returned orphan description")
+	}
+	parent["available_int"] = 0
+	if len(RetrievalByChildren([]map[string]any{hit}, []string{"tenant"}, eng, t.Context())) != 0 {
+		t.Error("description exposed disabled passage")
+	}
 }

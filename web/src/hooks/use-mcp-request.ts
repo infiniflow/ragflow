@@ -59,10 +59,17 @@ export const McpKeys = {
     tenantId: string | undefined,
     accessUserId: string | undefined,
     pagination: { current: number; pageSize: number },
+    paginated = true,
   ) =>
     [
       ...McpKeys.all(),
-      { debouncedSearchString, tenantId, accessUserId, ...pagination },
+      {
+        debouncedSearchString,
+        tenantId,
+        accessUserId,
+        ...pagination,
+        paginated,
+      },
     ] as const,
 };
 
@@ -70,10 +77,14 @@ export const useListMcpServer = (
   tenantId?: string,
   enabled = true,
   accessUserId?: string,
+  paginated = true,
 ) => {
   const { searchString, setSearchString, handleInputChange } =
     useHandleSearchChange();
   const { pagination, setPagination } = useGetPaginationWithRouter();
+  const requestPagination = paginated
+    ? pagination
+    : { current: 1, pageSize: 100 };
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
 
   const { data, isFetching: loading } = useQuery<IMcpServerListResponse>({
@@ -81,20 +92,40 @@ export const useListMcpServer = (
       debouncedSearchString,
       tenantId,
       accessUserId,
-      pagination,
+      requestPagination,
+      paginated,
     ),
     initialData: { total: 0, mcp_servers: [] },
     gcTime: 0,
     enabled,
-    queryFn: async () => {
-      const { data } = await listMcpServers({
-        keywords: debouncedSearchString,
-        page_size: pagination.pageSize,
-        page: pagination.current,
-        ...(tenantId ? { tenant_id: tenantId } : {}),
-        ...(accessUserId ? { access_user_id: accessUserId } : {}),
-      });
-      return data?.data;
+    queryFn: async ({ signal }) => {
+      const servers: IMcpServer[] = [];
+      let page = requestPagination.current;
+      let total = Number.POSITIVE_INFINITY;
+      while (servers.length < total) {
+        signal.throwIfAborted();
+        const { data } = await listMcpServers({
+          keywords: debouncedSearchString,
+          page_size: requestPagination.pageSize,
+          page,
+          ...(tenantId ? { tenant_id: tenantId } : {}),
+          ...(accessUserId ? { access_user_id: accessUserId } : {}),
+        });
+        const result: IMcpServerListResponse | undefined = data?.data;
+        if (!result) {
+          throw new Error('Failed to load MCP servers');
+        }
+        if (paginated) {
+          return result;
+        }
+        servers.push(...result.mcp_servers);
+        total = result.total;
+        if (result.mcp_servers.length === 0) {
+          break;
+        }
+        page += 1;
+      }
+      return { total, mcp_servers: servers };
     },
   });
 

@@ -1,5 +1,8 @@
 kind: wiki
 display_name: Wiki — Graph-based wiki
+description: >-
+  Extracts entities and relationships from document content. Produces
+  linked wiki pages organized around the identified entities.
 config:
   kind: wiki
   mode: entity

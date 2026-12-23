@@ -200,6 +200,69 @@ function ArtifactImage({
     </span>
   );
 }
+
+// The renderers are declared at module scope so their element types stay
+// stable across MarkdownContent re-renders. An inline component object
+// recreates every renderer on each render, which makes React unmount and
+// remount the whole markdown subtree — ArtifactImage's blob effect then runs
+// again and revokes the object URL it just loaded, refetching the image on
+// every streaming frame.
+const MarkdownParagraph = ({ children, ...props }: any) => (
+  <p {...props}>{children}</p>
+);
+
+const MarkdownAnchor = ({ href, children, ...props }: any) => {
+  if (isArtifactUrl(href)) {
+    return (
+      <ArtifactLink href={href} className={styles.artifactDownload}>
+        {children}
+      </ArtifactLink>
+    );
+  }
+  return (
+    <a href={href} {...omit(props, 'node')}>
+      {children}
+    </a>
+  );
+};
+
+const MarkdownImage = ({ src, alt, title }: any) => {
+  const { t } = useTranslation();
+  if (isArtifactUrl(src)) {
+    return (
+      <ArtifactImage
+        src={src}
+        alt={alt || ''}
+        downloadLabel={t('common.download')}
+      />
+    );
+  }
+  return <SafeImg src={src} alt={alt} title={title} />;
+};
+
+const MarkdownCode = (props: any) => {
+  const { children, className, ...rest } = props;
+  const restProps = omit(rest, 'node');
+  const match = /language-(\w+)/.exec(className || '');
+  // Code content is literal for react-markdown, so the &lt;/&gt; entities
+  // restored by unescapeAngleBrackets survive parsing; decode them back.
+  const codeText = decodeAngleBracketEntities(String(children));
+  return match ? (
+    <SyntaxHighlighter
+      {...restProps}
+      PreTag="div"
+      language={match[1]}
+      wrapLongLines
+    >
+      {codeText.replace(/\n$/, '')}
+    </SyntaxHighlighter>
+  ) : (
+    <code {...restProps} className={classNames(className, 'text-wrap')}>
+      {codeText}
+    </code>
+  );
+};
+
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
 function MarkdownContent({
   reference,
@@ -480,6 +543,11 @@ function MarkdownContent({
     [citationDisplayMap, loading, reference?.chunks, renderPopoverContent],
   );
 
+  const MarkdownCustomTypography = useCallback(
+    ({ children }: { children: string }) => renderReference(children),
+    [renderReference],
+  );
+
   const dir = getDirAttribute(content?.replace(currentReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
@@ -510,61 +578,11 @@ function MarkdownContent({
         }}
         components={
           {
-            p: ({ children, ...props }: any) => <p {...props}>{children}</p>,
-            'custom-typography': ({ children }: { children: string }) =>
-              renderReference(children),
-            a({ href, children, ...props }: any) {
-              if (isArtifactUrl(href)) {
-                return (
-                  <ArtifactLink href={href} className={styles.artifactDownload}>
-                    {children}
-                  </ArtifactLink>
-                );
-              }
-              return (
-                <a href={href} {...omit(props, 'node')}>
-                  {children}
-                </a>
-              );
-            },
-            img({ src, alt, title }: any) {
-              if (isArtifactUrl(src)) {
-                return (
-                  <ArtifactImage
-                    src={src}
-                    alt={alt || ''}
-                    downloadLabel={t('common.download')}
-                  />
-                );
-              }
-              return <SafeImg src={src} alt={alt} title={title} />;
-            },
-            code(props: any) {
-              const { children, className, ...rest } = props;
-              const restProps = omit(rest, 'node');
-              const match = /language-(\w+)/.exec(className || '');
-              // Code content is literal for react-markdown, so the &lt;/&gt;
-              // entities restored by unescapeAngleBrackets survive parsing;
-              // decode them back.
-              const codeText = decodeAngleBracketEntities(String(children));
-              return match ? (
-                <SyntaxHighlighter
-                  {...restProps}
-                  PreTag="div"
-                  language={match[1]}
-                  wrapLongLines
-                >
-                  {codeText.replace(/\n$/, '')}
-                </SyntaxHighlighter>
-              ) : (
-                <code
-                  {...restProps}
-                  className={classNames(className, 'text-wrap')}
-                >
-                  {codeText}
-                </code>
-              );
-            },
+            p: MarkdownParagraph,
+            'custom-typography': MarkdownCustomTypography,
+            a: MarkdownAnchor,
+            img: MarkdownImage,
+            code: MarkdownCode,
           } as any
         }
       >

@@ -19,18 +19,23 @@ import { EmptyCardType } from '@/components/empty/constant';
 import { EmptyAppCard } from '@/components/empty/empty';
 import { NavGroupListFilterBar } from '@/layouts/components/nav-group-list-filter-bar';
 import { PrivilegeManagementDialog } from '@/ee/components/privilege-management/privilege-management-dialog';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 import { RenameDialog } from '@/components/rename-dialog';
 import { Button } from '@/components/ui/button';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useGoToPreviousPageOnEmpty } from '@/hooks/logic-hooks';
-import { buildOwnersFilter } from '@/utils/list-filter-util';
 import { pick } from 'lodash';
 import { Plus } from 'lucide-react';
 import { useCallback, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
-import { useFetchSearchList, useRenameSearch } from './hooks';
+import {
+  useFetchSearchFilters,
+  useFetchSearchList,
+  useRenameSearch,
+} from './hooks';
 import { SearchCard } from './search-card';
 import { useShowPrivilegeDialog } from '@/ee/pages/next-searches/use-show-privilege-dialog';
 
@@ -38,6 +43,7 @@ export default function SearchList() {
   // const { data } = useFetchFlowList();
   const { t } = useTranslate('search');
   const { t: tc } = useTranslate('common');
+  const { t: tp } = useTranslation();
   // const [isEdit, setIsEdit] = useState(false);
   const {
     data: list,
@@ -52,8 +58,14 @@ export default function SearchList() {
     setFilterValue,
     handleFilterSubmit,
   } = useFetchSearchList();
-  const owners = [
-    buildOwnersFilter(list?.data?.search_apps ?? [], undefined, tc('owner')),
+  const { data: filterData } = useFetchSearchFilters();
+  const permissionFilters = buildPermissionFilterCollection(
+    filterData?.filter ?? {},
+    tp,
+  );
+  const filters = [
+    { field: 'owner', list: filterData.filter.owner, label: tc('owner') },
+    ...permissionFilters.filter((filter) => filter.list.length > 0),
   ];
   const {
     openCreateModal,
@@ -118,7 +130,7 @@ export default function SearchList() {
             onSearchChange={handleInputChange}
             value={filterValue}
             onChange={handleFilterSubmit}
-            filters={owners}
+            filters={filters}
           >
             <Button
               data-testid="create-search"

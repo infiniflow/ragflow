@@ -1,28 +1,26 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package parser
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"net/http"
-	"strings"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/media"
@@ -101,54 +99,13 @@ func officeMediaSource(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-var (
-	tiffLittleEndian = []byte("II*\x00")
-	tiffBigEndian    = []byte("MM\x00*")
-	utf8BOM          = []byte{0xEF, 0xBB, 0xBF}
-)
-
 // officeImageMIME identifies an embedded Office image from its bytes. The IR
 // carries no filename or media type, so the payload itself must supply the
 // real image MIME the cache stores. Returns "" when the bytes are not a
 // recognised image; the parser skips that source with a warning.
 func officeImageMIME(data []byte) string {
-	if len(data) == 0 {
-		return ""
-	}
-	switch {
-	case bytes.HasPrefix(data, tiffLittleEndian), bytes.HasPrefix(data, tiffBigEndian):
-		return "image/tiff"
-	}
 	if mime := media.MetafileMIME(data); mime != "" {
 		return mime
 	}
-	if mime := http.DetectContentType(data); strings.HasPrefix(mime, "image/") {
-		return mime
-	}
-	if isSVGImage(data) {
-		return "image/svg+xml"
-	}
-	return ""
-}
-
-// isSVGImage matches an XML/SVG document without allocating a copy of the
-// payload: DetectContentType reports text for SVG, and the Office IR does not
-// carry the original extension.
-func isSVGImage(data []byte) bool {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, utf8BOM))
-	if len(trimmed) > 1024 {
-		trimmed = trimmed[:1024]
-	}
-	if len(trimmed) >= 4 && bytes.EqualFold(trimmed[:4], []byte("<svg")) {
-		return true
-	}
-	if len(trimmed) < 5 || !bytes.EqualFold(trimmed[:5], []byte("<?xml")) {
-		return false
-	}
-	for i := 5; i+4 <= len(trimmed); i++ {
-		if trimmed[i] == '<' && bytes.EqualFold(trimmed[i:i+4], []byte("<svg")) {
-			return true
-		}
-	}
-	return false
+	return media.DetectImageMIME(data)
 }

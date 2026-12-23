@@ -109,19 +109,23 @@ func ResolveTemplateJinja(s string, state *CanvasState) (string, error) {
 	return out, nil
 }
 
-// stateToGonjaContext builds a map[string]any from a CanvasState
-// that gonja can resolve. Top-level keys include cpn ids
-// (begin_0, llm_0, ...), plus the sys and env namespaces used by
-// the regex resolver. Per-cpn buckets and namespaces are passed
-// through so gonja can walk nested structures with dot syntax.
+// stateToGonjaContext exposes component outputs, sys, env and the
+// current iteration's aliases. Only bound aliases shadow component IDs.
 func stateToGonjaContext(state *CanvasState) map[string]any {
-	ctx := make(map[string]any, len(state.Outputs)+2)
-	for cpnID, bucket := range state.Snapshot() {
+	outputs := state.Snapshot()
+	ctx := make(map[string]any, len(outputs)+4)
+	for cpnID, bucket := range outputs {
 		ctx[cpnID] = bucket
 	}
-	sys, env, _ := state.SnapshotNamespaces()
+	sys, env, globals := state.SnapshotNamespaces()
 	ctx["sys"] = sys
 	ctx["env"] = env
+	if item, ok := globals["__item__"]; ok {
+		ctx["item"] = item
+	}
+	if index, ok := globals["__index__"]; ok {
+		ctx["index"] = index
+	}
 	return ctx
 }
 
@@ -151,9 +155,8 @@ func flattenMap(m map[string]any) map[string]any {
 //
 //   - It compiles to a single regex match + state lookup — no
 //     parse allocation, no map flatten.
-//   - It already handles every `{{ cpn_id@key }}` form that
-//     RAGFlow v1 fixtures use (per plan §2.11.6 entry for
-//     Switch, Categorize, etc.).
+//   - It already handles every `{{ cpn_id@key }}` form used by
+//     Switch, Categorize, and other components.
 //   - It fails loud on unresolvable refs — useful for catching
 //     misconfigured canvases at runtime.
 //

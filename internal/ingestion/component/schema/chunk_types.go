@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"unicode/utf8"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
@@ -81,10 +83,22 @@ func (m ChunkerFileMeta) MarshalJSON() ([]byte, error) {
 	return json.Marshal(raw)
 }
 
+// ChunkFigure is a transient occurrence anchored to a Unicode offset in the
+// visible body. It exists only between parser output and image upload.
+type ChunkFigure struct {
+	Source  *ChunkDoc `json:"-"`
+	Index   int
+	Offset  int
+	Leading bool // At a split boundary, this figure belongs to the following text.
+}
+
+const ChunkFiguresKey = "_chunk_figures"
+
 // ChunkDoc is the typed chunk item shared by chunker/tokenizer
 // boundaries. Common fields are explicit; dynamic enrichments are
 // preserved in Extra for forward compatibility.
 type ChunkDoc struct {
+	Figures       []ChunkFigure   `json:"-"`
 	Text          string          `json:"text,omitempty"`
 	DocType       string          `json:"doc_type_kwd,omitempty"`
 	TKNums        *int            `json:"tk_nums,omitempty"`
@@ -97,8 +111,8 @@ type ChunkDoc struct {
 	Image         string          `json:"image,omitempty"`
 	ContextAbove  string          `json:"context_above,omitempty"`
 	ContextBelow  string          `json:"context_below,omitempty"`
-	Questions     string          `json:"questions,omitempty"`
-	Keywords      string          `json:"keywords,omitempty"`
+	Questions     []string        `json:"questions,omitempty"`
+	Keywords      []string        `json:"keywords,omitempty"`
 	Summary       string          `json:"summary,omitempty"`
 	ChunkOrderInt *int            `json:"chunk_order_int,omitempty"`
 	TitleTks      string          `json:"title_tks,omitempty"`
@@ -220,6 +234,10 @@ func (d ChunkDoc) wireMap() map[string]any {
 // contract), the stale content_with_weight key is dropped, and structured
 // positions are decoded to their canonical Go form.
 func (d ChunkDoc) wireMapErr() (map[string]any, error) {
+	// The map carries the original text verbatim, including empty text.
+	// Keep its immutable string instead of encoding and decoding it first.
+	text := d.Text
+	d.Text = ""
 	type alias ChunkDoc
 	b, err := json.Marshal(alias(d))
 	if err != nil {
@@ -230,9 +248,9 @@ func (d ChunkDoc) wireMapErr() (map[string]any, error) {
 		return nil, err
 	}
 	for k, raw := range d.Extra {
-		// ck_type is a retired parser key (#21259); a stray Extra entry must
-		// not resurrect it through the wire form.
-		if k == "ck_type" {
+		// ck_type is a retired parser key; a stray Extra entry must not
+		// resurrect it through the wire form.
+		if k == "ck_type" || k == "text" {
 			continue
 		}
 		// Fill-missing-only: typed fields already emitted by the alias marshal
@@ -245,7 +263,7 @@ func (d ChunkDoc) wireMapErr() (map[string]any, error) {
 		}
 		out[k] = decodeExtraValue(raw)
 	}
-	out["text"] = d.Text
+	out["text"] = text
 	delete(out, "content_with_weight")
 	if len(d.PDFPositions) > 0 {
 		out["_pdf_positions"] = decodeStructuredValue(d.PDFPositions)
@@ -261,6 +279,18 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	if in == nil {
 		return ChunkDoc{}, nil
 	}
+	// Keep immutable text by reference and decode the remaining fields into
+	// owned storage. Let JSON normalize invalid UTF-8 as usual.
+	body, share := in["text"].(string)
+	share = share && utf8.ValidString(body)
+	figures, _ := in[ChunkFiguresKey].([]ChunkFigure)
+	if _, ok := in[ChunkFiguresKey]; share || ok {
+		in = maps.Clone(in)
+		delete(in, ChunkFiguresKey)
+		if share {
+			delete(in, "text")
+		}
+	}
 	b, err := json.Marshal(in)
 	if err != nil {
 		return ChunkDoc{}, err
@@ -269,6 +299,10 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return ChunkDoc{}, err
 	}
+	if share {
+		doc.Text = body
+	}
+	doc.Figures = figures
 	return doc, nil
 }
 
@@ -350,7 +384,11 @@ func chunkDocFromDocItem(it parser.DocItem) (ChunkDoc, error) {
 // ToMap converts a typed chunk back to the generic map form used by
 // runtime.Component boundaries.
 func (d ChunkDoc) ToMap() map[string]any {
-	return d.wireMap()
+	m := d.wireMap()
+	if len(d.Figures) > 0 {
+		m[ChunkFiguresKey] = d.Figures
+	}
+	return m
 }
 
 // ChunkDocsToMaps converts a typed chunk slice to the generic map form.
@@ -361,6 +399,12 @@ func ChunkDocsToMaps(in []ChunkDoc) []map[string]any {
 	}
 	return out
 }
+
+// Transient parent metadata consumed when materializing hidden rows.
+const (
+	ParentImageIdentityKey = "_parent_image_identity"
+	ParentImageRefsKey     = "_parent_image_refs"
+)
 
 // ContextualText joins a chunk's body with its surrounding media context in
 // the order materializes it:
@@ -447,4 +491,21 @@ func decodeStructuredValue(raw json.RawMessage) any {
 		return generic
 	}
 	return nil
+}
+
+const (
+	ForwardImageSource = "_forward_image_source"
+	ImageStrategyKey   = "image_strategy"
+	ImageStandard      = "standard"
+	ImageReferences    = "references"
+)
+
+// ValidateImageStrategy is used when saving configuration and when running the chunker.
+func ValidateImageStrategy(value any) error {
+	switch value {
+	case nil, ImageStandard, ImageReferences:
+		return nil
+	default:
+		return errors.New("invalid chunk image strategy")
+	}
 }

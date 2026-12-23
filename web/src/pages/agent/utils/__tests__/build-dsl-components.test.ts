@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 // Regression tests for buildDslComponentsByGraph's per-operator param
 // transforms. Focus: ManualChunker must serialize the form (rules /
 // hierarchyGroup) into the backend params shape (levels / numeric hierarchy)
@@ -115,5 +131,51 @@ describe('buildDslComponentsByGraph DataOperations params', () => {
     expect(params.query).toEqual(['Begin:query', 'Parser:result']);
     expect(params.select_keys).toEqual(['title', 'content']);
     expect(params.remove_keys).toEqual(['secret']);
+  });
+});
+
+describe('buildDslComponentsByGraph Begin webhook params', () => {
+  const buildBeginNode = (security: Record<string, unknown>) =>
+    ({
+      id: 'begin',
+      type: 'beginNode',
+      position: { x: 0, y: 0 },
+      data: {
+        label: Operator.Begin,
+        name: 'begin',
+        form: {
+          mode: 'Webhook',
+          security,
+          schema: {},
+          response: { status: 200 },
+        },
+      },
+    }) as any;
+
+  it('serializes a security block without ip_whitelist as an empty list', () => {
+    // Switching the Begin mode initializes security.auth_type and rate-limit
+    // fields but not ip_whitelist; serializing must not throw before the save
+    // request is issued.
+    const components = buildDslComponentsByGraph(
+      [buildBeginNode({ auth_type: 'basic' })],
+      [],
+      {},
+    ) as any;
+
+    const params = components.begin.obj.params;
+
+    expect(params.security.ip_whitelist).toEqual([]);
+  });
+
+  it('serializes a JWT security block without required_claims as an empty list', () => {
+    const components = buildDslComponentsByGraph(
+      [buildBeginNode({ auth_type: 'jwt', jwt: { algorithm: 'HS256' } })],
+      [],
+      {},
+    ) as any;
+
+    const params = components.begin.obj.params;
+
+    expect(params.security.jwt.required_claims).toEqual([]);
   });
 });

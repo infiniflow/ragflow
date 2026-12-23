@@ -575,3 +575,10 @@ func (b *BaiduModel) ShowTask(ctx context.Context, taskID string, apiConfig *API
 func (b *BaiduModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	return nil, fmt.Errorf("%s: no such method: Decide", b.Name())
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. The endpoint
+// comes from the instance URL or the catalog URL map; neither is a process
+// environment or localhost fallback.
+func (b *BaiduModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	return b.baseModel.GetBaseURL(apiConfig)
+}

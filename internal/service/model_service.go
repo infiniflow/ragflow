@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -40,12 +39,39 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"golang.org/x/image/draw"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 	"gorm.io/gorm"
 )
 
 // errModelConfigUnavailable marks model configuration failures that cannot be
 // repaired by retrying the same task.
 var errModelConfigUnavailable = errors.New("model configuration unavailable")
+
+// builtinProviderViews is the single seam for read-only, startup-configured
+// backends that have no tenant DB row. Each handler is a no-op by default so
+// builds without such backends keep their existing behavior unchanged.
+type builtinProviderViews struct {
+	decorateProviders func([]map[string]interface{}) []map[string]interface{}
+	decorateInstances func(providerID, providerName string, result []map[string]interface{}) []map[string]interface{}
+	resolveInstance   func(providerName, instanceID string) (map[string]interface{}, bool)
+	instanceModels    func(providerName, instanceID string) ([]map[string]interface{}, bool)
+	ensureProvider    func(ctx context.Context, providerName string) error
+}
+
+func noopBuiltinProviderViews() builtinProviderViews {
+	return builtinProviderViews{
+		decorateProviders: func(result []map[string]interface{}) []map[string]interface{} { return result },
+		decorateInstances: func(_, _ string, result []map[string]interface{}) []map[string]interface{} { return result },
+		resolveInstance:   func(string, string) (map[string]interface{}, bool) { return nil, false },
+		instanceModels:    func(string, string) ([]map[string]interface{}, bool) { return nil, false },
+		ensureProvider:    func(context.Context, string) error { return nil },
+	}
+}
+
+var builtinProviderHook = noopBuiltinProviderViews
 
 func newModelDriverForBaseURL(driver modelModule.ModelDriver, providerName, region, baseURL string) (modelModule.ModelDriver, error) {
 	if driver == nil {
@@ -199,10 +225,10 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 	hasInstanceByName := make(map[string]bool, len(providerRows))
 	for _, providerRow := range providerRows {
 		providerName := providerRow.ProviderName
-		// Mirror Python's list_providers tenant branch: silently skip system-excluded
+		// list_providers tenant branch: silently skip system-excluded
 		// factory names (e.g. "Builtin", "Youdao", "FastEmbed", "BAAI",
 		// "siliconflow_intl") and any stale entries whose factory is no longer in
-		// the system pool. See api/apps/services/provider_api_service.py:108.
+		// the system pool.
 		if isExcludedTenantProvider(providerName) {
 			continue
 		}
@@ -214,17 +240,17 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 		provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 		if err != nil {
 			// Treat "provider not found in system pool" as a stale tenant entry
-			// rather than a 500. Mirrors Python's factory_info_mapping.get(name)
-			// truthy gate in api/apps/services/provider_api_service.py:108.
+			// rather than a 500, matching the factory_info_mapping.get(name)
+			// truthy gate.
 			if strings.Contains(err.Error(), "not found") {
 				continue
 			}
 			return nil, common.CodeServerError, err
 		}
 		// provider["name"] is the catalog name from GetProviderByName (e.g.,
-		// "SILICONFLOW"), which matches Python's factory_info["name"]. Do NOT
-		// override it with providerName (the DB value), which may differ in
-		// case from historical ToLower writes.
+		// "SILICONFLOW"), matching factory_info["name"]. Do NOT override it
+		// with providerName (the DB value), which may differ in case from
+		// historical ToLower writes.
 
 		listed = append(listed, listedProvider{nameKey: providerKey, info: provider})
 		seenProviderNames[providerKey] = struct{}{}
@@ -235,12 +261,14 @@ func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context) ([]map
 		result = append(result, provider.info)
 	}
 
+	// A build may advertise built-in providers (e.g. the startup-
+	// configured default DeepDoc backend) that have no DB row. Default no-op.
+	result = builtinProviderHook().decorateProviders(result)
 	return result, common.CodeSuccess, nil
 }
 
-// isExcludedTenantProvider returns true for system-pool names that the Python
-// implementation (api/apps/services/provider_api_service.py:108) intentionally
-// filters out when listing a tenant's providers.
+// isExcludedTenantProvider returns true for system-pool names that are
+// intentionally filtered out when listing a tenant's providers.
 func isExcludedTenantProvider(name string) bool {
 	switch name {
 	case "Youdao", "FastEmbed", "BAAI", "Builtin", "siliconflow_intl":
@@ -836,6 +864,11 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 	baseURL = strings.TrimSpace(baseURL)
 	region = strings.TrimSpace(region)
 
+	// Built-in-advertised providers have no DB row until first instance creation.
+	if err := builtinProviderHook().ensureProvider(ctx, providerIDOrName); err != nil {
+		return common.CodeServerError, err
+	}
+
 	provider, err := m.resolveProviderInTenant(ctx, providerIDOrName, permission.OperationCreate)
 	if err != nil {
 		if permissionresponse.IsPermissionError(err) {
@@ -1092,9 +1125,7 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 			extraFields = make(map[string]string)
 		}
 
-		// Emit snake_case keys to match the Python
-		// list_provider_instances response shape
-		// (provider_api_service.py:563).
+		// Emit snake_case keys expected by the provider instances API contract.
 		result = append(result, map[string]interface{}{
 			"id":                  instance.ID,
 			"user_id":             provider.UserID,
@@ -1108,11 +1139,23 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 		})
 	}
 
+	// A build may synthesize a read-only built-in instance representing
+	// the startup-configured default DeepDoc inference URL. Default no-op keeps
+	// other builds unchanged.
+	if len(providers) > 0 {
+		result = builtinProviderHook().decorateInstances(providers[0].ID, providers[0].ProviderName, result)
+	}
 	return result, common.CodeSuccess, nil
 }
 
 func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, providerName, instanceIDOrName string) (map[string]interface{}, common.ErrorCode, error) {
 	providerName = strings.TrimSpace(providerName)
+
+	// Built-in instances have no DB row; resolve them via the shared view
+	// before the normal DB-backed lookup, which would otherwise 404.
+	if view, handled := builtinProviderHook().resolveInstance(providerName, strings.TrimSpace(instanceIDOrName)); handled {
+		return view, common.CodeSuccess, nil
+	}
 
 	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationRead)
 	if err != nil {
@@ -1146,8 +1189,7 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 		return nil, code, normalizedErr
 	}
 
-	// Parse extra fields. Mirrors Python's:
-	//   extra_fields = json.loads(instance_obj.extra) if instance_obj.extra else {}
+	// Parse extra fields JSON, defaulting to an empty map when absent.
 	var extraFields map[string]string
 	if instance.Extra != "" {
 		if err := json.Unmarshal([]byte(instance.Extra), &extraFields); err != nil {
@@ -1461,7 +1503,7 @@ func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, pro
 	return nil
 }
 
-// verifyProviderModel mirrors Python verify_api_key's model-level verification.
+// verifyProviderModel performs model-level credential verification.
 // It tries each model and returns a map of modelName → verify status
 // ("success"/"fail") so the caller can persist the results to the database.
 // A nil error means at least one model passed verification.
@@ -1474,8 +1516,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 	modelVerifyResult := make(map[string]string)
 
 	// Determine which models to verify: prefer the caller-supplied modelInfo
-	// list; fall back to the full provider model catalog.  Mirrors Python’s
-	// verify_api_key ll. 656–671.
+	// list; fall back to the full provider model catalog.
 	var modelsToVerify []*modelModule.Model
 	if len(modelInfo) > 0 {
 		for _, mi := range modelInfo {
@@ -1486,8 +1527,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			modelTypes := mi.ModelTypes
 			if len(modelTypes) == 0 {
 				// When the caller didn't supply model types, infer them from the
-				// model name using the same hint heuristics as Python's
-				// OpenAIAPICompatible._infer_model_types.
+				// model name using name-based heuristics.
 				modelTypes = modelModule.InferModelTypes(modelName)
 			}
 			modelsToVerify = append(modelsToVerify, &modelModule.Model{
@@ -1500,8 +1540,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 	}
 
 	if len(modelsToVerify) == 0 {
-		// Third fallback: try to fetch remote models via the provider's API,
-		// mirroring Python's get_model_list() fallback in verify_api_key.
+		// Third fallback: fetch remote models via the provider's API.
 		remoteModels, listErr := driver.ListModels(ctx, apiConfig)
 		if listErr == nil {
 			for _, rm := range remoteModels {
@@ -1553,7 +1592,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			var err error
 
 			switch mtLower {
-			case "chat", "vision":
+			case "chat", "vlm", "vision", "image2text":
 				msg := []modelModule.Message{{Role: "user", Content: "Hi"}}
 				chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
 				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil)
@@ -1673,8 +1712,7 @@ func extractAPIErrorMessage(err error) error {
 }
 
 // generateTestWAV creates a minimal silent WAV (16-bit mono PCM, 0.5 second,
-// 16000 Hz sample rate) as a byte slice. Mirrors Python
-// sequence2txt_model.py's _generate_test_wav: pure stdlib, no dependencies.
+// 16000 Hz sample rate) as a byte slice using pure stdlib with no dependencies.
 func generateTestWAV() []byte {
 	const (
 		sampleRate      = 16000
@@ -1710,8 +1748,7 @@ func generateTestWAV() []byte {
 	return buf
 }
 
-// verifyASRModel mirrors Python sequence2txt_model.py's check_available:
-// generates a minimal test WAV, writes it to a temp file, calls
+// verifyASRModel generates a minimal test WAV, writes it to a temp file, calls
 // TranscribeAudio, and checks the result for errors.
 func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	wavData := generateTestWAV()
@@ -1740,30 +1777,25 @@ func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, modelNa
 	return nil
 }
 
-// verifyOCRModel mirrors Python OCRModel.check_available by sending a
-// minimal PNG (1×1 pixel white) through the OCR pipeline.  Most OCR
-// providers return an error or empty text for such a trivial image;
-// we accept any non-error response as a successful connectivity check.
 func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	if verifier, ok := driver.(interface {
 		VerifyOCRConnection(context.Context, *modelModule.APIConfig) error
 	}); ok {
 		return verifier.VerifyOCRConnection(ctx, apiConfig)
 	}
-	// Send a minimal 1×1 white PNG through the OCR pipeline to verify
-	// connectivity. Most OCRModel drivers only check server reachability
-	// rather than performing full document parsing.
 	_, err := driver.OCRFile(ctx, &modelName, minimalPNG(), nil, apiConfig, nil, nil)
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
 // decisionProbeQuestionID names the single question verification sends, whose
 // answer is discarded: Decide requires at least one question, and verification
 // asks nothing else.
 const decisionProbeQuestionID = "verification"
+
+// decisionProbeChoiceID names the choice question the capability probe sends.
+// Its answer is discarded: the probe only asks whether the endpoint accepts the
+// question shape memory consolidation depends on.
+const decisionProbeChoiceID = "verification_choice"
 
 // verifyDecisionModel asks the decision endpoint the verification question.
 //
@@ -1795,16 +1827,54 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
 		return fmt.Errorf("decision model returned no valid verification probability")
 	}
+	// Choice is asked as a second, non-fatal probe: memory consolidation routes
+	// on choice labels, and a deployment whose endpoint answers only noul has to
+	// know that before a consolidation pass discovers it. It is not fatal because
+	// retrieval judging only uses noul, so a noul-only endpoint is still a usable
+	// decision model.
+	choiceRequest := &modelModule.DecideRequest{
+		State: map[string]string{"passage": ""},
+		Questions: map[string]modelModule.Question{
+			decisionProbeChoiceID: modelModule.Choice{
+				Instructions: "Which relation does the passage have to the query?",
+				Criteria: map[string]string{
+					"relevant":   "The passage answers the query.",
+					"irrelevant": "The passage does not answer the query.",
+				},
+			},
+		},
+	}
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, nil); err != nil {
+		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
+			zap.String("model", modelName), zap.Error(err))
+		return nil
+	}
 	return nil
 }
 
-// minimalPNG returns a 1×1 white PNG for OCR verification. OCR services decode
-// it before recognizing anything, so it has to be a well-formed image.
+// minimalPNG renders a readable OCR probe because some drivers reject empty recognition results.
 func minimalPNG() []byte {
-	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
-	img.Set(0, 0, color.White)
+	const text = "test"
+	const padding = 5
+	const scale = 5
+	face := basicfont.Face7x13
+	width := font.MeasureString(face, text).Ceil() + 2*padding
+	height := face.Height + 2*padding
+	sample := image.NewGray(image.Rect(0, 0, width, height))
+	draw.Draw(sample, sample.Bounds(), image.White, image.Point{}, draw.Src)
+	drawer := font.Drawer{
+		Dst:  sample,
+		Src:  image.Black,
+		Face: face,
+		Dot:  fixed.P(padding, padding+face.Ascent),
+	}
+	drawer.DrawString(text)
+
+	img := image.NewGray(image.Rect(0, 0, width*scale, height*scale))
+	draw.NearestNeighbor.Scale(img, img.Bounds(), sample, sample.Bounds(), draw.Src, nil)
+
 	var buf bytes.Buffer
-	// Encoding an in-memory image into a bytes.Buffer cannot fail.
+	// Encoding this image into a bytes.Buffer cannot fail.
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
 }
@@ -1905,16 +1975,6 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		modelTypeFilter = strings.ToLower(strings.TrimSpace(modelTypeFilter))
 	}
 
-	// Mirror Python's ensure_*_from_env calls.
-	if permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantOwner) == nil {
-		_ = m.ensureMineruFromEnv(ctx, tenantID)
-		_ = m.ensureUnlimitedOCRFromEnv(ctx, tenantID)
-		_ = m.ensureMonkeyOCRv2FromEnv(ctx, tenantID)
-		_ = m.ensureMonkeyOCRFromEnv(ctx, tenantID)
-		_ = m.ensurePaddleOCREnabledFromEnv(ctx, tenantID)
-		_ = m.ensureOpenDataLoaderFromEnv(ctx, tenantID)
-	}
-
 	var modelTypeFilterBin entity.ModelType
 	if modelTypeFilter != "" {
 		modelTypeFilterBin = entity.ModelTypeFromString(modelTypeFilter)
@@ -2013,7 +2073,7 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	} else {
 		targetRecords = modelRecords
 	}
-	// Build model rank map from factory catalog (mirrors Python's model_rank_map).
+	// Build model rank map from factory catalog.
 	modelRankMap := make(map[string]int) // key: "providerName@modelName"
 	factoryRankMapping := make(map[string]int)
 	for i := range providerManager.Providers {
@@ -2056,7 +2116,7 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		})
 	}
 
-	// Add TEI Builtin embedding model if configured (mirrors Python).
+	// Add TEI Builtin embedding model if configured.
 	composeProfiles := common.GetEnv(common.EnvComposeProfiles)
 	teiModel := common.GetEnv(common.EnvTEIModel)
 	if strings.Contains(composeProfiles, "tei-") && teiModel != "" {
@@ -2154,244 +2214,6 @@ func (m *ModelProviderService) resolveModelListTenant(ctx context.Context, reque
 		return nil, common.CodeServerError, err
 	}
 	return tenant, common.CodeSuccess, nil
-}
-
-// ensureMineruFromEnv mirrors Python's ensure_mineru_from_env.
-// It ensures a MinerU OCR provider instance exists when env vars are configured.
-func (m *ModelProviderService) ensureMineruFromEnv(ctx context.Context, tenantID string) error {
-	config := collectEnvConfig(mineruEnvKeys, mineruDefaultConfig)
-	return m.ensureOCRProviderFromEnv(ctx, tenantID, "MinerU", "mineru-from-env", config)
-}
-
-// ensurePaddleOCREnabledFromEnv mirrors Python's ensure_paddleocr_from_env.
-func (m *ModelProviderService) ensurePaddleOCREnabledFromEnv(ctx context.Context, tenantID string) error {
-	config := collectEnvConfig(paddleOCREnvKeys, paddleOCRDefaultConfig)
-	return m.ensureOCRProviderFromEnv(ctx, tenantID, "PaddleOCR", "paddleocr-from-env", config)
-}
-
-// ensureOpenDataLoaderFromEnv mirrors Python's ensure_opendataloader_from_env.
-func (m *ModelProviderService) ensureOpenDataLoaderFromEnv(ctx context.Context, tenantID string) error {
-	config := collectEnvConfig(openDataLoaderEnvKeys, openDataLoaderDefaultConfig)
-	return m.ensureOCRProviderFromEnv(ctx, tenantID, "OpenDataLoader", "opendataloader-from-env", config)
-}
-
-func buildUnlimitedOCRProviderConfig(config map[string]interface{}) map[string]interface{} {
-	if config == nil {
-		return nil
-	}
-	return map[string]interface{}{
-		"unlimited_ocr_server_url": config[common.EnvUnlimitedOCRServerURL],
-		"unlimited_ocr_apiserver":  config[common.EnvUnlimitedOCRAPIServer],
-		"unlimited_ocr_timeout":    config[common.EnvUnlimitedOCRTimeout],
-	}
-}
-
-func (m *ModelProviderService) ensureUnlimitedOCRFromEnv(ctx context.Context, tenantID string) error {
-	config := collectEnvConfig(unlimitedOCREnvKeys, unlimitedOCRDefaultConfig)
-	if config == nil {
-		return nil
-	}
-	serverURL, _ := config[common.EnvUnlimitedOCRServerURL].(string)
-	apiServer, _ := config[common.EnvUnlimitedOCRAPIServer].(string)
-	if strings.TrimSpace(serverURL) == "" && strings.TrimSpace(apiServer) == "" {
-		return nil
-	}
-	providerConfig := buildUnlimitedOCRProviderConfig(config)
-	return m.ensureOCRProviderFromEnv(ctx, tenantID, "Unlimited-OCR-2", "unlimited-ocr-2-from-env", providerConfig)
-}
-
-// ensureMonkeyOCRv2FromEnv mirrors Python's ensure_monkeyocrv2_from_env.
-func (m *ModelProviderService) ensureMonkeyOCRv2FromEnv(ctx context.Context, tenantID string) error {
-	config := collectEnvConfig(monkeyOCRv2EnvKeys, monkeyOCRv2DefaultConfig)
-	return m.ensureOCRProviderFromEnv(ctx, tenantID, "MonkeyOCRv2", "monkeyocrv2-from-env", config)
-}
-
-// ensureMonkeyOCRFromEnv mirrors Python's ensure_monkeyocr_from_env.
-func (m *ModelProviderService) ensureMonkeyOCRFromEnv(ctx context.Context, tenantID string) error {
-	config := collectEnvConfig(monkeyOCREnvKeys, monkeyOCRDefaultConfig)
-	if config == nil {
-		return nil
-	}
-	apiserver, _ := config[common.EnvMonkeyOCRAPIServer].(string)
-	if strings.TrimSpace(apiserver) == "" {
-		return nil
-	}
-	return m.ensureOCRProviderFromEnv(ctx, tenantID, "MonkeyOCR", "monkeyocr-from-env", config)
-}
-
-// Environment-key/default tables mirror the Python OCR provider settings.
-var (
-	mineruEnvKeys = []string{
-		common.EnvMineruAPIServer,
-		"MINERU_OUTPUT_DIR",
-		common.EnvMineruBackend,
-		"MINERU_SERVER_URL",
-		"MINERU_DELETE_OUTPUT",
-	}
-	mineruDefaultConfig = map[string]interface{}{
-		common.EnvMineruAPIServer: "",
-		"MINERU_OUTPUT_DIR":       "",
-		common.EnvMineruBackend:   "pipeline",
-		"MINERU_SERVER_URL":       "",
-		"MINERU_DELETE_OUTPUT":    1,
-	}
-	paddleOCREnvKeys = []string{
-		common.EnvPaddleOCRBaseUrl,
-		common.EnvPaddleOCRAPIURL,
-		common.EnvPaddleOCRAccessToken,
-	}
-	paddleOCRDefaultConfig = map[string]interface{}{
-		common.EnvPaddleOCRBaseUrl:     "",
-		common.EnvPaddleOCRAPIURL:      "",
-		common.EnvPaddleOCRAccessToken: nil,
-	}
-	openDataLoaderEnvKeys = []string{
-		common.EnvOpenDataLoaderAPIServer,
-	}
-	openDataLoaderDefaultConfig = map[string]interface{}{
-		common.EnvOpenDataLoaderAPIServer: "",
-	}
-	monkeyOCRv2EnvKeys = []string{
-		common.EnvMonkeyOCRv2ServerURL,
-		common.EnvMonkeyOCRv2Timeout,
-	}
-	monkeyOCRv2DefaultConfig = map[string]interface{}{
-		common.EnvMonkeyOCRv2ServerURL: "",
-		common.EnvMonkeyOCRv2Timeout:   600,
-	}
-	monkeyOCREnvKeys = []string{
-		common.EnvMonkeyOCRAPIServer,
-		common.EnvMonkeyOCROutputDir,
-		common.EnvMonkeyOCRServerURL,
-		common.EnvMonkeyOCRBackend,
-		common.EnvMonkeyOCRDeleteOutput,
-	}
-	monkeyOCRDefaultConfig = map[string]interface{}{
-		common.EnvMonkeyOCRAPIServer:    "",
-		common.EnvMonkeyOCROutputDir:    "",
-		common.EnvMonkeyOCRServerURL:    "",
-		common.EnvMonkeyOCRBackend:      "vlm-engine",
-		common.EnvMonkeyOCRDeleteOutput: 1,
-	}
-	unlimitedOCREnvKeys = []string{
-		common.EnvUnlimitedOCRServerURL,
-		common.EnvUnlimitedOCRAPIServer,
-		common.EnvUnlimitedOCRTimeout,
-	}
-	unlimitedOCRDefaultConfig = map[string]interface{}{
-		common.EnvUnlimitedOCRServerURL: "",
-		common.EnvUnlimitedOCRAPIServer: "",
-		common.EnvUnlimitedOCRTimeout:   600,
-	}
-)
-
-// collectEnvConfig collects environment variable values for the given keys
-// into a map pre-populated with defaultConfig. Returns nil if none of the
-// env vars are actually set, matching Python's _collect_env_config.
-func collectEnvConfig(envKeys []string, defaultConfig map[string]interface{}) map[string]interface{} {
-	config := make(map[string]interface{}, len(defaultConfig))
-	for k, v := range defaultConfig {
-		config[k] = v
-	}
-	found := false
-	for _, key := range envKeys {
-		value := os.Getenv(key)
-		if value != "" {
-			found = true
-			config[key] = value
-		}
-	}
-	if !found {
-		return nil
-	}
-	return config
-}
-
-// ensureOCRProviderFromEnv mirrors Python's _ensure_ocr_provider_from_env.
-// It finds or creates a provider, instance, and model for the given OCR provider.
-func (m *ModelProviderService) ensureOCRProviderFromEnv(ctx context.Context, tenantID, providerName, modelName string, config map[string]interface{}) error {
-	if config == nil {
-		return nil
-	}
-	userID := permission.UserIDFromContext(ctx)
-
-	// 1. Find or create the provider.
-	provider, err := m.modelProviderDAO.GetByTenantIDAndUserIDAndProviderName(ctx, dao.DB, tenantID, userID, providerName)
-	if err != nil {
-		if !dao.IsNotFoundErr(err) {
-			return fmt.Errorf("failed to get provider %s: %w", providerName, err)
-		}
-		providerID := common.GenerateToken()
-		provider = &entity.TenantModelProvider{
-			ID:           providerID,
-			UserID:       userID,
-			TenantID:     tenantID,
-			ProviderName: providerName,
-		}
-		if err = m.modelProviderDAO.Create(ctx, dao.DB, provider); err != nil {
-			return fmt.Errorf("failed to create provider %s: %w", providerName, err)
-		}
-	}
-
-	// 2. Find or create the instance (api_key stores the JSON config for dedup).
-	apiKeyBytes, err := json.Marshal(config)
-	if err != nil {
-		return fmt.Errorf("failed to marshal config for %s: %w", providerName, err)
-	}
-	apiKey := string(apiKeyBytes)
-
-	instance, err := m.modelInstanceDAO.GetInstanceByApiKey(ctx, dao.DB, apiKey, provider.ID)
-	if err != nil {
-		if !dao.IsNotFoundErr(err) {
-			return fmt.Errorf("failed to get instance for %s: %w", providerName, err)
-		}
-		instanceID := common.GenerateToken()
-		instance = &entity.TenantModelInstance{
-			ID:           instanceID,
-			ProviderID:   provider.ID,
-			InstanceName: modelName,
-			APIKey:       apiKey,
-			Extra:        "{}",
-		}
-		if err = m.modelInstanceDAO.Create(ctx, dao.DB, instance); err != nil {
-			return fmt.Errorf("failed to create instance for %s: %w", providerName, err)
-		}
-	}
-
-	// 3. Find or create the model.
-	_, err = m.modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
-		ctx,
-		dao.DB,
-		provider.ID,
-		instance.ID,
-		int(entity.ModelTypeOCR),
-		modelName,
-	)
-	if err != nil {
-		if !dao.IsNotFoundErr(err) {
-			return fmt.Errorf("failed to get model for %s: %w", providerName, err)
-		}
-		var extraBytes []byte
-		extraBytes, err = json.Marshal(map[string]int{"max_tokens": 0})
-		if err != nil {
-			return fmt.Errorf("failed to marshal extra for %s model: %w", providerName, err)
-		}
-		modelID := common.GenerateToken()
-		tenantModel := &entity.TenantModel{
-			ID:         modelID,
-			ModelName:  modelName,
-			ProviderID: provider.ID,
-			InstanceID: instance.ID,
-			ModelType:  int(entity.ModelTypeOCR),
-			Status:     "active",
-			Extra:      string(extraBytes),
-		}
-		if err = m.modelDAO.Create(ctx, dao.DB, tenantModel); err != nil {
-			return fmt.Errorf("failed to create model for %s: %w", providerName, err)
-		}
-	}
-
-	return nil
 }
 
 func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, providerIDOrName, instanceIDOrName, newInstanceName string, apiKey json.RawMessage, clearAPIKey bool, baseURL, region string, modelInfo []CreateInstanceModelInfo) (common.ErrorCode, error) {
@@ -2602,8 +2424,8 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	}
 
 	// First pass: resolve all instance IDs and collect not-found instances.
-	// Mirrors Python's drop_provider_instances which returns error immediately
-	// if any instance does not exist, without performing partial deletion.
+	// Return an error immediately if any instance does not exist, without
+	// performing partial deletion.
 	notExistInstances := make([]string, 0)
 	instanceIDs := make([]string, 0, len(instanceIDOrNames))
 	for _, idOrName := range instanceIDOrNames {
@@ -2648,8 +2470,6 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	}
 
 	// Second pass: delete models and instances by IDs atomically.
-	// Mirrors Python's: delete_models_by_instance_ids(instance_ids)
-	//                   TenantModelInstanceService.delete_by_ids(instance_ids)
 	// Both deletes share one transaction so a failure of the instance delete
 	// cannot leave the tenant models already removed (partial deletion).
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -2744,6 +2564,11 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerI
 }
 
 func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerName, instanceName string) ([]map[string]interface{}, error) {
+	// Built-in instances have no DB row; answer via the shared hook so the
+	// front-end sees an empty model list instead of a 404 error toast.
+	if models, handled := builtinProviderHook().instanceModels(providerName, instanceName); handled {
+		return models, nil
+	}
 	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationRead)
 	if err != nil {
 		if permissionresponse.IsPermissionError(err) {
@@ -3165,8 +2990,8 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		existing = obj
 	}
 
-	// Compute model type bitmask. Matches Python's calculate_model_type:
-	// empty and unrecognized type names are ignored, not rejected.
+	// Compute model type bitmask: empty and unrecognized type names are
+	// ignored rather than rejected.
 	combinedType := entity.ModelType(0)
 	for _, rawType := range request.ModelTypes {
 		mt := strings.TrimSpace(rawType)
@@ -3181,12 +3006,12 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		maxTokens = 8192
 	}
 
-	// Build extra fields. Mirrors Python's add_model_to_instance.
+	// Build extra fields for the new model row.
 	extraFields := map[string]interface{}{
 		"max_tokens": maxTokens,
 	}
 
-	// Look up factory info to populate is_tools and thinking (matches Python).
+	// Look up factory info to populate is_tools and thinking.
 	targetProvider := dao.GetModelProviderManager().FindProvider(provider.ProviderName)
 	if targetProvider != nil {
 		targetModel := dao.GetModelProviderManager().FindModel(targetProvider, modelName)

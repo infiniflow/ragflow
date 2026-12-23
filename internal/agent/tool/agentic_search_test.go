@@ -17,6 +17,7 @@
 package tool
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -24,6 +25,10 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
+
+	einotool "github.com/cloudwego/eino/components/tool"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -156,6 +161,224 @@ func TestAgenticSearchKeywordWeights(t *testing.T) {
 	}
 }
 
+func TestAgenticSearchReferences(t *testing.T) {
+	previous := GetRetrievalService()
+	t.Cleanup(func() { SetRetrievalService(previous) })
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{
+		{ID: "c1", DocumentID: "d1", DocumentName: "Timetable", DatasetID: "kb", Content: "The shuttle leaves at 09:00."},
+		{ID: "c2", DocumentID: "d2", DocumentName: "Forecast", DatasetID: "kb", Content: "Cloudy skies."},
+		{ID: "c3", DocumentID: "d3", DocumentName: "Copy", DatasetID: "kb", Content: "The shuttle leaves at 09:00."},
+	}})
+	ctx := permission.WithIdentity(t.Context(), "user", "tenant")
+	const args = `{"query":"schedule","kb_ids":["kb"],"keywords":"shuttle"}`
+	for _, mode := range []string{toolHybridSearch, toolVectorSearch, toolBM25Search} {
+		t.Run(mode, func(t *testing.T) {
+			state := runtime.NewCanvasState("run", "session")
+			search := NewAgenticSearchTool(mode)
+			evidence := &SearchEvidence{}
+			out, err := search.InvokableRun(WithSearchEvidence(runtime.WithState(ctx, state), evidence), args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result agenticSearchResult
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatal(err)
+			}
+			const want = "...The *shuttle* leaves at 09:00...."
+			if len(result.Chunks) != 1 || result.Chunks[0]["id"] != "c1" || result.Chunks[0]["content"] != want {
+				t.Fatalf("tool output = %s", out)
+			}
+			if hits := evidence.Chunks(); len(hits) != 1 || hits[0].ID != "c1" {
+				t.Fatalf("grounding candidates = %v", hits)
+			}
+			evidence.Publish(state, map[string]bool{"c1": true})
+			chunks := state.GetRetrievalChunks()
+			if len(chunks) != 1 || chunks[0]["id"] != "c1" || chunks[0]["dataset_id"] != "kb" || chunks[0]["content"] != want {
+				t.Errorf("reference chunks = %v", chunks)
+			}
+			docs := state.GetRetrievalDocAggs()
+			if len(docs) != 1 || docs["d1"]["count"] != 1 {
+				t.Errorf("reference documents = %v", docs)
+			}
+			if plain, err := search.InvokableRun(ctx, args); err != nil || plain != out {
+				t.Errorf("without canvas state: output = %s, err = %v", plain, err)
+			}
+		})
+	}
+
+	search := NewAgenticSearchTool(toolHybridSearch)
+	state := runtime.NewCanvasState("run", "session")
+	evidence := &SearchEvidence{}
+	ctx = WithSearchEvidence(runtime.WithState(ctx, state), evidence)
+	const noMatch = `{"query":"schedule","kb_ids":["kb"],"keywords":"rail"}`
+	if out, err := search.InvokableRun(ctx, noMatch); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
+		t.Fatalf("no match: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
+	}
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c4", DocumentID: "d4", DocumentName: "Invalid", Content: "Unencodable hit", Score: math.NaN()}}})
+	if out, err := search.InvokableRun(ctx, `{"query":"schedule","kb_ids":["kb"]}`); err != nil || out != jsonChunksEmpty() || state.GetRetrievalReference() != nil {
+		t.Fatalf("invalid score: output = %s, err = %v, references = %v", out, err, state.GetRetrievalReference())
+	}
+	if hits := evidence.Chunks(); len(hits) != 0 {
+		t.Errorf("unexpected grounding candidates = %v", hits)
+	}
+}
+
+func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
+	previous := GetRetrievalService()
+	t.Cleanup(func() { SetRetrievalService(previous) })
+	const content = "Take the shuttle. Stop here. Unrelated text. Turn left. Board the ferry."
+	const image = "\nImage: Gate 7"
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{
+		ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content, ImageEvidence: image,
+	}}})
+	search := NewAgenticSearchTool(toolHybridSearch)
+	run := func(evidence *SearchEvidence, keyword string) {
+		t.Helper()
+		ctx := WithSearchEvidence(permission.WithIdentity(t.Context(), "user", "tenant"), evidence)
+		if _, err := search.InvokableRun(ctx, `{"query":"route","kb_ids":["kb"],"keywords":"`+keyword+`"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := runtime.NewCanvasState("run", "session")
+	evidence := &SearchEvidence{}
+	run(evidence, "shuttle")
+	first := evidence.Chunks()
+	run(evidence, "ferry")
+	run(evidence, "shuttle")
+	if len(first) != 1 || first[0].Content != "...Take the *shuttle*. Stop here...." {
+		t.Errorf("first snapshot changed: %v", first)
+	}
+	evidence.Publish(state, map[string]bool{"c1": true})
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["id"] != "c1" {
+		t.Fatalf("expected a single reference for c1, got %v", chunks)
+	}
+	text := chunks[0]["content"].(string)
+	if strings.Count(text, "shuttle") != 1 || strings.Count(text, "ferry") != 1 || strings.Contains(text, "Unrelated") || chunks[0]["content_with_weight"] != text {
+		t.Errorf("unexpected merged excerpts: %q", text)
+	}
+
+	unfiltered := runtime.NewCanvasState("other", "session")
+	evidence = &SearchEvidence{}
+	run(evidence, "")
+	evidence.Publish(unfiltered, map[string]bool{"c1": true})
+	ref := unfiltered.GetRetrievalChunks()[0]
+	if ref["content"] != content+image || ref["content_with_weight"] != content+image {
+		t.Errorf("unfiltered reference missing image evidence: %v", ref)
+	}
+
+	for _, keywords := range [][]string{{"shuttle", ""}, {"", "shuttle"}} {
+		hits := &SearchEvidence{}
+		for _, keyword := range keywords {
+			run(hits, keyword)
+		}
+		if got := hits.Chunks(); len(got) != 1 || got[0].Content != content+image {
+			t.Errorf("searches %q should keep the full passage once, got %v", keywords, got)
+		}
+	}
+
+	// A different query may return the same chunk without matching its image.
+	hits := &SearchEvidence{}
+	run(hits, "gate")
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "c1", Content: content}}})
+	run(hits, "")
+	if got := hits.Chunks(); len(got) != 1 || !strings.Contains(got[0].Content, "*Gate* 7") || !strings.Contains(got[0].Content, content) {
+		t.Errorf("lost query-specific image evidence: %v", got)
+	}
+}
+
+func TestAgenticSearchReferencesAcrossInvocations(t *testing.T) {
+	state := runtime.NewCanvasState("run", "session")
+	publish := func(excerpts ...string) {
+		evidence := &SearchEvidence{}
+		for _, content := range excerpts {
+			evidence.add([]RetrievalChunk{{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: content}}, nil)
+		}
+		evidence.Publish(state, map[string]bool{"c1": true})
+	}
+	const shuttle = "...Take the *shuttle*...."
+	const ferry = "...Board the *ferry*...."
+	publish(shuttle)
+	first := state.GetRetrievalChunks()
+	publish(shuttle, ferry)
+	publish(shuttle)
+	if len(first) != 1 || first[0]["content"] != shuttle {
+		t.Errorf("earlier snapshot changed: %v", first)
+	}
+	chunks := state.GetRetrievalChunks()
+	want := shuttle + "\n" + ferry
+	if len(chunks) != 1 || chunks[0]["content"] != want || chunks[0]["content_with_weight"] != want {
+		t.Errorf("cited excerpts across invocations = %v", chunks)
+	}
+
+	const gate70 = "Route.\nImage: Gate 70"
+	const gate7 = "Route.\nImage: Gate 7"
+	publish(gate70)
+	saved, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state = &runtime.CanvasState{}
+	if err := json.Unmarshal(saved, state); err != nil {
+		t.Fatal(err)
+	}
+	publish(ferry, gate7, gate70)
+	if got := state.GetRetrievalChunks(); len(got) != 1 || got[0]["content"] != want+"\n"+gate70+"\n"+gate7 {
+		t.Errorf("restored excerpts = %v", got)
+	}
+
+	state.SetRetrievalChunks(nil)
+	state.SetRetrievalReferences([]map[string]any{{"id": "c1", "chunk_id": "c1", "content": "Original retrieval"}}, nil)
+	publish(ferry)
+	if got := state.GetRetrievalChunks(); len(got) != 1 || got[0]["content"] != "Original retrieval" {
+		t.Errorf("ordinary retrieval content changed: %v", got)
+	}
+}
+
+func TestAgenticSearchTenantContext(t *testing.T) {
+	previous := GetRetrievalService()
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	search, err := BuildByName(toolHybridSearch, nil)
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	for _, tc := range []struct {
+		name             string
+		canvasTenant     string
+		permissionTenant string
+		wantTenant       string
+	}{
+		{name: "missing tenant"},
+		{name: "canvas tenant", canvasTenant: "canvas-tenant", wantTenant: "canvas-tenant"},
+		{name: "permission tenant", permissionTenant: "active-tenant", wantTenant: "active-tenant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &capturingRetrievalService{}
+			SetRetrievalService(service)
+			state := runtime.NewCanvasState("run-1", "session-1")
+			state.SeedIdentity("user-1", tc.canvasTenant)
+			ctx := permission.WithIdentity(t.Context(), "user-1", tc.permissionTenant)
+			ctx = runtime.WithState(ctx, state)
+
+			out, err := search.(einotool.InvokableTool).InvokableRun(ctx, `{"query":"hello","kb_ids":["kb-1"]}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if tc.wantTenant == "" {
+				if service.req.Query != "" {
+					t.Fatalf("retrieval called with tenant %q despite missing tenant context", service.req.TenantID)
+				}
+				if out != jsonChunksEmpty() {
+					t.Errorf("result = %s, want empty chunks", out)
+				}
+			} else if service.req.TenantID != tc.wantTenant {
+				t.Errorf("retrieval tenant = %q, want %q", service.req.TenantID, tc.wantTenant)
+			}
+		})
+	}
+}
+
 // TestNarrowByKeywords_DropsKeywordless asserts chunks without keywords are
 // dropped and deduped by narrowed content hash.
 func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {
@@ -164,7 +387,7 @@ func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {
 		{ID: "c2", Content: "unrelated content entirely."},
 		{ID: "c3", Content: "alpha talks about beta in detail here."}, // dup of c1
 	}
-	out := narrowByKeywords(chunks, "beta")
+	out, _ := narrowByKeywords(chunks, "beta")
 	if len(out) != 1 {
 		t.Fatalf("narrowed chunks = %d, want 1 (drops keywordless + dedups)", len(out))
 	}
@@ -183,7 +406,7 @@ func TestAgenticSearchForwardsTheApplicationDB(t *testing.T) {
 	SetRetrievalService(service)
 	t.Cleanup(func() { SetRetrievalService(previous) })
 
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

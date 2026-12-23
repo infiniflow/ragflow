@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -40,6 +42,7 @@ import (
 
 // TestDBConnectionRequest is the request body for AgentService.TestDBConnection.
 type TestDBConnectionRequest struct {
+	CanvasID string      `json:"canvas_id"`
 	DBType   string      `json:"db_type"`
 	Database string      `json:"database"`
 	Username string      `json:"username"`

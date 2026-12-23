@@ -197,12 +197,12 @@ func TestCheapaimodelListModelsUsesCatalogTypes(t *testing.T) {
 		t.Fatalf("ListModels: %v", err)
 	}
 	want := map[string]string{
-		"deepseek-v4-1-flash": "chat,vision",
+		"deepseek-v4-1-flash": "chat,vlm",
 		"glm-5.3":             "chat",
-		"glm-5.3-flash":       "chat,vision",
-		"kimi-k3":             "chat,vision",
-		"grok-4.7":            "chat,vision",
-		"some-new-vl-model":   "chat,vision",
+		"glm-5.3-flash":       "chat,vlm",
+		"kimi-k3":             "chat,vlm",
+		"grok-4.7":            "chat,vlm",
+		"some-new-vl-model":   "chat,vlm",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("models=%v", list)

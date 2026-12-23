@@ -203,12 +203,11 @@ func buildSubWorkflow(
 	// variables (number→0, string→"") because Go's typed zero
 	// values are non-nil when stored back through SetVar.
 	//
-	// input_mode dispatch (per agent/component/loop.py:60-77):
+	// input_mode dispatch:
 	//   "constant"  → use the literal value from the DSL
 	//   "variable"  → dereference the value as a state ref via
 	//                 state.GetVar; store the resolved value
-	//                 (or nil if the ref is unresolvable — mirrors
-	//                 Python's "treat as literal" fallback)
+	//                 (or nil if the ref is unresolvable)
 	//   "" (zero)   → use the type-derived zero value (resolved at
 	//                 build time by resolveLoopVarValue)
 	initNode := sub.AddLambdaNode(loopInitKey,
@@ -416,8 +415,8 @@ type initVarSpec struct {
 	InputMode string
 }
 
-// resolveInitialVariables applies the input_mode dispatch from
-// agent/component/loop.py:60-77 to a list of loop_variable entries.
+// resolveInitialVariables applies input_mode dispatch to a list of
+// loop_variable entries:
 //
 //	input_mode == "variable"  → returns the ref string in Value
 //	                            (the init lambda dereferences it at
@@ -495,8 +494,7 @@ func resolveLoopVarValue(inputMode string, value, typ any) (any, error) {
 	return zeroValueForType(typ), nil
 }
 
-// zeroValueForType implements the type→zero mapping from
-// agent/component/loop.py:65-76:
+// zeroValueForType maps a DSL loop-variable type name to its zero value:
 //
 //	number  → 0
 //	string  → ""
@@ -578,7 +576,7 @@ func translateLoopCondition(loopID string, params map[string]any) (workflowx.Loo
 		}
 		if len(conditions) == 0 {
 			// No conditions mean the loop only stops at max count
-			// — never quit on conditions. Mirrors Python fallback.
+			// — never quit on conditions.
 			return false, nil
 		}
 		// Vacuous starting value: true for AND, false for OR.
@@ -605,10 +603,9 @@ type loopConditionSpec struct {
 	InputMode string // "constant" or "variable"
 }
 
-// evalOneLoopCondition resolves a single condition entry. Mirrors
-// loopitem.py:128-142. Variable lookup is by full cpn_id path
-// ("loopID.varName" for loop variables, or whatever ref the DSL
-// supplies for state-level refs).
+// evalOneLoopCondition resolves and evaluates a single condition entry.
+// Variable lookup is by full cpn_id path ("loopID.varName" for loop
+// variables, or whatever ref the DSL supplies for state-level refs).
 func evalOneLoopCondition(state *CanvasState, loopID string, spec loopConditionSpec) (bool, error) {
 	// Resolve the right-hand side value.
 	var rhs any
@@ -641,10 +638,10 @@ func evalOneLoopCondition(state *CanvasState, loopID string, spec loopConditionS
 	return evaluateCondition(got, spec.Operator, rhs)
 }
 
-// evaluateCondition is the type-dispatched operator logic that mirrors
-// loopitem.py:48-122. The operator set is the union of operators used
-// across all type branches — at runtime only the branches matching
-// the dynamic type of `var` are reachable.
+// evaluateCondition applies type-dispatched comparison operators. The
+// operator set is the union of operators used across all type branches —
+// at runtime only the branches matching the dynamic type of `varVal` are
+// reachable.
 func evaluateCondition(varVal any, op string, value any) (bool, error) {
 	switch v := varVal.(type) {
 	case nil:

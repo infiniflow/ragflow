@@ -68,6 +68,36 @@ const HighlightPopup = ({
     </div>
   ) : null;
 
+// Reporting the page size to the parent must happen after commit, not inside
+// the render function: the parent stores it in state, and calling it mid-render
+// re-entered this render on every update (page unresponsive on large PDFs).
+const PageSizeReporter = ({
+  pdfDocument,
+  pageNumber,
+  setWidthAndHeight,
+}: {
+  pdfDocument: PDFDocumentProxy;
+  pageNumber: number;
+  setWidthAndHeight?: (width: number, height: number) => void;
+}) => {
+  useEffect(() => {
+    if (!setWidthAndHeight) return;
+    let cancelled = false;
+    pdfDocument.getPage(pageNumber).then(
+      (page) => {
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale: 1 });
+        setWidthAndHeight(viewport.width, viewport.height);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDocument, pageNumber, setWidthAndHeight]);
+  return null;
+};
+
 // TODO: merge with DocumentPreviewer
 const PdfPreview = ({
   highlights: state,
@@ -212,66 +242,66 @@ const PdfPreview = ({
         errorMessage={<FileError>{error}</FileError>}
       >
         {(pdfDocument) => {
-          pdfDocument.getPage(getSourceLocatePageNumber(state)).then((page) => {
-            const viewport = page.getViewport({ scale: 1 });
-            const width = viewport.width;
-            const height = viewport.height;
-            setWidthAndHeight?.(width, height);
-          });
-
           return (
-            <PdfHighlighter
-              ref={highlighterRef}
-              pdfDocument={pdfDocument}
-              enableAreaSelection={(event) => event.altKey}
-              onScrollChange={resetHash}
-              scrollRef={(scrollTo) => {
-                ref.current = scrollTo;
-                if (locatePage) setReadyPDF({ url, document: pdfDocument });
-              }}
-              onSelectionFinished={() => null}
-              highlightTransform={(
-                highlight,
-                index,
-                setTip,
-                hideTip,
-                _viewportToScaled,
-                _screenshot,
-                isScrolledTo,
-              ) => {
-                const isTextHighlight = !(
-                  highlight.content && highlight.content.image
-                );
+            <>
+              <PageSizeReporter
+                pdfDocument={pdfDocument}
+                pageNumber={getSourceLocatePageNumber(state)}
+                setWidthAndHeight={setWidthAndHeight}
+              />
+              <PdfHighlighter
+                ref={highlighterRef}
+                pdfDocument={pdfDocument}
+                enableAreaSelection={(event) => event.altKey}
+                onScrollChange={resetHash}
+                scrollRef={(scrollTo) => {
+                  ref.current = scrollTo;
+                  if (locatePage) setReadyPDF({ url, document: pdfDocument });
+                }}
+                onSelectionFinished={() => null}
+                highlightTransform={(
+                  highlight,
+                  index,
+                  setTip,
+                  hideTip,
+                  _viewportToScaled,
+                  _screenshot,
+                  isScrolledTo,
+                ) => {
+                  const isTextHighlight = !(
+                    highlight.content && highlight.content.image
+                  );
 
-                const component = isTextHighlight ? (
-                  <Highlight
-                    isScrolledTo={isScrolledTo}
-                    position={highlight.position}
-                    comment={highlight.comment}
-                  />
-                ) : (
-                  <AreaHighlight
-                    isScrolledTo={isScrolledTo}
-                    highlight={highlight}
-                    onChange={() => {}}
-                  />
-                );
+                  const component = isTextHighlight ? (
+                    <Highlight
+                      isScrolledTo={isScrolledTo}
+                      position={highlight.position}
+                      comment={highlight.comment}
+                    />
+                  ) : (
+                    <AreaHighlight
+                      isScrolledTo={isScrolledTo}
+                      highlight={highlight}
+                      onChange={() => {}}
+                    />
+                  );
 
-                return (
-                  <Popup
-                    popupContent={<HighlightPopup {...highlight} />}
-                    onMouseOver={(popupContent) =>
-                      setTip(highlight, () => popupContent)
-                    }
-                    onMouseOut={hideTip}
-                    key={index}
-                  >
-                    {component}
-                  </Popup>
-                );
-              }}
-              highlights={state || []}
-            />
+                  return (
+                    <Popup
+                      popupContent={<HighlightPopup {...highlight} />}
+                      onMouseOver={(popupContent) =>
+                        setTip(highlight, () => popupContent)
+                      }
+                      onMouseOut={hideTip}
+                      key={index}
+                    >
+                      {component}
+                    </Popup>
+                  );
+                }}
+                highlights={state || []}
+              />
+            </>
           );
         }}
       </Loader>
@@ -286,4 +316,7 @@ export { PdfPreview };
 // Upstream-file edits in this OSS-synced file (beyond the existing locatePage
 // support): disableAutoFetch/rangeChunkSize Loader passthrough and scroll-based
 // eviction of off-viewport page canvases, to bound renderer memory on large
-// PDFs (tab-crash fix). Re-apply on upstream re-sync if dropped.
+// PDFs (tab-crash fix). The page-size report to the parent was also moved out
+// of the render function into a post-commit effect (PageSizeReporter), because
+// calling the parent setter mid-render caused a render/state-update loop that
+// froze the tab. Re-apply on upstream re-sync if dropped.

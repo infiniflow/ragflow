@@ -14,42 +14,51 @@
  *  limitations under the License.
  */
 
-import {
-  Segmented,
-  SegmentedLabeledOption,
-  SegmentedProps,
-  SegmentedValue,
-} from './ui/segmented';
+import { ComponentPropsWithoutRef } from 'react';
 
-const BoolOptions: SegmentedLabeledOption[] = [
-  { value: true as unknown as SegmentedValue, label: 'True' },
-  { value: false as unknown as SegmentedValue, label: 'False' },
+import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
+
+const BoolOptions = [
+  { value: 'true', label: 'True' },
+  { value: 'false', label: 'False' },
 ];
 
-interface BoolSegmentedProps extends Omit<
-  SegmentedProps,
-  'options' | 'value' | 'defaultValue' | 'onChange'
-> {
+type BoolSegmentedProps = Omit<
+  ComponentPropsWithoutRef<typeof Tabs>,
+  'value' | 'defaultValue' | 'onValueChange' | 'children'
+> & {
   value?: boolean;
   defaultValue?: boolean;
   onChange?: (value: boolean) => void;
-}
+};
 
 export function BoolSegmented({
   value,
   defaultValue,
   onChange,
+  className,
   ...props
 }: BoolSegmentedProps) {
+  const handleValueChange = (nextValue: string) => {
+    onChange?.(nextValue === 'true');
+  };
+
   return (
-    <Segmented
-      options={BoolOptions}
-      sizeType="sm"
-      itemClassName="justify-center flex-1"
-      value={value as unknown as SegmentedValue}
-      defaultValue={defaultValue as unknown as SegmentedValue}
-      onChange={onChange as SegmentedProps['onChange']}
+    <Tabs
+      value={value === undefined ? undefined : String(value)}
+      defaultValue={
+        defaultValue === undefined ? undefined : String(defaultValue)
+      }
+      onValueChange={handleValueChange}
       {...props}
-    ></Segmented>
+    >
+      <TabsList className={className}>
+        {BoolOptions.map((option) => (
+          <TabsTrigger key={option.value} value={option.value}>
+            {option.label}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
   );
 }

@@ -52,19 +52,21 @@ Keep keys out of command lines and committed files.
   with `id`, `name`, `description`.
 - `ragflow_list_chats(page=1, page_size<=100)`: same shape for chat
   assistants.
-- `ragflow_retrieval(question, dataset_ids?, document_ids?, page,
+- `ragflow_retrieval(question, dataset_ids?, search_all=false, document_ids?, page,
   page_size, similarity_threshold=0.2, vector_similarity_weight=0.3,
-  keyword=false, top_k=1024, rerank_id?)`: omitting `dataset_ids` searches
-  every accessible dataset. Returns JSON with `chunks`, `pagination` and
-  `query_info`.
+  keyword=false, top_k=1024, rerank_id?, compact=true, shared_source=true, max_chars?)`: pass nonempty `dataset_ids` or explicitly set `search_all=true` without IDs. Returns JSON with `chunks`, `pagination` and
+  `query_info`. `compact` is on by default (passages capped at 500 characters,
+  page budget 1,600 characters). Full output requires explicitly setting
+  `compact=false` and omitting `max_chars`.
 
 ## Using retrieval well
 
-1. List datasets first and pass `dataset_ids` to keep results focused.
+1. List datasets first and pass `dataset_ids` to keep results focused. If the user explicitly asks to search all datasets, use `search_all=true`; ask for clarification only when the requested scope is ambiguous.
 2. Keep `page_size` at 50 or less; `page × page_size` must stay within the
    512-candidate rerank window.
 3. Raise `similarity_threshold` if results are noisy; turn on `keyword` for
    exact identifiers.
-4. Cite the document names from each chunk when answering.
+4. Compact mode is on by default. If `pagination.truncated` is true, retry the same page with `compact=false` and omit `max_chars` for full text. This is a fresh search and the hits may change.
+5. When answering, cite the document name from the top-level `source.document_name` if present; otherwise cite the `document_name` from each chunk.
 
 Calls time out after 60 seconds on the server.

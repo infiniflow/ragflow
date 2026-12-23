@@ -16,10 +16,9 @@
 
 // Single owner for the ingestion-component registration surface.
 //
-// Plan §2 AD-2 places every component under the same registry as
-// the agent canvas; in practice that means cmd entries (server,
-// ingestor, ...) must blank-import the ingestion component
-// packages so their init() runs. The historical pattern was
+// Every component shares the same registry as the agent canvas, so cmd entries
+// (server, ingestor, ...) must blank-import the ingestion component packages so
+// their init() runs. The historical pattern was
 // for each cmd entry to repeat the blank imports, which is
 // fragile: a new entry that forgets the blank import sees
 // "unknown component" at run time.

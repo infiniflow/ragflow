@@ -321,3 +321,37 @@ func TestExtractorModelCache_CtxLenCaches(t *testing.T) {
 		t.Errorf("ctxLen resolver calls = %d, want 1 (zero result is cached)", got)
 	}
 }
+
+// TestExtractorModelCache_FirstWarnDedupesPerRun verifies a defect is reported
+// once per run, and separately per model.
+func TestExtractorModelCache_FirstWarnDedupesPerRun(t *testing.T) {
+	cache := newExtractorModelCache()
+	topic := "model\x00year\x00" + metadataDropUnrepresentable
+
+	if !cache.firstWarn(topic) {
+		t.Fatal("first report must be logged")
+	}
+	if cache.firstWarn(topic) {
+		t.Fatal("the same defect must not be logged twice in one run")
+	}
+	if !cache.firstWarn("other-model\x00year\x00" + metadataDropUnrepresentable) {
+		t.Fatal("a different model is a different defect")
+	}
+}
+
+// TestExtractorModelCache_FirstWarnToleratesMissingMap covers the cache built by
+// struct literal (nil warned map) and a nil cache, which must still report.
+func TestExtractorModelCache_FirstWarnToleratesMissingMap(t *testing.T) {
+	cache := &extractorModelCache{}
+	if !cache.firstWarn("k") {
+		t.Fatal("first report must be logged")
+	}
+	if cache.firstWarn("k") {
+		t.Fatal("the second report must be deduplicated")
+	}
+
+	var nilCache *extractorModelCache
+	if !nilCache.firstWarn("k") {
+		t.Fatal("a missing cache must not swallow the report")
+	}
+}

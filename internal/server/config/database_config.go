@@ -71,11 +71,10 @@ type VastbaseMetaConfig struct {
 	StaleTimeout   int    `mapstructure:"stale_timeout"`
 	SSLMode        string `mapstructure:"ssl_mode"`
 	// DisableReturning suppresses the INSERT/UPDATE/DELETE RETURNING clause
-	// the postgres dialect adds, mirroring peewee's returning_clause=False on
-	// the Python side. Vastbase B mode rejects RETURNING combined with
-	// ON CONFLICT; the default keeps plain RETURNING (needed to read back
-	// auto-increment ids) and only flips this when a deployment finds its
-	// Vastbase build rejects plain RETURNING too.
+	// the postgres dialect adds. Vastbase B mode rejects RETURNING combined
+	// with ON CONFLICT; the default keeps plain RETURNING (needed to read
+	// back auto-increment ids) and only flips this when a deployment finds
+	// its Vastbase build rejects plain RETURNING too.
 	DisableReturning bool `mapstructure:"disable_returning"`
 }
 

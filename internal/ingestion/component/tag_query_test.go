@@ -173,45 +173,37 @@ func TestMatchTagQueryMatchesRelevantTags(t *testing.T) {
 	if _, ok := got["RAG"]; ok {
 		t.Fatalf("unrelated tag RAG must not be boosted, got %v", got)
 	}
-	for tag, weight := range got {
-		if weight < 1 {
-			t.Fatalf("weight[%q] = %v, want >= 1", tag, weight)
-		}
+}
+
+func TestMatchTagQueryRanksWeightsBelowOne(t *testing.T) {
+	idx := newTagQueryTestIndex(t)
+	// Container occurs more often in the corpus. Both weights are below 1,
+	// but K8s is more specific and must win despite sorting after Container.
+	idx.tagCounts["Container"]++
+	idx.tagTotal++
+	const question = "kubernetes cluster orchestration"
+	got := idx.MatchTagQuery(question, 2)
+	wantK8s := 0.1 * 2 / 1002 / (2.0 / 1005)
+	wantContainer := 0.1 * 2 / 1002 / (3.0 / 1005)
+	if math.Abs(got["K8s"]-wantK8s) > 1e-12 || math.Abs(got["Container"]-wantContainer) > 1e-12 {
+		t.Fatalf("got %v, want K8s=%v and Container=%v", got, wantK8s, wantContainer)
+	}
+	top := idx.MatchTagQuery(question, 1)
+	if len(top) != 1 || top["K8s"] != got["K8s"] {
+		t.Fatalf("got %v, want only K8s with weight %v", top, got["K8s"])
 	}
 }
 
-// Python rounds the raw score before flooring it at 1
-// (search.py::tag_query: max(1, round(0.1*(c+1)/(cnt+S)/max(1e-6, all_tags[t])))).
-// A matched tag of the index above has c=1, cnt=2 and all_tags[t]=2/1004, so
-// the raw score is 0.1001996..., which Python rounds down to 0 and then floors
-// at 1. Go must land on the same integral weight instead of returning the raw
-// fraction.
-func TestMatchTagQueryWeightMatchesPythonRounding(t *testing.T) {
+func TestMatchTagQueryPreservesFractionalWeight(t *testing.T) {
 	idx := newTagQueryTestIndex(t)
-
-	got := idx.MatchTagQuery("kubernetes cluster orchestration", 3)
-	for _, tag := range []string{"K8s", "Container"} {
-		weight, ok := got[tag]
-		if !ok {
-			t.Fatalf("expected tag %q in result, got %v", tag, got)
-		}
-		if weight != 1.0 {
-			t.Errorf("weight[%q] = %v, want 1 (Python: max(1, round(0.1001996)))", tag, weight)
-		}
-	}
-}
-
-// Python's round() yields an integer, so every returned weight is integral.
-func TestMatchTagQueryWeightsAreIntegral(t *testing.T) {
-	idx := newTagQueryTestIndex(t)
-
-	got := idx.MatchTagQuery("kubernetes cluster container orchestration pod scheduling", 3)
-	if len(got) == 0 {
-		t.Fatal("expected a non-empty tag distribution")
-	}
-	for tag, weight := range got {
-		if weight != math.Trunc(weight) {
-			t.Errorf("weight[%q] = %v, want an integral value", tag, weight)
+	idx.tagCounts["Other"] = 11996
+	idx.tagTotal = 12000
+	got := idx.MatchTagQuery("kubernetes cluster orchestration", 2)
+	// Each tag occurs once among two matched tags and once in the corpus.
+	want := 0.1 * 2 / 1002 / (2.0 / 13000)
+	for _, tag := range []string{"Container", "K8s"} {
+		if math.Abs(got[tag]-want) > 1e-12 {
+			t.Errorf("weight[%q] = %v, want %v", tag, got[tag], want)
 		}
 	}
 }

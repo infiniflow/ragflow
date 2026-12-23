@@ -48,7 +48,6 @@ type Environments struct {
 	RAGFLowConfPath    string `mapstructure:"ragflow_conf_path"`    // RAGFLOW_CONF_DIR
 	RAGFlowProjectBase string `mapstructure:"ragflow_project_base"` // RAG_PROJECT_BASE
 	RAGFlowDeployBase  string `mapstructure:"ragflow_deploy_base"`  // RAG_DEPLOY_BASE
-	SPACYModelPath     string `mapstructure:"spacy_model_path"`     // SPACY_MODEL_DIR
 
 	DictionaryPath         string        `mapstructure:"ragflow_dict_path"`
 	TTSCacheTTLSeconds     time.Duration `mapstructure:"ttscache_ttl_seconds"`
@@ -77,8 +76,6 @@ type Environments struct {
 	OpenDataLoaderAPIServer           string `mapstructure:"open_dataloader_api_server"`        // OPENDATALOADER_APISERVER
 	OpenDataLoaderAPIKey              string `mapstructure:"open_dataloader_api_key"`           // OPENDATALOADER_API_KEY
 	PaddleOCRBaseURL                  string `mapstructure:"paddle_ocr_base_url"`               // PADDLEOCR_BASE_URL
-	PaddleOCRAPIURL                   string `mapstructure:"paddle_ocr_api_url"`                // PADDLEOCR_API_URL
-	PaddleOCRAccessToken              string `mapstructure:"paddle_ocr_access_token"`           // PADDLEOCR_ACCESS_TOKEN
 	SOMarkBaseURL                     string `mapstructure:"somark_base_url"`                   // SOMARK_BASE_URL
 	SOMarkAPIKey                      string `mapstructure:"somark_api_key"`                    // SOMARK_API_KEY
 	SOMarkImageFormat                 string `mapstructure:"somark_image_format"`               // SOMARK_IMAGE_FORMAT
@@ -257,11 +254,6 @@ func (c *Config) GetEnvironments() error {
 		c.environments.RAGFlowDeployBase = ragflowDeployBase
 	}
 
-	spacyModelPATH := common.GetEnv(common.EnvSpacyModelDir)
-	if spacyModelPATH != "" {
-		c.environments.SPACYModelPath = spacyModelPATH
-	}
-
 	dictPath := common.GetEnv(common.EnvRAGFlowDictPath)
 	if dictPath != "" {
 		c.environments.DictionaryPath = dictPath
@@ -409,16 +401,6 @@ func (c *Config) GetEnvironments() error {
 	PaddleOCRBaseURLStr := common.GetEnv(common.EnvPaddleOCRBaseUrl)
 	if PaddleOCRBaseURLStr != "" {
 		c.environments.PaddleOCRBaseURL = PaddleOCRBaseURLStr
-	}
-
-	PaddleOCRAPIURLStr := common.GetEnv(common.EnvPaddleOCRAPIURL)
-	if PaddleOCRAPIURLStr != "" {
-		c.environments.PaddleOCRAPIURL = PaddleOCRAPIURLStr
-	}
-
-	PaddleOCRAccessTokenStr := common.GetEnv(common.EnvPaddleOCRAccessToken)
-	if PaddleOCRAccessTokenStr != "" {
-		c.environments.PaddleOCRAccessToken = PaddleOCRAccessTokenStr
 	}
 
 	SOMarkBaseURLStr := common.GetEnv(common.EnvSOMarkBaseUrl)
@@ -653,10 +635,6 @@ func (c *Config) GetDeployBase() string {
 	return c.environments.RAGFlowDeployBase
 }
 
-func (c *Config) GetSPACYModelPath() string {
-	return c.environments.SPACYModelPath
-}
-
 func (c *Config) GetDictionaryPath() string { return c.environments.DictionaryPath }
 
 func (c *Config) GetTTSCacheTTLSeconds() time.Duration { return c.environments.TTSCacheTTLSeconds }
@@ -731,14 +709,6 @@ func (c *Config) GetOpenDataLoaderAPIKey() string {
 
 func (c *Config) GetPaddleOCRBaseURL() string {
 	return c.environments.PaddleOCRBaseURL
-}
-
-func (c *Config) GetPaddleOCRAPIURL() string {
-	return c.environments.PaddleOCRAPIURL
-}
-
-func (c *Config) GetPaddleOCRAccessToken() string {
-	return c.environments.PaddleOCRAccessToken
 }
 
 func (c *Config) GetSOMarkBaseURL() string {

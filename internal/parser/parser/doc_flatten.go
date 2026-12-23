@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Package parser: this file flattens office_oxide's format-independent IR
@@ -37,9 +37,8 @@ import (
 // flattenDocIR converts an office_oxide IR JSON string (from Document.ToIRJSON)
 // into plain text that preserves paragraph, heading, list and table content.
 // Tables are flattened with cells separated by " | " and rows by newlines, so
-// their text is not silently dropped — this is the text-fidelity gain over the
-// previous PlainText-only path and mirrors what Python's Tika text extraction
-// recovers for legacy .doc files.
+// their text is not silently dropped — this recovers paragraph, heading, list,
+// and table text for legacy .doc files that PlainText alone omits.
 //
 // Returns "" if irJSON cannot be parsed or yields no text; the caller then
 // falls back to ToMarkdown / PlainText.

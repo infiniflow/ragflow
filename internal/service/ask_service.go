@@ -28,7 +28,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Defaults for the Ask pipeline — match Python bot_api.py.
+// Defaults for the Ask pipeline.
 const (
 	DefaultAskPage                   = 1
 	DefaultAskPageSize               = 12
@@ -38,8 +38,7 @@ const (
 	DefaultAskVectorSimilarityWeight = 0.3
 	DefaultAskTokenBudget            = 4096
 	DefaultAskStreamMinTokens        = 16
-	// DefaultAskTemperature and DefaultAskTopP mirror Python's
-	// LLM_SETTING_DEFAULTS in api/db/services/llm_service.py.
+	// DefaultAskTemperature and DefaultAskTopP are the default LLM settings.
 	DefaultAskTemperature = 0.1
 	DefaultAskTopP        = 0.3
 )
@@ -67,7 +66,6 @@ type AskDelta struct {
 type AskStreamOptions struct {
 	SearchID               string
 	DocIDs                 []string
-	UseKG                  *bool
 	TopK                   *int
 	RerankCandidatesCount  *int
 	CrossLanguages         []string
@@ -95,8 +93,7 @@ type StreamingLLM interface {
 }
 
 // llmErrorMessage converts a raw LLM driver error into a user-facing message,
-// mirroring Python's completion error handling which appends an API-Key hint
-// when the provider rejects the credentials.
+// appending an API-Key hint when the provider rejects the credentials.
 func llmErrorMessage(err error) string {
 	if err == nil {
 		return "LLM call failed"
@@ -147,13 +144,13 @@ func (s *AskService) StreamWithOptions(ctx context.Context, llm StreamingLLM, qu
 	if err != nil {
 		out <- AskDelta{Kind: AskDeltaError, Value: err.Error()}
 		close(out)
-		return out
+		return logSearchCompletion(ctx, opts.SearchID, question, out)
 	}
 	go func() {
 		defer close(out)
 		s.run(ctx, llm, question, datasetIDs, opts, out)
 	}()
-	return filterAskOutput(ctx, out)
+	return logSearchCompletion(ctx, opts.SearchID, question, filterAskOutput(ctx, out))
 }
 
 func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string, datasetIDs []string, opts AskStreamOptions, out chan<- AskDelta) {
@@ -183,7 +180,6 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 		Datasets:               common.StringSlice(datasetIDs),
 		Question:               question,
 		DocIDs:                 opts.DocIDs,
-		UseKG:                  opts.UseKG,
 		TopK:                   ptrInt(topK),
 		RerankCandidatesCount:  ptrInt(rerankCandidatesCount),
 		CrossLanguages:         opts.CrossLanguages,

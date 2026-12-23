@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/infiniflow/ragflow/main/tools/scrip
 Install a specific version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/infiniflow/ragflow/main/tools/scripts/install.sh | VERSION=v1.0.0 sh
+curl -fsSL https://raw.githubusercontent.com/infiniflow/ragflow/main/tools/scripts/install.sh | VERSION=v1.1.0 sh
 ```
 
 Install to a user-writable directory:
@@ -46,7 +46,7 @@ irm https://raw.githubusercontent.com/infiniflow/ragflow/main/tools/scripts/inst
 Install a specific version:
 
 ```powershell
-.\install.ps1 -Version "v1.0.0"
+.\install.ps1 -Version "v1.1.0"
 ```
 
 Install to a custom directory:
@@ -68,12 +68,12 @@ The Windows installer:
 The install scripts expect these names:
 
 ```text
-ragflow-cli-v1.0.0-linux-amd64
-ragflow-cli-v1.0.0-linux-arm64
-ragflow-cli-v1.0.0-darwin-amd64
-ragflow-cli-v1.0.0-darwin-arm64
-ragflow-cli-v1.0.0-windows-amd64.exe
-ragflow-cli-v1.0.0-windows-arm64.exe
+ragflow-cli-v1.1.0-linux-amd64
+ragflow-cli-v1.1.0-linux-arm64
+ragflow-cli-v1.1.0-darwin-amd64
+ragflow-cli-v1.1.0-darwin-arm64
+ragflow-cli-v1.1.0-windows-amd64.exe
+ragflow-cli-v1.1.0-windows-arm64.exe
 SHA256SUMS
 install.sh
 install.ps1

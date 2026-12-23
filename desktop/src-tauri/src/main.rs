@@ -36,13 +36,45 @@ struct Sidecar(Arc<Mutex<Option<Child>>>);
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let data_dir = data_dir(app.handle())?;
-            std::fs::create_dir_all(&data_dir)?;
+            // One file, read here and written by the engine's settings page, says
+            // where the working directory is. It has to be seeded before the
+            // first start so an existing installation keeps the data it already
+            // has instead of silently starting empty somewhere else.
+            // A missing config directory must not stop the app: the shell then
+            // runs without a settings file and the engine uses its default.
+            let settings_file = settings_path(app.handle()).ok();
+            if let Some(path) = settings_file.as_deref() {
+                if let Err(err) = seed_settings(app.handle(), path) {
+                    eprintln!("could not seed {}: {err}", path.display());
+                }
+            }
+            let data_dir = data_dir(app.handle(), settings_file.as_deref())?;
+            // A saved working directory can disappear (an external disk that is
+            // not mounted). Start in the default instead of failing with no
+            // window in which to correct the setting.
+            let data_dir = match std::fs::create_dir_all(&data_dir) {
+                Ok(()) => data_dir,
+                Err(err) => {
+                    let fallback = default_data_dir(app.handle())?;
+                    std::fs::create_dir_all(&fallback)?;
+                    eprintln!(
+                        "working directory {} is unusable ({err}); falling back to {}",
+                        data_dir.display(),
+                        fallback.display()
+                    );
+                    fallback
+                }
+            };
             let ready_file = ready_file(app.handle())?;
             // A leftover file from a previous run would be read as this run's URL.
             let _ = std::fs::remove_file(&ready_file);
 
-            let child = Arc::new(Mutex::new(Some(spawn_sidecar(app.handle(), &data_dir, &ready_file)?)));
+            let child = Arc::new(Mutex::new(Some(spawn_sidecar(
+                app.handle(),
+                &data_dir,
+                settings_file.as_deref(),
+                &ready_file,
+            )?)));
             app.manage(Sidecar(child.clone()));
 
             // The window exists before the engine is ready, showing the bundled
@@ -100,15 +132,88 @@ fn main() {
         });
 }
 
-/// data_dir is the engine's root: `RAGFLOW_DATA_DIR` overrides the platform
-/// application-data directory, which is what a packaged app should use.
-fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+/// default_data_dir is `~/.ragflow` on every platform: one short, predictable
+/// name next to the other tool directories, rather than a nested
+/// application-support path.
+fn default_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    Ok(app.path().home_dir()?.join(".ragflow"))
+}
+
+/// settings_path is the file the working-directory setting lives in. The Go
+/// engine derives the same path from `os.UserConfigDir()`, and the shell passes
+/// it with `--settings-file`, so both halves write and read one file without
+/// duplicating the platform rules.
+fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    Ok(app
+        .path()
+        .config_dir()?
+        .join("ragflow-desktop")
+        .join("settings.json"))
+}
+
+/// settings_data_dir reads `data_dir` from the settings file. A missing file, a
+/// malformed file or an empty value all mean "nothing chosen yet".
+fn settings_data_dir(path: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let dir = value.get("data_dir")?.as_str()?.trim();
+    if dir.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(dir))
+}
+
+/// write_settings replaces the file through a temporary one, so a crash cannot
+/// leave a half-written setting that the next start would refuse to parse.
+fn write_settings(path: &Path, data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::json!({ "data_dir": data_dir.to_string_lossy() });
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, serde_json::to_vec_pretty(&body)?)?;
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
+/// seed_settings writes the initial choice once. An installation that already
+/// has data in the platform application-data directory keeps using it: moving a
+/// user's index on upgrade would look like data loss. A fresh install starts in
+/// `~/.ragflow`.
+fn seed_settings(
+    app: &tauri::AppHandle,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if path.is_file() {
+        return Ok(());
+    }
+    let legacy = app.path().app_local_data_dir()?.join("data");
+    let chosen = if legacy.join("metadata.db").is_file() {
+        legacy
+    } else {
+        default_data_dir(app)?
+    };
+    write_settings(path, &chosen)
+}
+
+/// data_dir is the engine's root: `RAGFLOW_DATA_DIR` first (a development
+/// override), then the working directory saved in the settings file, then
+/// `~/.ragflow`.
+fn data_dir(
+    app: &tauri::AppHandle,
+    settings_file: Option<&Path>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Ok(dir) = std::env::var("RAGFLOW_DATA_DIR") {
-        if !dir.is_empty() {
+        if !dir.trim().is_empty() {
             return Ok(PathBuf::from(dir));
         }
     }
-    Ok(app.path().app_local_data_dir()?.join("data"))
+    if let Some(path) = settings_file {
+        if let Some(dir) = settings_data_dir(path) {
+            return Ok(dir);
+        }
+    }
+    default_data_dir(app)
 }
 
 fn ready_file(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -124,6 +229,7 @@ fn ready_file(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Err
 fn spawn_sidecar(
     app: &tauri::AppHandle,
     data_dir: &Path,
+    settings_file: Option<&Path>,
     ready_file: &Path,
 ) -> Result<Child, Box<dyn std::error::Error>> {
     let exe = sidecar_path(app)?;
@@ -135,7 +241,11 @@ fn spawn_sidecar(
     command
         .arg("--ui")
         .arg("--data-dir")
-        .arg(data_dir)
+        .arg(data_dir);
+    if let Some(path) = settings_file {
+        command.arg("--settings-file").arg(path);
+    }
+    command
         .arg("--ui-ready-file")
         .arg(ready_file)
         .stdin(Stdio::null())

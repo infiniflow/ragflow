@@ -178,10 +178,10 @@ func TestCloudGPUListModelsUsesCatalogTypes(t *testing.T) {
 		t.Fatalf("ListModels: %v", err)
 	}
 	want := map[string]string{
-		"deepseek-v4.1-flash": "chat,vision",
-		"kimi-k2.6":           "chat,vision",
+		"deepseek-v4.1-flash": "chat,vlm",
+		"kimi-k2.6":           "chat,vlm",
 		"glm-5.2":             "chat",
-		"some-new-vl-model":   "chat,vision",
+		"some-new-vl-model":   "chat,vlm",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("models=%v", list)

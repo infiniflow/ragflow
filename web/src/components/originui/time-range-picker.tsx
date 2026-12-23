@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Calendar, DateRange } from '@/components/originui/calendar';
 import { Button } from '@/components/ui/button';
 import {
@@ -194,9 +210,9 @@ const TimeRangePicker = ({
         <Button
           id={id}
           variant="outline"
-          className="group bg-muted-foreground/10 hover:bg-muted-foreground/10 border-input w-full justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px]"
+          className="group bg-bg-input hover:bg-bg-input border-input w-full justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px]"
         >
-          <span className={cn('truncate', !date && 'text-muted-foreground')}>
+          <span className={cn('truncate', !date && 'text-text-secondary')}>
             {date?.from ? (
               date.to ? (
                 <>
@@ -212,7 +228,7 @@ const TimeRangePicker = ({
           </span>
           <CalendarIcon
             size={16}
-            className="text-muted-foreground/80 group-hover:text-foreground shrink-0 transition-colors"
+            className="text-text-secondary/80 group-hover:text-foreground shrink-0 transition-colors"
             aria-hidden="true"
           />
         </Button>

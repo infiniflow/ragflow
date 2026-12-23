@@ -87,7 +87,6 @@
 
 - 2026-11-06 RAGFlow 1.0.0을 출시했습니다.
 - 2026-09-29 RAGFlow 1.0.0-rc1을 출시했습니다.
-
 - 2026-09-10 사이트맵을 통한 웹 콘텐츠 수집을 추가했습니다.
 - 2026-08-19 Knowledge Compilation을 도입했습니다. 문서 및 데이터셋 수준에서 Wiki, Graph, Tree, PageIndex, Mind Map, Timeline, Skills를 생성할 수 있습니다.
 - 2026-08-19 Low, Medium, High, Ultra 사고 모드를 지원하는 Agentic RAG를 도입했습니다.
@@ -179,7 +178,7 @@ Docker는 빠른 평가, 통합 테스트 및 프로덕션에 적합하고 소�
 
    ```bash
    cd ragflow/docker
-   git checkout v1.0.0
+   git checkout v1.1.0
    docker compose -f docker-compose.yml up -d
    ```
 

@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -139,7 +140,7 @@ func modelImageCapability(ctx context.Context, db *gorm.DB, modelRef, modelName 
 		return false, false
 	}
 	for _, typ := range model.ModelTypes {
-		if strings.EqualFold(typ, "vision") || strings.EqualFold(typ, "image2text") {
+		if strings.EqualFold(typ, "vlm") || strings.EqualFold(typ, "vision") || strings.EqualFold(typ, "image2text") {
 			return true, true
 		}
 	}
@@ -353,13 +354,9 @@ func resolveTenantCompositeModel(ctx context.Context, db *gorm.DB, modelRef, api
 	return resolveTenantModelByTenantModelID(ctx, db, tid, selected.ID, apiKey, baseURL, allowedTypes)
 }
 
-// resolveGroupModelRef resolves a gp-<group_id> reference to the group's
-// currently picked active member: PickModelFromGroup selects the member in
-// position order and resolveTenantModelByTenantModelID fills in the member's
-// model name, provider, and credentials. A group with no usable member
-// resolves to an error instead of falling through to the dummy driver — a
-// group reference that cannot serve the requested type is a configuration
-// mistake, not an unconfigured model.
+// resolveGroupModelRef resolves a gp-<group_id> reference by trying active
+// members in position order. A group with no usable member resolves to an
+// error instead of falling through to the dummy driver.
 func resolveGroupModelRef(ctx context.Context, db *gorm.DB, groupID, apiKey, baseURL string, allowedTypes entity.ModelType) (string, string, string, string, string, entity.ModelType, error) {
 	if db == nil {
 		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("model group %s cannot be resolved without a database handle", groupID)
@@ -372,21 +369,26 @@ func resolveGroupModelRef(ctx context.Context, db *gorm.DB, groupID, apiKey, bas
 	if tid == "" {
 		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("model group %s requires a tenant context", groupID)
 	}
-	member, err := transaction.PickModelFromGroup(ctx, db, groupID, allowedTypes)
-	if err != nil {
-		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("pick model group %s member: %w", groupID, err)
+	if err := authorizeAgentModelGroupUse(ctx, db, tid, groupID, allowedTypes); err != nil {
+		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("model group %s is not available: %w", groupID, err)
 	}
-	if member == nil {
+	members, err := transaction.ListActiveGroupMembers(ctx, db, groupID, allowedTypes)
+	if err != nil {
+		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("list model group %s members: %w", groupID, err)
+	}
+	if len(members) == 0 {
 		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("model group %s has no active member usable as %s model", groupID, allowedTypes)
 	}
-	modelName, provider, modelKey, modelBaseURL, _, modelType, ok, err := resolveTenantModelByTenantModelID(ctx, db, tid, member.ID, apiKey, baseURL, allowedTypes)
-	if err != nil {
-		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("resolve model group %s member: %w", groupID, err)
+	for _, member := range members {
+		if member == nil {
+			continue
+		}
+		modelName, provider, modelKey, modelBaseURL, _, modelType, ok, err := resolveTenantModelByTenantModelID(ctx, db, tid, member.ID, apiKey, baseURL, allowedTypes)
+		if err == nil && ok {
+			return modelName, provider, modelKey, modelBaseURL, member.ID, modelType, nil
+		}
 	}
-	if !ok {
-		return "", "", apiKey, baseURL, "", 0, fmt.Errorf("model group %s member %s cannot be used as %s model", groupID, member.ID, allowedTypes)
-	}
-	return modelName, provider, modelKey, modelBaseURL, member.ID, modelType, nil
+	return "", "", apiKey, baseURL, "", 0, fmt.Errorf("model group %s has no usable %s model", groupID, allowedTypes)
 }
 
 func resolveTenantModelByID(ctx context.Context, db *gorm.DB, modelRef, apiKey, baseURL string, allowedTypes entity.ModelType) (string, string, string, string, string, entity.ModelType, bool, error) {
@@ -439,16 +441,19 @@ func resolveTenantModelByTenantModelID(ctx context.Context, db *gorm.DB, tid, mo
 	if err != nil {
 		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("resolve provider for tenant model id %q: %w", modelID, err)
 	}
-	if provider.TenantID != tid {
-		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("tenant %s has no access to model id %s", tid, modelID)
-	}
 
 	instance, err := dao.NewTenantModelInstanceDAO().GetByID(ctx, db, model.InstanceID)
 	if err != nil {
 		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("resolve instance for tenant model id %q: %w", modelID, err)
 	}
+	if instance.ProviderID != provider.ID {
+		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("tenant model id %s has a mismatched provider and instance", modelID)
+	}
+	if err := authorizeResolvedAgentModelUse(ctx, db, tid, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: model.ID}, provider, instance, model); err != nil {
+		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("authorize tenant model id %s: %w", modelID, err)
+	}
 	if entity.ModelType(model.ModelType).Has(entity.ModelTypeDecision) && allowedTypes.Has(entity.ModelTypeDecision) {
-		if instance.ProviderID != provider.ID || !strings.EqualFold(strings.TrimSpace(instance.Status), "active") {
+		if !strings.EqualFold(strings.TrimSpace(instance.Status), "active") {
 			return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("tenant model id %s has an inactive or mismatched instance", modelID)
 		}
 	}
@@ -467,9 +472,6 @@ func resolveTenantModelByInstanceID(ctx context.Context, db *gorm.DB, tid, insta
 	provider, err := dao.NewTenantModelProviderDAO().GetByID(ctx, db, instance.ProviderID)
 	if err != nil {
 		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("resolve provider for tenant model instance id %q: %w", instanceID, err)
-	}
-	if provider.TenantID != tid {
-		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("tenant %s has no access to model instance id %s", tid, instanceID)
 	}
 
 	models, err := dao.NewTenantModelDAO().GetModelsByInstanceID(ctx, db, instance.ID)
@@ -499,6 +501,9 @@ func resolveTenantModelByInstanceID(ctx context.Context, db *gorm.DB, tid, insta
 		if !strings.EqualFold(strings.TrimSpace(instance.Status), "active") {
 			return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("decision model instance id %s requires an active instance", instanceID)
 		}
+	}
+	if err := authorizeResolvedAgentModelUse(ctx, db, tid, permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID}, provider, instance, candidates[0]); err != nil {
+		return "", "", apiKey, baseURL, "", 0, false, fmt.Errorf("authorize tenant model instance id %s: %w", instanceID, err)
 	}
 	apiKey, baseURL = fillInstanceCredentials(provider.ProviderName, instance, apiKey, baseURL)
 	return candidates[0].ModelName, provider.ProviderName, apiKey, baseURL, candidates[0].ID, entity.ModelType(candidates[0].ModelType), true, nil
@@ -572,7 +577,7 @@ func isBareTenantModelID(s string) bool {
 // provider segments. The split is right-anchored — provider is the last
 // segment, instance the second-to-last, and everything left of them is the
 // model name, which may itself contain '@' (e.g. LM Studio quant-suffixed
-// ids). Mirrors Python's split_model_name (rsplit("@", 2)).
+// ids).
 //
 //	"model@provider"          -> ("model", "default", "provider")
 //	"model@instance@provider" -> ("model", "instance", "provider")

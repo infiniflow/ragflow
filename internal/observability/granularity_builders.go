@@ -34,6 +34,9 @@ func BuildComponentIngestLog(ctx context.Context, task *entity.IngestionTask, do
 	ev.Component = normalizeStage(component)
 	ev.Phase = phase
 	ev.Message = message
+	if phase == 2 { // The persisted component-phase contract uses 2 for errors.
+		ev.ErrorInfo = message
+	}
 	return ev
 }
 
@@ -69,12 +72,12 @@ func normalizeStage(component string) string {
 	if kind, _, ok := strings.Cut(component, ":"); ok {
 		component = kind
 	}
+	if common.IsComponentName(component) && strings.HasSuffix(component, "Chunker") {
+		return "Chunker"
+	}
 	switch component {
 	case common.ComponentNameParser:
 		return "Parser"
-	case common.ComponentNameGeneralChunker, common.ComponentNameTokenChunker,
-		common.ComponentNameTitleChunker, common.ComponentNameManualChunker:
-		return "Chunker"
 	case common.ComponentNameTokenizer:
 		return "Tokenizer"
 	case common.ComponentNameExtractor:

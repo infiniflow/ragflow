@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 // This end-to-end test drives the engine against a real SereneDB. It is
 // skipped unless SERENEDB_TEST_DSN points at a live instance (>= 26.07.4), so

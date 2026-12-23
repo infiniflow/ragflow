@@ -569,7 +569,7 @@ Tests that need real MySQL, MinIO, Elasticsearch, Infinity, LLMs, or external Sa
 - Connectors must not write to the RAGFlow DB or parse files themselves.
 - `FetchRef` must contain everything needed for the download, because the runner only has the `SourceDocument` and the session when processing documents.
 - The `Fingerprint` algorithm must be stable across processes for the same document.
-- The incremental window lower bound is open, i.e. `WindowStart < UpdatedAt <= WindowEnd`.
+- The incremental window lower bound is open, i.e. `WindowStart < UpdatedAt <= WindowEnd`. An RSS item without a usable timestamp remains eligible on each poll; its content fingerprint lets the runner skip unchanged documents.
 
 ## External
 

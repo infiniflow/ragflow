@@ -60,7 +60,7 @@ interface SidebarProps {
 export function Sidebar({ selection, onSelect }: SidebarProps) {
   const { t } = useTranslation();
   const showModelGroups = useShowModelGroupsEntry();
-  const [modelType, setModelType] = useState<string>('chat');
+  const [modelType, setModelType] = useState<string>(MODEL_TYPE_ALL);
   const { data: availableProviders } = useFetchAvailableProviders();
   const providers = useVisibleRoleIntegrationItems(
     'model_provider',

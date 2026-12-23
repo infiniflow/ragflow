@@ -310,6 +310,7 @@ func InitProviderManager(dirPath string) error {
 				model.Class = &provider.Name
 			}
 
+			model.ModelTypes = canonicalModelTypeNames(model.ModelTypes)
 			model.ModelTypeMap = make(map[string]bool)
 			for _, modelType := range model.ModelTypes {
 				model.ModelTypeMap[modelType] = true
@@ -345,6 +346,10 @@ func InitProviderManager(dirPath string) error {
 	var allModels AllModels
 	if err = json.Unmarshal(data, &allModels); err != nil {
 		return fmt.Errorf("error parsing JSON from file 'conf/all_models.json': %w", err)
+	}
+
+	for idx := range allModels.Models {
+		allModels.Models[idx].ModelTypes = canonicalModelTypeNames(allModels.Models[idx].ModelTypes)
 	}
 
 	alias2ModelIndex := make(map[string]int)
@@ -392,8 +397,8 @@ func (pm *ProviderManager) ListProviders() ([]map[string]interface{}, error) {
 			}
 		}
 
-		// Always emit a non-nil slice. Python's provider_api_service.list_providers
-		// returns `[]` for empty model_types; clients (e.g. AvailableModels in
+		// Always emit a non-nil slice (`[]` in JSON) for empty model_types;
+		// clients (e.g. AvailableModels in
 		// web/src/pages/user-setting/setting-model/components/un-add-model.tsx)
 		// call .some() / .forEach() on this field, which crashes on null.
 		modelTypes := make([]string, 0, len(modelTypeSet))
@@ -486,16 +491,14 @@ func (pm *ProviderManager) GetModelByNameOrAlias(modelName string) *Model {
 }
 
 // DefaultEmbeddingBatchSize is the fallback per-request embedding input count
-// when a model reports no batch_size capability (mirrors Python's
-// settings.EMBEDDING_BATCH_SIZE).
+// when a model reports no batch_size capability.
 const DefaultEmbeddingBatchSize = 16
 
 // GetEmbeddingBatchSize returns the max texts per Embed request for the named
-// model. It consults the model provider capability (batch_size, added to
-// all_models.json by #17877/#17878) and falls back to
-// DefaultEmbeddingBatchSize when unset or unknown. The
-// TOKENIZER_EMBEDDING_BATCH_SIZE env var, when valid, overrides everything for
-// local tuning.
+// model. It consults the model provider capability (batch_size in
+// all_models.json) and falls back to DefaultEmbeddingBatchSize when unset or
+// unknown. The TOKENIZER_EMBEDDING_BATCH_SIZE env var, when valid, overrides
+// everything for local tuning.
 func GetEmbeddingBatchSize(modelName string) int {
 	if v := os.Getenv("TOKENIZER_EMBEDDING_BATCH_SIZE"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -587,17 +590,16 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 	var modelList []map[string]interface{}
 	for _, model := range provider.Models {
 		// Field name "model_type" (singular) matches the IInstanceModel
-		// contract in web/src/interfaces/database/llm.ts:75 and Python's
-		// LLM.to_dict() (api/db/db_models.py). The Go port previously
-		// emitted the plural "model_types", which broke used-model.tsx
-		// — the view rendered empty because the "model_type" key was
-		// undefined. IAvailableProvider.model_types (plural) is the
-		// other interface used by un-add-model.tsx and continues to
-		// receive the plural form from the dedicated /api/v1/providers/
-		// handler.
+		// contract in web/src/interfaces/database/llm.ts:75 and the
+		// LLM.to_dict() shape. The Go port previously emitted the plural
+		// "model_types", which broke used-model.tsx — the view rendered
+		// empty because the "model_type" key was undefined.
+		// IAvailableProvider.model_types (plural) is the other interface
+		// used by un-add-model.tsx and continues to receive the plural form
+		// from the dedicated /api/v1/providers/ handler.
 		//
 		// `max_dimension` and `dimensions` are always emitted (nil → null,
-		// empty slice → null in JSON) to match Python's LLM.to_dict() and
+		// empty slice → null in JSON) to match the LLM.to_dict() shape and
 		// keep the response shape stable for clients that destructure
 		// the object.
 		modelData := map[string]interface{}{
@@ -623,6 +625,9 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 		}
 		if model.Tools != nil {
 			modelData["tools"] = "supported"
+		}
+		if model.Tools != nil && model.Tools.Support {
+			modelData["features"] = []string{FeatureTools}
 		}
 		modelList = append(modelList, modelData)
 	}
@@ -861,9 +866,8 @@ func getFeaturesMap(features Features) map[string]interface{} {
 
 // storedCatalogProviders maps provider names found in
 // tenant_model_provider.provider_name and in model references onto the
-// catalog provider that serves those models. Rows created by Python's
-// "Mistral OCR" factory carry that name; their models are the Mistral
-// provider's ocr models.
+// catalog provider that serves those models. Legacy "Mistral OCR" rows carry
+// that name; their models are the Mistral provider's ocr models.
 var storedCatalogProviders = map[string]string{
 	"mistral ocr": "Mistral",
 }

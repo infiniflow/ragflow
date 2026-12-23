@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import {
   Collapsible,
@@ -9,22 +25,35 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ViewMode, ViewModeLabelKeyMap, VisibleViewModes } from './constants';
+import {
+  ViewMode,
+  ViewModeLabelKeyMap,
+  ViewModePresenceKindMap,
+  VisibleViewModes,
+} from './constants';
 
 type ViewModeNavProps = {
   viewMode: ViewMode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onViewModeChange: (mode: ViewMode) => void;
+  /** Per-kind presence map; a view gets the dot when its kind has data. */
+  presence?: Record<string, boolean>;
 };
 
 type ViewModeItemProps = {
   mode: ViewMode;
   selected: boolean;
+  hasData: boolean;
   onSelect: (mode: ViewMode) => void;
 };
 
-function ViewModeItem({ mode, selected, onSelect }: ViewModeItemProps) {
+function ViewModeItem({
+  mode,
+  selected,
+  hasData,
+  onSelect,
+}: ViewModeItemProps) {
   const { t } = useTranslation();
   const handleClick = useCallback(() => {
     onSelect(mode);
@@ -45,6 +74,13 @@ function ViewModeItem({ mode, selected, onSelect }: ViewModeItemProps) {
         onClick={handleClick}
       >
         <span className="truncate">{t(ViewModeLabelKeyMap[mode])}</span>
+        {hasData && (
+          <span
+            aria-hidden="true"
+            data-testid={`view-mode-presence-${mode}`}
+            className="ml-auto size-1 shrink-0 rounded-full bg-accent-primary"
+          />
+        )}
       </Button>
     </li>
   );
@@ -55,6 +91,7 @@ export function ViewModeNav({
   open,
   onOpenChange,
   onViewModeChange,
+  presence = {},
 }: ViewModeNavProps) {
   const { t } = useTranslation();
 
@@ -83,6 +120,7 @@ export function ViewModeNav({
               key={mode}
               mode={mode}
               selected={viewMode === mode}
+              hasData={Boolean(presence[ViewModePresenceKindMap[mode] ?? ''])}
               onSelect={onViewModeChange}
             />
           ))}

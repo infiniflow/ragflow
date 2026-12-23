@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestCanvasVersionKeepAllRetainsUnpublished verifies the design decision to keep
@@ -32,7 +33,7 @@ import (
 // versions. Inserting more draft versions than the old 20-row trim limit must
 // retain them all rather than deleting the oldest.
 func TestCanvasVersionKeepAllRetainsUnpublished(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -73,7 +74,7 @@ func TestCanvasVersionKeepAllRetainsUnpublished(t *testing.T) {
 // TestCanvasVersionKeepAllRetainsBeyondOldTrim inserts past the old 20-row trim
 // boundary plus one and confirms growth is unbounded (bounded only by K=64).
 func TestCanvasVersionKeepAllRetainsBeyondOldTrim(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

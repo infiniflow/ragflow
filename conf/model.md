@@ -174,9 +174,11 @@ The following providers are **aggregators** — they host models from multiple u
 | **302ai** | Hosts OpenAI, Anthropic, Google, etc. |
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |
+| **AMD Token Lab** | AMD's OpenAI-compatible API for open-weight models (DeepSeek, Qwen, Gemma, MiniCPM); the chat model list is read live from `/v1/models` |
 | **AstraFlow** | Multi-provider aggregator |
 | **Avian** | Multi-provider aggregator |
 | **Baidu (Qianwen)** | Ernie + third-party models |
+| **BF16** | OpenAI-compatible API (prompts and completions are not stored) for 1M-context uncensored open-weight models (DeepSeek V4.1 Flash, GLM-5.3, Kimi K3.1 Pro, Qwen4 35B-A3B) |
 | **cheapaimodel** | OpenAI-compatible gateway for open-weight models (DeepSeek, GLM, Kimi) plus Grok |
 | **CloudGPU** | GPU cloud with an OpenAI-compatible inference API for open models |
 | **CometAPI** | Multi-provider aggregator |
@@ -191,8 +193,11 @@ The following providers are **aggregators** — they host models from multiple u
 | **HopBase** | Enterprise AI gateway: one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, Qwen, GLM, Kimi and more, with high-concurrency routing and automatic failover |
 | **Hostinger Router** | OpenAI-compatible router with EU/US regional model variants |
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
+| **Infer** | OpenAI-compatible API for Claude, GPT, Gemini and Grok models, with up to four routes per model (Low cost, Balanced, Stable, Official) chosen by a suffix on the model ID |
 | **JieKouAI** | Multi-provider aggregator |
+| **MartLLM** | Marketplace of third-party sellers behind one OpenAI-compatible API (prepaid) |
 | **LongCat** | Meituan's model platform |
+| **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
 | **N1N** | Multi-provider aggregator |
 | **Novita** | Open-source model hosting |
@@ -203,6 +208,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
 | **Replicate** | Open-source model hosting |
+| **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
 | **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
 | **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
@@ -210,6 +216,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Straitly** | OpenAI-compatible AI gateway: one key for 150+ models including Claude, GPT, Gemini, Grok and DeepSeek |
 | **Synap** | Linkrra's OpenAI-compatible router for open-weight models served on self-operated GPUs |
 | **TeamoRouter** | OpenAI-compatible gateway: one key for GLM, Kimi, DeepSeek, Qwen, Claude, GPT and Gemini |
+| **AtmoRouter** | Prepaid OpenAI- and Anthropic-compatible gateway for many hosted models |
 | **TogetherAI** | Open-source model hosting |
 | **TokenHub** | Multi-provider aggregator |
 | **TrustedRouter** | OpenAI-compatible router |
@@ -219,6 +226,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **WorldRouter** | Multi-provider gateway with an OpenAI-compatible inference API |
 | **AI Stupid Level** | Benchmark-based router (routes each request to the best-scoring model, with your own provider keys) |
 | **TokenPony** | Multi-provider aggregator |
+| **Vuto** | OpenAI-compatible AI API serving Vuto 2 (524k context, vision, tool calling) at https://vuto.ai/v2 |
 | **Volcengine (Doubao)** | ByteDance's cloud (hosts Doubao + third-party) |
 
 ---

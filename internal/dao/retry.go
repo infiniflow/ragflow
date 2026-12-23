@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dao
 
 import (
@@ -26,7 +42,9 @@ const writeRetryAttempts = 3
 // recording a snapshot of engine rows for a later restore. Those writes carry
 // best-effort semantics (the rows themselves are already in the engine), but
 // losing one silently costs a restore the exact state of that version, so a
-// transient failure is worth a second try.
+// transient failure is worth a second try. Connector task cancellation uses it
+// too: both of its writes are idempotent, and a deadlock victim that gives up
+// leaves the connector enabled.
 //
 // The retry has to stay in the same call stack: the snapshot content was read
 // from the engine at the moment of the write, and if the document were compiled

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -89,9 +89,7 @@ func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data [
 		// Continue with the local BIFF8 parser.
 	default:
 		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for XLS; treat them as the default BIFF8 path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for spreadsheet processing.
+		// are meaningless for XLS; fall through to the default BIFF8 path.
 	}
 
 	items, sheetsCount, err := parseBIFF8Bytes(ctx, data)
@@ -115,17 +113,22 @@ func parseBIFF8Bytes(ctx context.Context, data []byte) ([]map[string]any, int, e
 	}
 	defer reader.Close()
 
+	mergesBySheet := biff8ReadWorksheetMerges(ctx, data)
 	sheetCount := reader.SheetCount()
 	items := make([]map[string]any, 0, sheetCount)
 	for sheetIndex := 0; reader.NextSheet(); sheetIndex++ {
 		if err := ctx.Err(); err != nil {
 			return nil, sheetCount, err
 		}
-		records, dataRows, headerRow := readBIFF8Records(ctx, reader)
+		var ranges []mergeRange
+		if sheetIndex < len(mergesBySheet) {
+			ranges = mergesBySheet[sheetIndex]
+		}
+		records, dataRows, headerRow := readBIFF8Records(ctx, reader, ranges)
 		if err := ctx.Err(); err != nil {
 			return nil, sheetCount, err
 		}
-		items = append(items, buildSheetItems(records, reader.SheetName(), sheetIndex+1, headerRow, dataRows, nil, nil)...)
+		items = append(items, buildSheetItems(records, reader.SheetName(), sheetIndex+1, headerRow, dataRows, nil, ranges)...)
 	}
 	if err := reader.Err(); err != nil {
 		return nil, sheetCount, fmt.Errorf("read BIFF workbook: %w", err)
@@ -133,11 +136,11 @@ func parseBIFF8Bytes(ctx context.Context, data []byte) ([]map[string]any, int, e
 	return items, sheetCount, nil
 }
 
-func readBIFF8Records(ctx context.Context, reader excel.Reader) ([][]string, []int, int) {
-	// The BIFF reader exposes cell values but not merged ranges, so .xls rows
-	// are emitted without ColSpan/RowSpan geometry. A vertical merge in a
-	// legacy workbook therefore stays a dense row with an empty slave cell;
-	// xlsx is the format that carries full merge geometry into TableData.
+func readBIFF8Records(ctx context.Context, reader excel.Reader, ranges []mergeRange) ([][]string, []int, int) {
+	// Skip leading blank rows so the first non-empty row remains the header,
+	// then retain subsequent empty rows so buildSheetItems / clampMergeRanges
+	// can keep vertical merge geometry intact across spacer rows inside a merge.
+	// Unmerged empty rows are dropped later by buildSheetItems.
 	type numberedRow struct {
 		number int
 		cells  []string
@@ -152,13 +155,18 @@ func readBIFF8Records(ctx context.Context, reader excel.Reader) ([][]string, []i
 		for col := range cells {
 			cells[col] = SpreadsheetCellString(reader.GetValue(col))
 		}
-		if rowIsEmpty(cells) {
+		if len(rows) == 0 && rowIsEmpty(cells) {
 			continue
 		}
 		rows = append(rows, numberedRow{number: reader.RowIndex() + 1, cells: cells})
 	}
 	if len(rows) == 0 {
 		return nil, nil, 0
+	}
+
+	headerRow := rows[0].number
+	if mergeTouchesRow(ranges, headerRow) {
+		padRowToWidth(&rows[0].cells, mergeExtentCol(ranges))
 	}
 
 	records := make([][]string, 0, len(rows))
@@ -169,7 +177,7 @@ func readBIFF8Records(ctx context.Context, reader excel.Reader) ([][]string, []i
 		dataRows = append(dataRows, row.number)
 	}
 	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
-	return records, dataRows, rows[0].number
+	return records, dataRows, headerRow
 }
 
 // SpreadsheetCellString renders one BIFF cell as text: times use RFC3339,

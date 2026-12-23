@@ -23,7 +23,7 @@
 // .NewTransport so outbound calls automatically propagate W3C
 // traceparent headers.
 //
-// SSRF guard (PR #15426): every outbound URL is validated against
+// SSRF guard: every outbound URL is validated against
 // the shared common.AssertURLSafe before any network I/O, unless
 // ALLOW_ANY_HOST permits private hosts. Both the target URL and
 // an optional proxy URL are checked — the proxy
@@ -67,9 +67,9 @@ const (
 	maxInvokeResponseBody  = 16 << 20 // 16 MiB; hard cap to avoid OOM
 )
 
-// invokeClockOrigin gives Invoke's _created_time the same monotonic-clock
-// semantics as Python's time.perf_counter(). Its absolute value is process
-// local; only elapsed durations are meaningful.
+// invokeClockOrigin gives Invoke's _created_time monotonic-clock
+// semantics. Its absolute value is process-local; only elapsed
+// durations are meaningful.
 var invokeClockOrigin = time.Now()
 
 // InvokeComponent is the HTTP client node. Its node configuration is immutable
@@ -94,7 +94,7 @@ func (i *InvokeComponent) Name() string { return i.name }
 // `result`, matching the Python Invoke component. See Inputs() for the
 // param
 //
-// SSRF flow (PR #15426):
+// SSRF flow:
 //  1. Validate the target URL (private addresses are rejected unless
 //     ALLOW_ANY_HOST is enabled; scheme and DNS checks always apply).
 //  2. Validate the optional proxy URL the same way (the proxy
@@ -157,7 +157,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	proxyStr, _ := inputs["proxy"].(string)
 	if proxyStr != "" {
 		proxyStr = strings.TrimSpace(proxyStr)
-		// Fail-closed target check (PR #15426 round-2 review).
+		// Fail-closed target check.
 		//
 		// When a proxy is configured, Go dials the proxy host and then
 		// forwards the request URL — including the target hostname —
@@ -174,11 +174,10 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		// mis-resolve. Hostname targets must be sent direct (no
 		// proxy) so our PinnedHTTPClient can pin the dial.
 		//
-		// The Python reference accepted this trade-off for proxy mode
-		// in PR #15426 (it also has no way to constrain the
-		// proxy's resolution); we make it explicit at the Invoke
-		// layer so a caller cannot accidentally rely on the guard
-		// for a hostname+proxy combination.
+		// The Python reference accepts this trade-off for proxy mode
+		// (it also has no way to constrain the proxy's resolution);
+		// we make it explicit at the Invoke layer so a caller cannot
+		// accidentally rely on the guard for a hostname+proxy combination.
 		if net.ParseIP(host) == nil {
 			return invokeSSRFError("url", rawURL,
 				fmt.Errorf("Invoke: proxy mode requires a literal-IP target URL (hostnames are unsafe because the proxy re-resolves them)")), nil
@@ -542,7 +541,6 @@ func (i *InvokeComponent) Outputs() map[string]string {
 // everything between < and >. It is NOT a full HTML sanitizer and
 // should only be used for cleaning up response text for consumption
 // by downstream LLM nodes.
-// Mirrors Python's `strip_html_tags` helper (invoke.py).
 func stripHTMLTags(s string) string {
 	// Simple regexp-based approach: remove everything between < and >
 	re := strings.NewReplacer(

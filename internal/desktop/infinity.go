@@ -1,5 +1,3 @@
-//go:build desktop && cgo
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build desktop && cgo
+
 package desktop
 
 // The document engine is Infinity's embedded build
@@ -29,8 +29,8 @@ package desktop
 // directory can exceed.
 //
 // The library is always the static archive, staged into
-// ../../.cache/infinity-embedded by build.sh --desktop, which compiles the
-// engine from an Infinity checkout when needed. The archive is not named here
+// ../../.cache/infinity-embedded by build.sh --desktop from the release package
+// or a local build. The archive is not named here
 // because only the script knows where it was staged, and because Go keys the
 // final link on the flag string — a stable name would let a rebuilt engine reuse
 // the previously linked binary from the build cache.

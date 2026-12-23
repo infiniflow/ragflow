@@ -257,8 +257,7 @@ func (c *CLI) AdminGrantUserAdminCommand(commandCount int, cmd *Command) (Respon
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/admin", encodedUserName)
+	apiURL := utils.APIPath("/admin/users", userName, "admin")
 
 	resp, err := c.AdminServerClient.Request(commandCount, "PUT", apiURL, "admin", nil, nil)
 	if err != nil {
@@ -279,8 +278,7 @@ func (c *CLI) AdminRevokeUserAdminCommand(commandCount int, cmd *Command) (Respo
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/admin", encodedUserName)
+	apiURL := utils.APIPath("/admin/users", userName, "admin")
 
 	resp, err := c.AdminServerClient.Request(commandCount, "DELETE", apiURL, "admin", nil, nil)
 	if err != nil {
@@ -487,11 +485,10 @@ func (c *CLI) AdminActivateUser(commandCount int, cmd *Command) (ResponseIf, err
 	}
 
 	payload := map[string]interface{}{
-		"activate_status": activateStatus,
+		"enabled": activateStatus == "on",
 	}
 
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/activate", encodedUserName)
+	apiURL := utils.APIPath("/admin/users", userName, "status")
 
 	resp, err := c.AdminServerClient.Request(commandCount, "PUT", apiURL, "admin", nil, payload)
 	if err != nil {
@@ -532,8 +529,7 @@ func (c *CLI) AdminAlterUserPassword(commandCount int, cmd *Command) (ResponseIf
 		"new_password": encryptedPassword,
 	}
 
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s/password", encodedUserName)
+	apiURL := utils.APIPath("/admin/users", userName, "password")
 
 	resp, err := c.AdminServerClient.Request(commandCount, "PUT", apiURL, "admin", nil, payload)
 	if err != nil {
@@ -986,9 +982,7 @@ func (c *CLI) AdminDropUserCommand(commandCount int, cmd *Command) (ResponseIf, 
 		return nil, fmt.Errorf("user_name not provided")
 	}
 
-	encodedUserName := url.PathEscape(userName)
-	apiURL := fmt.Sprintf("/admin/users/%s", encodedUserName)
-
+	apiURL := utils.APIPath("/admin/users", userName)
 	resp, err := c.AdminServerClient.Request(commandCount, "DELETE", apiURL, "admin", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to drop user: %w", err)

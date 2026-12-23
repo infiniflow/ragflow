@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -26,6 +42,14 @@ func testDatasetServiceForAggregateTags(t *testing.T, loader func(ctx context.Co
 // writes. An empty tagFileID seeds the inherited dataset-level shape instead.
 func insertAggregateTagsDoc(t *testing.T, docID, datasetID, tagFileID string) {
 	t.Helper()
+	var dataset entity.Knowledgebase
+	if err := dao.DB.Select("user_id", "created_by").Where("id = ?", datasetID).Take(&dataset).Error; err != nil {
+		t.Fatalf("load test dataset owner: %v", err)
+	}
+	ownerUserID := strings.TrimSpace(dataset.UserID)
+	if ownerUserID == "" {
+		ownerUserID = strings.TrimSpace(dataset.CreatedBy)
+	}
 	parserConfig := entity.JSONMap{}
 	if tagFileID != "" {
 		parserConfig["Extractor:AutoExtractDefault"] = map[string]any{
@@ -37,7 +61,9 @@ func insertAggregateTagsDoc(t *testing.T, docID, datasetID, tagFileID string) {
 		KbID:         datasetID,
 		Name:         sptr("doc-" + docID[:6]),
 		CreatedBy:    datasetID,
+		UserID:       ownerUserID,
 		ParserConfig: parserConfig,
+		Status:       sptr(string(entity.StatusValid)),
 	}
 	if err := dao.DB.Create(doc).Error; err != nil {
 		t.Fatalf("insert test document: %v", err)
@@ -235,6 +261,7 @@ func TestDatasetServiceAggregateTagsScopesLoaderToDatasetTenant(t *testing.T) {
 	insertAggregateTagsDoc(t, "doc-scope", kbID, "file-foreign")
 	insertAggregateTagsMembership(t, kbTenant, "user-1")
 	grantDatasetTestResource(t, kbTenant, "kb", kbID, "user-1", "read")
+	grantDatasetTestResource(t, kbTenant, "document", "doc-scope", "user-1", "read")
 	ctx := withDatasetTestContext(t.Context(), "user-1", "tenant-owner")
 
 	var gotOwner string
@@ -517,6 +544,7 @@ func TestDatasetServiceAggregateTagsScopesDocumentTagSourceToDatasetTenant(t *te
 	insertAggregateTagsMembership(t, kbTenant, "user-1")
 	grantDatasetTestResource(t, kbTenant, "kb", strings.ReplaceAll(kbInput, "-", ""), "user-1", "read")
 	insertAggregateTagsDoc(t, "doc-owned", strings.ReplaceAll(kbInput, "-", ""), "file-foreign")
+	grantDatasetTestResource(t, kbTenant, "document", "doc-owned", "user-1", "read")
 
 	var gotOwner string
 	loader := func(_ context.Context, tagFileID, ownerTenantID string) (map[string]int, error) {

@@ -98,8 +98,8 @@ func (dao *APITokenDAO) GetByAPIToken(ctx context.Context, db *gorm.DB, token st
 	return &apiToken, nil
 }
 
-// GetByBeta gets API tokens by beta key (SDK/bot authorization token).
-// Mirrors Python's APIToken.query(beta=token), which returns a list.
+// GetByBeta gets API tokens by beta key (SDK/bot authorization token),
+// returning all matching rows as a slice.
 func (dao *APITokenDAO) GetByBeta(ctx context.Context, db *gorm.DB, beta string) ([]*entity.APIToken, error) {
 	var tokens []*entity.APIToken
 	err := db.WithContext(ctx).Where("beta = ?", beta).Find(&tokens).Error

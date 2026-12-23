@@ -183,7 +183,7 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
             <div className="space-y-4">
               <div className="flex justify-between items-center">
                 <Label>{t('skillSearch.vectorSimilarityWeight')}</Label>
-                <span className="text-sm text-muted-foreground">
+                <span className="text-sm text-text-secondary">
                   {getSearchTypeLabel(formData.vector_similarity_weight)}
                 </span>
               </div>
@@ -198,7 +198,7 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
                 max={1}
                 step={0.1}
               />
-              <div className="flex justify-between text-xs text-muted-foreground">
+              <div className="flex justify-between text-xs text-text-secondary">
                 <span>{t('skillSearch.keywordOnly')}</span>
                 <span>{t('skillSearch.balanced')}</span>
                 <span>{t('skillSearch.vectorOnly')}</span>
@@ -209,7 +209,7 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
             <div className="space-y-4">
               <div className="flex justify-between items-center">
                 <Label>{t('skillSearch.similarityThreshold')}</Label>
-                <span className="text-sm text-muted-foreground">
+                <span className="text-sm text-text-secondary">
                   {formData.similarity_threshold.toFixed(1)}
                 </span>
               </div>
@@ -246,7 +246,7 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
               <Label className="text-base font-medium">
                 {t('skillSearch.indexFields')}
               </Label>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-text-secondary">
                 {t('skillSearch.indexFieldsDesc')}
               </p>
 
@@ -261,13 +261,13 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
                   />
                   <div>
                     <p className="font-medium">{t('skillSearch.fieldName')}</p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs text-text-secondary">
                       {t('skillSearch.fieldNameDesc')}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground">
+                  <span className="text-sm text-text-secondary">
                     {t('skillSearch.weight')}:
                   </span>
                   <Input
@@ -298,13 +298,13 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
                   />
                   <div>
                     <p className="font-medium">{t('skillSearch.fieldTags')}</p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs text-text-secondary">
                       {t('skillSearch.fieldTagsDesc')}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground">
+                  <span className="text-sm text-text-secondary">
                     {t('skillSearch.weight')}:
                   </span>
                   <Input
@@ -337,13 +337,13 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
                     <p className="font-medium">
                       {t('skillSearch.fieldDescription')}
                     </p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs text-text-secondary">
                       {t('skillSearch.fieldDescriptionDesc')}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground">
+                  <span className="text-sm text-text-secondary">
                     {t('skillSearch.weight')}:
                   </span>
                   <Input
@@ -376,13 +376,13 @@ export const SearchConfigModal: React.FC<SearchConfigModalProps> = ({
                     <p className="font-medium">
                       {t('skillSearch.fieldContent')}
                     </p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs text-text-secondary">
                       {t('skillSearch.fieldContentDesc')}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground">
+                  <span className="text-sm text-text-secondary">
                     {t('skillSearch.weight')}:
                   </span>
                   <Input

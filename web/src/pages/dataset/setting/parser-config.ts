@@ -1,3 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import type { DSLComponents } from '@/interfaces/database/agent';
+import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Languages } from '@/components/cross-language-form-field';
 import { ParseDocumentType } from '@/components/layout-recognize-form-field';
 import { Operator } from '@/constants/agent';
@@ -16,12 +34,13 @@ export function normalizeParserConfigForComparison(
   config: Record<string, any> | undefined,
   operatorDefaults: Record<string, any>,
   t: TFunction,
+  components?: DSLComponents,
 ) {
   const entries = Object.entries({ ...operatorDefaults, ...config })
     .filter(([operatorId]) => operatorId.includes(':'))
     .map(([operatorId, values]) => {
-      const operatorType = getOperatorType(operatorId);
-      let normalized = normalizeOperatorForm(operatorId, values);
+      const operatorType = getOperatorType(operatorId, components);
+      let normalized = normalizeOperatorForm(operatorType, values);
 
       // Mirror initialization performed inside the operator forms, including
       // defaults that their mounted controls write back without user edits.
@@ -69,7 +88,9 @@ export function normalizeParserConfigForComparison(
           },
         );
       } else if (operatorType === Operator.Extractor) {
-        normalized = transformExtractorConfigToForm(normalized);
+        normalized = transformExtractorConfigToForm(
+          applyExtractorDefinition(normalized, operatorDefaults[operatorId]),
+        );
         for (const feature of ['keywords', 'questions', 'summary']) {
           normalized[feature] = {
             ...normalized[feature],

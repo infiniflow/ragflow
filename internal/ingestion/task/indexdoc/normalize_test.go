@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package indexdoc
 
 import (
@@ -285,108 +301,6 @@ func TestNormalizeChunks_NilInput(t *testing.T) {
 	result := NormalizeChunks(nil)
 	if result != nil {
 		t.Errorf("expected nil for nil input, got %v", result)
-	}
-}
-
-// =============================================================================
-// PrepareTextsForPipelineEmbedding
-// =============================================================================
-
-func TestPrepareTexts_QuestionsPriority(t *testing.T) {
-	chunks := []map[string]any{
-		{"questions": "Q1\nQ2", "summary": "a summary", "text": "plain text"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) != 1 {
-		t.Fatalf("len = %d, want 1", len(result))
-	}
-	if result[0] != "Q1\nQ2" {
-		t.Errorf("questions should take priority: got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_SummaryFallback(t *testing.T) {
-	chunks := []map[string]any{
-		{"summary": "a summary", "text": "plain text"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if result[0] != "a summary" {
-		t.Errorf("summary should be used when no questions: got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_TextFallback(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": "plain text"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if result[0] != "plain text" {
-		t.Errorf("text should be used when no questions/summary: got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_EmptyStringFallback(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": ""},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) > 0 {
-		t.Errorf("expected empty string, got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_MultipleChunks(t *testing.T) {
-	chunks := []map[string]any{
-		{"questions": "Q1", "text": "t1"},
-		{"summary": "S2", "text": "t2"},
-		{"text": "t3"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3", len(result))
-	}
-	if result[0] != "Q1" {
-		t.Errorf("result[0] = %q, want \"Q1\"", result[0])
-	}
-	if result[1] != "S2" {
-		t.Errorf("result[1] = %q, want \"S2\"", result[1])
-	}
-	if result[2] != "t3" {
-		t.Errorf("result[2] = %q, want \"t3\"", result[2])
-	}
-}
-
-func TestPrepareTexts_NilChunks(t *testing.T) {
-	result := PrepareTextsForPipelineEmbedding(nil)
-	if result != nil {
-		t.Errorf("expected nil for nil chunks, got %v", result)
-	}
-}
-
-func TestPrepareTexts_EmptyChunks(t *testing.T) {
-	result := PrepareTextsForPipelineEmbedding([]map[string]any{})
-	if len(result) != 0 {
-		t.Errorf("expected empty slice, got len=%d", len(result))
-	}
-}
-
-func TestPrepareTexts_MissingTextKey(t *testing.T) {
-	chunks := []map[string]any{
-		{"other_key": "value"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) > 0 {
-		t.Errorf("expected empty string for missing text key, got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_NoPanicOnListText(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": []any{"bad-shape"}},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) > 0 {
-		t.Errorf("expected empty string for missing text key, got %q", result[0])
 	}
 }
 

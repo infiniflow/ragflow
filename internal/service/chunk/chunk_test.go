@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package chunk
 
 import (
@@ -20,10 +36,12 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -85,9 +103,6 @@ func TestHydrateChunkVectors_NoDim(t *testing.T) {
 }
 
 func TestKnowledgebaseEmbeddingKey(t *testing.T) {
-	tenantEmbdID := "42"
-	staleTenantEmbdID := "stale-id"
-
 	tests := []struct {
 		name     string
 		kb       *entity.Knowledgebase
@@ -95,23 +110,14 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 		want     string
 	}{
 		{
-			name: "resolves tenant embedding id to base model name",
+			name: "resolves authoritative embedding id to base model name",
 			kb: &entity.Knowledgebase{
-				EmbdID:       "shared-model",
-				TenantEmbdID: &tenantEmbdID,
+				EmbdID: "42",
 			},
 			want: "embd:BAAI/bge-m3",
 		},
 		{
-			name: "stale tenant embedding id falls back to composite base name",
-			kb: &entity.Knowledgebase{
-				EmbdID:       "BAAI/bge-m3@1@SILICONFLOW",
-				TenantEmbdID: &staleTenantEmbdID,
-			},
-			want: "embd:BAAI/bge-m3",
-		},
-		{
-			name: "uses embd id without tenant embedding id",
+			name: "uses embd id as-is",
 			kb: &entity.Knowledgebase{
 				EmbdID: "shared-model",
 			},
@@ -124,14 +130,6 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 			want:     "default:tenant-1",
 		},
 		{
-			name: "ignores non-positive tenant embedding id",
-			kb: &entity.Knowledgebase{
-				EmbdID:       "shared-model",
-				TenantEmbdID: func() *string { s := ""; return &s }(),
-			},
-			want: "embd:shared-model",
-		},
-		{
 			name: "legacy composite reduces to base model name",
 			kb: &entity.Knowledgebase{
 				EmbdID: "BAAI/bge-m3@2@SILICONFLOW",
@@ -140,7 +138,7 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 		},
 	}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -788,8 +786,8 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 			t.Fatalf("SelectFields = %#v, missing %q", engine.searchReq.SelectFields, field)
 		}
 	}
-	if got := resp.Chunks[0]["content_with_weight"]; got != "weighted invoice terms body" {
-		t.Fatalf("formatted content_with_weight = %#v, want %q", got, "weighted invoice terms body")
+	if got := resp.Chunks[0]["content"]; got != "weighted invoice terms body" {
+		t.Fatalf("formatted content = %#v, want %q", got, "weighted invoice terms body")
 	}
 	if len(engine.searchReq.MatchExprs) != 1 {
 		t.Fatalf("MatchExprs length = %d, want 1", len(engine.searchReq.MatchExprs))
@@ -809,6 +807,25 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 	}
 	if got := matchText.ExtraOptions["minimum_should_match"]; got != 0.3 {
 		t.Fatalf("minimum_should_match = %#v, want 0.3", got)
+	}
+
+	engine.engineType = "infinity"
+	if _, err := svc.List(ctx, &service.ListChunksRequest{
+		DatasetID: datasetID,
+		DocID:     documentID,
+		Keywords:  "galaxies",
+	}); err != nil {
+		t.Fatalf("List() with Infinity: %v", err)
+	}
+	if len(engine.searchReq.MatchExprs) != 1 {
+		t.Fatalf("Infinity MatchExprs length = %d, want 1", len(engine.searchReq.MatchExprs))
+	}
+	matchText, ok = engine.searchReq.MatchExprs[0].(*types.MatchTextExpr)
+	if !ok {
+		t.Fatalf("Infinity MatchExprs[0] = %T, want *types.MatchTextExpr", engine.searchReq.MatchExprs[0])
+	}
+	if got := matchText.ExtraOptions["minimum_should_match"]; got != 0.0 {
+		t.Fatalf("Infinity minimum_should_match = %#v, want 0", got)
 	}
 }
 
@@ -1393,7 +1410,7 @@ func TestAddChunkSuccess(t *testing.T) {
 		t.Fatalf("InsertChunks language = %q, want %q", engine.insertLanguage, language)
 	}
 
-	// A manually added text chunk must carry doc_type_kwd (Python chunk_api.py:1225):
+	// A manually added text chunk must carry doc_type_kwd:
 	// the management chunk list selects source chunks by that field, so a missing
 	// value would hide the chunk from the list.
 	if inserted["doc_type_kwd"] != "text" {
@@ -1431,11 +1448,10 @@ func TestAddChunkSuccess(t *testing.T) {
 	}
 }
 
-// TestAddChunkPersistsTagKwdOnlyWhenProvided pins the Go/Python parity
-// contract that mirrors api/apps/restful_apis/chunk_api.py: the `tag_kwd`
+// TestAddChunkPersistsTagKwdOnlyWhenProvided pins the contract: the `tag_kwd`
 // field is only persisted on the inserted chunk when the caller actually
-// supplied it, and is echoed back in the response when present. Issue
-// #20138 documented that the Go path was silently dropping the field.
+// supplied it, and is echoed back in the response when present. Issue #20138
+// documented that the Go path was silently dropping the field.
 func TestAddChunkPersistsTagKwdOnlyWhenProvided(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -1935,6 +1951,149 @@ func TestRemoveChunksRejectsInvalidDatasetBeforeMutation(t *testing.T) {
 	}
 }
 
+func (e *familyDeleteEngine) DeleteChunks(ctx context.Context, condition map[string]any, index, kb string) (int64, error) {
+	n, err := e.parseTestDocEngine.DeleteChunks(ctx, condition, index, kb)
+	if ids, ok := condition["id"].([]any); ok {
+		n = 0
+		e.rows = slices.DeleteFunc(e.rows, func(row map[string]any) bool {
+			if row["doc_id"] == condition["doc_id"] && slices.Contains(ids, row["id"]) {
+				n++
+				return true
+			}
+			return false
+		})
+	}
+	return n, err
+}
+
+type familyDeleteEngine struct {
+	parseTestDocEngine
+	rows []map[string]any
+}
+
+func (e *familyDeleteEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	var rows []map[string]any
+	for _, row := range e.rows {
+		if !req.IncludeUnavailable && row["available_int"] == 0 {
+			continue
+		}
+		match := true
+		for k, v := range req.Filter {
+			switch val := v.(type) {
+			case []string:
+				match = match && slices.Contains(val, common.FirstEngineString(row[k]))
+			case string:
+				match = match && row[k] == val
+			}
+		}
+		if match {
+			rows = append(rows, row)
+		}
+	}
+	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+
+func TestRemoveChunksParentScope(t *testing.T) {
+	unnumbered := common.ParentChunkID("kb-1", "doc-1", "unmarked", "")
+	for _, tc := range []struct {
+		name      string
+		ids, want []string
+		children  int64
+	}{
+		{"visible owner", []string{"direct"}, []string{"direct", "figure"}, 2},
+		{"partial description delete", []string{"direct"}, []string{"direct"}, 2},
+		{"description only", []string{"figure"}, []string{"figure"}, 1},
+		{"visible owner and child", []string{"direct", "figure"}, []string{"direct", "figure"}, 2},
+		{"body leaves only image descriptions", []string{"body"}, nil, 0},
+		{"description alone", []string{"desc"}, []string{"desc"}, 1},
+		{"whole image group", []string{"body", "desc"}, []string{"body", "desc", "group"}, 2},
+		{"parent alone", []string{"p"}, nil, 0},
+		{"incomplete family", []string{"p", "a"}, nil, 0},
+		{"edited parent with a surviving child", []string{"a"}, []string{"a"}, 1},
+		{"missing parent", []string{"orphan"}, []string{"orphan"}, 1},
+		{"disabled source is not a parent", []string{"badlink"}, []string{"badlink"}, 1},
+		{"parent in another document", []string{"foreign"}, []string{"foreign"}, 1},
+		{"isolated parent", []string{"isolated"}, []string{"isolated"}, 0},
+		{"unordered duplicate children", []string{"x"}, []string{"x"}, 1},
+		{"disabled first source", []string{"dangling"}, []string{"dangling"}, 1},
+		{"unnumbered parent", []string{"child"}, []string{"child"}, 1},
+		{"ordinary parent", []string{unnumbered}, []string{unnumbered}, 1},
+		{"last child", []string{"only"}, []string{"only", "owner"}, 1},
+		{"unordered family", []string{"x", "y", "z", "u"}, []string{"x", "y", "z", "u"}, 3},
+		{"all children", []string{"a", "b"}, []string{"a", "b", "p"}, 2},
+		{"explicit family", []string{"a", "b", "p"}, []string{"a", "b", "p"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupChunkTestDB(t)
+			pushChunkTestDB(t, db)
+			insertChunkTestUserTenant(t, "user-1", "tenant-1")
+			insertChunkTestKB(t, "kb-1", "tenant-1")
+			insertChunkTestDoc(t, "doc-1", "kb-1")
+			setChunkTestStats(t, "doc-1", "kb-1", 30, 3, 40, 4)
+			eng := &familyDeleteEngine{rows: []map[string]any{
+				{"id": "p", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase, "content_with_weight": "first\nsecond (edited)"},
+				{"id": "direct", "doc_id": "doc-1", "chunk_order_int": 2},
+				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "group", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 5, "available_int": 0},
+				{"id": "body", "doc_id": "doc-1", "mom_id": "group"},
+				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "owner", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 2, "available_int": 0},
+				{"id": "only", "doc_id": "doc-1", "mom_id": "owner"},
+				{"id": unnumbered, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "unmarked"},
+				{"id": "child", "doc_id": "doc-1", "mom_id": unnumbered},
+				{"id": "dangling", "doc_id": "doc-1", "mom_id": "zero"},
+				{"id": "zero", "doc_id": "doc-1", "chunk_order_int": 0, "available_int": 0, "content_with_weight": "ordinary"},
+				{"id": "a", "doc_id": "doc-1", "mom_id": "p", "chunk_order_int": 0, "content_with_weight": "first\n"},
+				{"id": "b", "doc_id": "doc-1", "mom_id": "p", "chunk_order_int": 1, "available_int": 0, "content_with_weight": "second"},
+				{"id": "c", "doc_id": "doc-2", "mom_id": "p"},
+				{"id": "orphan", "doc_id": "doc-1", "mom_id": "missing"},
+				{"id": "badlink", "doc_id": "doc-1", "mom_id": "disabled"},
+				{"id": "disabled", "doc_id": "doc-1", "chunk_order_int": 12, "available_int": 0},
+				{"id": "foreign", "doc_id": "doc-1", "mom_id": "c"},
+				{"id": "isolated", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase + 1},
+			}}
+			for _, row := range eng.rows {
+				switch row["id"] {
+				case "p", "owner", "isolated", "group", "direct":
+					entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
+				}
+			}
+			unordered := map[string]any{"id": "u", "chunk_order_int": common.ParentChunkOrderBase + 3, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "one\ntwo\ntwo\n"}
+			entity.SetChunkImageRefs(unordered, []entity.ChunkImageRef{{ImageID: "kb-1-figure", TextOffset: 8}})
+			eng.rows = append(eng.rows, unordered,
+				map[string]any{"id": "x", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "one\n"},
+				map[string]any{"id": "z", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"},
+				map[string]any{"id": "y", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"})
+			if tc.name == "partial description delete" {
+				eng.deleteChunksErr = errors.New("partial delete")
+			}
+			svc := &ChunkService{docEngine: eng, kbDAO: dao.NewKnowledgebaseDAO()}
+			ctx := chunkTestContext(t, "user-1", "tenant-1")
+			_, err := svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			if tc.name == "partial description delete" {
+				if err == nil || eng.deleteChunksCalls != 1 || fmt.Sprint(eng.deleteChunksCondition["id"]) != "[figure]" {
+					t.Fatalf("owner deletion attempted after child error: %v %v", eng.deleteChunksCondition, err)
+				}
+				eng.deleteChunksErr = nil
+				_, err = svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			}
+			if tc.want == nil {
+				if !errors.Is(err, service.ErrChunkHasChildren) || eng.deleteChunksCalls != 0 {
+					t.Fatalf("parent with surviving children was removed: %v, %d", err, eng.deleteChunksCalls)
+				}
+				return
+			}
+			if err != nil || fmt.Sprint(eng.deleteChunksCondition["id"]) != fmt.Sprint(tc.want) {
+				t.Fatalf("delete = %v, want %v, err=%v", eng.deleteChunksCondition, tc.want, err)
+			}
+			doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+			if err != nil || doc.ChunkNum != 3-tc.children {
+				t.Fatalf("wrong source count after removal: %v %v", doc, err)
+			}
+		})
+	}
+}
+
 func TestRemoveChunksDecrementsStatsAfterDelete(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -2061,6 +2220,33 @@ func TestRemoveChunksReturnsStatsError(t *testing.T) {
 	}
 }
 
+// TestRemoveChunksLeavesNoNoteWithoutDatasetHistory pins what the note is for: a
+// removal is only repairable where a timeline exists, so a build that keeps no
+// dataset history reserves no number and leaves nothing pending.
+func TestRemoveChunksLeavesNoNoteWithoutDatasetHistory(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-1", "kb-1")
+
+	svc := &ChunkService{
+		docEngine: &parseTestDocEngine{deleteChunksCount: 1},
+		kbDAO:     dao.NewKnowledgebaseDAO(),
+	}
+	if _, err := svc.RemoveChunks(chunkTestContext(t, "user-1", "tenant-1"), &service.RemoveChunksRequest{
+		DatasetID: "kb-1",
+		DocID:     "doc-1",
+		ChunkIDs:  []string{"chunk-1"},
+	}); err != nil {
+		t.Fatalf("RemoveChunks() error = %v", err)
+	}
+
+	if pending := testPendingProjectionIntents(t, db); pending != 0 {
+		t.Fatalf("pending intents = %d, want none without a dataset history", pending)
+	}
+}
+
 func TestDecrementChunkStatsClampsCounters(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
@@ -2119,18 +2305,23 @@ func setupChunkTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(
+	models := []interface{}{
 		&entity.UserTenant{},
 		&entity.Knowledgebase{},
 		&entity.Document{},
 		&entity.Task{},
 		&entity.IngestionTask{},
-	); err != nil {
+	}
+	// The visibility switch leaves its notes in the projection table before the
+	// engine write, and only an enterprise build has that table.
+	models = append(models, chunkIntentTestModels()...)
+	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
 	migrateChunkVersionTableEE(t, db)
@@ -2450,7 +2641,8 @@ func (e *addChunkTestEngine) Search(_ context.Context, req *types.SearchRequest)
 
 type listChunksSearchEngine struct {
 	parseTestDocEngine
-	searchReq *types.SearchRequest
+	engineType string
+	searchReq  *types.SearchRequest
 	// chunks optionally overrides the canned list rows.
 	chunks []map[string]interface{}
 }
@@ -2476,6 +2668,8 @@ func (e *getChunkTestEngine) GetChunk(_ context.Context, baseName, chunkID strin
 	}
 	return e.chunk, nil
 }
+
+func (e *listChunksSearchEngine) GetType() string { return e.engineType }
 
 func (e *listChunksSearchEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchReq = req
@@ -2632,11 +2826,13 @@ func (e *parseTestDocEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm.D
 }
 
 func TestSwitchChunksUpdatesDocEngineWithAvailableInt(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
+	models := []interface{}{&entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}}
+	models = append(models, chunkIntentTestModels()...)
+	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate sqlite: %v", err)
 	}
 	migrateChunkVersionTableEE(t, db)
@@ -2871,6 +3067,9 @@ func TestChunkServiceParse_CallsStartParseDocumentsWithRerunWithDelete(t *testin
 	if !calledOpts.RerunWithDelete {
 		t.Fatal("expected RerunWithDelete=true")
 	}
+	if !calledOpts.ContinueOnRequestCancel {
+		t.Fatal("expected reparse to continue after request cancellation")
+	}
 }
 
 func TestChunkServiceParse_ReturnsPartialSuccessForDuplicateDocumentIDs(t *testing.T) {
@@ -3057,6 +3256,51 @@ func TestUpdateChunkRefreshesKeywordTokens(t *testing.T) {
 	}
 }
 
+// TestUpdateChunkTreatsBlankTermsAsClear pins that blank-only keyword and
+// question lists reach post-processing as empty lists, which deriveFieldsFromDSL
+// treats as an explicit clear of the stored token columns.
+func TestUpdateChunkTreatsBlankTermsAsClear(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+
+	var seen map[string]interface{}
+	svc := &ChunkService{
+		docEngine: &updateChunkTestEngine{existingChunk: map[string]interface{}{
+			"doc_id":              "doc-a",
+			"content_with_weight": "body",
+		}},
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			seen = d
+			return nil
+		},
+	}
+
+	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:    "kb-1",
+		DocumentID:   "doc-a",
+		ChunkID:      "chunk-1",
+		ImportantKwd: []string{" ", ""},
+		Questions:    []string{"\t"},
+	}); err != nil {
+		t.Fatalf("UpdateChunk() error = %v", err)
+	}
+	for _, field := range []string{"important_kwd", "question_kwd"} {
+		raw, ok := seen[field]
+		if !ok {
+			t.Fatalf("%s missing from the update", field)
+		}
+		if got := stringListValue(raw); len(got) != 0 {
+			t.Fatalf("%s = %q, want empty", field, got)
+		}
+	}
+}
+
 // addChunkLegacyDerivedFunc reproduces the pre-unification derived fields for
 // AddChunk unit tests that assert token/vector values. It runs on the new
 // postProcessDerivedFunc seam so those tests exercise AddChunk's own logic
@@ -3112,4 +3356,45 @@ func noOpDerivedFunc() func(context.Context, *entity.Document, *entity.Knowledge
 	return func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
 		return nil
 	}
+}
+
+func TestConcurrentSiblingDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent := map[string]any{"id": "p", "doc_id": "doc", "chunk_order_int": common.ParentChunkOrderBase}
+		entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-figure"}})
+		eng := &familyDeleteEngine{rows: []map[string]any{parent, {"id": "b", "doc_id": "doc", "mom_id": "p"}, {"id": "a", "doc_id": "doc", "mom_id": "p"}}}
+		svc := &ChunkService{docEngine: eng}
+		remove := func(ids ...string) chunkDeleteScope {
+			scope, err := svc.resolveChunkDelete(t.Context(), "idx", "kb", "doc", ids)
+			if err != nil {
+				t.Error(err)
+			}
+			return scope
+		}
+		first := remove("a")
+		second := make(chan chunkDeleteScope, 1)
+		go func() { second <- remove("b") }()
+		synctest.Wait()
+		eng.rows = eng.rows[:2]
+		first.unlock()
+		last := <-second
+		last.unlock()
+		if !slices.Equal(first.ids, []string{"a"}) || !slices.Equal(last.ids, []string{"b", "p"}) {
+			t.Errorf("delete scopes %v then %v", first.ids, last.ids)
+		}
+
+		// A second request also deletes an unrelated visible chunk. Only
+		// the first request may subtract the hidden parent from its count.
+		eng.rows = []map[string]any{parent, {"id": "a", "doc_id": "doc", "mom_id": "p"}, {"id": "c", "doc_id": "doc"}}
+		first = remove("a")
+		go func() { second <- remove("a", "c") }()
+		synctest.Wait()
+		eng.rows = eng.rows[2:]
+		first.unlock()
+		last = <-second
+		defer last.unlock()
+		if first.hidden != 1 || last.hidden != 0 || slices.Contains(last.ids, "p") {
+			t.Errorf("overlapping deletes counted hidden parents %d then %d, remaining ids %v", first.hidden, last.hidden, last.ids)
+		}
+	})
 }

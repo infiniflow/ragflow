@@ -32,6 +32,9 @@ func NewModelFactory() *ModelFactory {
 // CreateModelDriver creates a ModelDriver for the given provider and model
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
+	if providerLower == "deepdoc" {
+		return NewDeepDocModel(baseURL, urlSuffix), nil
+	}
 	switch providerLower {
 	case "anthropic":
 		return NewAnthropicModel(baseURL, urlSuffix), nil
@@ -162,6 +165,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAI302Model(baseURL, urlSuffix), nil
 	case "mineru":
 		return NewMinerLocalUModel(baseURL, urlSuffix), nil
+	case "xiaomiocr":
+		return &xiaomiOCRModel{NewVllmModel(baseURL, urlSuffix)}, nil
 	case "monkeyocrv2":
 		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
 	case "monkeyocr":
@@ -236,6 +241,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewWiroModel(baseURL, urlSuffix), nil
 	case "crusoe":
 		return NewCrusoeModel(baseURL, urlSuffix), nil
+	case "martllm":
+		return NewMartLLMModel(baseURL, urlSuffix), nil
 	case "hopbase":
 		return NewHopBaseModel(baseURL, urlSuffix), nil
 	case "greennode":
@@ -252,6 +259,20 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewSarvamModel(baseURL, urlSuffix), nil
 	case "uncensoredlabs":
 		return NewUncensoredLabsModel(baseURL, urlSuffix), nil
+	case "lunomi":
+		return NewLunomiModel(baseURL, urlSuffix), nil
+	case "ruapi":
+		return NewRuAPIModel(baseURL, urlSuffix), nil
+	case "vuto":
+		return NewVutoModel(baseURL, urlSuffix), nil
+	case "infer":
+		return NewInferModel(baseURL, urlSuffix), nil
+	case "atmorouter":
+		return NewAtmoRouterModel(baseURL, urlSuffix), nil
+	case "amd token lab":
+		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
+	case "bf16":
+		return NewBF16Model(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

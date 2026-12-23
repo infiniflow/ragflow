@@ -1,21 +1,24 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package media
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"strings"
 )
 
@@ -63,6 +66,26 @@ func splitDataImageSource(src string) (prefix, payload string, ok bool) {
 		return "", "", false
 	}
 	return strings.ToLower(src[:separator+1]), src[separator+1:], true
+}
+
+// InlineImagePayload accepts bare base64 or a data URI. It validates the
+// encoded payload before admission without allocating the decoded image.
+func InlineImagePayload(src string) (payload, mime string, size int, ok bool) {
+	payload = src
+	if IsDataImageSource(src) {
+		var prefix string
+		prefix, payload, ok = splitDataImageSource(src)
+		if !ok {
+			return "", "", 0, false
+		}
+		mime = DataURIMediaType(prefix)
+	}
+	payload, ok = cleanBase64ImagePayload(payload, ImageMaxBytes())
+	if !ok {
+		return "", "", 0, false
+	}
+	size = base64.StdEncoding.DecodedLen(len(payload)) - strings.Count(payload[len(payload)-2:], "=")
+	return payload, mime, size, true
 }
 
 // NormalizeDataImageSource validates an inline image while avoiding a decoded

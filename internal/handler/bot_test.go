@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -35,8 +37,10 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 	"ragflow/internal/storage"
 )
@@ -659,6 +663,22 @@ func TestAgentbotInputs_NotFound(t *testing.T) {
 
 // ----- DownloadAttachment tests (criteria 1-5, 28) -----
 
+func useAuthenticatedAgentReadContext(t *testing.T, r *gin.Engine) {
+	t.Helper()
+	db := setupHandlerAgentsTestDB(t)
+	previousDB := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previousDB })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-x", "tenant-x"); err != nil {
+		t.Fatalf("prepare agent attachment permission fixture: %v", err)
+	}
+	r.Use(func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "tenant-x"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "tenant-x", "tenant-x"))
+		c.Next()
+	})
+}
+
 // TestDownloadAttachment_OK covers criterion 1.
 func TestDownloadAttachment_OK(t *testing.T) {
 	// Build a custom engine: BotHandler routes don't matter here, we
@@ -666,10 +686,7 @@ func TestDownloadAttachment_OK(t *testing.T) {
 	// the existing /agents group.
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
+	useAuthenticatedAgentReadContext(t, r)
 	// We can't pass nil fileService because the handler will deref
 	// it. Use a tiny fake.
 	h := &AgentHandler{fileService: &fakeFileService{blob: []byte("PDF-DATA")}}
@@ -697,10 +714,7 @@ func TestDownloadAttachment_OK(t *testing.T) {
 func TestDownloadAttachment_DefaultExt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
+	useAuthenticatedAgentReadContext(t, r)
 	h := &AgentHandler{fileService: &fakeFileService{blob: []byte("MD")}}
 	g := r.Group("/api/v1/agents")
 	inlineRegisterAgentRoutes(g, h)
@@ -735,6 +749,7 @@ func TestDownloadAttachment_NotFound(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := gin.New()
+			useAuthenticatedAgentReadContext(t, r)
 			h := &AgentHandler{fileService: &fakeFileService{err: fmt.Errorf("download: %w", tt.err)}}
 			r.GET("/api/v1/agents/attachments/:attachment_id/download", h.DownloadAttachment)
 			w := doJSON(r, http.MethodGet, "/api/v1/agents/attachments/00000000-0000-0000-0000-000000000099/download", "")
@@ -929,37 +944,6 @@ func TestBotMiddleware_BetaTokenBindsAgentID(t *testing.T) {
 	if seenTenantID != "tenant-1" {
 		t.Fatalf("tenant_id = %q, want tenant-1", seenTenantID)
 	}
-}
-
-// stubUserTokenResolver implements userTokenResolver for tests.
-// Each call site sets only the methods it needs; unset methods
-// return safe defaults (CodeUnauthorized so the middleware
-// short-circuits to 401).
-type stubUserTokenResolver struct {
-	resolveAccessTokenFn  func(ctx context.Context, authorization string) (*service.AuthIdentity, common.ErrorCode, error)
-	resolveAPITokenFn     func(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error)
-	resolveBetaAPITokenFn func(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error)
-}
-
-func (s *stubUserTokenResolver) ResolveAccessToken(ctx context.Context, authorization string) (*service.AuthIdentity, common.ErrorCode, error) {
-	if s.resolveAccessTokenFn != nil {
-		return s.resolveAccessTokenFn(ctx, authorization)
-	}
-	return nil, common.CodeUnauthorized, errors.New("not stubbed")
-}
-
-func (s *stubUserTokenResolver) ResolveAPIToken(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error) {
-	if s.resolveAPITokenFn != nil {
-		return s.resolveAPITokenFn(ctx, token)
-	}
-	return nil, common.CodeUnauthorized, errors.New("not stubbed")
-}
-
-func (s *stubUserTokenResolver) ResolveBetaAPIToken(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error) {
-	if s.resolveBetaAPITokenFn != nil {
-		return s.resolveBetaAPITokenFn(ctx, token)
-	}
-	return nil, common.CodeUnauthorized, errors.New("not stubbed")
 }
 
 // TestBotRoutes_NoRegularAuthRequired covers criterion 25. The

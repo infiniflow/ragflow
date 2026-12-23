@@ -1,7 +1,21 @@
-// Package graph provides state inspection API for compiled graphs.
 //
-// This corresponds to Python LangGraph's get_state() / update_state() /
-// get_state_history() on PregelProtocol.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// Package graph provides the state inspection and manipulation API (get, update,
+// history, and thread forking) for compiled graphs.
 package graph
 
 import (
@@ -15,8 +29,7 @@ import (
 	"ragflow/internal/harness/graph/types"
 )
 
-// StateSnapshot represents the state of the graph at a particular checkpoint.
-// This mirrors Python's langgraph.types.StateSnapshot.
+// StateSnapshot represents the graph's channel values, pending tasks, and next nodes at a particular checkpoint.
 type StateSnapshot struct {
 	// Values are the current values of channels (i.e., the graph state).
 	Values map[string]interface{} `json:"values"`
@@ -36,8 +49,7 @@ type StateSnapshot struct {
 	Interrupts []*types.Interrupt `json:"interrupts,omitempty"`
 }
 
-// StateUpdate describes an update to apply to the graph state.
-// This mirrors Python's StateUpdate tuple.
+// StateUpdate describes an update (values, node attribution, and target checkpoint/thread) to apply to the graph state.
 type StateUpdate struct {
 	Values   map[string]interface{} // state values to write
 	AsNode   string                 // node name to write as (empty = "resume")

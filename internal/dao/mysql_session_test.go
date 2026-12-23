@@ -22,6 +22,8 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+
+	"ragflow/internal/testutil"
 )
 
 func TestIndependentMySQLDBSupportsMigrationDialector(t *testing.T) {
@@ -41,7 +43,7 @@ func TestIndependentMySQLDBSupportsMigrationDialector(t *testing.T) {
 			if wrapped {
 				dialect = migrationAwareDialector{Dialector: base}
 			}
-			db, err := gorm.Open(dialect, &gorm.Config{})
+			db, err := gorm.Open(dialect, &gorm.Config{Logger: testutil.NewDBLogger()})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -727,7 +743,7 @@ func TestBuildParserConfig_ExtractorBuiltInMetadataRetained(t *testing.T) {
 	}
 }
 
-func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
+func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    map[string]any
@@ -834,7 +850,7 @@ func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := NormalizeExtractorParams(tc.input)
+			out := normalizeExtractorOverrides(tc.input, nil)
 			tc.validate(t, out)
 		})
 	}
@@ -1109,8 +1125,9 @@ var operatorFormParamKeys = map[string][]string{
 		"chunk_token_size", "overlapped_percent", "delimiters", "children_delimiters",
 		"enable_children", "table_context_size", "image_context_size",
 	},
-	"Tokenizer": {"search_method", "filename_embd_weight", "fields"},
-	"Extractor": {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
+	"TableChunker": {"rows_per_chunk", "include_header"},
+	"Tokenizer":    {"search_method", "filename_embd_weight", "fields"},
+	"Extractor":    {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
 }
 
 func TestBuildParserConfig_AcceptsOperatorFormParams(t *testing.T) {
@@ -1171,9 +1188,9 @@ var componentParamWhitelistExemptions = map[string]string{
 	"QAChunker":      "no operator form; param struct is not in the schema package",
 	"OneChunker":     "no user-editable params",
 	"PageChunker":    "no user-editable params",
-	"TableChunker":   "no user-editable params",
 	"Extractor":      "covered by the cpnID-prefixed dynamic whitelist",
 	"Compiler":       "covered by the cpnID-prefixed dynamic whitelist",
+	"MemoryMessage":  "no user-editable params",
 }
 
 // TestBuiltinTemplateComponentsHaveWhitelistCoverage pins the component-name
@@ -1238,5 +1255,39 @@ func TestBuildParserConfig_TitleFamilyStillDropsUnknownKeys(t *testing.T) {
 	}
 	if _, ok := params["method"]; !ok {
 		t.Errorf("declared key must survive, got %#v", params)
+	}
+}
+
+func TestBuildParserConfig_TableChunkerWhitelistAcceptsRowsPerChunkAndDropsUnknown(t *testing.T) {
+	// Stale canvas snapshot without rows_per_chunk baked into the template still
+	// accepts rows_per_chunk via componentParamSchemaKeys and drops unknown keys.
+	dslJSON := []byte(`{
+		"components": {
+			"TableChunker:LegacyTable": {
+				"obj": {
+					"component_name": "TableChunker",
+					"params": {
+						"outputs": {"chunks": {"type": "Array<Object>", "value": []}}
+					}
+				}
+			}
+		}
+	}`)
+	raw := map[string]any{
+		"TableChunker:LegacyTable": map[string]any{
+			"rows_per_chunk":      5,
+			"rows_per_chunk_typo": 9,
+		},
+	}
+	result := buildTestParserConfig(t, dslJSON, raw)
+	params, ok := result["TableChunker:LegacyTable"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected TableChunker params to survive, got %#v", result)
+	}
+	if params["rows_per_chunk"] != 5 {
+		t.Errorf("rows_per_chunk = %v, want 5", params["rows_per_chunk"])
+	}
+	if _, ok := params["rows_per_chunk_typo"]; ok {
+		t.Errorf("unknown key must be dropped, got %#v", params)
 	}
 }

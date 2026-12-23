@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -135,6 +151,93 @@ func TestNotionConnectorOpenSyncUsesIncrementalWindowAndResume(t *testing.T) {
 	}
 }
 
+func TestNotionConnectorIncrementalRootSkipsOutOfWindowAttachments(t *testing.T) {
+	const oldURL = "https://files.example/old.pdf"
+	const nestedOldURL = "https://files.example/old-nested.pdf"
+	const currentURL = "https://files.example/current.pdf"
+	oldUnavailable := errors.New("old attachment unavailable")
+	currentUnavailable := errors.New("current attachment unavailable")
+
+	for _, tc := range []struct {
+		name        string
+		downloadErr error
+	}{
+		{name: "syncs the updated child"},
+		{name: "reports an updated child attachment failure", downloadErr: currentUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newTestNotionConnector(t)
+			connector.rootPageID = "root"
+			connector.fetchPage = func(_ context.Context, pageID string) (notionPage, error) {
+				switch pageID {
+				case "root":
+					return notionTestPage("root", "Root", "2026-01-01T00:00:00Z"), nil
+				case "child":
+					return notionTestPage("child", "Child", "2026-01-03T00:00:00Z"), nil
+				default:
+					t.Fatalf("unexpected page %q", pageID)
+					return notionPage{}, nil
+				}
+			}
+			connector.fetchChildBlocks = func(_ context.Context, blockID, _ string) (notionBlockPage, error) {
+				switch blockID {
+				case "root":
+					nested := notionTestTextBlock("nested", "toggle", "More")
+					nested.HasChildren = true
+					return notionBlockPage{Results: []notionBlock{
+						notionTestFileBlock("old-file", "old.pdf", oldURL), nested,
+					}}, nil
+				case "nested":
+					return notionBlockPage{Results: []notionBlock{
+						notionTestFileBlock("old-nested-file", "old-nested.pdf", nestedOldURL),
+						notionTestChildPageBlock("child"),
+					}}, nil
+				case "child":
+					return notionBlockPage{Results: []notionBlock{
+						notionTestTextBlock("text", "paragraph", "Updated content"),
+						notionTestFileBlock("current-file", "current.pdf", currentURL),
+					}}, nil
+				default:
+					t.Fatalf("unexpected block %q", blockID)
+					return notionBlockPage{}, nil
+				}
+			}
+			var downloads []string
+			connector.downloadFile = func(_ context.Context, rawURL string) ([]byte, error) {
+				downloads = append(downloads, rawURL)
+				if rawURL != currentURL {
+					return nil, oldUnavailable
+				}
+				return []byte("updated attachment"), tc.downloadErr
+			}
+
+			start := mustTime(t, "2026-01-02T00:00:00Z")
+			session, err := connector.OpenSync(t.Context(), SyncRequest{
+				WindowStart: &start,
+				WindowEnd:   mustTime(t, "2026-01-04T00:00:00Z"),
+			})
+			if err != nil {
+				t.Fatalf("OpenSync: %v", err)
+			}
+			batch, err := session.NextBatch(t.Context())
+			if !errors.Is(err, tc.downloadErr) {
+				t.Fatalf("NextBatch: %v, want %v (downloads: %v)", err, tc.downloadErr, downloads)
+			}
+			if len(downloads) != 1 || downloads[0] != currentURL {
+				t.Fatalf("downloads = %v, want only %s", downloads, currentURL)
+			}
+			if tc.downloadErr != nil {
+				return
+			}
+			docs := batch.Documents
+			if len(docs) != 2 || docs[0].SourceID != "child" || !strings.Contains(string(docs[0].Blob), "Updated content") ||
+				docs[1].SourceID != "current-file" || string(docs[1].Blob) != "updated attachment" {
+				t.Fatalf("documents = %+v, want the updated child and its attachment", docs)
+			}
+		})
+	}
+}
+
 func TestNotionConnectorResumeMissingCheckpointFails(t *testing.T) {
 	connector := newTestNotionConnector(t)
 	connector.searchPages = func(ctx context.Context, request notionSearchRequest) (notionSearchResponse, error) {
@@ -193,6 +296,85 @@ func TestNotionConnectorIncrementalSearchContinuesPastTooNewPages(t *testing.T) 
 	}
 	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "in-window" {
 		t.Fatalf("documents = %+v", batch.Documents)
+	}
+}
+
+func TestNotionConnectorIncrementalSyncKeepsPagesEditedInWindowStartMinute(t *testing.T) {
+	// Notion rounds last_edited_time down to the minute, so pages edited after
+	// the previous sync started at 10:05:30, within that minute, report 10:05:00.
+	connector := newTestNotionConnector(t)
+	connector.searchPages = func(ctx context.Context, request notionSearchRequest) (notionSearchResponse, error) {
+		switch request.StartCursor {
+		case "":
+			return notionSearchResponse{
+				Results:    []notionPage{notionTestPage("edited", "Edited", "2026-01-02T10:05:00.000Z")},
+				NextCursor: "cursor-2",
+				HasMore:    true,
+			}, nil
+		case "cursor-2":
+			return notionSearchResponse{Results: []notionPage{
+				notionTestPage("edited-too", "Edited too", "2026-01-02T10:05:00.000Z"),
+				notionTestPage("old", "Old", "2026-01-02T10:04:00.000Z"),
+			}}, nil
+		default:
+			return notionSearchResponse{}, nil
+		}
+	}
+	connector.fetchChildBlocks = func(ctx context.Context, blockID, cursor string) (notionBlockPage, error) {
+		return notionBlockPage{Results: []notionBlock{notionTestTextBlock(blockID+"-block", "paragraph", blockID+" body")}}, nil
+	}
+	start := mustTime(t, "2026-01-02T10:05:30Z")
+	session, err := connector.OpenSync(t.Context(), SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   mustTime(t, "2026-01-02T11:00:00Z"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch: %v", err)
+	}
+	if len(batch.Documents) != 2 || batch.Documents[0].SourceID != "edited" || batch.Documents[1].SourceID != "edited-too" {
+		t.Fatalf("documents = %+v", batch.Documents)
+	}
+}
+
+func TestNotionConnectorPageFingerprintChangesWithSameMinuteEdit(t *testing.T) {
+	title, body := "Page", "first draft"
+	connector := newTestNotionConnector(t)
+	connector.searchPages = func(ctx context.Context, request notionSearchRequest) (notionSearchResponse, error) {
+		return notionSearchResponse{Results: []notionPage{notionTestPage("page-1", title, "2026-01-02T10:05:00.000Z")}}, nil
+	}
+	connector.fetchChildBlocks = func(ctx context.Context, blockID, cursor string) (notionBlockPage, error) {
+		return notionBlockPage{Results: []notionBlock{notionTestTextBlock("block-1", "paragraph", body)}}, nil
+	}
+	fingerprint := func() string {
+		t.Helper()
+		session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+		if err != nil {
+			t.Fatalf("OpenSync: %v", err)
+		}
+		batch, err := session.NextBatch(context.Background())
+		if err != nil || len(batch.Documents) != 1 {
+			t.Fatalf("NextBatch = %+v, %v", batch.Documents, err)
+		}
+		return batch.Documents[0].Fingerprint
+	}
+
+	first := fingerprint()
+	if again := fingerprint(); again != first {
+		t.Fatalf("fingerprint changed without an edit: %s, then %s", first, again)
+	}
+	body = "second draft"
+	edited := fingerprint()
+	if edited == first {
+		t.Fatalf("fingerprint unchanged after an edit in the same minute: %s", edited)
+	}
+	// The page text holds only the blocks, so a rename shows up through the title.
+	title = "Renamed page"
+	if renamed := fingerprint(); renamed == edited {
+		t.Fatalf("fingerprint unchanged after a rename in the same minute: %s", renamed)
 	}
 }
 

@@ -55,9 +55,8 @@ func TestOpenAI_FilterMessagesDropsSystemAndLeadingAssistant(t *testing.T) {
 }
 
 // TestOpenAI_MergeGenerationConfig_RequestWins pins the merge order:
-// dialog.LLMSetting is the base; request fields override. Mirrors
-// api/apps/restful_apis/_generation_params.py:merge_generation_config,
-// which the Python handler calls at openai_api.py:283.
+// dialog.LLMSetting is the base; request fields override. The handler
+// applies merge_generation_config to the request.
 func TestOpenAI_MergeGenerationConfig_RequestWins(t *testing.T) {
 	svc := &OpenAIChatService{}
 	dialog := &entity.Chat{
@@ -188,10 +187,8 @@ func TestOpenAI_MergeThenBuild_AllGenerationParamsReachChatConfig(t *testing.T) 
 
 // bindToolsFires pins the condition logic at chat_pipeline.go:241 — the
 // BindTools block fires only when BOTH toolcall_session AND tools are
-// present AND non-nil. Mirrors Python's `if toolcall_session and
-// tools:` (dialog_service.py:584-585), which short-circuits to false
-// on None. Without the explicit nil-check in the Go code, a present-
-// with-nil value would flip hasSession/hasTools to true and call
+// present AND non-nil. Without the explicit nil-check in the Go code, a
+// present-with-nil value would flip hasSession/hasTools to true and call
 // BindTools(nil, nil) — a no-op in the generic wrapper but a behavior
 // change vs. Python's truthy short-circuit.
 func bindToolsFires(kwargs map[string]interface{}) bool {
@@ -294,7 +291,10 @@ func TestOpenAI_SystemPrompt(t *testing.T) {
 // when metadata_condition is absent. Mirrors Python's `if
 // metadata_condition:` guard at openai_api.py:290 — nil → no filter.
 func TestOpenAI_MetadataConditionToDocIDs_NoCondition(t *testing.T) {
-	got := MetadataConditionToDocIDs(nil, nil)
+	got, err := MetadataConditionToDocIDs(nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if got != "" {
 		t.Fatalf("expected empty string for nil condition, got %q", got)
 	}
@@ -309,7 +309,10 @@ func TestOpenAI_MetadataConditionToDocIDs_NoKBs(t *testing.T) {
 		"logic":      "and",
 		"conditions": []interface{}{map[string]interface{}{"name": "author", "comparison_operator": "is", "value": "x"}},
 	}
-	got := MetadataConditionToDocIDs(nil, cond)
+	got, err := MetadataConditionToDocIDs(nil, cond, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if got != "-999" {
 		t.Fatalf("expected sentinel \"-999\" for empty metadata with conditions, got %q", got)
 	}
@@ -398,18 +401,15 @@ func derefStr(s *string) string {
 }
 
 // TestOpenAI_PerDeltaTrimSpace_NotApplied pins the contract that the
-// sender callback does NOT strip per-delta whitespace, matching
-// Python's api/db/services/llm_service.py::async_chat_streamly (which
-// yields raw delta content and concatenates without stripping).
+// sender callback does NOT strip per-delta whitespace: it yields raw delta
+// content and concatenates without stripping.
 //
 // Stripping per-delta would destroy inter-delta word boundaries: a model
 // that sends "Hello" + " I'm" + " just" + " a" + " chatbot" (with
 // leading spaces on most deltas) would concatenate to
 // "Hello! I'mjustachatbot" if each piece was trimmed.
 //
-// The final accumulated answer IS trimmed, mirroring Python's
-// response.choices[0].message.content.strip() at
-// llm_service.py:1457 — that single trim is the only one we apply.
+// The final accumulated answer IS trimmed, the only trim applied.
 func TestOpenAI_PerDeltaTrimSpace_NotApplied(t *testing.T) {
 	// Per-delta: each piece is appended verbatim. Simulate the model
 	// streaming "Hello" + " I'm" + " just" + " a" + " chatbot" the way
@@ -595,10 +595,8 @@ func TestService_JoinNonEmpty_JoinsWithSeparator(t *testing.T) {
 
 // TestMergeGenerationConfig_RequestOverridesDefault is the
 // end-to-end contract: a dialog that arrives from the DB with the
-// create-time default (api/db/db_models.py:987, applied inline in
-// service/chat.go's SetDialog) still lets a request's per-call
-// value win on top, mirroring Python's merge_generation_config at
-// openai_api.py:283.
+// create-time default (applied inline in service/chat.go's SetDialog)
+// still lets a request's per-call value win on top.
 func TestMergeGenerationConfig_RequestOverridesDefault(t *testing.T) {
 	svc := &OpenAIChatService{}
 	dialog := &entity.Chat{

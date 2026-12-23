@@ -14,20 +14,21 @@
 //  limitations under the License.
 //
 
-// Gap B — `POST /api/v1/agents/<agent_id>/upload` (Python
-// api/apps/restful_apis/agent_api.py:761-790).
+//go:build !desktop
+
+// Gap B — `POST /api/v1/agents/<agent_id>/upload`.
 //
-// Mirrors the python upload_agent_file handler:
+// The handler follows this flow:
 //   - @_require_canvas_access_async  → loader.LoadCanvasByID (returns
 //     ErrUserCanvasNotFound for both missing and forbidden; we map that
-//     to CodeOperatingError (103) with the python permission message
+//     to CodeOperatingError (103) with the permission message
 //     instead of the chat-path 103 "canvas not found.")
 //   - single file  + ?url=  → FileService.upload_info(tenant, file, url)
 //     via UploadFromURL (URL-import mode)
 //   - single file  + no url  → FileService.upload_info(tenant, file)
 //     via UploadInfos with a one-element slice
 //   - multi file  + any url  → FileService.upload_info * N
-//     via UploadInfos (Python ignores ?url= on the multi-file path)
+//     via UploadInfos (the url query is ignored on the multi-file path)
 //
 // 64 MB upload cap (D3 default).
 
@@ -41,17 +42,16 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/permission"
 )
 
-// uploadMaxBytes caps the multipart form body at 64 MB. The python
-// reference relies on Quart/werkzeug defaults which are well above
-// this; we set it explicitly so the cap is auditable and stable across
-// test environments.
+// uploadMaxBytes caps the multipart form body at 64 MB. Set it explicitly
+// so the cap is auditable and stable across test environments.
 const uploadMaxBytes int64 = 64 << 20 // 64 MiB
 
-// canvasNoAccessMessage mirrors the python permission error
-// (api/apps/restful_apis/agent_api.py:78,89). Kept identical to
-// python so existing clients can pattern-match the message text.
+// canvasNoAccessMessage is the permission error returned when the caller
+// cannot access the agent. Keep it stable so clients can pattern-match the
+// message text.
 const canvasNoAccessMessage = "Make sure you have permission to access the agent."
 
 // UploadAgentFile POST /api/v1/agents/:canvas_id/upload
@@ -64,12 +64,15 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
 		return
 	}
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 
-	// Canvas access check: matches python @_require_canvas_access_async.
+	// Canvas access check: the canvas must be visible to the caller.
 	// We deliberately do NOT differentiate "missing" from "forbidden"
 	// (LoadCanvasByID collapses both into ErrUserCanvasNotFound) for
 	// IDOR mitigation; the user-visible envelope uses OPERATING_ERROR
-	// (103) with the python permission message so existing clients can
+	// (103) with the permission message so existing clients can
 	// still pattern-match the text.
 	if _, err := h.loader.LoadCanvasByID(c.Request.Context(), canvasID); err != nil {
 		if errors.Is(err, dao.ErrUserCanvasNotFound) {
@@ -80,9 +83,9 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		return
 	}
 
-	// Hard cap the body before any parsing (security review H3).
-	// Without MaxBytesReader, a 1 GB request body is fully drained
-	// into memory by ParseMultipartForm before any size check fires.
+	// Hard cap the body before any parsing. Without MaxBytesReader, a
+	// 1 GB request body is fully drained into memory by
+	// ParseMultipartForm before any size check fires.
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadMaxBytes)
 	if cl := c.Request.ContentLength; cl > uploadMaxBytes {
 		common.RespondError(c, common.CodeArgumentError, "request body too large.")
@@ -104,8 +107,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 	}
 	files := form.File["file"]
 
-	// URL-import mode: matches python's behaviour exactly
-	// (api/apps/restful_apis/agent_api.py:775-783). The url query
+	// URL-import mode: the url query
 	// param is consulted ONLY on the single-file branch; for 0 or
 	// >1 files, the url is silently ignored and the request flows
 	// into the normal UploadInfos path. We replicate that with a

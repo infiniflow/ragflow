@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package chunker
 
 import (
@@ -93,6 +109,37 @@ func TestQAPrefixFollowsDatasetLanguage(t *testing.T) {
 		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 		if got, _ := chunks[len(chunks)-1]["text"].(string); got != tc.want {
 			t.Errorf("lang %q: text = %q, want %q", tc.lang, got, tc.want)
+		}
+	}
+}
+
+// TestQAStripPrefixKeepsLeadingWords pins that an English label is only a label
+// when a colon or tab follows it. Ordinary text that merely starts with the same
+// word ("A dog ...", "User accounts ...", "Answer is ...") is content, and
+// stripping it rewrote the indexed question or answer.
+func TestQAStripPrefixKeepsLeadingWords(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"A dog is a mammal.", "A dog is a mammal."},
+		{"A RAG engine.", "A RAG engine."},
+		{"a tale of two cities", "a tale of two cities"},
+		{"Answer is 42.", "Answer is 42."},
+		{"User accounts need admin rights.", "User accounts need admin rights."},
+		{"Assistant managers approve refunds.", "Assistant managers approve refunds."},
+		{"Q factor of a resonator", "Q factor of a resonator"},
+		{"Question marks end questions.", "Question marks end questions."},
+		// Real labels still go, with the separator in any of its forms.
+		{"A: a dog", "a dog"},
+		{"A : a dog", "a dog"},
+		{"Answer:\tforty-two", "forty-two"},
+		{"Q\tWhat is RAG?", "What is RAG?"},
+		{"user: hi", "hi"},
+		{"Question：什么是RAG？", "什么是RAG？"},
+		// Chinese labels keep the space separator they always accepted.
+		{"问题 什么是RAG？", "什么是RAG？"},
+	}
+	for _, tc := range cases {
+		if got := rmQAPrefix(tc.in); got != tc.want {
+			t.Errorf("rmQAPrefix(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

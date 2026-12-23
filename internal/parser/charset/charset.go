@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package charset
@@ -59,6 +59,12 @@ func canonicalCharsetLabel(label string) string {
 // The "gb2312" label maps to GBK, not HZGB2312: mail labeled gb2312 carries
 // plain 8-bit GB2312 bytes, while HZGB2312 only decodes the 7-bit HZ escape
 // form used under the distinct "hz-gb-2312" label.
+//
+// Korean code page 949 (Unified Hangul Code) is labeled "cp949", "ms949",
+// "uhc" or "x-windows-949" by Python, Java and many Korean mail systems.
+// None of these is a WHATWG label, so htmlcharset.Lookup does not know them;
+// they map to korean.EUCKR, which decodes the full code page 949 (EUC-KR plus
+// the 8,822 extra Hangul syllables such as "똠" and "뷁").
 func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 	switch canonicalCharsetLabel(charset) {
 	case "gb2312", "gbk":
@@ -71,7 +77,7 @@ func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 		return traditionalchinese.Big5, true
 	case "shiftjis", "sjis":
 		return japanese.ShiftJIS, true
-	case "euckr":
+	case "euckr", "cp949", "ms949", "uhc", "xwindows949":
 		return korean.EUCKR, true
 	case "iso88591", "latin1":
 		return charmap.ISO8859_1, true
@@ -183,7 +189,9 @@ func detectedCharset(data []byte) string {
 
 var (
 	htmlMetaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
-	xmlEncodingRe     = regexp.MustCompile(`(?i)<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
+	// An XML declaration exists only at the start of a document (XML 1.0
+	// §2.8); one quoted later, e.g. in a code sample, declares nothing.
+	xmlEncodingRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 )
 
 func declaresWindows1252(data []byte) bool {
@@ -241,8 +249,8 @@ var utf8BOM = []byte("\ufeff")
 
 // DecodeToUTF8 converts arbitrary data bytes into UTF-8.
 // If data is already valid UTF-8, it returns data untouched with encoding "utf-8".
-// A leading byte-order mark is dropped on every path, as Python's decode_text
-// does, so it never leaks into the first heading, CSV header, or JSON token.
+// A leading byte-order mark is dropped on every path so it never leaks into
+// the first heading, CSV header, or JSON token.
 // hint can be:
 //   - An explicit charset label (e.g. "gbk", "gb2312", "big5", from MIME headers)
 //   - A MIME Content-Type (e.g. "text/html", "application/xhtml+xml", "text/csv", "text/plain")

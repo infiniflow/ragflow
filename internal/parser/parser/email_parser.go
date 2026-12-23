@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AkmalOt/gomsg"
 	"go.uber.org/zap"
@@ -45,8 +46,7 @@ import (
 )
 
 // EmailParser parses .eml (RFC 5322 email) and .msg (Outlook OLE2) files
-// into structured JSON output. Mirrors Python's _email() method in
-// rag/flow/parser/parser.py, whose .msg branch uses extract_msg.
+// into structured JSON output.
 type EmailParser struct {
 	fields []string
 }
@@ -225,6 +225,41 @@ func decodeHeaderWord(val string) string {
 	return decoded
 }
 
+// encodedWordRe matches an RFC 2047 encoded-word. Its tokens are printable
+// ASCII other than "?", so a malformed word holding raw 8-bit bytes is not
+// matched and goes through charset conversion with the text around it.
+var encodedWordRe = regexp.MustCompile(`=\?[\x21-\x3E\x40-\x7E]+\?[BbQq]\?[\x21-\x3E\x40-\x7E]*\?=`)
+
+// decodeRawHeaderSpans converts the raw 8-bit text of a header value from
+// charset to UTF-8 and leaves its encoded-words as they are, so that
+// decodeHeaderWord can still find them. Converting the whole value would
+// turn an ASCII encoded-word into other text when the charset is not
+// ASCII-compatible, such as UTF-16. For the same reason, the ASCII linear
+// whitespace between two encoded-words is kept as it is, so that
+// decodeHeaderWord still joins the words (RFC 2047 section 6.2).
+func decodeRawHeaderSpans(v, charset string) string {
+	var out strings.Builder
+	last := 0
+	convert := func(span string) {
+		if span == "" {
+			return
+		}
+		decoded, _ := charsetlib.DecodeToUTF8([]byte(span), charset)
+		out.Write(decoded)
+	}
+	for i, loc := range encodedWordRe.FindAllStringIndex(v, -1) {
+		if gap := v[last:loc[0]]; i > 0 && strings.Trim(gap, " \t\r\n") == "" {
+			out.WriteString(gap)
+		} else {
+			convert(gap)
+		}
+		out.WriteString(v[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	convert(v[last:])
+	return out.String()
+}
+
 // -- .eml parsing (RFC 5322 with multipart support) --
 
 func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
@@ -240,12 +275,34 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	// each value explicitly; otherwise a non-ASCII subject/from arrives as
 	// an unreadable "=?utf-8?B?...?=" blob that chunk delimiters then shred
 	// at the "?" characters.
+	//
+	// Older mail clients (common in Korea, China and Japan) write non-ASCII
+	// header text as raw 8-bit bytes in the message charset instead of as
+	// encoded-words. Such a value is not valid UTF-8; it is converted with
+	// the charset the message declares before encoded-words are decoded.
+	// Reading that charset may need the multipart part headers. Only the
+	// bytes read up to the first part that declares one are kept, and they
+	// are put back in front of the rest of the body for readMailBody.
+	var body io.Reader = msg.Body
+	headerCharset, headerCharsetRead := "", false
+	decodeHeaderValue := func(v string) string {
+		if !utf8.ValidString(v) {
+			if !headerCharsetRead {
+				var consumed bytes.Buffer
+				headerCharset = declaredMessageCharset(msg.Header.Get("Content-Type"), io.TeeReader(msg.Body, &consumed))
+				body = io.MultiReader(&consumed, msg.Body)
+				headerCharsetRead = true
+			}
+			v = decodeRawHeaderSpans(v, headerCharset)
+		}
+		return decodeHeaderWord(v)
+	}
 	meta := map[string]any{}
 	for key, vals := range msg.Header {
 		keyLower := strings.ToLower(key)
 		decoded := make([]string, len(vals))
 		for i, v := range vals {
-			decoded[i] = decodeHeaderWord(v)
+			decoded[i] = decodeHeaderValue(v)
 		}
 		val := strings.Join(decoded, ", ")
 		switch keyLower {
@@ -257,29 +314,24 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 			meta[keyLower] = val
 		}
 	}
-	// Always emit metadata to match the Python flow parser contract
-	// (rag/flow/parser/parser.py:_email), which unconditionally builds a
-	// metadata dict and collects every non-basic header into it regardless
-	// of whether "metadata" is present in the configured fields.
+	// Always emit metadata and collect every non-basic header into it,
+	// regardless of whether "metadata" is present in the configured fields.
 	content["metadata"] = meta
 
 	// Body and attachments — readMailBody walks all multipart parts
 	// and collects text/html bodies alongside attachment parts whose
 	// Content-Disposition starts with "attachment".
 	needAttachments := target["attachments"]
-	// Attachments are extracted independently of "body" (mirrors the Python
-	// flow parser _email, whose attachment block is separate from the body
-	// block). Walk the body whenever either is requested, then gate each key
-	// by its own field so text/text_html stay absent when "body" is not in
-	// fields while attachments are still extracted when "attachments" is.
+	// Attachments are extracted independently of "body". Walk the MIME tree
+	// whenever either is requested, then gate each key by its own field so
+	// text/text_html stay absent when "body" is not in fields while
+	// attachments are still extracted when "attachments" is.
 	if target["body"] || needAttachments {
 		contentType := msg.Header.Get("Content-Type")
 		cte := msg.Header.Get("Content-Transfer-Encoding")
-		bodyText, bodyHTML, attachments := readMailBody(msg.Body, contentType, cte, needAttachments)
-		// Always emit text/text_html when "body" is requested, to match the
-		// Python flow parser contract (rag/flow/parser/parser.py:_email),
-		// which sets both unconditionally (empty string for a missing part)
-		// rather than omitting the key.
+		bodyText, bodyHTML, attachments := readMailBody(body, contentType, cte, needAttachments)
+		// Always emit both "text" and "text_html" when "body" is requested
+		// (using an empty string for a missing part) rather than omitting keys.
 		if target["body"] {
 			content["text"] = bodyText
 			content["text_html"] = bodyHTML
@@ -292,11 +344,39 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	return content, nil
 }
 
+// declaredMessageCharset returns the charset a message declares for its text:
+// the charset parameter of its Content-Type, or else that of the first part
+// (searched depth first through nested multiparts) that declares one. It
+// returns "" when nothing is declared. The body is read only when the
+// Content-Type itself declares no charset, and only up to the part that
+// does; nested multiparts are read through their part readers, not copied.
+func declaredMessageCharset(contentType string, body io.Reader) string {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
+	}
+	if cs := params["charset"]; cs != "" {
+		return cs
+	}
+	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+		return ""
+	}
+	mr := multipart.NewReader(body, params["boundary"])
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			return ""
+		}
+		if cs := declaredMessageCharset(part.Header.Get("Content-Type"), part); cs != "" {
+			return cs
+		}
+	}
+}
+
 // readMailBody reads the body of an email message, handling
 // multipart/alternative, multipart/mixed, and single-part content
 // types. Returns (textBody, htmlBody, attachments).
-// When collectAttachments is true, non-text parts with Content-Disposition
-// starting with "attachment" are collected.
+// When collectAttachments is false, skip explicitly attached parts and their children.
 func readMailBody(body io.Reader, contentType, cte string, collectAttachments bool) (string, string, []map[string]any) {
 	var attachments []map[string]any
 
@@ -331,6 +411,10 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		if err != nil {
 			break
 		}
+		attachment := isAttachmentPart(part)
+		if attachment && !collectAttachments {
+			continue
+		}
 		partCT := part.Header.Get("Content-Type")
 		partMedia, partParams, _ := mime.ParseMediaType(partCT)
 
@@ -348,8 +432,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 			continue
 		}
 
-		// Check if this part is an attachment.
-		if collectAttachments && isAttachmentPart(part) {
+		if attachment {
 			raw, _ := io.ReadAll(part)
 			raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
 
@@ -368,7 +451,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 
 		// An untyped body part defaults to text/plain, except inside
 		// multipart/digest where the default is message/rfc822 (RFC 2046 §5.1).
-		if partCT == "" && mediaType != "multipart/digest" && !isAttachmentPart(part) {
+		if partCT == "" && mediaType != "multipart/digest" {
 			partMedia = "text/plain"
 		}
 		raw, _ := io.ReadAll(part)
@@ -385,11 +468,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 	return strings.Join(textParts, "\n"), strings.Join(htmlParts, "\n"), attachments
 }
 
-// isAttachmentPart checks whether a multipart part should be treated as
-// an attachment (Content-Disposition starts with "attachment"). Mirrors
-// Python's check in _email().
 // decodeCTE decodes Content-Transfer-Encoding (base64, quoted-printable, etc.).
-// Mirrors Python part.get_payload(decode=True).
 func decodeCTE(raw []byte, cte string) []byte {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "base64":
@@ -415,6 +494,8 @@ func decodeCTE(raw []byte, cte string) []byte {
 	}
 }
 
+// isAttachmentPart reports whether a multipart part should be treated as
+// an attachment (Content-Disposition starts with "attachment").
 func isAttachmentPart(part *multipart.Part) bool {
 	disp := part.Header.Get("Content-Disposition")
 	if disp == "" {
@@ -461,10 +542,8 @@ func decodeMailPayload(payload []byte, charset string) string {
 }
 
 // parseMSG parses an Outlook .msg (OLE2 compound document) file using the
-// gomsg library, mirroring the Python flow parser's _email() .msg branch
-// (rag/flow/parser/parser.py), which parses via extract_msg. The output map
-// shares the same field shape as parseEML so the downstream json/text
-// assembly in ParseWithResult is reused unchanged.
+// gomsg library. The output map shares the same field shape as parseEML so
+// the downstream json/text assembly in ParseWithResult is reused unchanged.
 func parseMSG(data []byte, fields []string) (map[string]any, error) {
 	target := targetFieldsSet(fields)
 
@@ -494,19 +573,17 @@ func parseMSG(data []byte, fields []string) (map[string]any, error) {
 		content["subject"] = msg.Subject
 	}
 
-	// Always emit metadata to match the Python flow parser contract, which
-	// unconditionally builds a {message_id, in_reply_to} metadata dict for
-	// .msg files regardless of whether "metadata" is in the configured fields.
-	// Empty values are emitted as nil (JSON null) to match extract_msg's None.
+	// Always emit the {message_id, in_reply_to} metadata map for .msg files
+	// regardless of whether "metadata" is in the configured fields, using nil
+	// (JSON null) for empty values.
 	content["metadata"] = map[string]any{
 		"message_id":  orNil(msg.MessageID),
 		"in_reply_to": orNil(msg.InReplyTo),
 	}
 
 	if target["body"] {
-		// Mirror Python: prefer the plain body, fall back to the HTML body
-		// when the plain body is empty. The .msg branch emits only "text"
-		// (never "text_html"), matching the Python _email .msg contract exactly.
+		// Prefer the plain body and fall back to the HTML body when the plain
+		// body is empty. The .msg branch emits only "text" (never "text_html").
 		text := msg.Body
 		if strings.TrimSpace(text) == "" && len(msg.BodyHTML) > 0 {
 			text = string(msg.BodyHTML)
@@ -638,10 +715,7 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 
 // rechunkEmailAttachments re-parses each email attachment by its file
 // extension and folds the extracted text back into the same document so
-// attachment content becomes retrievable. This mirrors the user-oriented
-// behaviour of Python's legacy rag/app/email.py, which re-chunks every
-// attachment via naive_chunk and merges the resulting chunks into the same
-// document.
+// attachment content becomes retrievable.
 //
 // KNOWN LIMITATION: re-chunk uses the text-only, default-config parser
 // returned by GetTextOnlyParser (and, for a nested email, only the
@@ -649,8 +723,7 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 // model). The extracted attachment text may therefore differ from ingesting
 // the same file as a standalone document through the pipeline's
 // tenant/setup-configured parser. This is a deliberate, best-effort
-// approximation for making attachment content retrievable (the same
-// simplification Python's email.py naive_chunk makes), not a correctness
+// approximation for making attachment content retrievable, not a correctness
 // bug; threading the full tenant/setup config into re-chunk is intentionally
 // out of scope here.
 //

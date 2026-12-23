@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -38,6 +40,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/file"
 
@@ -49,7 +52,7 @@ import (
 //
 // The full FileService also has UploadFile, but it is consumed by
 // the FileHandler (handler/file.go), not by any agent handler, so
-// the interface deliberately does NOT list it. (Code review CR1.)
+// the interface deliberately does NOT list it.
 type agentFileService interface {
 	DownloadAgentFile(ctx context.Context, location string) ([]byte, error)
 	// UploadInfos stores raw bytes in the per-user downloads bucket and
@@ -189,6 +192,11 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 			}
 		}
 	}
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
 	result, code, err := h.agentService.ListAgents(
@@ -201,6 +209,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		canvasCategory,
 		canvasType,
 		tags,
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -304,7 +313,7 @@ func (h *AgentHandler) GetAgent(c *gin.Context) {
 		row.DSL = dslpkg.NormalizeForCanvas(row.DSL)
 	}
 	// Attach last_publish_time so the front-end can render when the agent
-	// was last published (Python get_agent parity).
+	// was last published.
 	lastPublishTime, err := h.agentService.GetLastPublishTime(c.Request.Context(), canvasID)
 	if err != nil {
 		ec, em := mapAgentError(err)
@@ -536,6 +545,9 @@ func readUserInput(c *gin.Context) (string, error) {
 func (h *AgentHandler) CancelSessionRun(c *gin.Context) {
 	common.StartOperationLog(c, "request_agent_run_cancel")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 
 	if h.agentService == nil {
 		common.RespondError(c, common.CodeServerError, "agent service unavailable")
@@ -679,8 +691,7 @@ func (h *AgentHandler) DeleteVersion(c *gin.Context) {
 }
 
 // PatchVersion patches mutable metadata (alias/title/description) of a single
-// version. It does not change the DSL and does not create a new version
-// (design G2/§4.4).
+// version. It does not change the DSL and does not create a new version.
 // @Summary Patch Agent Version
 // @Tags agents
 // @Accept json
@@ -758,8 +769,7 @@ func (h *AgentHandler) ListAgentTemplates(c *gin.Context) {
 }
 
 // Prompts GET /api/v1/agents/prompts — returns the four hardcoded
-// authoring guidelines the agent UI surfaces. The Python agent API
-// returns these from a module-level constant; we keep the same shape.
+// authoring guidelines surfaced by the agent UI.
 func (h *AgentHandler) Prompts(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{
 		"task_analysis":       "As an AI agent designer, your role is to engage users by understanding their objectives and creating effective agent designs. Begin by analyzing the user's request to determine the appropriate actions.",
@@ -964,17 +974,13 @@ func (h *AgentHandler) DeleteAgentSession(c *gin.Context) {
 
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
-// Runs the canvas against `agent_id`. Mirrors the Python contract in
-// api/db/services/canvas_service.py:313 (`completion()`) and
-// api/apps/restful_apis/agent_api.py:1440-1676.
+// Runs the canvas against `agent_id`.
 //
 //   - When `stream` is true: streams SSE — one `data: {...}\n\n` frame per
 //     canvas RunEvent, terminated by `data:[DONE]\n\n`.
-//   - When `stream` is omitted or false (default, matches the Python
-//     agent_chat_completion contract where `req.get("stream", False)`
-//     defaults to non-streaming): collects all canvas events and returns a
-//     plain JSON response with `data.content` set to the concatenated
-//     message content (matching Python's final_ans["data"]["content"]).
+//   - When `stream` is omitted or false (default): collects all canvas
+//     events and returns a plain JSON response with `data.content` set to the
+//     concatenated message content.
 //   - OpenAI-compatible path: requires `messages` and returns the direct
 //     OpenAI chat-completion wire format, including streaming deltas,
 //     references, token usage, and the `[DONE]` terminator. The protocol
@@ -1002,12 +1008,8 @@ type agentChatCompletionsRequest struct {
 // wire shape differs by caller: the agent chat front-end posts a 1D list
 // of file dicts (`files: [{id, ...}]`, web use-send-agent-message.ts),
 // while the dataflow debug front-end wraps it one extra level
-// (`files: [[{id, ...}]]`, web use-run-dataflow.ts). Python accepts both
-// because each consumer path only sees the shape its own front-end sends:
-// the chat path iterates the 1D list directly (canvas.py get_files_async)
-// and the dataflow debug branch takes `files[0]` (agent_api.py
-// queue_dataflow call site). We normalize both to the 1D list here; for
-// the 2D shape the first inner list wins, matching Python's `files[0]`.
+// (`files: [[{id, ...}]]`, web use-run-dataflow.ts). Both shapes are
+// normalized to a 1D list here; for the 2D shape the first inner list wins.
 type agentFiles []map[string]interface{}
 
 // UnmarshalJSON accepts both the 1D (`[{...}]`) and 2D (`[[{...}]]`)
@@ -1092,7 +1094,7 @@ func userInputMeta(userInput any) []zap.Field {
 // SSE stream of `data: {...}` frames terminated by `data:[DONE]`. The streaming
 // branch clears the server write deadline first: http.Server.WriteTimeout bounds
 // the whole response rather than idle time, so a long agent run would otherwise
-// be cut off mid-stream (issue #21649).
+// be cut off mid-stream.
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	common.StartOperationLog(c, "request_agent_chat_completion")
 	defer common.FinishOperationLog(c)
@@ -1265,10 +1267,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 		if !emitted {
 			// Canvas produced no events (e.g. empty query). Echo the
-			// session_id so the client can resume the conversation
-			// (fixes #15169). The [DONE] terminator must be emitted
-			// after this branch because the canvas never sends a
-			// "done" event on this path.
+			// session_id so the client can resume the conversation.
+			// The [DONE] terminator must be emitted after this branch
+			// because the canvas never sends a "done" event on this path.
 			common.Info("empty agent output - returning session_id",
 				zap.String("agent_id", req.AgentID),
 				zap.String("session_id", req.SessionID),
@@ -1296,13 +1297,13 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 
 	// Non-streaming: collect all canvas events, accumulate message
-	// content and reference, then return a plain JSON response matching
-	// Python's get_result(data=final_ans) contract (agent_api.py:1616-1676).
+	// content and reference, then return a plain JSON response with the
+	// aggregated final answer.
 	//
 	// This path computes the whole answer before its first — and only — write,
 	// so it is bounded by http.Server.WriteTimeout just like the stream branch.
 	// Clear the deadline here too, otherwise a long agent run loses its JSON
-	// response with "write tcp ... i/o timeout" (issue #21649). Same reasoning
+	// response with "write tcp ... i/o timeout". Same reasoning
 	// as the non-stream branch of chat_session.go.
 	clearResponseWriteDeadline(c)
 	var fullContent string
@@ -1329,9 +1330,8 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 				if c, ok := evData["content"].(string); ok {
 					fullContent += c
 				}
-				// Mirror Python agent_api.py: the reasoning segment stays
-				// wrapped in <think> tags in the aggregated answer so the
-				// chat UI can render the "thought" section.
+				// Keep the reasoning segment wrapped in <think> tags in the
+				// aggregated answer so the chat UI can render the "thought" section.
 				if st, _ := evData["start_to_think"].(bool); st {
 					fullContent += "<think>"
 				} else if et, _ := evData["end_to_think"].(bool); et {
@@ -1343,8 +1343,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 					reference[k] = v
 				}
 			}
-			// #4: collect structured_output from node_finished events
-			// (Python: agent_api.py:1628-1633).
+			// Collect structured_output from node_finished events.
 			if ev.Type == "node_finished" {
 				if outputs, ok := evData["outputs"].(map[string]any); ok {
 					if structured, ok := outputs["structured"]; ok {
@@ -1354,8 +1353,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 					}
 				}
 			}
-			// #5: capture run_usage from workflow_finished events
-			// (Python: agent_api.py:1641-1644).
+			// Capture run_usage from workflow_finished events.
 			if ev.Type == "workflow_finished" {
 				if u := evData["usage"]; u != nil {
 					runUsage = u
@@ -1363,10 +1361,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			}
 		}
 
-		// Python final_ans selection: prefer "message_end" event,
-		// skip "workflow_finished" (set by canvas as the last event
-		// but should not be the final answer), use "user_inputs" as
-		// fallback.
+		// Select finalAns: prefer "message_end" event, skip
+		// "workflow_finished" (emitted last by the canvas but not the
+		// final answer), and fall back to the first non-terminal event.
 		if ev.Type == "message_end" {
 			copy := ev
 			finalAns = &copy
@@ -1382,8 +1379,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 
 	if !hasEvents || finalAns == nil {
 		// Canvas produced no events (e.g. empty query). Echo the
-		// session_id so the client can resume the conversation
-		// (fixes #15169). Python returns get_result(data={"session_id": session_id}).
+		// session_id so the client can resume the conversation.
 		common.Info("empty agent output - returning session_id",
 			zap.String("agent_id", req.AgentID),
 			zap.String("session_id", req.SessionID),
@@ -1434,6 +1430,18 @@ func (h *AgentHandler) TestDBConnection(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if strings.TrimSpace(req.CanvasID) == "" {
+		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
+		return
+	}
+	if _, err := h.loader.LoadCanvasByID(ctx, req.CanvasID); err != nil {
+		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
 	code, err := h.agentService.TestDBConnection(ctx, &req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
@@ -1443,13 +1451,11 @@ func (h *AgentHandler) TestDBConnection(c *gin.Context) {
 }
 
 // parseAgentLogs decodes the debug-log payload stored in Redis by the pipeline
-// run. The Python pipeline (rag/flow/pipeline.py callback) writes a JSON
-// *array* ([{component_id, trace:[...]}]) that the front-end's
-// useFetchMessageTrace (web/src/hooks/use-agent-request.ts) requires as
-// response.data. A missing, empty, or corrupt payload collapses to an empty
-// object so the contract from get_agent_logs (api/apps/restful_apis/agent_api.py:1087)
-// — `code == 0` and `data` is a (possibly empty) dict/array — stays satisfied
-// instead of 500ing on bad bytes.
+// run. The pipeline writes a JSON *array* ([{component_id, trace:[...]}]) that
+// the front-end's useFetchMessageTrace (web/src/hooks/use-agent-request.ts)
+// requires as response.data. A missing, empty, or corrupt payload collapses to
+// an empty object so the get_agent_logs contract — `code == 0` and `data` is a
+// (possibly empty) dict/array — stays satisfied instead of 500ing on bad bytes.
 func parseAgentLogs(payload string) interface{} {
 	if strings.TrimSpace(payload) == "" {
 		return map[string]interface{}{}
@@ -1577,22 +1583,19 @@ func (h *AgentHandler) GetAgentLogs(c *gin.Context) {
 
 // GetAgentWebhookLogs GET /api/v1/agents/:canvas_id/webhook/logs
 //
-// The Python agent API returns 102 "Canvas not found." when the agent
-// id does not resolve to a canvas owned by the caller (see
-// api/apps/restful_apis/agent_api.py webhook_trace). We replicate
-// that envelope here so the front-end poll does not surface a 500
-// for unknown / foreign canvas ids. Polling follows the same cursor
-// protocol: establish since_ts, discover a run, then fetch events by
+// The handler returns 102 "Canvas not found." when the agent id does not
+// resolve to a canvas owned by the caller, so the front-end poll does not
+// surface a 500 for unknown / foreign canvas ids. Polling follows the same
+// cursor protocol: establish since_ts, discover a run, then fetch events by
 // webhook_id until a finished event arrives.
 func (h *AgentHandler) GetAgentWebhookLogs(c *gin.Context) {
 	canvasID := c.Param("canvas_id")
 	ctx := c.Request.Context()
 	ok, err := h.agentService.CheckCanvasAccess(ctx, canvasID)
 	if err != nil || !ok {
-		// CheckCanvasAccess now surfaces ErrUserCanvasNotFound when
-		// the canvas row is missing; the Python envelope is
-		// indistinguishable for missing vs foreign, so collapse
-		// both into 102 "Canvas not found." here.
+		// CheckCanvasAccess surfaces ErrUserCanvasNotFound when the canvas
+		// row is missing; collapse missing vs foreign into a single 102
+		// "Canvas not found." envelope so callers cannot probe canvas IDs.
 		if err != nil && !errors.Is(err, dao.ErrUserCanvasNotFound) {
 			jsonInternalError(c, err)
 			return
@@ -1631,12 +1634,9 @@ func (h *AgentHandler) checkCanvasAccessForHandler(c *gin.Context, canvasID stri
 	ctx := c.Request.Context()
 	ok, err := h.agentService.CheckCanvasAccess(ctx, canvasID)
 	if err != nil {
-		// The Python agent API uses @_require_canvas_access_async on
-		// /sessions and /logs/:message_id, which folds "canvas does
-		// not exist" into the same 103 access envelope as a
-		// permission mismatch. Surface the same shape here so
-		// callers probing unknown ids do not get a 500 record not
-		// found that breaks the front-end.
+		// Fold "canvas does not exist" into the same 103 access envelope as
+		// a permission mismatch so callers probing unknown IDs cannot
+		// distinguish missing canvases from unauthorized ones or trigger 500s.
 		if errors.Is(err, dao.ErrUserCanvasNotFound) {
 			return false, common.CodeOperatingError, "Make sure you have permission to access the agent."
 		}
@@ -1649,22 +1649,17 @@ func (h *AgentHandler) checkCanvasAccessForHandler(c *gin.Context, canvasID stri
 }
 
 // ResetAgent clears the per-run state of a canvas (history, retrieval,
-// memory, path) and zeroes every "sys.*" / "env.*" global. Mirrors
-// POST /api/v1/agents/:canvas_id/reset from the Python backend at
-// api/apps/restful_apis/agent_api.py:992 — but unlike the Python
-// implementation this handler does not sync a Canvas replica.
-// `api.apps.services.canvas_replica_service.CanvasReplicaService` is
-// the Python Kvrocks-backed runtime replica (distributed lock + 3h TTL);
-// it is intentionally NOT ported to Go. The Go agent port runs every
-// agent through eino's compose.Workflow.Invoke, which is reconstructed
-// from the DSL on each run, so the replica's read-side acceleration
-// is unnecessary and its write-side adds an out-of-band DB/cache sync
-// for no benefit. UpdateAgent / CreateAgent follow the same convention — DSL write only, no Redis replica. See the
-// "canvas-replica-not-porting" project memory for the design rationale.
+// memory, path) and zeroes every "sys.*" / "env.*" global. The handler
+// serves POST /api/v1/agents/:canvas_id/reset and does not sync a Canvas
+// replica: the Kvrocks-backed runtime replica (distributed lock + 3h TTL)
+// is intentionally not used. The Go agent port runs every agent through
+// eino's compose.Workflow.Invoke, which is reconstructed from the DSL on
+// each run, so the replica's read-side acceleration is unnecessary and its
+// write-side adds an out-of-band DB/cache sync for no benefit. UpdateAgent /
+// CreateAgent follow the same convention — DSL write only, no Redis replica.
 //
 // The reset DSL is returned in the response body so the front-end
-// can render the new state without an extra GET, matching the
-// Python handler's `return get_json_result(data=dsl)` line.
+// can render the new state without an extra GET.
 // @Summary Reset Agent
 // @Tags agents
 // @Produce json

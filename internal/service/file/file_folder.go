@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -65,7 +81,7 @@ func (s *FileService) ListFilesForTenant(ctx context.Context, tenantID, accessUs
 			return nil, err
 		}
 	}
-	if err := validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+	if err := s.validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
 		return nil, err
 	}
 	return s.listFiles(ctx, tenantID, accessUserID, pfID, page, pageSize, terms, keywords)
@@ -75,6 +91,7 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 	if tenantID == "" {
 		return nil, permission.ErrInvalidPermission
 	}
+	ctx = permission.WithTenantID(ctx, tenantID)
 	// If pfID is empty, get root folder and initialize dataset docs
 	if pfID == "" {
 		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
@@ -116,7 +133,9 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 
 	// Filter by file owner in SQL before counting and paginating.
 	excludeSkills := folder.ID == folder.ParentID
-	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, accessUserID, pfID, page, pageSize, terms, keywords, excludeSkills)
+	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, accessUserID, pfID, page, pageSize, terms, keywords, excludeSkills, func(query *gorm.DB) *gorm.DB {
+		return permission.ApplyDatasetFileAvailability(ctx, dao.DB, query)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -171,8 +190,7 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 	}, nil
 }
 
-// initDatasetDocs initializes dataset documents for tenant
-// This matches Python's FileService.init_dataset_docs method
+// initDatasetDocs initializes dataset documents for tenant.
 func (s *FileService) initDatasetDocs(ctx context.Context, rootID, tenantID string) error {
 	return s.fileDAO.InitDatasetDocs(ctx, dao.DB, rootID, tenantID, s.file2DocumentDAO)
 }
@@ -330,7 +348,7 @@ func (s *FileService) GetAllParentFoldersForTenant(ctx context.Context, tenantID
 			return nil, err
 		}
 	}
-	if err := validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+	if err := s.validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
 		return nil, err
 	}
 	return s.getAllParentFolders(ctx, tenantID, accessUserID, fileID)
@@ -383,33 +401,27 @@ func (s *FileService) checkFilePathAccessForOwner(ctx context.Context, tenantID,
 		if folder.TenantID != tenantID {
 			return permission.ErrResourceNotFound
 		}
-		if err := checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
+		if err = checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateFileAccessOwner(ctx context.Context, tenantID, userID, accessUserID string) error {
+func (s *FileService) validateFileAccessOwner(ctx context.Context, tenantID, userID, accessUserID string) error {
 	if accessUserID == userID {
 		return nil
 	}
 	if tenantID == userID {
 		return permission.ErrResourceNotFound
 	}
-	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+	if _, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return permission.ErrResourceNotFound
 		}
 		return err
 	}
 	return nil
-}
-
-// GetDocCount gets document count for a tenant
-func (s *FileService) GetDocCount(ctx context.Context, tenantID string) (int64, error) {
-	documentDAO := dao.NewDocumentDAO()
-	return documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
 }
 
 func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *entity.File, names []string, count int, tenantID string) (*entity.File, error) {
@@ -532,8 +544,24 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		if file.TenantID == "" {
 			return errors.New("tenant not found")
 		}
-		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate); err != nil {
+		documentOperation := permission.Operation("")
+		if newName != "" {
+			documentOperation = permission.OperationUpdate
+		}
+		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate, documentOperation); err != nil {
 			return err
+		}
+		if destFileID != "" && file.Type == FileTypeFolder {
+			entries, err := s.fileDAO.ListDescendants(ctx, dao.DB, file.ID)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, *file)
+			for _, entry := range entries {
+				if entry.Type == FileTypeFolder && (entry.SourceType == string(entity.FileSourceKnowledgebase) || entry.DatasetID != nil && *entry.DatasetID != "") {
+					return errors.New("dataset-managed folders cannot be moved")
+				}
+			}
 		}
 	}
 
@@ -644,9 +672,6 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		return errors.New("Source files not found!")
 	}
 	file := filesByID[srcFileIDs[0]]
-	if err := s.fileDAO.UpdateByID(ctx, dao.DB, file.ID, map[string]interface{}{"name": newName}); err != nil {
-		return fmt.Errorf("Database error (File rename)!: %w", err)
-	}
 	if err := s.renameLinkedDocuments(ctx, file.ID, newName); err != nil {
 		return fmt.Errorf("Database error (Document rename)!: %w", err)
 	}
@@ -689,24 +714,23 @@ func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.
 
 // renameLinkedDocuments renames every knowledgebase document linked to the
 // given file so the new name is reflected in all linked datasets. Only the
-// document name is synced: the Python reference (_rename_linked_documents in
-// api/apps/services/file_api_service.py) updates no other denormalized field
-// on rename.
+// document name is synced; no other denormalized field is updated on rename.
 func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName string) error {
-	informs, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
-	if err != nil {
-		return err
-	}
-	documentDAO := dao.NewDocumentDAO()
-	for _, inform := range informs {
-		if inform.DocumentID == nil {
-			continue
-		}
-		if err := documentDAO.UpdateByID(ctx, dao.DB, *inform.DocumentID, map[string]interface{}{"name": newName}); err != nil {
+	return s.withLockedFileLinks(ctx, fileID, permission.OperationUpdate, func(tx *gorm.DB, file *entity.File, links []*entity.File2Document) error {
+		if err := s.fileDAO.UpdateByID(ctx, tx, file.ID, map[string]interface{}{"name": newName}); err != nil {
 			return err
 		}
-	}
-	return nil
+		documentDAO := dao.NewDocumentDAO()
+		for _, link := range links {
+			if link.DocumentID == nil {
+				continue
+			}
+			if err := documentDAO.UpdateByID(ctx, tx, *link.DocumentID, map[string]interface{}{"name": newName}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // uniqueStorageLocation returns an object name free in the destination bucket.
@@ -805,10 +829,6 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 
 		updates["parent_id"] = destFolder.ID
 		updates["location"] = newLocation
-	}
-
-	if overrideName != "" {
-		updates["name"] = overrideName
 	}
 
 	if len(updates) > 0 {

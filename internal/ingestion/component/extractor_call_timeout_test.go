@@ -89,10 +89,10 @@ func TestExtractorChatTimeoutSkipsSlowChunk(t *testing.T) {
 	if len(chunks) != 2 {
 		t.Fatalf("chunks = %d, want 2", len(chunks))
 	}
-	if _, ok := chunks[0]["important_kwd"]; !ok {
+	if _, ok := chunks[0]["keywords"]; !ok {
 		t.Error("fast chunk lost its keywords")
 	}
-	if _, ok := chunks[1]["important_kwd"]; ok {
+	if _, ok := chunks[1]["keywords"]; ok {
 		t.Error("slow chunk should have been skipped without keywords")
 	}
 	if got := stub.calls.Load(); got != 2 {
@@ -227,7 +227,7 @@ func TestExtractorPartialTimeoutKeepsCompleted(t *testing.T) {
 		t.Fatalf("chunks = %d, want 2", len(chunks))
 	}
 	for i, ck := range chunks {
-		if _, ok := ck["question_kwd"]; !ok {
+		if _, ok := ck["questions"]; !ok {
 			t.Errorf("chunk %d lost its completed questions", i)
 		}
 		if _, ok := ck["summary"]; ok {

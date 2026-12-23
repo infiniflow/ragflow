@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { Form } from '@/components/ui/form';
 import {
@@ -11,7 +27,10 @@ import {
   useUpdateChat,
 } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
-import { useFindLlmByUuid } from '@/hooks/use-llm-request';
+import {
+  useFetchDefaultModelDictionary,
+  useFindLlmByUuid,
+} from '@/hooks/use-llm-request';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import {
   useRevalidateStaleDatasetIds,
@@ -28,17 +47,23 @@ import { useQueryClient } from '@tanstack/react-query';
 import { isEmpty, omit } from 'lodash';
 import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { z } from 'zod';
 import ChatBasicSetting from './chat-basic-settings';
 import { ChatPromptEngine } from './chat-prompt-engine';
 import { resolveAgenticRagSubmitValue } from './agentic-rag-submit';
+import {
+  resolveDecisionModelFormValue,
+  resolveDecisionModelSubmitValue,
+} from './decision-model-value';
 import { SavingButton } from './saving-button';
 import { useChatSettingSchema } from './use-chat-setting-schema';
 import { useRevealSubmitErrors } from './use-reveal-submit-errors';
 import { getWebSearchProvider } from '../web-search-api-key';
 
 export function ChatSettings() {
+  const { t } = useTranslation();
   const { data, loading: chatLoading } = useFetchChat();
   const { data: userInfo } = useFetchUserInfo();
   const { canManageAll: canEditSettings } = useChatSessionAccess(
@@ -57,6 +82,8 @@ export function ChatSettings() {
     data?.tenant_id,
     chatLoading ? null : (data?.user_id ?? null),
   );
+  const defaultModelDictionary = useFetchDefaultModelDictionary();
+  const defaultDecisionId = defaultModelDictionary.decision_id ?? '';
   const queryClient = useQueryClient();
   const { id } = useParams();
 
@@ -144,9 +171,13 @@ export function ChatSettings() {
     // missing key / null as "inherit the tenant default" and would treat ''
     // as a literal empty model id. Normalise at the point where form values
     // become the wire payload, so clearing the override really persists.
-    if (nextValues.decision_id === '') {
-      nextValues.decision_id = null;
-    }
+    // A chat that never had an override also shows the tenant default; mapping
+    // that display value back to null keeps it inheriting future default changes.
+    nextValues.decision_id = resolveDecisionModelSubmitValue(
+      nextValues.decision_id,
+      defaultDecisionId,
+      data?.decision_id,
+    );
 
     updateChat({
       chatId: id!,
@@ -192,12 +223,16 @@ export function ChatSettings() {
       },
       ...llmSettingEnabledValues,
       keywords_similarity_weight: keywordsSimilarityWeight,
+      decision_id: resolveDecisionModelFormValue(
+        data.decision_id,
+        defaultDecisionId,
+      ),
     };
 
     if (!isEmpty(data)) {
       form.reset(nextData as FormSchemaType);
     }
-  }, [data, form]);
+  }, [data, form, defaultDecisionId]);
 
   useRevalidateStaleDatasetIds(form, datasetsFetched);
 
@@ -214,6 +249,11 @@ export function ChatSettings() {
           >
             <SettingsFormLayout
               data-testid="chat-detail-settings"
+              header={
+                <h2 className="mb-10 text-2xl font-medium text-text-primary">
+                  {t('common.configuration')}
+                </h2>
+              }
               actions={
                 canEditSettings ? (
                   <SavingButton loading={loading}></SavingButton>

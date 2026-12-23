@@ -35,14 +35,12 @@ module.exports = {
         border: 'var(--border-default)',
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
-        background: 'var(--background)',
-        foreground: 'var(--colors-text-neutral-strong)',
-        buttonBlueText: 'var(--button-blue-text)',
+        background: 'hsl(var(--background))',
+        foreground: 'rgb(var(--text-primary) / <alpha-value>)',
 
         'text-badge': 'var(--text-badge)',
         'text-title': 'var(--text-title)',
         'text-sub-title': 'var(--text-sub-title)',
-        'text-sub-title-invert': 'var(--text-sub-title-invert)',
         'text-title-invert': 'var(--text-title-invert)',
         'background-header-bar': 'var(--background-header-bar)',
         'background-card': 'var(--background-card)',
@@ -104,17 +102,9 @@ module.exports = {
           DEFAULT: 'hsl(var(--primary))',
           foreground: 'hsl(var(--primary-foreground))',
         },
-        secondary: {
-          DEFAULT: 'var(--background-inverse-strong)',
-          foreground: 'var(--background-inverse-strong-foreground)',
-        },
         destructive: {
           DEFAULT: 'hsl(var(--destructive))',
           foreground: 'hsl(var(--destructive-foreground))',
-        },
-        muted: {
-          DEFAULT: 'hsl(var(--muted))',
-          foreground: 'hsl(var(--muted-foreground))',
         },
         accent: {
           DEFAULT: 'hsl(var(--accent))',
@@ -123,14 +113,6 @@ module.exports = {
         popover: {
           DEFAULT: 'hsl(var(--popover))',
           foreground: 'hsl(var(--popover-foreground))',
-        },
-        card: {
-          DEFAULT: 'var(--background-inverse-standard)',
-          foreground: 'var(--background-inverse-standard-foreground)',
-        },
-        'colors-background-neutral-standard': {
-          DEFAULT: 'var(--colors-background-neutral-standard)',
-          foreground: 'var(--background-inverse-standard-foreground)',
         },
         sidebar: {
           DEFAULT: 'hsl(var(--sidebar-background))',
@@ -144,6 +126,7 @@ module.exports = {
       backgroundImage: {
         'metallic-gradient':
           'linear-gradient(104deg, rgb(var(--text-primary)) 30%, var(--metallic) 50%, rgb(var(--text-primary)) 70%)',
+        'accent-gradient': `linear-gradient(1.08deg, rgb(var(--accent-primary)) 0%, #42ffa4 100%)`,
       },
       borderRadius: {
         px: '1px',
@@ -162,6 +145,9 @@ module.exports = {
       },
       fontFamily: {
         sans: ['var(--font-sans)', ...fontFamily.sans],
+      },
+      transitionTimingFunction: {
+        'chat-smooth': 'cubic-bezier(0.22, 1, 0.36, 1)',
       },
       keyframes: {
         'accordion-down': {
@@ -187,6 +173,41 @@ module.exports = {
           '15.625%': { transform: 'rotate(-9.5deg)' },
           '21.875%': { transform: 'rotate(7.5deg)' },
         },
+        'chat-status-in': {
+          from: { opacity: '0', transform: 'translateY(4px)' },
+          to: { opacity: '1', transform: 'translateY(0)' },
+        },
+        'chat-shimmer': {
+          '0%': { backgroundPosition: '200% 0' },
+          '100%': { backgroundPosition: '-200% 0' },
+        },
+        'chat-highlight-flash': {
+          '0%': {
+            boxShadow: '0 0 0 0 rgb(var(--accent-primary) / 0)',
+          },
+          '25%': {
+            boxShadow: '0 0 0 2px rgb(var(--accent-primary) / 0.45)',
+          },
+          '100%': {
+            boxShadow: '0 0 0 0 rgb(var(--accent-primary) / 0)',
+          },
+        },
+        'chat-char-in': {
+          from: { opacity: '0' },
+          to: { opacity: '1' },
+        },
+        'chat-logo-breathe': {
+          '0%, 100%': {
+            opacity: '0.35',
+            filter: 'brightness(0.75)',
+            transform: 'scale(0.95)',
+          },
+          '50%': {
+            opacity: '1',
+            filter: 'brightness(1.2)',
+            transform: 'scale(1.04)',
+          },
+        },
       },
       animation: {
         'accordion-down': 'accordion-down 0.2s ease-out',
@@ -195,6 +216,13 @@ module.exports = {
         'spin-reverse': 'spin-reverse 1s linear infinite',
         'bell-shake':
           'bell-shake 2s 1s cubic-bezier(0.33, 1, 0.68, 1) infinite',
+        'chat-status-in':
+          'chat-status-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both',
+        'chat-shimmer': 'chat-shimmer 2.2s linear infinite',
+        'chat-highlight-flash': 'chat-highlight-flash 1s ease-out',
+        'chat-char-in':
+          'chat-char-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both',
+        'chat-logo-breathe': 'chat-logo-breathe 1.8s ease-in-out infinite',
       },
     },
   },

@@ -373,7 +373,7 @@ func TestWiroListModelsReadsGatewayMetadata(t *testing.T) {
 		maxOutput     int
 	}
 	want := map[string]listed{
-		"openai/gpt-5-4-nano": {types: "chat,vision", contextLength: 400000, maxOutput: 65536},
+		"openai/gpt-5-4-nano": {types: "chat,vlm", contextLength: 400000, maxOutput: 65536},
 		"deepseek/v4-flash":   {types: "chat", contextLength: 1048576, maxOutput: 384000},
 		"example/limit-unset": {types: "chat", maxOutput: 128000},
 		"example/id-only":     {types: "chat"},

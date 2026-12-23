@@ -276,10 +276,10 @@ func Info(msg string, fields ...zap.Field) {
 	Logger.Info(msg, fields...)
 }
 
-// LogRequestResponseInfo writes the request portion in bright cyan. The
+// logRequestResponseWarn writes the request portion in bright cyan. The
 // response portion is green for success and red for failure on stdout. File
 // output remains uncolored.
-func LogRequestResponseInfo(request, response string, responseSucceeded bool) {
+func logRequestResponseWarn(request, response string, responseSucceeded bool) {
 	if Logger == nil {
 		return
 	}
@@ -287,7 +287,7 @@ func LogRequestResponseInfo(request, response string, responseSucceeded bool) {
 	if responseSucceeded {
 		responseMarker = greenLogMarker
 	}
-	Logger.Info(cyanLogMarker + request + responseMarker + " " + response + resetLogMarker)
+	Logger.Warn(cyanLogMarker + request + responseMarker + " " + response + resetLogMarker)
 }
 
 func Error(msg string, err error, fields ...zap.Field) {
@@ -353,7 +353,7 @@ func (stdLogRouter) Write(p []byte) (int, error) {
 // token usage — and concurrent benchmark questions interleave them. Attaching
 // the session id to the request context and reading it back in the Ctx-variant
 // log helpers below lets a single `grep session_id=<id>` reconstruct one
-// turn's full trail (the q71 postmortem had to reconstruct it from timestamps).
+// turn's full trail without reconstructing it from timestamps.
 
 const sessionIDCtxKey int = iota
 

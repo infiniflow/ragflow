@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -17,6 +33,10 @@ import (
 // UpdateDocumentMetadataConfig updates the metadata config for a document in a dataset.
 func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, datasetID, documentID string, req map[string]interface{}) (*entity.Document, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 
 	doc, err := d.documentDAO.GetByDocumentIDAndDatasetID(ctx, dao.DB, documentID, datasetID)
 	if err != nil {
@@ -100,6 +120,10 @@ func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID string
 // UpdateMetadataConfig updates the auto-metadata configuration for a dataset.
 func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID string, req *service.MetadataConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationShare); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
@@ -134,6 +158,11 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID str
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
+	// Both lists live in one metadata namespace, so a key declared twice with
+	// different types would make every value's type ambiguous.
+	if err := validateMetadataConfigTypes(metadata, builtInMetadata); err != nil {
+		return nil, common.CodeDataError, err
+	}
 
 	parserConfig := kb.ParserConfig
 	if parserConfig == nil {
@@ -164,6 +193,21 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID str
 		llmID = modelInfo
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
+
+	// A field the dataset already holds values for keeps the type it was
+	// recorded with: the registry row is the contract writes are checked
+	// against, so a declaration that disagrees with it would reject every
+	// later write instead of converting the stored values.
+	if err = validateDeclaredMetadataTypeChanges(
+		ctx, dao.DB, datasetID, common.DeclaredMetadataTypes(map[string]interface{}(parserConfig)),
+	); err != nil {
+		return nil, common.CodeDataError, err
+	}
+	// Built-in fields are written as text by the pipeline, so only string/time
+	// can describe them.
+	if err = validateBuiltInMetadataTypes(map[string]interface{}(parserConfig)); err != nil {
+		return nil, common.CodeDataError, err
+	}
 
 	if err = d.kbDAO.UpdateByID(ctx, dao.DB, kb.ID, map[string]interface{}{"parser_config": parserConfig}); err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("update auto-metadata error.(Database error): %w", err)

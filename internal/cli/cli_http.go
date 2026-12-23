@@ -34,6 +34,8 @@ func (c *CLI) ExecuteCommand(commandCount int, cmd *Command) (ResponseIf, error)
 		return c.ExecuteIngestorCommand(commandCount, cmd)
 	case SyncerMode:
 		return c.ExecuteFileSyncerCommand(commandCount, cmd)
+	case DeepDocMode:
+		return c.ExecuteDeepDocCommand(commandCount, cmd)
 	case CommandMode:
 		// Command mode: execute command with user privileges
 		return c.ExecuteSingleCommand(commandCount, cmd)
@@ -300,36 +302,58 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.CommonEnableOrDisableModelCommand(cmd, "enable")
 	case "admin_disable_model":
 		return c.CommonEnableOrDisableModelCommand(cmd, "disable")
-	case "admin_show_admin_server":
-		return c.CommonShowAdminServerCommand(commandCount, cmd)
-	case "admin_show_api_server":
-		return c.CommonShowAPIServerCommand(commandCount, cmd)
+	case "admin_show_admin_client":
+		return c.CommonShowAdminClient(commandCount, cmd)
+	case "admin_show_api_client":
+		return c.CommonShowAPIClient(commandCount, cmd)
+	case "admin_show_ingestor_client":
+		return c.CommonShowIngestorClient(commandCount, cmd)
+	case "admin_show_deepdoc_client":
+		return c.CommonShowDeepDocClient(commandCount, cmd)
+	case "admin_show_syncer_client":
+		return c.CommonShowSyncerClient(commandCount, cmd)
 	case "admin_show_log_level":
 		return c.AdminShowLogLevelCommand(commandCount, cmd)
 	case "admin_show_hardware":
 		return c.CommonShowHardwareCommand(commandCount, cmd)
 	case "admin_show_deploy":
 		return c.CommonShowDeployCommand(commandCount, cmd)
-	case "admin_list_api_servers":
-		return c.CommonListAPIServersCommand(commandCount, cmd)
-	case "admin_list_ingestor_servers":
-		return c.CommonListIngestorServersCommand(commandCount, cmd)
-	case "admin_list_syncer_servers":
-		return c.CommonListFileSyncerServersCommand(commandCount, cmd)
-	case "api_add_api_server":
-		return c.AddAPIServerCommand(commandCount, cmd)
-	case "api_delete_api_server":
-		return c.DeleteAPIServerCommand(commandCount, cmd)
-	case "api_add_admin_server":
-		return nil, fmt.Errorf("cannot add admin server in admin mode")
-	case "api_delete_admin_server":
-		return nil, fmt.Errorf("cannot delete admin server in admin mode")
+	case "admin_list_api_clients":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "admin_list_ingestor_clients":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "admin_list_syncer_clients":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "admin_list_deepdoc_clients":
+		return c.CommonListDeepDocClients(commandCount, cmd)
+	case "admin_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
+	case "admin_delete_api_client":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "admin_add_ingestor_client":
+		return c.CommonAddIngestorClient(commandCount, cmd)
+	case "admin_delete_ingestor_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "admin_add_syncer_client":
+		return c.CommonAddSyncerClient(commandCount, cmd)
+	case "admin_delete_syncer_client":
+		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "admin_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "admin_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	case "admin_save_config_command":
 		return c.CommonSaveServerConfigCommand(commandCount, cmd)
 	case "admin_use_api_server":
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "admin_use_admin_server":
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "admin_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "admin_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "admin_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	case "admin_list_bucket_objects":
 		return c.AdminListBucketObjects(commandCount, cmd)
 	default:
@@ -505,6 +529,12 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "api_use_admin_server":
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "api_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "api_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "api_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	case "api_set_default_model":
 		return c.APISetDefaultModelCommand(commandCount, cmd)
 	case "api_reset_default_model":
@@ -523,10 +553,18 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListSyncLogsCommand(commandCount, cmd)
 	case "api_remove_task":
 		return c.APIRemoveTaskCommand(commandCount, cmd)
-	case "api_show_admin_server":
-		return c.CommonShowAdminServerCommand(commandCount, cmd)
-	case "api_show_api_server":
-		return c.CommonShowAPIServerCommand(commandCount, cmd)
+
+	case "api_show_admin_client":
+		return c.CommonShowAdminClient(commandCount, cmd)
+	case "api_show_api_client":
+		return c.CommonShowAPIClient(commandCount, cmd)
+	case "api_show_ingestor_client":
+		return c.CommonShowIngestorClient(commandCount, cmd)
+	case "api_show_deepdoc_client":
+		return c.CommonShowDeepDocClient(commandCount, cmd)
+	case "api_show_syncer_client":
+		return c.CommonShowSyncerClient(commandCount, cmd)
+
 	case "api_show_log_level":
 		return c.APIShowLogLevelCommand(commandCount, cmd)
 	case "api_show_hardware":
@@ -549,17 +587,25 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListModelGroupCommand(commandCount, cmd)
 	case "api_show_model_group":
 		return c.APIShowModelGroupCommand(commandCount, cmd)
-	case "api_list_api_servers":
-		return c.CommonListAPIServersCommand(commandCount, cmd)
+
+	case "api_list_api_clients":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "api_list_ingestor_clients":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "api_list_syncer_clients":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "api_list_deepdoc_clients":
+		return c.CommonListDeepDocClients(commandCount, cmd)
+
 	case "api_list_environments":
 		return c.APIListEnvironmentsCommand(commandCount, cmd)
 	case "api_check_license":
 		return c.APICheckLicenseCommand(commandCount, cmd)
-	case "api_add_api_server":
-		return c.AddAPIServerCommand(commandCount, cmd)
+	case "api_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
 	case "api_delete_api_server":
-		return c.DeleteAPIServerCommand(commandCount, cmd)
-	case "api_add_admin_server":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "api_add_admin_client":
 		return c.AddAdminServerCommand(commandCount, cmd)
 	case "api_delete_admin_server":
 		return c.DeleteAdminServerCommand(commandCount, cmd)
@@ -579,6 +625,8 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.DevCreateChunkStoreCommand(commandCount, cmd)
 	case "dev_drop_chunk_store":
 		return c.DevDropChunkStoreCommand(commandCount, cmd)
+	case "api_resync_dataset":
+		return c.APIResyncDatasetCommand(commandCount, cmd)
 	case "dev_create_metadata_store":
 		return c.DevCreateMetadataStoreCommand(commandCount, cmd)
 	case "dev_drop_metadata_store":
@@ -596,7 +644,7 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 	case "dev_get_metadata":
 		return c.DevGetMetadataCommand(commandCount, cmd)
 	default:
-		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+		return c.executeEEUserCommand(commandCount, cmd)
 	}
 }
 
@@ -614,24 +662,32 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.IngestorSetLogLevelCommand(commandCount, cmd)
 	case "ingestor_show_current_server":
 		return c.CommonShowCurrentCommand(commandCount, cmd)
-	case "ingestor_show_admin_server":
-		return c.CommonShowAdminServerCommand(commandCount, cmd)
-	case "ingestor_list_api_servers":
-		return c.CommonListAPIServersCommand(commandCount, cmd)
-	case "ingestor_show_api_server":
-		return c.CommonShowAPIServerCommand(commandCount, cmd)
-	case "ingestor_list_ingestor_servers":
-		return c.CommonListIngestorServersCommand(commandCount, cmd)
-	case "ingestor_list_syncer_servers":
-		return c.CommonListFileSyncerServersCommand(commandCount, cmd)
-	case "ingestor_show_ingestor_server":
-		return c.CommonShowIngestorServerCommand(commandCount, cmd)
-	case "ingestor_show_syncer_server":
-		return c.CommonShowSyncerServerCommand(commandCount, cmd)
+
+	case "ingestor_show_admin_client":
+		return c.CommonShowAdminClient(commandCount, cmd)
+	case "ingestor_show_api_client":
+		return c.CommonShowAPIClient(commandCount, cmd)
+	case "ingestor_show_ingestor_client":
+		return c.CommonShowIngestorClient(commandCount, cmd)
+	case "ingestor_show_syncer_client":
+		return c.CommonShowSyncerClient(commandCount, cmd)
+	case "ingestor_show_deepdoc_client":
+		return c.CommonShowDeepDocClient(commandCount, cmd)
+
+	case "ingestor_list_api_clients":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "ingestor_list_ingestor_clients":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "ingestor_list_syncer_clients":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "ingestor_list_deepdoc_clients":
+		return c.CommonListDeepDocClients(commandCount, cmd)
+
 	case "ingestor_show_log_level":
 		return c.IngestorShowLogLevelCommand(commandCount, cmd)
 	case "ingestor_show_hardware":
 		return c.CommonShowHardwareCommand(commandCount, cmd)
+
 	case "ingestor_use_api_server":
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "ingestor_use_admin_server":
@@ -640,6 +696,8 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	case "ingestor_use_syncer_server":
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "ingestor_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
@@ -659,24 +717,30 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.SyncerSetLogLevelCommand(commandCount, cmd)
 	case "syncer_show_current_server":
 		return c.CommonShowCurrentCommand(commandCount, cmd)
-	case "syncer_show_admin_server":
-		return c.CommonShowAdminServerCommand(commandCount, cmd)
-	case "syncer_list_api_servers":
-		return c.CommonListAPIServersCommand(commandCount, cmd)
-	case "syncer_show_api_server":
-		return c.CommonShowAPIServerCommand(commandCount, cmd)
-	case "syncer_list_ingestor_servers":
-		return c.CommonListIngestorServersCommand(commandCount, cmd)
-	case "syncer_list_syncer_servers":
-		return c.CommonListFileSyncerServersCommand(commandCount, cmd)
-	case "syncer_show_syncer_server":
-		return c.CommonShowSyncerServerCommand(commandCount, cmd)
-	case "syncer_show_ingestor_server":
-		return c.CommonShowIngestorServerCommand(commandCount, cmd)
+
+	case "syncer_show_admin_client":
+		return c.CommonShowAdminClient(commandCount, cmd)
+	case "syncer_show_api_client":
+		return c.CommonShowAPIClient(commandCount, cmd)
+	case "syncer_show_syncer_client":
+		return c.CommonShowSyncerClient(commandCount, cmd)
+	case "syncer_show_ingestor_client":
+		return c.CommonShowIngestorClient(commandCount, cmd)
+
+	case "syncer_list_api_clients":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "syncer_list_ingestor_clients":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "syncer_list_syncer_clients":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "syncer_list_deepdoc_clients":
+		return c.CommonListDeepDocClients(commandCount, cmd)
+
 	case "syncer_show_log_level":
 		return c.SyncerShowLogLevelCommand(commandCount, cmd)
 	case "syncer_show_hardware":
 		return c.CommonShowHardwareCommand(commandCount, cmd)
+
 	case "syncer_use_api_server":
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "syncer_use_admin_server":
@@ -685,6 +749,58 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	case "syncer_use_syncer_server":
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	default:
+		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+	}
+}
+
+func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "deepdoc_login_user":
+		return c.LoginUserByCommand(commandCount, cmd)
+	case "deepdoc_logout":
+		return c.Logout()
+	case "deepdoc_ping_server":
+		return c.PingServerByCommand(commandCount, cmd)
+	case "deepdoc_show_version_command":
+		return c.DeepDocShowVersionCommand(commandCount, cmd)
+	case "deepdoc_set_log_level":
+		return c.DeepDocSetLogLevelCommand(commandCount, cmd)
+	case "deepdoc_show_current_server":
+		return c.CommonShowCurrentCommand(commandCount, cmd)
+	case "deepdoc_show_admin_client":
+		return c.CommonShowAdminClient(commandCount, cmd)
+	case "deepdoc_show_syncer_client":
+		return c.CommonShowSyncerClient(commandCount, cmd)
+	case "deepdoc_show_ingestor_client":
+		return c.CommonShowIngestorClient(commandCount, cmd)
+	case "deepdoc_show_api_client":
+		return c.CommonShowAPIClient(commandCount, cmd)
+
+	case "deepdoc_list_api_servers":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "deepdoc_list_ingestor_servers":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "deepdoc_list_syncer_servers":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "deepdoc_list_deepdoc_servers":
+		return c.CommonListDeepDocClients(commandCount, cmd)
+
+	case "deepdoc_show_log_level":
+		return c.DeepDocShowLogLevelCommand(commandCount, cmd)
+	case "deepdoc_show_hardware":
+		return c.CommonShowHardwareCommand(commandCount, cmd)
+
+	case "deepdoc_use_api_server":
+		return c.CommonUseAPIServerCommand(commandCount, cmd)
+	case "deepdoc_use_admin_server":
+		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "deepdoc_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "deepdoc_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "deepdoc_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}

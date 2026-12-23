@@ -62,15 +62,12 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 				return ErrUserCanvasVersionNotFound
 			}
 		}
-		if err := tx.Create(conv).Error; err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, apiConversationMessageTable, "message", conv.ID, conv.Message)
+		return tx.Create(conv).Error
 	})
 }
 
 // UpdateHistory locks the parent before writing only the addressed child rows.
-func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID, userID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
+func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
 	if updates == nil {
 		updates = make(map[string]interface{})
 	}
@@ -83,7 +80,7 @@ func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, 
 	now := time.Now().Local()
 	updates["update_time"], updates["update_date"] = now.UnixMilli(), now.Truncate(time.Second)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ? AND user_id = ?", sessionID, agentID, userID)
+		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
 		var parent entity.API4Conversation
 		if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
 			return err
@@ -133,8 +130,8 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	return rows, err
 }
 
-func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -172,8 +169,8 @@ func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, ses
 
 // GetByID returns a conversation without requiring the caller to know its
 // agent. It is used when the session itself is the authorization resource.
-func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}

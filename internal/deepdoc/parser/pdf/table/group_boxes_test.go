@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -290,7 +306,7 @@ func TestCollectBoxesPerRow(t *testing.T) {
 	}
 	sortRFirstly(boxes)
 	rowOf := assignRows(boxes)
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, nil)
 
 	if len(cmap) != 2 {
 		t.Errorf("cmap has %d rows, want 2", len(cmap))
@@ -310,7 +326,7 @@ func TestCollectBoxesPerRow_MergeSameCell(t *testing.T) {
 	}
 	sortRFirstly(boxes)
 	rowOf := assignRows(boxes)
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, nil)
 
 	if cmap[0][0].txt != "Hello World" {
 		t.Errorf("merged text incorrect: %q", cmap[0][0].txt)
@@ -374,7 +390,7 @@ func TestBuildGrid(t *testing.T) {
 	sortRFirstly(boxes)
 	rowOf := assignRows(boxes)
 	compressed := rowOf[len(rowOf)-1]
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, nil)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
 	rows := buildGrid(cmap, cCompressed, maxCol, compressed)

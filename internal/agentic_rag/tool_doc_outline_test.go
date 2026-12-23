@@ -28,7 +28,7 @@ func TestGraphDocOutlineToolRejectsDocumentOutsideBoundScope(t *testing.T) {
 	installFakeKgService(t, fake)
 
 	tool := NewGraphDocOutlineTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(kgExploreContext(t), []string{"d1"})
+	ctx := WithDocumentScope(kgExploreContext(t), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_ids":["d2"]}`)
 	if err != nil {
 		t.Fatalf("out-of-scope document must not abort the loop: %v", err)
@@ -46,7 +46,7 @@ func TestGraphDocOutlineToolKeepsInScopeDocIDs(t *testing.T) {
 	installFakeKgService(t, fake)
 
 	tool := NewGraphDocOutlineTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(kgExploreContext(t), []string{"d1", "d2"})
+	ctx := WithDocumentScope(kgExploreContext(t), []string{"d1", "d2"})
 	if _, err := tool.InvokableRun(ctx, `{"query":"q","doc_ids":["d2"]}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestGraphDocOutlineToolLocatesWithinBoundScope(t *testing.T) {
 	defer runtime.SetBm25Service(nil)
 
 	tool := NewGraphDocOutlineTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(kgExploreContext(t), []string{"d1"})
+	ctx := WithDocumentScope(kgExploreContext(t), []string{"d1"})
 	if _, err := tool.InvokableRun(ctx, `{"query":"q"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}

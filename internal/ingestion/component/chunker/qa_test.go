@@ -335,7 +335,7 @@ func TestQAChunker_CaseInsensitivePrefix(t *testing.T) {
 	}
 }
 
-func TestQAChunker_PrefixSpaceSeparatorStrips(t *testing.T) {
+func TestQAChunker_PrefixSpaceIsNotASeparator(t *testing.T) {
 	comp, err := NewQAChunker(map[string]any{"lang": "english"})
 	if err != nil {
 		t.Fatal(err)
@@ -353,10 +353,10 @@ func TestQAChunker_PrefixSpaceSeparatorStrips(t *testing.T) {
 		t.Fatalf("expected 1 chunk, got %d", len(chunks))
 	}
 	cww, _ := chunks[0]["text"].(string)
-	// Python qa.py:241 uses `[\t:： ]+`, so a space is a valid separator:
-	// a leading "A"/"Q" followed by a space is stripped.
-	if cww != "Question: language model is useful\tAnswer: How does it work" {
-		t.Fatalf("space-separator prefix not stripped: %q", cww)
+	// A leading "A"/"Q" followed only by a space is a word of the text, not a
+	// label, so it stays in the chunk.
+	if cww != "Question: A language model is useful\tAnswer: Q How does it work" {
+		t.Fatalf("leading word was stripped as a label: %q", cww)
 	}
 }
 
@@ -408,8 +408,8 @@ func TestQAChunker_XLSXJSONRegression(t *testing.T) {
 	}
 	expected := []string{
 		"Question: question\tAnswer: answer",
-		// rmQAPrefix strips a leading "A " answer marker from "A RAG engine."
-		"Question: What is RAGFlow?\tAnswer: RAG engine.",
+		// "A " is the article here, not an answer label: it must survive.
+		"Question: What is RAGFlow?\tAnswer: A RAG engine.",
 		"Question: Where are the docs?\tAnswer: On the website.",
 	}
 	for i, want := range expected {
@@ -478,7 +478,7 @@ func TestQAChunker_PlainTablePayloadNotSwallowed(t *testing.T) {
 	items := []schema.ChunkDoc{
 		{Text: "what is it\tit is a thing\nwho comes\tbob", DocType: "table"},
 	}
-	pairs := extractQAJSON(items, "")
+	pairs := extractQAJSON(items, "", false)
 	if len(pairs) != 2 {
 		t.Fatalf("got %d pairs, want 2 (plain payload under a table label must still yield pairs)", len(pairs))
 	}
@@ -494,7 +494,7 @@ func TestQAChunker_TextLabelledHTMLTableReadAsTable(t *testing.T) {
 	items := []schema.ChunkDoc{
 		{TableData: mustTableData(t, "<table><tr><td>q1</td><td>a1</td></tr><tr><td>q2</td><td>a2</td></tr></table>"), DocType: "text"},
 	}
-	pairs := extractQAJSON(items, "")
+	pairs := extractQAJSON(items, "", false)
 	if len(pairs) != 2 {
 		t.Fatalf("got %d pairs, want 2", len(pairs))
 	}
@@ -513,7 +513,7 @@ func TestQAChunker_RowlessTableTextStaysProse(t *testing.T) {
 		{Text: "<table><caption>schema</caption></table>\nwhat is it\tit is a thing", DocType: "table"},
 		{Text: "<tableau>\nwhat is it\tit is a thing", DocType: "table"},
 	}
-	pairs := extractQAJSON(items, "")
+	pairs := extractQAJSON(items, "", false)
 	if len(pairs) != 2 {
 		t.Fatalf("got %d pairs, want one from each item via the prose path", len(pairs))
 	}
@@ -549,7 +549,7 @@ func TestQAChunkerPositionsRequireSpreadsheetIdentityAndFiveFields(t *testing.T)
 				Positions:  json.RawMessage(tc.positions),
 				SheetIndex: tc.sheetIndex,
 			}
-			pairs := extractQAJSON([]schema.ChunkDoc{item}, "")
+			pairs := extractQAJSON([]schema.ChunkDoc{item}, "", false)
 			if len(pairs) != 1 {
 				t.Fatalf("got %d pairs, want 1", len(pairs))
 			}

@@ -357,6 +357,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 	// be remembered as "the whole roster is down", or the next request is rejected on
 	// the cooldown without trying a provider that could have served it.
 	cacheable := true
+	attempt := modelAttempt(ctx)
 	for i := 0; i < len(m.chain); i++ {
 		idx := (start + i) % len(m.chain)
 		cm := m.chain[idx]
@@ -365,7 +366,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 			// identically, so don't burn the chain on a dead context.
 			return nil, err
 		}
-		resp, err := m.generateOnce(ctx, cm, msgs, opts...)
+		resp, err := m.generateOnce(ctx, cm, msgs, attempt, opts...)
 		if err == nil {
 			m.mu.Lock()
 			m.cursor = idx
@@ -446,7 +447,7 @@ func (m *EinoChatModel) labelOf(idx int) string {
 
 // generateOnce runs one Generate attempt against a single chain entry.
 // It captures normalized input immediately before the driver call when enabled.
-func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []*schema.Message, attempt func(), opts ...model.Option) (*schema.Message, error) {
 	if cm == nil || cm.ModelDriver == nil {
 		return nil, fmt.Errorf("models: EinoChatModel: nil inner ModelDriver")
 	}
@@ -485,6 +486,7 @@ func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []
 	)
 	common.Debug("models: eino generate message skeleton",
 		zap.String("skeleton", describeInternalMessages(internal)))
+	attempt()
 	captureModelInput(ctx, *cm.ModelName, internal)
 	resp, err := cm.ChatWithMessages(ctx, internal, chatCfg, nil)
 	if err != nil {
@@ -497,8 +499,7 @@ func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []
 		return nil, fmt.Errorf("%s: %w", *cm.ModelName, err)
 	}
 	// Record the per-call token usage so the canvas-level aggregator (and
-	// Langfuse) can compute the run total. Mirrors Python's
-	// LLMBundle._report_usage() / self.mdl.last_usage pattern.
+	// Langfuse) can compute the run total.
 	if resp != nil && resp.Usage != nil {
 		// The run sink gets this call's own split. The canvas component gets the same
 		// numbers from the message it is handed (ResponseMeta.Usage, set in
@@ -784,7 +785,7 @@ func toolCallsFromInternal(calls []map[string]interface{}) []schema.ToolCall {
 	for i, call := range calls {
 		id, _ := call["id"].(string)
 		if id == "" {
-			id = fmt.Sprintf("call_%d", i)
+			id = common.GenerateToken()
 		}
 		callType, _ := call["type"].(string)
 		if callType == "" {
@@ -931,6 +932,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 		// Same rule as Generate: cache the sweep only when every failed attempt was
 		// provider-wide, never on the strength of the last error alone.
 		cacheable := true
+		attempt := modelAttempt(ctx)
 		for i := 0; i < len(m.chain); i++ {
 			idx := (start + i) % len(m.chain)
 			cm := m.chain[idx]
@@ -971,6 +973,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			}
 			attemptCfg.ToolCallsResult = nil
 			attemptCfg.UsageResult = nil
+			attempt()
 			captureModelInput(ctx, *cm.ModelName, internalMessage)
 			err := cm.ChatStreamlyWithSender(ctx, internalMessage, attemptCfg, nil, sender)
 			if err != nil {
@@ -1137,4 +1140,22 @@ func (m *EinoChatModel) Name() string {
 // (stream=false), in which case provider drivers reject ChatStreamlyWithSender.
 func (m *EinoChatModel) StreamingDisabled() bool {
 	return m != nil && m.chatCfg != nil && m.chatCfg.Stream != nil && !*m.chatCfg.Stream
+}
+
+type modelRetryKey struct{}
+
+func modelAttempt(ctx context.Context) func() {
+	retry, _ := ctx.Value(modelRetryKey{}).(func())
+	started := false
+	return func() {
+		if started && retry != nil {
+			retry()
+		}
+		started = true
+	}
+}
+
+// WithModelRetry signals an actual switch to another entry of the model chain.
+func WithModelRetry(ctx context.Context, retry func()) context.Context {
+	return context.WithValue(ctx, modelRetryKey{}, retry)
 }

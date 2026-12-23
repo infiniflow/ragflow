@@ -17,6 +17,7 @@
 import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { ChatSearchParams } from '@/constants/chat';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import {
@@ -36,7 +37,12 @@ import chatService from '@/services/next-chat-service';
 import api from '@/utils/api';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { has } from 'lodash';
 import { useCallback, useMemo, useRef } from 'react';
@@ -51,6 +57,7 @@ import { useSessionList } from './use-session-list';
 
 export const enum ChatApiAction {
   FetchChatList = 'fetchChatList',
+  FetchChatFilter = 'fetchChatFilter',
   DeleteChat = 'deleteChat',
   CreateChat = 'createChat',
   UpdateChat = 'updateChat',
@@ -125,6 +132,7 @@ export const useFetchChatList = () => {
             page_size: pagination.pageSize,
             page: pagination.current,
             owner_ids: filterValue.owner,
+            ...getPermissionListParams(filterValue),
           },
           data: {},
           paramsSerializer: { indexes: null },
@@ -158,6 +166,119 @@ export const useFetchChatList = () => {
   };
 };
 
+// Paginated chat list for pickers and other scroll-loaded views. The keys
+// share the FetchChatList / FetchChat prefixes so the existing list and detail
+// invalidations refresh them too.
+export const ChatPageKeys = {
+  list: (keywords: string) =>
+    [ChatApiAction.FetchChatList, 'page', keywords] as const,
+  targetById: (id?: string) => [ChatApiAction.FetchChat, 'target', id] as const,
+};
+
+const PickerPageSize = 30;
+
+export const useFetchChatListInfinite = (keywords: string) => {
+  const { data, fetchNextPage, hasNextPage, isFetching } = useInfiniteQuery<{
+    chats: IDialog[];
+    total: number;
+  }>({
+    queryKey: ChatPageKeys.list(keywords),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const page = pageParam as number;
+      const { data } = await chatService.listChats(
+        {
+          params: {
+            page,
+            page_size: PickerPageSize,
+            ...(keywords ? { keywords } : {}),
+          },
+          data: {},
+        },
+        true,
+      );
+      return {
+        chats: (data?.data?.chats ?? []) as IDialog[],
+        total: data?.data?.total ?? 0,
+      };
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce(
+        (count, page) => count + page.chats.length,
+        0,
+      );
+      return loaded < lastPage.total ? allPages.length + 1 : undefined;
+    },
+  });
+
+  const chats = useMemo(
+    () => data?.pages.flatMap((page) => page.chats) ?? [],
+    [data],
+  );
+
+  return {
+    chats,
+    total: data?.pages[data.pages.length - 1]?.total ?? 0,
+    hasNextPage,
+    fetchNextPage,
+    isFetching,
+  };
+};
+
+// Resolve a chat by id for callers that only have a stored reference (e.g. a
+// selected value whose list page hasn't loaded).
+export const useFetchChatById = (id?: string) => {
+  const { data, isFetching } = useQuery<IDialog | undefined>({
+    queryKey: ChatPageKeys.targetById(id),
+    enabled: !!id,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!id) {
+        return undefined;
+      }
+      const { data } = await chatService.getChat(id);
+      return data?.data;
+    },
+  });
+
+  return { data, isFetching };
+};
+
+export interface ChatFiltersResponse {
+  filter: {
+    owner: Array<{ id: string; label: string; count: number }>;
+    permission?: Array<{ id: string; count: number }>;
+  };
+  total: number;
+}
+
+export const useFetchChatFilters = () => {
+  const {
+    data,
+    isFetching: loading,
+    isError,
+  } = useQuery<ChatFiltersResponse, Error>({
+    queryKey: [ChatApiAction.FetchChatFilter],
+    initialData: { filter: { owner: [], permission: [] }, total: 0 },
+    queryFn: async () => {
+      const { data } = await chatService.listChats(
+        {
+          params: { type: 'filter' },
+          data: {},
+          paramsSerializer: { indexes: null },
+        },
+        true,
+      );
+      return data?.data ?? { filter: { owner: [], permission: [] }, total: 0 };
+    },
+  });
+
+  return { data, loading, isError };
+};
+
 export const useDeleteChat = () => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -173,6 +294,9 @@ export const useDeleteChat = () => {
       if (data.code === 0) {
         queryClient.invalidateQueries({
           queryKey: [ChatApiAction.FetchChatList],
+        });
+        queryClient.invalidateQueries({
+          queryKey: [ChatApiAction.FetchChatFilter],
         });
         markListItemsDeleted(ListDeletionKey.ChatList);
         message.success(t('message.deleted'));
@@ -201,9 +325,13 @@ export const useCreateChat = () => {
           exact: false,
           queryKey: [ChatApiAction.FetchChatList],
         });
+        queryClient.invalidateQueries({
+          queryKey: [ChatApiAction.FetchChatFilter],
+        });
         message.success(t('message.created'));
+        return data.data as IDialog;
       }
-      return data?.code;
+      return undefined;
     },
   });
 

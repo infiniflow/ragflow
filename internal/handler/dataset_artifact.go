@@ -3,6 +3,9 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 //  Unless required by applicable law or agreed to in writing, software
 //  distributed under the License is distributed on an "AS IS" BASIS,
@@ -208,6 +211,25 @@ func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 	}
 }
 
+// GetCompilationPresence handles GET /compilation/presence — which artifacts
+// views have readable compiled data for this caller.
+func (h *DatasetArtifactHandler) GetCompilationPresence(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	datasetID := c.Param("dataset_id")
+	presence, err := h.svc.CompilationPresence(c.Request.Context(), tenantID, datasetID,
+		func(groups [][]string) ([]bool, error) {
+			return readableArtifactSources(c, datasetID, groups)
+		})
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, presence, "success")
+}
+
 // ListArtifacts handles GET /artifacts — list wiki pages.
 func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
@@ -230,8 +252,7 @@ func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Python's list_wiki_pages returns {total, items}; align the Go port so the
-	// shared frontend (which reads data.items) stays compatible.
+	// Return {total, items} so the frontend (which reads data.items) receives the expected envelope.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -356,8 +377,7 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 		return
 	}
 	total := int64(len(items))
-	// Python's list_wiki_topics returns {total, items}; align the Go port so the
-	// shared frontend (which reads data.items) stays compatible.
+	// Return {total, items} so the frontend (which reads data.items) receives the expected envelope.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -493,9 +513,8 @@ func (h *DatasetArtifactHandler) GetArtifactGraph(c *gin.Context) {
 }
 
 // ListStructures handles GET /artifacts/structure?kind=<kind>&keywords=<query> —
-// the dataset-scope structure graph for a resolved kind (mirrors Python
-// get_dataset_structure). A non-empty keywords value returns the matching
-// entity subgraph.
+// the dataset-scope structure graph for a resolved kind. A non-empty keywords
+// value returns the matching entity subgraph.
 // kind is REQUIRED: missing or invalid → 400 ARGUMENT_ERROR.
 func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
@@ -571,8 +590,7 @@ func (h *DatasetArtifactHandler) ListNavigation(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Response key is "items" (not "nav") — the frontend DatasetNavList reads
-	// data.items and Python list_nav_clusters/_nav_search return {"total","items"}.
+	// Response key is "items" (not "nav") — the frontend DatasetNavList reads data.items.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -589,8 +607,8 @@ func (h *DatasetArtifactHandler) ListNavigationChildren(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Same contract as the top-level nav list: Python list_nav_children returns
-	// {"total","items"} and the frontend reads data.items for child expansion.
+	// Same contract as the top-level nav list: return {"total", "items"} since
+	// the frontend reads data.items for child expansion.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -745,11 +763,152 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 	common.RespondSuccess(c, resp, "success")
 }
 
+// GetOntologyArtifacts handles GET /datasets/<dataset_id>/ontology/artifacts —
+// one page of the rows a compile produced in a scope.
+//
+// This is the ABox browser's only read. `kind` decides which half of the ABox
+// answers (instances vs assertions); `class` / `property` narrow it and are
+// absent for "everything". Both halves are engine-paged, and a page carries the
+// total, so the panel can say "12–30 of 240" instead of showing a window that
+// looks like the whole set.
+func (h *DatasetArtifactHandler) GetOntologyArtifacts(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	templateID := c.Query("template_id")
+	documentID := c.Query("document_id")
+
+	if c.Query("kind") == "relation" {
+		property := c.Query("property")
+		resp, err := h.svc.GetOntologyPropertyRelations(c.Request.Context(), datasetartifact.OntologyPropertyRelationsInput{
+			TenantID:  tenantID,
+			DatasetID: c.Param("dataset_id"),
+			Property:  property,
+			// No property named: the reader asked for the whole page, not for an
+			// unnamed one.
+			All:        property == "",
+			SourceType: c.Query("source_type"),
+			TargetType: c.Query("target_type"),
+			TemplateID: templateID,
+			DocumentID: documentID,
+			Offset:     offset,
+			Limit:      limit,
+		})
+		if err != nil {
+			common.RespondError(c, common.CodeDataError, err.Error())
+			return
+		}
+		if resp == nil {
+			resp = &datasetartifact.OntologyRelationPage{Relations: []datasetartifact.StructureGraphRelation{}}
+		}
+		common.RespondSuccess(c, resp, "success")
+		return
+	}
+
+	class := c.Query("class")
+	resp, err := h.svc.GetOntologyClassEntities(c.Request.Context(), datasetartifact.OntologyClassEntitiesInput{
+		TenantID:   tenantID,
+		DatasetID:  c.Param("dataset_id"),
+		Class:      class,
+		All:        class == "",
+		TemplateID: templateID,
+		DocumentID: documentID,
+		Offset:     offset,
+		Limit:      limit,
+	})
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if resp == nil {
+		resp = &datasetartifact.OntologyEntityPage{Entities: []datasetartifact.StructureGraphNode{}}
+	}
+	common.RespondSuccess(c, resp, "success")
+}
+
+// ExportOntologyInstances handles GET /datasets/<dataset_id>/ontology/instances.jsonl
+// — one model's compiled rows as JSON Lines.
+//
+// It streams instead of assembling the file: the output is bounded by the corpus,
+// not by anything a process should hold, and the reader is a download that can be
+// aborted mid-file. The Content-Disposition names the model and dataset so a
+// saved file says what it came from.
+func (h *DatasetArtifactHandler) ExportOntologyInstances(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	datasetID := c.Param("dataset_id")
+	templateID := c.Query("template_id")
+	if templateID == "" {
+		common.RespondError(c, common.CodeArgumentError, "template_id is required")
+		return
+	}
+	c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-instances.jsonl"`, templateID, datasetID))
+	c.Status(http.StatusOK)
+
+	_, err := h.svc.StreamModelInstances(c.Request.Context(), tenantID, datasetID, templateID, func(line []byte) error {
+		if _, writeErr := c.Writer.Write(line); writeErr != nil {
+			return writeErr
+		}
+		c.Writer.Flush()
+		return nil
+	})
+	if err != nil {
+		// The status line is already out, so the error has to travel as a line
+		// the reader can see. A truncated file with no explanation is the worst
+		// outcome of a streaming download.
+		_, _ = c.Writer.WriteString(`{"error":` + strconv.Quote(err.Error()) + "}\n")
+		c.Writer.Flush()
+	}
+}
+
+// GetOntologyGraph handles GET /datasets/<dataset_id>/ontology/graph — the
+// ABox canvas read.
+//
+// It is a separate endpoint from /ontology/artifacts because the two answer
+// different questions with different cost models: artifacts pages rows and can
+// reach the last one, while a canvas has to decide up front how much it draws.
+// Here the budget is the parameter (limit / hop) and the response says how much
+// was left out, so the UI can point at the list instead of implying it drew the
+// whole ABox.
+func (h *DatasetArtifactHandler) GetOntologyGraph(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	hop, _ := strconv.Atoi(c.Query("hop"))
+
+	resp, err := h.svc.GetOntologyGraph(c.Request.Context(), datasetartifact.OntologyGraphInput{
+		TenantID:   tenantID,
+		DatasetID:  c.Param("dataset_id"),
+		Class:      c.Query("class"),
+		DocumentID: c.Query("document_id"),
+		TemplateID: c.Query("template_id"),
+		// node switches the canvas from "instances of a class" to "neighbours of
+		// one instance"; the canvas sends the row id it drew, and the service
+		// falls back to treating the value as a name when no row matches.
+		Node:      c.Query("node"),
+		Direction: c.Query("direction"),
+		Hop:       hop,
+		Limit:     limit,
+	})
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, resp, "success")
+}
+
 // GetDocumentClaims handles GET /documents/<document_id>/structure/claims —
 // page one document's claim/evidence rows (entity_type_kwd="claim"). The tree
 // UI fetches them per leaf cluster on demand: chunk_ids carries the cluster's
-// members, template_id scopes the compilation template, limit is capped at 100
-// (mirrors Python chunk_api.get_document_structure_claims).
+// members, template_id scopes the compilation template, and limit is capped at 100.
 func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {

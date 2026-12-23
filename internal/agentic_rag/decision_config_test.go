@@ -19,6 +19,7 @@ package agentic_rag
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,8 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 func TestDecisionScopeRoundTrip(t *testing.T) {
@@ -100,7 +103,7 @@ func setupDecisionConfigDB(t *testing.T) {
 	}
 	// A unique name per test: a bare ":memory:" is shared across gorm.Open calls
 	// in this driver, so rows from one test would collide with the next.
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -121,12 +124,32 @@ func setupDecisionConfigDB(t *testing.T) {
 
 func seedTenantDecisionDefault(t *testing.T, db *gorm.DB, tenantID string, decisionID string, tenantDecisionID *string) {
 	t.Helper()
+	if err := db.Where("id = ?", tenantID).FirstOrCreate(&entity.Tenant{ID: tenantID, ParserIDs: "naive:General"}).Error; err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
 	status := entity.TenantMembershipStatusJoined
-	if err := db.Create(&entity.UserTenant{
-		ID: "owner-" + tenantID, UserID: tenantID, TenantID: tenantID, Role: "owner", Status: &status,
-		DecisionID: &decisionID, TenantDecisionID: tenantDecisionID,
+	var owner entity.UserTenant
+	err := db.Where("tenant_id = ? AND user_id = ?", tenantID, tenantID).Take(&owner).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := db.Create(&entity.UserTenant{
+			ID: "owner-" + tenantID, UserID: tenantID, TenantID: tenantID, Role: "owner", Status: &status,
+			DecisionID: &decisionID, TenantDecisionID: tenantDecisionID,
+		}).Error; err != nil {
+			t.Fatalf("seed owner model settings: %v", err)
+		}
+	} else if err != nil {
+		t.Fatalf("load owner model settings: %v", err)
+	} else if err := db.Model(&entity.UserTenant{}).Where("id = ?", owner.ID).Updates(map[string]any{
+		"role": "owner", "status": status, "decision_id": decisionID, "tenant_decision_id": tenantDecisionID,
 	}).Error; err != nil {
-		t.Fatalf("seed owner model settings: %v", err)
+		t.Fatalf("update owner model settings: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, tenantID); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
+	}
+	if err := db.Model(&entity.Tenant{}).Where("id = ?", tenantID).
+		Update("parser_ids", "naive:General").Error; err != nil {
+		t.Fatalf("seed tenant parser settings: %v", err)
 	}
 }
 
@@ -136,7 +159,7 @@ func seedDecisionModel(t *testing.T, db *gorm.DB, tenantID, modelName string, mo
 	providerID = fmt.Sprintf("prov-%s-%s", tag, tenantID)
 	instanceID = fmt.Sprintf("inst-%s-%s", tag, modelName)
 	modelID = fmt.Sprintf("model-%s-%s", tag, modelName)
-	provider := entity.TenantModelProvider{ID: providerID, ProviderName: "SystemOne", TenantID: tenantID}
+	provider := entity.TenantModelProvider{ID: providerID, ProviderName: "SystemOne", TenantID: tenantID, UserID: tenantID}
 	if err := db.Where("tenant_id = ? AND provider_name = ?", tenantID, "SystemOne").FirstOrCreate(&provider).Error; err != nil {
 		t.Fatalf("seed provider: %v", err)
 	}
@@ -228,19 +251,17 @@ func TestResolveDecisionBackendRejectsForeignTenant(t *testing.T) {
 	}
 }
 
-// The resolved row id wins over the value the operator typed. DecisionID holds
-// the composite "name@provider@type" string, which the model lookup cannot key
-// on; TenantDecisionID holds what that string resolved to at save time.
-func TestDecisionModelIDPrefersResolvedRowID(t *testing.T) {
+// decision_id is authoritative (backfilled to a tenant_model row id or gp-
+// reference); the legacy tenant_decision_id column is no longer consulted.
+func TestDecisionModelIDUsesAuthoritativeDecisionID(t *testing.T) {
 	setupDecisionConfigDB(t)
 	db := dao.DB
 	_, _, modelID := seedDecisionModel(t, db, "tenant-1", "resolved", int(entity.ModelTypeDecision))
-	composite := "resolved@systemone@chat"
-	seedTenantDecisionDefault(t, db, "tenant-1", composite, &modelID)
+	seedTenantDecisionDefault(t, db, "tenant-1", modelID, nil)
 
 	got := decisionModelIDFor(context.Background(), decisionScope{tenantID: "tenant-1"})
 	if got != modelID {
-		t.Errorf("model id = %q, want the resolved row id %q", got, modelID)
+		t.Errorf("model id = %q, want the authoritative decision id %q", got, modelID)
 	}
 }
 
@@ -267,8 +288,7 @@ func TestDecisionBackendCacheIsScopedToTenant(t *testing.T) {
 
 	_, _, modelID := seedDecisionModel(t, db, "tenant-a", "shared", int(entity.ModelTypeDecision))
 	for _, tenantID := range []string{"tenant-a", "tenant-b"} {
-		id := modelID
-		seedTenantDecisionDefault(t, db, tenantID, "", &id)
+		seedTenantDecisionDefault(t, db, tenantID, modelID, nil)
 	}
 
 	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-a", "")); got == nil {

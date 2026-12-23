@@ -140,7 +140,7 @@ func cacheTaskCtx(taskID string) context.Context {
 func TestCallTextCached_HitSkipsLLMCall(t *testing.T) {
 	stub := withStubChatInvoker(t, stubResponse{Content: "fresh"})
 	store := newFakeCacheStore()
-	key := chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys-prompt")
+	key := chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys-prompt", "chunk body")
 	store.Set(context.Background(), key, "cached", chunkcache.TTL)
 
 	c := &ExtractorComponent{}
@@ -157,27 +157,27 @@ func TestCallTextCached_HitSkipsLLMCall(t *testing.T) {
 	}
 }
 
-// TestCallTextCached_KeyedByChunkIDNotText is the core of the key change. The
-// chunk id already derives from the text, so hashing the text again only makes
-// entries longer — and it forced every caller to keep the exact same text
-// around. A hit must depend on the chunk id alone.
-func TestCallTextCached_KeyedByChunkIDNotText(t *testing.T) {
+// TestCallTextCached_KeyedByBodyNotOnlyID guards the review finding: edits
+// keep the engine chunk id while changing the body, so the cache key must
+// depend on the body too. Same id + different body must MISS, otherwise a
+// later edit reuses the extraction of an earlier body.
+func TestCallTextCached_KeyedByBodyNotOnlyID(t *testing.T) {
 	stub := withStubChatInvoker(t, stubResponse{Content: "fresh"})
 	store := newFakeCacheStore()
-	store.Set(context.Background(), chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys"), "cached", chunkcache.TTL)
+	store.Set(context.Background(), chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys", "original body"), "cached", chunkcache.TTL)
 
 	c := &ExtractorComponent{}
 	in := extractorInputs{llmID: "model-1", cache: store}
-	// Same chunk id, deliberately different text: still a hit.
+	// Same chunk id, deliberately different body: must be a miss.
 	got, err := c.callTextCached(t.Context(), nil, in, "keywords", "sys", "totally unrelated body", "chunk-1")
 	if err != nil {
 		t.Fatalf("callTextCached: %v", err)
 	}
-	if got != "cached" {
-		t.Errorf("result = %q, want the cached value (key must ignore chunk text)", got)
+	if got != "fresh" {
+		t.Errorf("result = %q, want freshly extracted value (key must include body)", got)
 	}
-	if n := stub.Calls(); n != 0 {
-		t.Errorf("LLM calls = %d, want 0", n)
+	if n := stub.Calls(); n != 1 {
+		t.Errorf("LLM calls = %d, want 1 on a body-changed miss", n)
 	}
 }
 
@@ -186,7 +186,7 @@ func TestCallTextCached_KeyedByChunkIDNotText(t *testing.T) {
 func TestCallTextCached_DifferentChunkIDMisses(t *testing.T) {
 	stub := withStubChatInvoker(t, stubResponse{Content: "fresh"})
 	store := newFakeCacheStore()
-	store.Set(context.Background(), chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys"), "cached", chunkcache.TTL)
+	store.Set(context.Background(), chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys", "body"), "cached", chunkcache.TTL)
 
 	c := &ExtractorComponent{}
 	in := extractorInputs{llmID: "model-1", cache: store}
@@ -215,7 +215,7 @@ func TestCallTextCached_WriteUsesSharedTTLAndManifest(t *testing.T) {
 		t.Fatalf("callTextCached: %v", err)
 	}
 
-	key := chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys")
+	key := chunkcache.Key("extractor:keywords", "model-1", "chunk-1", "sys", "body")
 	if got, ok := store.get(key); !ok || got != "generated" {
 		t.Errorf("cached value = %q (ok=%v), want %q", got, ok, "generated")
 	}
@@ -332,7 +332,7 @@ func TestMetadataLLMCache_KeyedByChunkID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal metadata schema: %v", err)
 	}
-	setMetadataLLMCache(cacheTaskCtx("task-9"), in.cache, "model-1", string(schemaJSON), "chunk-1", map[string]any{"category": "cached"})
+	setMetadataLLMCache(cacheTaskCtx("task-9"), in.cache, "model-1", string(schemaJSON), "chunk-1", "a body that no longer participates in the key", map[string]any{"category": "cached"})
 
 	ck := map[string]any{"id": "chunk-1", "text": "a body that no longer participates in the key"}
 	if err := c.runEnableMetadata(t.Context(), nil, in, ck, "a body that no longer participates in the key"); err != nil {
@@ -353,12 +353,12 @@ func TestMetadataLLMCache_DistinctChunksDoNotShare(t *testing.T) {
 	store := newFakeCacheStore()
 	in := extractorInputs{llmID: "model-1", cache: store}
 	ctx := cacheTaskCtx("task-9")
-	setMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-1", map[string]any{"category": "one"})
+	setMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-1", "body", map[string]any{"category": "one"})
 
-	if _, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-2"); hit {
+	if _, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-2", "body"); hit {
 		t.Error("chunk-2 must not read chunk-1's metadata entry")
 	}
-	got, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-1")
+	got, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-1", "body")
 	if !hit || got["category"] != "one" {
 		t.Errorf("getMetadataLLMCache(chunk-1) = %v (hit=%v), want category=one", got, hit)
 	}
@@ -370,8 +370,8 @@ func TestMetadataLLMCache_SchemaChangeInvalidates(t *testing.T) {
 	store := newFakeCacheStore()
 	in := extractorInputs{llmID: "model-1", cache: store}
 	ctx := cacheTaskCtx("task-9")
-	setMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-1", map[string]any{"category": "one"})
-	if _, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"region":"string"}`, "chunk-1"); hit {
+	setMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "chunk-1", "body", map[string]any{"category": "one"})
+	if _, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"region":"string"}`, "chunk-1", "body"); hit {
 		t.Error("a different metadata schema must not reuse the previous entry")
 	}
 }
@@ -382,11 +382,11 @@ func TestMetadataLLMCache_NoChunkIDBypassesCache(t *testing.T) {
 	store := newFakeCacheStore()
 	in := extractorInputs{llmID: "model-1", cache: store}
 	ctx := cacheTaskCtx("task-9")
-	setMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "", map[string]any{"category": "one"})
+	setMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "", "body", map[string]any{"category": "one"})
 	if len(store.kv) != 0 {
 		t.Errorf("cache writes = %v, want none without a chunk id", store.kv)
 	}
-	if _, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, ""); hit {
+	if _, hit := getMetadataLLMCache(ctx, in.cache, "model-1", `{"category":"string"}`, "", "body"); hit {
 		t.Error("getMetadataLLMCache with no chunk id must miss")
 	}
 }
@@ -431,13 +431,29 @@ func TestTaggerCacheKey_ScopedByChunkID_ModelAndText(t *testing.T) {
 	}
 }
 
+func TestTaggerLLMCacheFiltersUnindexableScores(t *testing.T) {
+	store := newFakeCacheStore()
+	ctx := cacheTaskCtx("task-9")
+	tags := map[string]float64{"weak": 1, "strong": 1}
+	key := taggerCacheKey("model", "chunk", "text", tags, nil, 2)
+	store.kv[key] = `{"weak":1e-50,"strong":8.5}`
+	got := getTaggerLLMCache(ctx, store, "model", "chunk", "text", tags, nil, 2)
+	if len(got) != 1 || got["strong"] != 8.5 {
+		t.Fatalf("expected only the valid cached weight, got %v", got)
+	}
+	store.kv[key] = `{"weak":1e-40}`
+	if got := getTaggerLLMCache(ctx, store, "model", "chunk", "text", tags, nil, 2); got != nil {
+		t.Fatalf("expected a cache miss for unusable weights, got %v", got)
+	}
+}
+
 // TestTaggerLLMCache_RoundTripsUnderSharedTTL asserts the tagger cache uses the
 // same store/TTL/manifest contract as the other per-chunk caches.
 func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 	store := newFakeCacheStore()
 	ctx := cacheTaskCtx("task-9")
 	allTags := map[string]float64{"a": 1}
-	want := map[string]int{"a": 4}
+	want := OrderedTagWeights{"a": 0.25}
 
 	setTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3, want)
 
@@ -449,10 +465,39 @@ func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 		t.Errorf("manifest = %v, want [%s]", members, key)
 	}
 	got := getTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3)
-	if got == nil || got["a"] != 4 {
+	if got == nil || got["a"] != want["a"] {
 		t.Errorf("getTaggerLLMCache = %v, want %v", got, want)
 	}
 	if other := getTaggerLLMCache(ctx, store, "llm-1", "chunk-2", "the body", allTags, nil, 3); other != nil {
 		t.Errorf("chunk-2 read chunk-1's entry: %v", other)
+	}
+}
+
+// Finding 1 (metadata path): a body change under the same chunk id must not
+// reuse a metadata extraction produced for the earlier body. Two runs on the
+// same id with different bodies must each hit the model.
+func TestMetadataLLMCache_KeyedByBodyNotOnlyID(t *testing.T) {
+	stub := withStubChatInvoker(t,
+		stubResponse{Content: `{"category":"first"}`},
+		stubResponse{Content: `{"category":"second"}`},
+	)
+	store := newFakeCacheStore()
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "category", Type: "string"})
+	in := extractorInputs{llmID: "model-1", cache: store}
+
+	ckA := map[string]any{"id": "chunk-1"}
+	if err := c.runEnableMetadata(t.Context(), nil, in, ckA, "body A"); err != nil {
+		t.Fatalf("runEnableMetadata (body A): %v", err)
+	}
+	ckB := map[string]any{"id": "chunk-1"}
+	if err := c.runEnableMetadata(t.Context(), nil, in, ckB, "body B"); err != nil {
+		t.Fatalf("runEnableMetadata (body B): %v", err)
+	}
+	metaB, _ := ckB["metadata"].(map[string]any)
+	if metaB["category"] != "second" {
+		t.Errorf("body B metadata = %v, want category=second (body change must bust the cache)", metaB)
+	}
+	if n := stub.Calls(); n != 2 {
+		t.Errorf("LLM calls = %d, want 2 (one per distinct body)", n)
 	}
 }

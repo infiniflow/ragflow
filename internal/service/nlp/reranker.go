@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -96,7 +98,7 @@ func RerankByModel(
 		// artificially low similarity_threshold. The natural text is passed
 		// as-is; common.RemoveRedundantSpaces is only applied to the tokenized
 		// fallback used when content_with_weight is absent, where it drops the
-		// space before punctuation tokens. Mirrors rag/nlp/search.py.
+		// space before punctuation tokens.
 		docText := extractNaturalText(chunk)
 		if docText == "" {
 			docText = common.RemoveRedundantSpaces(strings.Join(tks, " "))
@@ -148,8 +150,7 @@ func RerankByModel(
 }
 
 // NormalizeRerankScores rescales reranker scores into [0, 1] for the
-// hybrid blend in RerankByModel. Mirrors the contract enforced by
-// Base.similarity / _normalize_rank in rag/llm/rerank_model.py.
+// hybrid blend in RerankByModel.
 //
 // Providers that already return calibrated [0, 1] relevance scores
 // (Cohere, Jina, Voyage, ...) are returned unchanged, so
@@ -320,8 +321,8 @@ func TokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder, language
 	return scoreCandidateTokens(atksDict, atksKeyOrder, btkss)
 }
 
-// tokensToDict converts tokens to a weighted dictionary.
-// Also returns the insertion order of keys to match Python's dict insertion order.
+// tokensToDict converts tokens to a weighted dictionary and returns the key
+// insertion order so downstream float accumulation is deterministic.
 func tokensToDict(tks []string, qb *QueryBuilder, language string) (map[string]float64, []string) {
 	d := make(map[string]float64)
 	var keyOrder []string
@@ -730,8 +731,7 @@ func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rank
 	qDenor := common.PySqrt(common.PairwiseSum(qDenorBuf))
 
 	// If the query has no usable tag-feature weights (e.g. pagerank-only), fall
-	// back to pageranks-only. Mirrors Python's `if q_denor == 0: return pageranks`
-	// in _rank_feature_scores(); otherwise the later `... / qDenor` divides by 0
+	// back to pageranks-only; otherwise the later `... / qDenor` divides by 0
 	// and turns matching chunks into NaN, contaminating the final ranking.
 	if qDenor == 0 {
 		for i := range sim {
@@ -765,9 +765,7 @@ func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rank
 			}
 			denorBuf = append(denorBuf, sc*sc)
 		}
-		// NOTE: Use naive left-to-right summation to match Python's exact float64
-		// behavior in _rank_feature_scores(). Python uses nor += ... and denor += ...
-		// in dict iteration order, which is simple left-to-right accumulation.
+		// Accumulate left-to-right over sorted keys for deterministic float64 summation.
 		var nor, denor float64
 		for _, v := range norBuf {
 			nor += v
@@ -846,12 +844,11 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 			qDenorBuf = append(qDenorBuf, s*s)
 		}
 	}
-	// NOTE: Python uses np.sum([s*s for...]) which is pairwise, so PairwiseSum is correct here
+	// Use pairwise summation for numerically stable L2-norm denominator accumulation.
 	qDenor := common.PySqrt(common.PairwiseSum(qDenorBuf))
 
 	// If the query has no usable tag-feature weights (e.g. pagerank-only), fall
-	// back to pageranks-only. Mirrors Python's `if q_denor == 0: return pageranks`
-	// in _rank_feature_scores(); otherwise the later `... / qDenor` divides by 0
+	// back to pageranks-only; otherwise the later `... / qDenor` divides by 0
 	// and turns matching chunks into NaN, contaminating the final ranking.
 	if qDenor == 0 {
 		for i := range sim {
@@ -890,8 +887,7 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 			}
 			denorBuf = append(denorBuf, sc*sc)
 		}
-		// NOTE: Use naive left-to-right summation to match Python's exact float64
-		// behavior in _rank_feature_scores(). Python uses nor += ... and denor += ...
+		// Accumulate left-to-right over sorted keys for deterministic float64 summation.
 		var nor, denor float64
 		for _, v := range norBuf {
 			nor += v
@@ -914,33 +910,26 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 	return sim
 }
 
-// RerankWithKNN performs reranking using KNN scores (ES two-pass approach)
-// Matches Python's rerank_with_knn()
+// RerankWithKNN performs reranking using KNN scores (ES two-pass approach).
 //
-// TWO-PASS APPROACH (matching Python's Dealer._knn_scores + get_scores pattern):
+// TWO-PASS APPROACH:
 //
-//	PASS 1 (KNNScores / _knn_scores):
+//	PASS 1 (KNNScores):
 //	  - First search returns text-matched chunks with hybrid scores (BM25 + vector fusion)
 //	  - Second KNN-only search filtered by those chunk IDs
 //	  - ES computes cosine similarity between query vector and stored chunk vectors
 //	  - Vectors stay in ES index (no need to ship them to application)
 //	  - Returns raw KNN search result containing _id -> _score mappings
 //
-//	PASS 2 (GetScores / get_scores):
+//	PASS 2 (GetScores):
 //	  - Extracts doc_id -> score from the KNN result
 //	  - Produces the clean vector similarity scores needed for reranking
 //
-//	RERANK (RerankWithKNN / rerank_with_knn):
+//	RERANK (RerankWithKNN):
 //	  - Combines token similarity (keyword overlap) with vector similarity (cosine)
 //	  - Formula: sim = tkWeight * tksim + vtWeight * vtsim + rank_features
 //	  - Token weighting: content + title*2 + important_kwd*5 + question_tks*6
 //	  - Rank features: tag_score * 10 + pagerank (per chunk)
-//
-// Python equivalent in rag/nlp/search.py:
-//
-//	knn_scores = await self._knn_scores(sres, idx_names, kb_ids)  # Pass 1
-//	knn_scores = self.dataStore.get_scores(res)                    # Pass 2
-//	sim, tsim, vsim = self.rerank_with_knn(sres, question, knn_scores, ...)  # Rerank
 //
 // Parameters:
 //   - chunks: search results from first pass (used for fallback)
@@ -972,10 +961,7 @@ func RerankWithKNN(
 
 	common.InfoCtx(ctx, "RerankWithKNN started", zap.Int("chunkCount", len(ids)), zap.Float64("tkWeight", tkWeight), zap.Float64("vtWeight", vtWeight))
 
-	// Normalize important_kwd - Python checks if it's a string and wraps in list
-	// for i in sres.ids:
-	//     if isinstance(sres.field[i].get("important_kwd", []), str):
-	//         sres.field[i]["important_kwd"] = [sres.field[i]["important_kwd"]]
+	// Normalize important_kwd: wrap a scalar string into a single-element slice.
 	for _, chunkID := range ids {
 		chunk, ok := field[chunkID]
 		if !ok {
@@ -995,7 +981,7 @@ func RerankWithKNN(
 	}
 	common.InfoCtx(ctx, "RerankWithKNN keywords", zap.Any("keywords", keywords))
 
-	// Build token lists matching Python's OrderedDict approach
+	// Build deduplicated, order-preserving token lists for each chunk.
 	insTw := make([][]string, 0, len(ids))
 	for i, chunkID := range ids {
 		chunk, ok := field[chunkID]
@@ -1017,7 +1003,7 @@ func RerankWithKNN(
 	tsim = TokenSimilarity(keywords, insTw, qb, language)
 	common.InfoCtx(ctx, "RerankWithKNN tsim", zap.Float64s("tsim", tsim))
 
-	// Build vector similarity from knnScores - matches Python's np.array([knn_scores.get(chunk_id, 0.0) for chunk_id in sres.ids])
+	// Build vector similarity slice from knnScores, defaulting missing chunk IDs to 0.0.
 	vsim = make([]float64, len(ids))
 	for i, chunkID := range ids {
 		vsim[i] = knnScores[chunkID] // Returns 0.0 if not found (Go map default)
@@ -1098,7 +1084,7 @@ func extractTagFeasMap(v interface{}) map[string]float64 {
 		return out
 	case []interface{}:
 		// The Infinity backend stores tag_feas as an array of single-key
-		// objects so its rankfeatures analyzer can invert the value (#22454);
+		// objects so its rankfeatures analyzer can invert the value;
 		// fold that shape back here for callers that read the raw column.
 		out := make(map[string]float64, len(t))
 		for _, entry := range t {

@@ -34,6 +34,7 @@ const Routes = {
   Skills: '/files/skills',
   ProfileSetting: '/profile-setting',
   Profile: '/profile',
+  Preferences: '/preferences',
   Api: '/api',
   Mcp: '/mcp',
   Team: '/team',
@@ -72,7 +73,6 @@ const Routes = {
   AdminServices: '/admin/services',
   AdminUserManagement: '/admin/users',
   AdminSandboxSettings: '/admin/sandbox-settings',
-  AdminWhitelist: '/admin/whitelist',
   AdminRoles: '/admin/roles',
   AdminMonitoring: '/admin/monitoring',
 };

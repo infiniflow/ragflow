@@ -35,6 +35,8 @@ func filterSearchResponse(*gin.Context, *[]map[string]interface{}, *[]map[string
 	return true
 }
 
+func (*ProviderHandler) requireModelProviderFeature(*gin.Context) bool { return true }
+
 func filterDifyRecords(context.Context, []difyRecord) error { return nil }
 
 func filterChunkResponse(_ context.Context, data any) (any, error) { return data, nil }
@@ -104,12 +106,6 @@ func (h *ProviderHandler) RemoveModelFromGroup(c *gin.Context) {
 
 func (h *StatsHandler) GetModelStats(c *gin.Context) { eeNotImplemented(c, "GetModelStats") }
 func (h *StatsHandler) GetGroupStats(c *gin.Context) { eeNotImplemented(c, "GetGroupStats") }
-
-// eeDocAnalyzers is the provider hook consumed by docAnalyzers. This tree
-// contributes no additional backends, so it reports an empty list.
-func eeDocAnalyzers(_ context.Context) []DocAnalyzerInfo {
-	return nil
-}
 
 func documentOperatorPermissions(context.Context, []*entity.DocumentListItem) (map[string]int32, error) {
 	return nil, nil

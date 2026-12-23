@@ -16,7 +16,6 @@
 
 declare namespace AdminService {
   export type LoginData = {
-    access_token: string;
     avatar: unknown;
     color_schema: 'Bright' | 'Dark';
     create_date: string;
@@ -39,6 +38,7 @@ declare namespace AdminService {
   };
 
   export type ListUsersItem = {
+    id: string;
     create_date: number;
     email: string;
     is_active: '0' | '1';
@@ -172,15 +172,6 @@ declare namespace AdminService {
 
   export type ResourceType = {
     resource_types: string[];
-  };
-
-  export type ListWhitelistItem = {
-    id: number;
-    email: string;
-    create_date: string;
-    create_time: number;
-    update_date: string;
-    update_time: number;
   };
 
   // Sandbox settings types

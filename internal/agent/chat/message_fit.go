@@ -25,16 +25,16 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// Message fitting (Python message_fit_in).
+// Message fitting (`message_fit_in`).
 //
 // This lives in the chat package rather than internal/agent/component so that
 // both component (which owns the production eino invoker) and its callers can
 // fit prompts without forming an import cycle — component cannot be imported
 // by the packages that also need component's own test doubles.
 
-// EffectiveContextLength returns maxLength if positive, otherwise 8192.
-// Mirrors Python's LLM.effective_context_length in PR #16413 — prevents
-// zero/negative context windows from silently trimming all prompt content.
+// EffectiveContextLength returns maxLength if positive, otherwise 8192,
+// preventing zero/negative context windows from silently trimming all prompt
+// content.
 func EffectiveContextLength(maxLength int) int {
 	if maxLength > 0 {
 		return maxLength
@@ -43,8 +43,7 @@ func EffectiveContextLength(maxLength int) int {
 }
 
 // ContextFitBudget returns 97% of the effective context length as the
-// token budget for message_fit_in. Mirrors Python's LLM.context_fit_budget
-// in PR #16413.
+// token budget for message_fit_in.
 func ContextFitBudget(maxLength int) int {
 	return int(float64(EffectiveContextLength(maxLength)) * 0.97)
 }
@@ -54,9 +53,8 @@ func ContextFitBudget(maxLength int) int {
 // non-empty text, or a real media payload. Returns an error string on failure,
 // empty string on success.
 //
-// Python requires len >= 2 because the system prompt is always injected
-// upstream; Go allows len >= 1 because the system message may be embedded
-// inside msgs (from buildMessagesWithImages) or absent entirely.
+// Allows len >= 1 because the system message may be embedded inside msgs
+// (from buildMessagesWithImages) or absent entirely.
 func validateFittedMessages(msgFit []schema.Message) string {
 	if len(msgFit) == 0 {
 		return "**ERROR**: message_fit_in produced insufficient messages for LLM"
@@ -75,8 +73,7 @@ func validateFittedMessages(msgFit []schema.Message) string {
 // something to work with: non-empty text, or a media payload with a url or
 // inline data. Parts merely EXISTING is not enough — a text-only turn whose
 // text the fitting trimmed away leaves a non-empty slice holding an empty text
-// part, and sending that turn would ask the model to answer nothing (Python's
-// validate_fitted_messages rejects an empty user content the same way).
+// part, and sending that turn would ask the model to answer nothing.
 func hasUsableContent(parts []schema.MessageInputPart) bool {
 	for _, p := range parts {
 		if p.Type == schema.ChatMessagePartTypeText {
@@ -117,9 +114,8 @@ func payloadCommons(p schema.MessageInputPart) []*schema.MessagePartCommon {
 // FitMessages applies message_fit_in semantics to the given messages and
 // validates that the result ends with a non-empty user turn. Returns the
 // fitted messages and an error string (empty on success).
-// Mirrors Python's LLM.fit_messages in PR #16413.
 func FitMessages(systemPrompt string, msgs []schema.Message, maxLength int) ([]schema.Message, string) {
-	// Deep-copy msgs (mirrors Python's deepcopy) to avoid mutating caller's slice.
+	// Deep-copy msgs to avoid mutating caller's slice.
 	// Copy the WHOLE message first: the fitted history must keep every field the
 	// model layer relies on (tool calls, tool ids, reasoning, extras, ...), which
 	// a Role/Content/parts literal would silently drop. Then deep-copy only the

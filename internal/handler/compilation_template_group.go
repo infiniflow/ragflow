@@ -55,6 +55,9 @@ func NewCompilationTemplateGroupHandler(svc *service.CompilationTemplateGroupSer
 //	@Success 200 {object} map[string]interface{}
 //	@Router /v1/compilation-template-groups [get]
 func (h *CompilationTemplateGroupHandler) List(c *gin.Context) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
@@ -99,9 +102,16 @@ func (h *CompilationTemplateGroupHandler) List(c *gin.Context) {
 //	@Success 200 {object} map[string]interface{}
 //	@Router /v1/compilation-template-groups/{group_id} [get]
 func (h *CompilationTemplateGroupHandler) Get(c *gin.Context) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 	id := c.Param("group_id")
 	group, err := h.compilationTemplateGroupService.GetSaved(c.Request.Context(), id)
 	if err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			common.RespondError(c, common.CodeForbidden, "Permission denied")
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -123,6 +133,17 @@ func (h *CompilationTemplateGroupHandler) Get(c *gin.Context) {
 func (h *CompilationTemplateGroupHandler) Save(c *gin.Context) {
 	common.StartOperationLog(c, "create_compilation_template_group")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+		return
+	}
+	user, errorCode, err := billingQuotaUser(c)
+	if err != nil {
+		common.RespondError(c, errorCode, err.Error())
+		return
+	}
+	if !billingEnforceApps(c, user.ID) {
+		return
+	}
 
 	var req service.GroupRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -154,6 +175,9 @@ func (h *CompilationTemplateGroupHandler) Save(c *gin.Context) {
 func (h *CompilationTemplateGroupHandler) Update(c *gin.Context) {
 	common.StartOperationLog(c, "update_compilation_template_group")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+		return
+	}
 
 	id := c.Param("group_id")
 	common.SetOperationResource(c, "compilation_template_group_id", id)
@@ -193,6 +217,49 @@ func (h *CompilationTemplateGroupHandler) Update(c *gin.Context) {
 	common.RespondSuccess(c, group, "success")
 }
 
+// ApplyOntologyFix applies one confirmed edit from the compile-quality ledger to
+// an ontology template (widen a declaration, or declare an observed property)
+// and saves it through the ordinary group-update path.
+//
+// The edit vocabulary is closed and validated server-side: the ledger proposes,
+// this endpoint is what decides whether the proposal is one the template can
+// take. Re-compiling the affected documents is the client's next step.
+//
+//	@Summary Apply one ontology template fix
+//	@Tags compilation template group
+//	@Security ApiKeyAuth
+//	@Param template_id path string true "compilation template id"
+//	@Router /compilation-templates/:template_id/ontology-fix [post]
+func (h *CompilationTemplateGroupHandler) ApplyOntologyFix(c *gin.Context) {
+	_, code, msg := GetUser(c)
+	if code != common.CodeSuccess {
+		common.RespondError(c, code, msg)
+		return
+	}
+	templateID := c.Param("template_id")
+	// The ledger applies what the reader selected as one batch, because the
+	// expensive part is the re-compile that follows it, not the edit. A single
+	// edit is accepted too, so one line can still be applied on its own.
+	var req struct {
+		Fixes []service.OntologyFixRequest `json:"fixes"`
+		service.OntologyFixRequest
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+		return
+	}
+	fixes := req.Fixes
+	if len(fixes) == 0 {
+		fixes = []service.OntologyFixRequest{req.OntologyFixRequest}
+	}
+	template, err := h.compilationTemplateGroupService.ApplyOntologyFixes(c.Request.Context(), templateID, fixes)
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, template, "success")
+}
+
 // Delete soft-deletes a compilation template group and its children.
 //
 //	@Summary Delete compilation template group
@@ -204,6 +271,9 @@ func (h *CompilationTemplateGroupHandler) Update(c *gin.Context) {
 func (h *CompilationTemplateGroupHandler) Delete(c *gin.Context) {
 	common.StartOperationLog(c, "delete_compilation_template_group")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+		return
+	}
 
 	id := c.Param("group_id")
 	common.SetOperationResource(c, "compilation_template_group_id", id)

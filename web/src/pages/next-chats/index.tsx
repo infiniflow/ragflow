@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { CardContainer } from '@/components/card-container';
 import { EmptyCardType } from '@/components/empty/constant';
 import { EmptyAppCard } from '@/components/empty/empty';
@@ -7,10 +23,14 @@ import { RenameDialog } from '@/components/rename-dialog';
 import { Button } from '@/components/ui/button';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import { Spin } from '@/components/ui/spin';
+import { useCanCreateChat } from '@/ee/pages/next-chats/chat-session-access';
+import { useShowPrivilegeDialog } from '@/ee/pages/next-chats/use-show-privilege-dialog';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useGoToPreviousPageOnEmpty } from '@/hooks/logic-hooks';
-import { useFetchChatList } from '@/hooks/use-chat-request';
-import { buildOwnersFilter } from '@/utils/list-filter-util';
+import {
+  useFetchChatFilters,
+  useFetchChatList,
+} from '@/hooks/use-chat-request';
 import { pick } from 'lodash';
 import { Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo } from 'react';
@@ -19,9 +39,10 @@ import { useSearchParams } from 'react-router';
 import { ChatCard } from './chat-card';
 import { useCreateChatDialog } from './hooks/use-create-chat';
 import { useRenameChat } from './hooks/use-rename-chat';
-import { useShowPrivilegeDialog } from '@/ee/pages/next-chats/use-show-privilege-dialog';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 
 export default function ChatList() {
+  const canCreateChat = useCanCreateChat();
   const {
     data,
     setPagination,
@@ -35,8 +56,16 @@ export default function ChatList() {
     loading,
   } = useFetchChatList();
   const { t } = useTranslation();
-  const owners = [
-    buildOwnersFilter(data?.chats ?? [], undefined, t('common.owner')),
+  const { data: filterData } = useFetchChatFilters();
+  const filters = [
+    {
+      field: 'owner',
+      list: filterData.filter.owner,
+      label: t('common.owner'),
+    },
+    ...buildPermissionFilterCollection(filterData.filter, t).filter(
+      (filter) => filter.list.length > 0,
+    ),
   ];
   const {
     initialChatName,
@@ -76,11 +105,19 @@ export default function ChatList() {
   const isCreate = searchParams.get('isCreate') === 'true';
   useEffect(() => {
     if (isCreate) {
-      handleShowCreateModal();
+      if (canCreateChat) {
+        handleShowCreateModal();
+      }
       searchParams.delete('isCreate');
       setSearchParams(searchParams);
     }
-  }, [isCreate, handleShowCreateModal, searchParams, setSearchParams]);
+  }, [
+    isCreate,
+    canCreateChat,
+    handleShowCreateModal,
+    searchParams,
+    setSearchParams,
+  ]);
 
   const {
     handleShowPrivilegeModal,
@@ -132,18 +169,20 @@ export default function ChatList() {
           <NavGroupListFilterBar
             onSearchChange={handleInputChange}
             searchString={searchString}
-            filters={owners}
+            filters={filters}
             value={filterValue}
             onChange={handleFilterSubmit}
           >
-            <Button
-              data-testid="create-chat"
-              size="icon"
-              onClick={handleShowCreateModal}
-              aria-label={t('chat.createChat')}
-            >
-              <Plus />
-            </Button>
+            {canCreateChat && (
+              <Button
+                data-testid="create-chat"
+                size="icon"
+                onClick={handleShowCreateModal}
+                aria-label={t('chat.createChat')}
+              >
+                <Plus />
+              </Button>
+            )}
           </NavGroupListFilterBar>
         </header>
 
@@ -180,7 +219,11 @@ export default function ChatList() {
               className="w-[480px] p-14"
               isSearch={Boolean(searchString)}
               type={EmptyCardType.Chat}
-              onClick={searchString ? undefined : handleShowCreateModal}
+              onClick={
+                canCreateChat && !searchString
+                  ? handleShowCreateModal
+                  : undefined
+              }
               testId="chats-empty-create"
             />
           </div>

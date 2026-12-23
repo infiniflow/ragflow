@@ -86,7 +86,6 @@
 
 - 2026-11-06 إصدار RAGFlow 1.0.0.
 - 2026-09-29 إصدار RAGFlow 1.0.0-rc1.
-
 - 2026-09-10 إضافة استيعاب محتوى الويب عبر خرائط المواقع.
 - 2026-08-19 إطلاق Knowledge Compilation لإنشاء Wiki وGraph وTree وPageIndex وMind Map وTimeline وSkills على مستوى المستند ومجموعة البيانات.
 - 2026-08-19 إطلاق Agentic RAG مع أوضاع التفكير Low وMedium وHigh وUltra.
@@ -169,7 +168,7 @@
 
    ```bash
    cd ragflow/docker
-   git checkout v1.0.0
+   git checkout v1.1.0
    docker compose -f docker-compose.yml up -d
    ```
 

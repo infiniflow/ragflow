@@ -116,15 +116,21 @@ func resolveDatasetScope(bound, requested []string) ([]string, error) {
 
 type documentScopeContextKey struct{}
 
-// withDocumentScope binds the chat's allowed documents to every agent tool call.
+// WithDocumentScope binds the chat's allowed documents to every agent tool call.
 // A non-nil empty scope allows no documents; nil leaves document search unrestricted.
-func withDocumentScope(ctx context.Context, ids []string) context.Context {
+func WithDocumentScope(ctx context.Context, ids []string) context.Context {
 	return context.WithValue(ctx, documentScopeContextKey{}, ids)
 }
 
+// DocumentScope returns the document IDs bound to ctx. Nil applies no document restriction.
+func DocumentScope(ctx context.Context) []string {
+	ids, _ := ctx.Value(documentScopeContextKey{}).([]string)
+	return ids
+}
+
 func resolveDocumentScope(ctx context.Context, requested []string) ([]string, error) {
-	bound, ok := ctx.Value(documentScopeContextKey{}).([]string)
-	if !ok || bound == nil {
+	bound := DocumentScope(ctx)
+	if bound == nil {
 		return requested, nil
 	}
 	if len(requested) == 0 {
@@ -143,8 +149,8 @@ func resolveDocumentScope(ctx context.Context, requested []string) ([]string, er
 }
 
 func intersectDocumentScope(ctx context.Context, ids []string) []string {
-	bound, ok := ctx.Value(documentScopeContextKey{}).([]string)
-	if !ok || bound == nil {
+	bound := DocumentScope(ctx)
+	if bound == nil {
 		return ids
 	}
 	allowed := make(map[string]struct{}, len(bound))
@@ -302,7 +308,7 @@ func snippetForMatches(content string, start, end int) (string, bool) {
 
 	// Align each edge, but never let alignment run away with the budget: a
 	// sentence-terminator-free tail would otherwise swallow a thousand runes.
-	wStart := snapToWordStart(runes, start-snippetMinContextRunes)
+	wStart := snapToWordStartAtMost(runes, start-snippetMinContextRunes, start)
 	if head := alignForwardToSentenceHead(runes, wStart); head <= start {
 		wStart = head
 	} else if prev := alignToSentenceStart(runes, wStart); prev < wStart {
@@ -323,7 +329,7 @@ func snippetForMatches(content string, start, end int) (string, bool) {
 			target = start
 		}
 		if target > wStart {
-			wStart = snapToWordStart(runes, target)
+			wStart = snapToWordStartAtMost(runes, target, start)
 		}
 		if head := alignForwardToSentenceHead(runes, wStart); head <= start {
 			wStart = head
@@ -422,6 +428,19 @@ func snapToWordStart(runes []rune, candidate int) int {
 		}
 	}
 	return candidate
+}
+
+// snapToWordStartAtMost is snapToWordStart that never moves past limit, the
+// first rune of the match. Text without spaces between words (kana, Han) has
+// no word start near candidate: snapToWordStart would scan forward to the next
+// space, which can lie past the match, and the window would lose the keyword.
+// Then the unsnapped candidate is kept, since cutting such text between two
+// characters is as good as any other cut.
+func snapToWordStartAtMost(runes []rune, candidate, limit int) int {
+	if s := snapToWordStart(runes, candidate); s <= limit {
+		return s
+	}
+	return min(max(candidate, 0), limit)
 }
 
 // alignForwardToSentenceHead returns the first sentence head at or after

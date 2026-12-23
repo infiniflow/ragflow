@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -9,11 +25,15 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 )
 
 func (s *DocumentService) ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
+	if err := service.CheckDatasetRole(ctx, permission.ActionRead); err != nil {
+		return nil, err
+	}
 	return s.ingestionTaskSvc.List(ctx, datasetID, page, pageSize)
 }
 
@@ -42,6 +62,9 @@ func (s *DocumentService) IngestDocuments(ctx context.Context, datasetID string,
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
+		if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+			return nil, err
+		}
 	}
 	responses, err := s.ingestionTaskSvc.CreateForDocuments(ctx, datasetID, docIDs)
 	if err != nil {
@@ -56,6 +79,10 @@ func (s *DocumentService) StopIngestionTasks(ctx context.Context, tasks []string
 }
 
 func (s *DocumentService) RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error) {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		_, permissionErr := permissionresponse.Normalize(err)
+		return nil, permissionErr
+	}
 	userID := permission.UserIDFromContext(ctx)
 	return s.ingestionTaskSvc.RemoveMany(ctx, tasks, &userID)
 }
@@ -113,7 +140,12 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 	}
 	validated := make([]validatedDoc, 0, len(req.DocIDs))
 	validatedIDs := make([]string, 0, len(req.DocIDs))
+	seenDocs := make(map[string]struct{}, len(req.DocIDs))
 	for _, docID := range req.DocIDs {
+		if _, seen := seenDocs[docID]; seen {
+			continue
+		}
+		seenDocs[docID] = struct{}{}
 		doc := docsByID[docID]
 		if doc == nil {
 			return common.CodeDataError, fmt.Errorf("document not found")
@@ -125,6 +157,14 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 		if err := service.CheckDocumentWrite(ctx, docID, doc.KbID, permission.OperationRun, ""); err != nil {
 			code, permissionErr := permissionresponse.Normalize(err)
 			return code, permissionErr
+		}
+		if run == string(entity.TaskStatusRunning) {
+			if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+				if errors.Is(err, license.ErrFeatureDisabled) {
+					return common.CodeForbidden, err
+				}
+				return common.CodeExceptionError, err
+			}
 		}
 		validated = append(validated, validatedDoc{doc, kb})
 		validatedIDs = append(validatedIDs, docID)
@@ -144,14 +184,18 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 		}
 
 		toStart := make([]validatedDoc, 0, len(validated))
+		skippedActive := make([]string, 0)
 		for _, vd := range validated {
 			task := taskMap[vd.doc.ID]
 			if task != nil && common.IsActiveTaskStatus(task.Status) {
 				common.Debug(fmt.Sprintf("skip document %s ingestion, active task status: %s", vd.doc.ID, task.Status))
+				skippedActive = append(skippedActive, fmt.Sprintf("%s(%s)", vd.doc.ID, task.Status))
+				req.Outcome.skip(vd.doc.ID)
 				continue
 			}
 			if !req.Delete && task != nil && task.Status == common.COMPLETED {
 				common.Debug(fmt.Sprintf("skip document %s ingestion, already completed and delete is false", vd.doc.ID))
+				req.Outcome.skip(vd.doc.ID)
 				continue
 			}
 			toStart = append(toStart, vd)
@@ -162,6 +206,21 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 		}
 
 		if len(toStart) == 0 {
+			// A row stuck in CREATED or SCHEDULED counts as active, so a request
+			// that names only such documents starts nothing. The caller still
+			// receives success for compatibility, so log the reason loudly. A
+			// CREATED row is unblocked by the startup recovery pass
+			// (ScheduleCreatedTasks); the stranded-task reconciler only
+			// republishes SCHEDULED rows, so it will not touch one left behind,
+			// for example after its run-identity check failed.
+			if len(skippedActive) > 0 {
+				const maxLogged = 20
+				shown := skippedActive
+				if len(shown) > maxLogged {
+					shown = shown[:maxLogged]
+				}
+				common.Warn(fmt.Sprintf("ingest started no task: %d document(s) already hold an active task %v", len(skippedActive), shown))
+			}
 			return common.CodeSuccess, nil
 		}
 
@@ -169,12 +228,17 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 			doc := vd.doc
 			kb := vd.kb
 			if err = s.StartParseDocuments(ctx, doc, kb, StartParseOptions{
-				ApplyKB:         req.ApplyKB,
-				RerunWithDelete: req.Delete,
+				ApplyKB:                 req.ApplyKB,
+				RerunWithDelete:         req.Delete,
+				ContinueOnRequestCancel: true,
 			}); err != nil {
 				common.Error(fmt.Sprintf("go side, doc %s, start parse", doc.ID), err)
+				if errors.Is(err, license.ErrFeatureDisabled) {
+					return common.CodeForbidden, err
+				}
 				return common.CodeExceptionError, err
 			}
+			req.Outcome.start(doc.ID)
 		}
 		return common.CodeSuccess, nil
 	}

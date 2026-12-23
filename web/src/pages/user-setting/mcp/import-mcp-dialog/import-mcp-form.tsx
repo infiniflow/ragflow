@@ -21,14 +21,8 @@ import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 
 import { FileUploader } from '@/components/file-uploader';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
+import { RAGFlowFormItem } from '@/components/ragflow-form';
+import { Form } from '@/components/ui/form';
 import { FileMimeType, Platform } from '@/constants/common';
 import { TagRenameId } from '@/constants/knowledge';
 import { IModalProps } from '@/interfaces/common';
@@ -65,23 +59,15 @@ export function ImportMcpForm({ hideModal, onOk }: IModalProps<any>) {
         className="space-y-6"
         id={TagRenameId}
       >
-        <FormField
-          control={form.control}
-          name="fileList"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('common.name')}</FormLabel>
-              <FormControl>
-                <FileUploader
-                  value={field.value}
-                  onValueChange={field.onChange}
-                  accept={{ '*.json': [FileMimeType.Json] }}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
+        <RAGFlowFormItem name="fileList">
+          {(field) => (
+            <FileUploader
+              value={field.value}
+              onValueChange={field.onChange}
+              accept={{ '*.json': [FileMimeType.Json] }}
+            />
           )}
-        />
+        </RAGFlowFormItem>
       </form>
     </Form>
   );

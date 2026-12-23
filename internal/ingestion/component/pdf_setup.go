@@ -1,0 +1,95 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package component
+
+import (
+	"strings"
+
+	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
+)
+
+// Configuration keys consumed by the PDF backend routing layer. The wire
+// format stays a map; these constants give the routing fields a single source
+// of truth so a misspelled key is a compile-time error rather than a silent
+// default.
+const (
+	keyParseMethod      = "parse_method"
+	keyLayoutRecognizer = "layout_recognizer"
+	keyPages            = "pages"
+)
+
+// pdfDispatchSetup is the normalized view of a parser setup used only by the
+// routing layer. The original map is retained so the execution layer keeps
+// reading every backend-specific field unchanged.
+type pdfDispatchSetup struct {
+	raw                      schema.ParserSetup
+	Method, Layout           string
+	MethodLower, LayoutLower string
+}
+
+func resolvePDFDispatchSetup(setup schema.ParserSetup) pdfDispatchSetup {
+	method := getStringOr(setup, keyParseMethod, "")
+	layout := getStringOr(setup, keyLayoutRecognizer, "")
+	return pdfDispatchSetup{
+		raw:         setup,
+		Method:      method,
+		Layout:      layout,
+		MethodLower: strings.ToLower(strings.TrimSpace(method)),
+		LayoutLower: strings.ToLower(strings.TrimSpace(layout)),
+	}
+}
+
+// backendSelector is the shared selector view: layout_recognizer takes
+// precedence over parse_method, with the latter as the legacy fallback.
+type backendSelector struct {
+	setup pdfDispatchSetup
+}
+
+func newBackendSelector(setup schema.ParserSetup) backendSelector {
+	return backendSelector{setup: resolvePDFDispatchSetup(setup)}
+}
+
+func (b backendSelector) method() string      { return b.setup.Method }
+func (b backendSelector) methodLower() string { return b.setup.MethodLower }
+func (b backendSelector) layoutLower() string { return b.setup.LayoutLower }
+
+func (b backendSelector) candidate() string {
+	if strings.TrimSpace(b.setup.Layout) != "" {
+		return b.setup.Layout
+	}
+	return b.setup.Method
+}
+
+func (b backendSelector) isUUIDProbeCandidate() bool {
+	candidate := b.candidate()
+	return candidate != "" && !parser.IsPDFParseMethod(candidate)
+}
+
+// modelRef builds the model reference handed to a backend resolver. A
+// resolved UUID always wins; a composite selector is forwarded only for
+// backends that accept it (PaddleOCR deliberately accepts UUIDs only).
+func (b backendSelector) modelRef(byUUID, uuidOnly bool) string {
+	candidate := b.candidate()
+	if byUUID {
+		return candidate
+	}
+	if !uuidOnly && strings.Contains(candidate, "@") {
+		return candidate
+	}
+	return ""
+}

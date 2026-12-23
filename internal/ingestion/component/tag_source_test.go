@@ -25,6 +25,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestBoundedTagCacheEvictsOldest(t *testing.T) {
@@ -107,7 +108,7 @@ func TestBoundedTagCacheEvictionSurvivesRecentDrift(t *testing.T) {
 // AggregateTags treat "the database blipped" as "the file was deleted", skip it
 // for a document-only source and report an incomplete vocabulary as success.
 func TestIsTagSourceNotFoundExcludesDatabaseFailures(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

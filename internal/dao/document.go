@@ -128,13 +128,38 @@ type DocumentListOptions struct {
 	Name               string
 	DocIDs             []string
 	DocIDFilterApplied bool
-	AccessScope        *permission.QueryScope
-	CreateTimeFrom     int64
-	CreateTimeTo       int64
-	OrderBy            string
-	Desc               bool
-	Offset             int
-	Limit              int
+	// ParentPath, when non-nil, restricts the list to documents whose source
+	// directory is exactly this folder ("" = the source root). It is only set
+	// for folder navigation over a zero-copy source.
+	ParentPath     *string
+	AccessScope    *permission.QueryScope
+	CreateTimeFrom int64
+	CreateTimeTo   int64
+	OrderBy        string
+	Desc           bool
+	Offset         int
+	Limit          int
+}
+
+// SourceDirectoryCount is one distinct source folder and how many documents it
+// (directly) holds.
+type SourceDirectoryCount struct {
+	Dir   string `gorm:"column:source_dir"`
+	Total int64  `gorm:"column:total"`
+}
+
+// ListSourceDirectoryCounts groups a dataset's documents by their source folder.
+func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string) ([]SourceDirectoryCount, error) {
+	var rows []SourceDirectoryCount
+	err := db.WithContext(ctx).Model(&entity.Document{}).
+		Select("source_dir, COUNT(*) AS total").
+		Where("kb_id = ? AND source_dir IS NOT NULL AND source_dir <> ''", kbID).
+		Group("source_dir").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // ListByKBID list documents by knowledge base ID
@@ -355,6 +380,26 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 	return ids, nil
 }
 
+// ListValidDocumentIDsByKBID pages the enabled documents of one dataset in
+// ascending id order.
+//
+// It deliberately does not join file2document: a resync must cover documents
+// that carry no file attachment, which the list-with-options query would drop.
+func (dao *DocumentDAO) ListValidDocumentIDsByKBID(ctx context.Context, db *gorm.DB, kbID string, offset, limit int) ([]string, error) {
+	var ids []string
+	query := db.WithContext(ctx).Table("document").
+		Select("document.id").
+		Where("document.kb_id = ? AND document.status = ?", kbID, string(entity.StatusValid)).
+		Order("document.id ASC")
+	if limit > 0 {
+		query = query.Offset(offset).Limit(limit)
+	}
+	if err := query.Scan(&ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualified bool, ingestionStatus string) *gorm.DB {
 	column := func(name string) string {
 		if qualified {
@@ -381,6 +426,13 @@ func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualifie
 	}
 	if opts.Name != "" {
 		query = query.Where(column("name")+" = ?", opts.Name)
+	}
+	if opts.ParentPath != nil {
+		if strings.TrimSpace(*opts.ParentPath) == "" {
+			query = query.Where("(" + column("source_dir") + " IS NULL OR " + column("source_dir") + " = '')")
+		} else {
+			query = query.Where(column("source_dir")+" = ?", strings.TrimSpace(*opts.ParentPath))
+		}
 	}
 	// The document ID clause is not gated on DocIDFilterApplied here: with the
 	// flag false and IDs present, applying them narrows the query instead of
@@ -510,7 +562,7 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 	return result, nil
 }
 
-// ListParserConfigsByKBIDs returns each dataset's distinct document
+// ListParserConfigsByKBIDs returns each readable document's distinct
 // parser_config that declares a tag source file, keyed by dataset ID.
 //
 // Because parser_config is a LONGTEXT column and also carries per-document
@@ -519,9 +571,12 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 // by `parser_config LIKE '%tag_file_id%'` drops the vast majority of
 // documents that carry no tag configuration before distinct deduplication,
 // avoiding OOM and slow queries on large datasets.
-func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs []string) (map[string][]entity.JSONMap, error) {
+func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs, documentIDs []string) (map[string][]entity.JSONMap, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
+	}
+	if len(documentIDs) == 0 {
+		return map[string][]entity.JSONMap{}, nil
 	}
 	var rows []struct {
 		KbID         string         `gorm:"column:kb_id"`
@@ -529,7 +584,7 @@ func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.D
 	}
 	query := db.WithContext(ctx).Table("document").
 		Distinct("kb_id", "parser_config").
-		Where("kb_id IN ?", kbIDs)
+		Where("kb_id IN ? AND id IN ?", kbIDs, documentIDs)
 	if db.Dialector.Name() == "sqlite" {
 		query = query.Where("CAST(parser_config AS TEXT) LIKE '%tag_file_id%'")
 	} else {

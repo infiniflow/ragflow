@@ -127,7 +127,7 @@ func slicePositionsByTextRatio(raw json.RawMessage, startRatio, endRatio float64
 // falls back to the source matrix so it keeps its preview instead of none.
 // When the total weight is not positive every piece falls back the same way.
 // Shared by the Token path (chunkFromItem/splitOversizedText) and the General
-// path (sliceGeneralSplitPieces) so the three stay mirrored.
+// path (appendGeneralSplitPieces) so the three stay mirrored.
 func slicePositionsByCounts(pdfSrc, posSrc json.RawMessage, counts []int) ([]json.RawMessage, []json.RawMessage) {
 	pdfOut := make([]json.RawMessage, len(counts))
 	posOut := make([]json.RawMessage, len(counts))

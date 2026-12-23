@@ -14,9 +14,14 @@
  *  limitations under the License.
  */
 
+import {
+  ImageStrategy,
+  withPipelineImageDefaults,
+} from '@/components/chunker-image-schema';
+import { Operator } from '@/constants/agent';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
-import { mergeOperatorFormWithPrefilledVisionModel } from '@/utils/pipeline-operator';
+import { mergePipelineOperatorForm } from '@/utils/pipeline-operator';
 import { memo, useCallback, useMemo } from 'react';
 import { FieldErrors } from 'react-hook-form';
 import PipelineOperatorForm from './pipeline-operator-form';
@@ -61,24 +66,26 @@ const PipelineOperatorTabs = ({
     if (!operatorValues) {
       return nodes;
     }
-    return nodes.map((node) => {
-      const operatorId = getOperatorId(node);
-      const values = operatorValues[operatorId];
-      if (!values || typeof values !== 'object') {
-        return node;
-      }
-      return {
-        ...node,
-        data: {
-          ...node.data,
-          form: mergeOperatorFormWithPrefilledVisionModel(
-            operatorId,
-            node.data?.form,
-            values,
-          ),
-        },
-      };
-    });
+    return withPipelineImageDefaults(
+      nodes.map((node) => {
+        const operatorId = getOperatorId(node);
+        const values = operatorValues[operatorId];
+        if (!values || typeof values !== 'object') {
+          return node;
+        }
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            form: mergePipelineOperatorForm(
+              node.data.label,
+              node.data?.form,
+              values,
+            ),
+          },
+        };
+      }),
+    );
   }, [nodes, operatorValues, getOperatorId]);
 
   const getTabValue = useCallback(
@@ -90,9 +97,35 @@ const PipelineOperatorTabs = ({
 
   const handleValuesChange = useCallback(
     (node: RAGFlowNodeType) => (values: any) => {
-      onOperatorValuesChange(getOperatorId(node), values);
+      // Omitting the key restores the template default, even on an inactive tab.
+      const save = (target: RAGFlowNodeType, form: Record<string, any>) => {
+        const id = getOperatorId(target);
+        const template = nodes.find((n) => getOperatorId(n) === id);
+        const reset =
+          template?.data.form?.image_strategy === ImageStrategy.References &&
+          form?.image_strategy === undefined;
+        onOperatorValuesChange(
+          id,
+          reset ? { ...form, image_strategy: ImageStrategy.Standard } : form,
+        );
+      };
+      save(node, values);
+      if (node.data.label !== Operator.Parser) return;
+      // Inactive tabs are unmounted. Clear a now-invalid saved strategy even
+      // when the user saves directly from the parser tab.
+      const updated = mergedNodes.map((n) =>
+        n === node ? { ...n, data: { ...n.data, form: values } } : n,
+      );
+      withPipelineImageDefaults(updated).forEach((next, i) => {
+        if (
+          updated[i].data.form?.image_strategy &&
+          !next.data.form?.image_strategy
+        ) {
+          save(next, next.data.form);
+        }
+      });
     },
-    [getOperatorId, onOperatorValuesChange],
+    [getOperatorId, onOperatorValuesChange, mergedNodes, nodes],
   );
 
   return (
