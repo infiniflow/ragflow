@@ -471,6 +471,25 @@ func TestBoundRunSQL(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
+		"SELECT * FROM t LIMIT (5)",
+		"SELECT * FROM t LIMIT ABS(5)",
+		"SELECT * FROM t LIMIT COALESCE(5, 10)",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("bounded parenthesized/function LIMIT must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM t FETCH FIRST NULL ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST (5) ROWS ONLY",
+		"SELECT * FROM t FETCH NEXT COALESCE(5, 10) ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST ALL ROWS ONLY",
+	} {
+		if got, err := boundRunSQL(query, 1024); err == nil {
+			t.Errorf("unsupported FETCH count must be rejected: %q -> %q", query, got)
+		}
+	}
+	for _, query := range []string{
 		"SELECT fetch FROM t",
 		"SELECT * FROM t WHERE fetch = 1",
 		"SELECT t.fetch first FROM t",
