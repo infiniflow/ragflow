@@ -184,13 +184,13 @@ type origin struct {
 // position appears exactly once. A merged cell (ColSpan/RowSpan > 1) occupies
 // its origin slot and the engulfed positions become Covered markers pointing
 // back at the origin; overlapping spans clamp rather than double-count. A row
-// that is genuinely shorter than the widest row is NOT padded with empty cells
-// (a real gap stays a shorter row), but a row can be extended by Covered
-// markers produced by an ancestor's rowspan so the grid stays dense. Trailing
-// rows that carry no cell at all (neither a real cell nor a Covered marker)
-// are trimmed. Spans are clamped to the surviving grid so a stored
-// ColSpan/RowSpan never exceeds the positions it actually owns (mirrors
-// AnyDoc's GridBuilder).
+// that is genuinely shorter than the widest row keeps its trailing gap ragged
+// (not padded with empty cells), but interior gaps before an ancestor rowspan
+// continuation are materialized as empty cells so the Covered marker lands at
+// its logical column index. Trailing rows that carry no cell at all (neither a
+// real cell nor a Covered marker) are trimmed. Spans are clamped to the
+// surviving grid so a stored ColSpan/RowSpan never exceeds the positions it
+// actually owns (mirrors AnyDoc's GridBuilder).
 //
 // The grid width is computed by a pre-pass that walks the same placement rules
 // the main grid build uses, so it counts columns an ancestor rowspan still
@@ -254,10 +254,9 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 	for r, row := range rows {
 		// Size this row to its OWN column count, not the whole-table width: a
 		// wide row elsewhere must not make every short row allocate megabytes
-		// of unused backing capacity. The exact cell count for the row is the
-		// sum of each real cell's colspan plus the ancestor rowspan markers
-		// already recorded in covered[r] — distinct positions, so the total is
-		// exact and append never over-grows the slice.
+		// of unused backing capacity. The real-colspan sum plus covered markers
+		// is a lower bound once interior gaps before a rowspan continuation are
+		// padded; append grows the slice if needed.
 		realCols := 0
 		for _, c := range row {
 			realCols += spanOf(c.ColSpan)
@@ -277,11 +276,18 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 			}
 			if ci >= len(row) {
 				// No more real cells in this source row, but an ancestor's
-				// rowspan may still own columns further right: keep advancing
-				// so those Covered markers are emitted instead of stopping
-				// early (which would drop a rowspan continuation and break the
-				// dense-grid invariant).
-				col++
+				// rowspan may still own columns further right. Advance to the
+				// next covered column, padding any skipped gap columns with
+				// empty cells so the Covered marker is appended at its logical
+				// column index (consumers index rows by column). Trailing gaps
+				// with no later Covered marker stay ragged.
+				next := nextCoveredCol(covered[r], col)
+				if next < 0 {
+					break
+				}
+				for ; col < next; col++ {
+					grid[r] = append(grid[r], entity.TableCell{})
+				}
 				continue
 			}
 			c := row[ci]
@@ -308,12 +314,10 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 			}
 			col += cs
 		}
-		// Rows are NOT padded to a uniform width: a row that genuinely has
-		// fewer cells than the widest row keeps its actual (ragged) length so
-		// CellTexts() reproduces the legacy row-major Rows exactly. Only
-		// merged cells (colspan/rowspan) introduce Covered markers; a real
-		// gap is simply a shorter row, which both the consumer text view and
-		// HTML render handle without padding artifacts.
+		// Rows are NOT padded to a uniform width: trailing gaps stay ragged.
+		// Interior gaps are padded only when needed to position an ancestor
+		// rowspan continuation at its logical column; otherwise a row keeps
+		// its actual length.
 	}
 	// Clamp stored spans to the grid so every claimed position is backed.
 	for r := range grid {

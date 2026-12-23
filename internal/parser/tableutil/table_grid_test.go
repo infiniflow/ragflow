@@ -153,6 +153,70 @@ func TestGridRowspanKeepsContinuationRow(t *testing.T) {
 	}
 }
 
+// A ragged row shorter than an ancestor rowspan's column must pad only the
+// gap columns before that continuation, so the Covered marker lands at its
+// logical column index instead of shifting left and losing the rowspan value.
+func TestGridRaggedGapBeforeRowspanContinuation(t *testing.T) {
+	td, err := ParseTableHTML(`<table>
+<tr><th>H0</th><th>H1</th><th>H2</th><th>H3</th></tr>
+<tr><td>a</td><td>b</td><td>c</td><td rowspan="2">D</td></tr>
+<tr><td>x</td></tr>
+</table>`)
+	if err != nil || td == nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(td.Grid) != 3 {
+		t.Fatalf("grid rows=%d want 3", len(td.Grid))
+	}
+	last := td.Grid[2]
+	if len(last) != 4 {
+		t.Fatalf("row2 width=%d want 4: %+v", len(last), last)
+	}
+	if last[0].Text != "x" || last[1].Text != "" || last[2].Text != "" {
+		t.Fatalf("row2 gap cells wrong: %+v", last)
+	}
+	if !last[3].Covered || last[3].OriginRow != 1 || last[3].OriginCol != 3 {
+		t.Fatalf("row2 continuation must be Covered at c3 origin (1,3): %+v", last[3])
+	}
+	wantRows := [][]string{{"H0", "H1", "H2", "H3"}, {"a", "b", "c", "D"}, {"x", "", "", "D"}}
+	if got := ResolveRows(td, RowsTable); !reflect.DeepEqual(got, wantRows) {
+		t.Fatalf("RowsTable=%v want %v", got, wantRows)
+	}
+	rendered := RenderTableHTML(td)
+	roundTrip, err := ParseTableHTML(rendered)
+	if err != nil || roundTrip == nil {
+		t.Fatalf("round-trip parse: %v", err)
+	}
+	if got := ResolveRows(roundTrip, RowsTable); !reflect.DeepEqual(got, wantRows) {
+		t.Fatalf("round-trip RowsTable=%v want %v", got, wantRows)
+	}
+}
+
+// A header-row origin that continues into a ragged data row keeps its
+// continuation at the header column instead of clamping to the row slice.
+func TestGridHeaderRowspanContinuationAfterGap(t *testing.T) {
+	td, err := ParseTableHTML(`<table>
+<tr><td>H0</td><td>H1</td><td>H2</td><td rowspan="2">D</td></tr>
+<tr><td>x</td></tr>
+</table>`)
+	if err != nil || td == nil {
+		t.Fatalf("parse: %v", err)
+	}
+	row1 := td.Grid[1]
+	if len(row1) != 4 {
+		t.Fatalf("row1 width=%d want 4: %+v", len(row1), row1)
+	}
+	if !row1[3].Covered || row1[3].OriginRow != 0 || row1[3].OriginCol != 3 {
+		t.Fatalf("row1 continuation must be Covered at c3 origin (0,3): %+v", row1[3])
+	}
+	// Header-origin spans are not stamped into data rows, but the column
+	// count stays aligned and rows remain dense.
+	want := [][]string{{"H0", "H1", "H2", "D"}, {"x", "", "", ""}}
+	if got := ResolveRows(td, RowsTable); !reflect.DeepEqual(got, want) {
+		t.Fatalf("RowsTable=%v want %v", got, want)
+	}
+}
+
 // An ancestor rowspan shifts a later row's cells to the right. The grid width
 // must count the columns an ancestor rowspan occupies, otherwise the later
 // row's trailing real cells are dropped (silent data loss that also regresses
