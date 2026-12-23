@@ -86,7 +86,7 @@ func TestListIngestors(t *testing.T) {
 				tt.setup(c)
 			}
 
-			cmd, err := NewParser("LIST INGESTORS;").Parse(c.Config.CLIMode)
+			cmd, err := NewParser("LIST INGESTOR CLIENTS;").Parse(c.Config.CLIMode)
 			if err != nil {
 				t.Fatal(err)
 			}
