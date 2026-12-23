@@ -450,7 +450,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					perItem[i] = nil
 					continue
 				}
-				if itemDocType(items[i]) == "table" && tableDataOf(items[i]) != nil {
+				if tableDataOf(items[i]) != nil {
 					perItem[i] = splitTokenTable(items[i], c.param.ChunkTokenSize, upstream.DocID)
 					continue
 				}
@@ -551,7 +551,7 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 		}
 	}
 	for i, pieces := range perItem {
-		if itemDocType(items[i]) != "text" {
+		if itemDocType(items[i]) != "text" || tableDataOf(items[i]) != nil {
 			flush()
 			out = append(out, pieces...)
 			continue

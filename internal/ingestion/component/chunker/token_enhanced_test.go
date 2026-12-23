@@ -861,6 +861,69 @@ func TestTokenChunkerPDFCRLFChildPositionsFollowSourceText(t *testing.T) {
 	}
 }
 
+func TestTokenChunkerStructuredTableDispatchesWithoutDocType(t *testing.T) {
+	td := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Col"}, {Text: "Value"}},
+			{{Text: "r1"}, {Text: strings.Repeat("alpha ", 16)}},
+			{{Text: "r2"}, {Text: strings.Repeat("beta ", 16)}},
+			{{Text: "r3"}, {Text: strings.Repeat("gamma ", 16)}},
+		},
+	}
+
+	t.Run("bare delimiter mode", func(t *testing.T) {
+		chunks := invokeTokenChunks(t, map[string]any{
+			"chunk_token_size": 30,
+			"delimiters":       []string{"\n"},
+		}, map[string]any{
+			"name":          "table.xlsx",
+			"output_format": "json",
+			"json":          []map[string]any{{"table": td}},
+		})
+		if len(chunks) < 2 {
+			t.Fatalf("expected split table chunks when doc_type_kwd omitted, got %d: %#v", len(chunks), chunks)
+		}
+		for i, ck := range chunks {
+			if ck["doc_type_kwd"] != "table" {
+				t.Fatalf("chunk[%d] doc_type_kwd = %v, want table", i, ck["doc_type_kwd"])
+			}
+			txt, _ := ck["text"].(string)
+			if !strings.Contains(txt, "<th>Col</th>") {
+				t.Fatalf("chunk[%d] missing replicated header: %q", i, txt)
+			}
+		}
+	})
+
+	t.Run("custom delimiter mode", func(t *testing.T) {
+		chunks := invokeTokenChunks(t, map[string]any{
+			"chunk_token_size": 30,
+			"delimiters":       []string{"\n", "`---`"},
+		}, map[string]any{
+			"name":          "mixed.json",
+			"output_format": "json",
+			"json": []map[string]any{
+				{"text": "before"},
+				{"table": td},
+				{"text": "after"},
+			},
+		})
+		tableCount := 0
+		for _, ck := range chunks {
+			if ck["doc_type_kwd"] == "table" {
+				tableCount++
+				txt, _ := ck["text"].(string)
+				if !strings.Contains(txt, "<th>Col</th>") {
+					t.Fatalf("table chunk missing header: %q", txt)
+				}
+			}
+		}
+		if tableCount < 2 {
+			t.Fatalf("expected split table chunks in custom delimiter mode, got %d tables in %#v", tableCount, chunks)
+		}
+	})
+}
+
 func decodeChunkMatrix(t *testing.T, v any) [][]float64 {
 	t.Helper()
 	raw, err := json.Marshal(v)
