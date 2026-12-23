@@ -202,9 +202,11 @@ func main() {
 		}
 		version := match[1]
 		versions[version] = append(versions[version], file)
-		// The OSS PR can reserve the latest ID before the EE implementation lands.
+		// Complete an existing latest-version pair in either synchronization order.
 		completesBasePair := version == baseMax && expectedTag == "//go:build ee" &&
-			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"]
+			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"] ||
+			version == baseMax && expectedTag == "//go:build !ee" &&
+				baseFiles[strings.TrimSuffix(file, "_ee_stub.go")+"_ee.go"]
 		if !baseFiles[file] && version <= baseMax && !completesBasePair {
 			fail("%s: new migration version must be greater than %s", file, baseMax)
 		}
@@ -217,6 +219,9 @@ func main() {
 	for version, files := range versions {
 		sort.Strings(files)
 		if len(files) == 1 {
+			if strings.HasSuffix(files[0], "_ee.go") {
+				fail("%s: enterprise migrations require a matching _ee_stub.go file", files[0])
+			}
 			continue
 		}
 		if len(files) == 2 && strings.HasSuffix(files[0], "_ee.go") &&
