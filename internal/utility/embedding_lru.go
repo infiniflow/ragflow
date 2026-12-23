@@ -56,8 +56,9 @@ func buildKey(question, embeddingID string) string {
 // Returns the embedding and true if found, otherwise nil and false.
 func (lru *EmbeddingLRU) Get(question, embeddingID string) ([]float64, bool) {
 	key := buildKey(question, embeddingID)
-	lru.mu.RLock()
-	defer lru.mu.RUnlock()
+	// A cache hit updates the recency list, so Get needs the write lock.
+	lru.mu.Lock()
+	defer lru.mu.Unlock()
 
 	if elem, ok := lru.cache[key]; ok {
 		// Move to front (most recently used)

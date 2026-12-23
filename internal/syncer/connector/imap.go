@@ -679,7 +679,7 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 			}
 		case "text/html":
 			if htmlBody == "" {
-				htmlBody = imapHTMLToText(string(payload))
+				htmlBody = mailHTMLToText(string(payload))
 			}
 		}
 		return nil
@@ -738,8 +738,8 @@ func imapAttachmentExtension(filename string) string {
 	return ""
 }
 
-// imapHTMLToText flattens HTML into space-separated text.
-func imapHTMLToText(value string) string {
+// mailHTMLToText flattens HTML into space-separated text.
+func mailHTMLToText(value string) string {
 	document, err := xhtml.Parse(strings.NewReader(value))
 	if err != nil {
 		return htmlToText(value)
