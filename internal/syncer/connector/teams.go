@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -802,11 +803,15 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	thread = append(thread, replies...)
 
 	contents := []string{}
+	var plainTextIndices []int
 	contentType := "text"
 	var latest time.Time
 	for _, item := range thread {
 		text, ctype := item.bodyContent()
 		if text != "" {
+			if ctype == "text" {
+				plainTextIndices = append(plainTextIndices, len(contents))
+			}
 			contents = append(contents, text)
 		}
 		if ctype == "html" {
@@ -822,7 +827,6 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	}
 
 	joined := strings.Join(contents, "\n\n")
-	blob := []byte(joined)
 
 	snippet := strings.TrimSpace(strings.ReplaceAll(joined, "\n", " "))
 	if cut := common.TruncateRunes(snippet, 50); cut != snippet {
@@ -844,7 +848,16 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	extension := ".txt"
 	if contentType == "html" {
 		extension = ".html"
+		// Graph sets the body type per message. Escape plain text only in
+		// the HTML document, keeping the original display snippet above.
+		if len(plainTextIndices) != 0 {
+			for _, i := range plainTextIndices {
+				contents[i] = html.EscapeString(contents[i])
+			}
+			joined = strings.Join(contents, "\n\n")
+		}
 	}
+	blob := []byte(joined)
 	updatedAt := latest
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
