@@ -20,6 +20,10 @@ export type DocumentActionCellOverrides = {
   actionClassName?: string;
 };
 
+export type DocumentDrawingActionProps = {
+  record: IDocumentInfo;
+};
+
 export type DocumentPrivilegeActionProps = {
   record: IDocumentInfo;
   disabled: boolean;
@@ -29,10 +33,15 @@ const overrides: DocumentActionCellOverrides = {};
 
 /**
  * Enterprise seams for the document row actions. Open source keeps the upstream
- * hover-only controls and exposes no permission entry.
+ * hover-only controls and exposes no drawing or permission entry.
  */
 export function useDocumentActionCellOverrides(): DocumentActionCellOverrides {
   return overrides;
+}
+
+export function DocumentDrawingAction(_props: DocumentDrawingActionProps) {
+  void _props;
+  return null;
 }
 
 export function DocumentPrivilegeAction(_props: DocumentPrivilegeActionProps) {

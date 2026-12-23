@@ -47,6 +47,7 @@ jest.mock('@/utils/file-util', () => ({
 }));
 
 jest.mock('@/ee/pages/dataset/dataset/dataset-action-cell-seams', () => ({
+  DocumentDrawingAction: () => null,
   DocumentPrivilegeAction: () => null,
   useDocumentActionCellOverrides: () => ({}),
 }));

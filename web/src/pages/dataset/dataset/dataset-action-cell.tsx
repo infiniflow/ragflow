@@ -32,6 +32,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { DocumentType } from '@/constants/knowledge';
 import {
+  DocumentDrawingAction,
   DocumentPrivilegeAction,
   useDocumentActionCellOverrides,
 } from '@/ee/pages/dataset/dataset/dataset-action-cell-seams';
@@ -151,12 +152,7 @@ export function DatasetActionCell({
         actionClassName,
       )}
     >
-      <DocumentPrivilegeAction
-        record={record}
-        disabled={
-          !hasManagePermissionPermission(record.operator_permission ?? 0)
-        }
-      />
+      <DocumentDrawingAction record={record} />
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <MoreButton aria-label={t('knowledgeDetails.action')} />
@@ -209,6 +205,12 @@ export function DatasetActionCell({
               {t('common.download')}
             </DropdownMenuItem>
           )}
+          <DocumentPrivilegeAction
+            record={record}
+            disabled={
+              !hasManagePermissionPermission(record.operator_permission ?? 0)
+            }
+          />
           <DropdownMenuSeparator />
           <ConfirmDeleteDialog
             onOk={handleRemove}
