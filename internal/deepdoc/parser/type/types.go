@@ -23,7 +23,8 @@ package doctype
 import (
 	"context"
 	"image"
-	"unicode"
+
+	"ragflow/internal/utility/cjk"
 )
 
 // ── Pipeline types ────────────────────────────────────────────────────────
@@ -476,10 +477,9 @@ type Rectangular interface {
 	Bounds() (x0, y0, x1, y1 float64)
 }
 
-// IsCJK reports whether r is a CJK character.
-func IsCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		unicode.Is(unicode.Hiragana, r) ||
-		unicode.Is(unicode.Katakana, r) ||
-		unicode.Is(unicode.Hangul, r)
-}
+// IsCJK reports whether r is a CJK character (Han, Hiragana, Katakana or
+// Hangul). It is cjk.IsCJK, shared with the code outside deepdoc.
+var IsCJK = cjk.IsCJK
+
+// HasCJK reports whether s contains a CJK character.
+var HasCJK = cjk.HasCJK
