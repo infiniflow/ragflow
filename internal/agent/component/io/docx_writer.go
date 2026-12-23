@@ -248,7 +248,8 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 	for node := parent.FirstChild(); node != nil; node = node.NextSibling() {
 		switch n := node.(type) {
 		case *ast.Heading:
-			blocks = append(blocks, docxBlock{Text: inlinePDFText(n, source), HeadingLevel: n.Level})
+			// A break in a heading shows as a space, so drop it at the ends.
+			blocks = append(blocks, docxBlock{Text: strings.TrimSpace(inlinePDFText(n, source)), HeadingLevel: n.Level})
 		case *ast.List:
 			depth := 1
 			for ancestor := n.Parent(); ancestor != nil; ancestor = ancestor.Parent() {

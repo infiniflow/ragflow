@@ -242,6 +242,15 @@ func TestDOCXWriter_TableCellLineBreaks(t *testing.T) {
 	}
 }
 
+// TestDOCXWriter_HeadingEdgeLineBreaks: a break shows as a space in a Word
+// heading, so one at either end must not indent the heading.
+func TestDOCXWriter_HeadingEdgeLineBreaks(t *testing.T) {
+	blocks := markdownDOCXBlocks("# <br>one<br>two<br>")
+	if want := "one\ntwo"; len(blocks) != 1 || blocks[0].Text != want {
+		t.Errorf("blocks = %+v, want one heading with text %q", blocks, want)
+	}
+}
+
 // readZipFile returns the file body as a string, or ("", false) if the
 // file is not present.
 func readZipFile(t *testing.T, zr *zip.Reader, name string) (string, bool) {

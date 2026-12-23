@@ -141,7 +141,7 @@ func WritePDF(content string, opts PDFOptions) ([]byte, error) {
 			if bodyY > bodyTop {
 				bodyY += block.spaceBefore
 			}
-			if err := drawPDFTable(pdf, fonts, block.table, bodyX+block.indent, &bodyY, bodyWidth-block.indent, bodyBottom, opts.FontSize, newPage); err != nil {
+			if err := drawPDFTable(pdf, fonts, block.table, bodyX+block.indent, &bodyY, bodyWidth-block.indent, bodyTop, bodyBottom, opts.FontSize, newPage); err != nil {
 				return nil, err
 			}
 			bodyY += float64(opts.FontSize)
@@ -302,7 +302,7 @@ func normalizeMarkdownTableSeparators(content string) string {
 	return strings.Join(lines, "\n")
 }
 
-func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64, y *float64, width, bottom float64, fontSize int, newPage func() error) error {
+func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64, y *float64, width, top, bottom float64, fontSize int, newPage func() error) error {
 	columns := 0
 	for _, row := range rows {
 		columns = max(columns, len(row))
@@ -333,6 +333,7 @@ func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64
 	}
 	lineHeight := float64(fontSize) * 1.5
 	tableWidth := sumPDFWidths(cellWidths)
+	pageLines := max(1, int((bottom-top-8)/lineHeight))
 	for rowIndex, row := range rows {
 		wrapped := make([][]string, columns)
 		rowLines := 1
@@ -351,27 +352,31 @@ func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64
 				rowLines = max(rowLines, len(wrapped[column]))
 			}
 		}
-		rowHeight := float64(rowLines)*lineHeight + 8
-		if *y > 72 && *y+rowHeight > bottom {
-			pdf.Line(x, *y, x+tableWidth, *y)
-			if err := newPage(); err != nil {
-				return err
-			}
-		}
-		if rowIndex == 0 || *y == 72 {
-			pdf.Line(x, *y, x+tableWidth, *y)
-		}
-		columnX := x
-		for column, lines := range wrapped {
-			for line, text := range lines {
-				pdf.SetXY(columnX+4, *y+4+float64(fontSize)+float64(line)*lineHeight)
-				if err := drawPDFText(pdf, fonts, text, fontSize); err != nil {
-					return fmt.Errorf("PDF: draw table cell: %w", err)
+		// A row taller than a page is drawn in page-sized parts.
+		for start := 0; start < rowLines; start += pageLines {
+			end := min(start+pageLines, rowLines)
+			height := float64(end-start)*lineHeight + 8
+			if *y > top && *y+height > bottom {
+				pdf.Line(x, *y, x+tableWidth, *y)
+				if err := newPage(); err != nil {
+					return err
 				}
 			}
-			columnX += cellWidths[column]
+			if rowIndex == 0 || *y == top {
+				pdf.Line(x, *y, x+tableWidth, *y)
+			}
+			columnX := x
+			for column, lines := range wrapped {
+				for line := start; line < min(end, len(lines)); line++ {
+					pdf.SetXY(columnX+4, *y+4+float64(fontSize)+float64(line-start)*lineHeight)
+					if err := drawPDFText(pdf, fonts, lines[line], fontSize); err != nil {
+						return fmt.Errorf("PDF: draw table cell: %w", err)
+					}
+				}
+				columnX += cellWidths[column]
+			}
+			*y += height
 		}
-		*y += rowHeight
 		if rowIndex == 0 {
 			pdf.Line(x, *y, x+tableWidth, *y)
 		}
@@ -411,8 +416,16 @@ func sumPDFWidths(widths []float64) float64 {
 // cells, where a real newline would end the row.
 var htmlLineBreakRe = regexp.MustCompile(`(?i)^<br\s*/?>$`)
 
+// inlinePDFText returns the text of a block without its markup. Every <br> and
+// every Markdown hard break is one newline, also at the start or the end. The
+// source whitespace around them is dropped, as it is in HTML.
 func inlinePDFText(node ast.Node, source []byte) string {
+	var lines []string
 	var text strings.Builder
+	endLine := func() {
+		lines = append(lines, strings.TrimSpace(text.String()))
+		text.Reset()
+	}
 	_ = ast.Walk(node, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -420,26 +433,28 @@ func inlinePDFText(node ast.Node, source []byte) string {
 		switch n := node.(type) {
 		case *ast.Text:
 			text.Write(n.Text(source))
-			if n.SoftLineBreak() || n.HardLineBreak() {
+			if n.HardLineBreak() {
+				endLine()
+			} else if n.SoftLineBreak() {
 				text.WriteByte('\n')
 			}
 		case *ast.String:
 			text.Write(n.Text(source))
 		case *ast.RawHTML:
-			tag := n.Segments.At(0)
-			if !htmlLineBreakRe.Match(tag.Value(source)) {
-				break
+			// A tag that spans source lines has one segment per line.
+			var tag []byte
+			for i := 0; i < n.Segments.Len(); i++ {
+				segment := n.Segments.At(i)
+				tag = append(tag, segment.Value(source)...)
 			}
-			// A <br> at the end of a source line is one break, not two: the
-			// line's own soft break already adds it.
-			if next, ok := n.NextSibling().(*ast.Text); ok && next.Segment.IsEmpty() && next.SoftLineBreak() {
-				break
+			if htmlLineBreakRe.Match(tag) {
+				endLine()
 			}
-			text.WriteByte('\n')
 		}
 		return ast.WalkContinue, nil
 	})
-	return strings.TrimSpace(text.String())
+	endLine()
+	return strings.Join(lines, "\n")
 }
 
 func rawPDFBlockText(node ast.Node, source []byte) string {
