@@ -270,6 +270,9 @@ func (e *ExeSQLTool) ComponentSpec() ComponentSpec {
 		InputForm: map[string]any{
 			"sql": map[string]any{"name": "SQL", "type": "line"},
 		},
+		// A BIGINT or a large amount does not survive the float64 round trip:
+		// it is shown as 1.234567e+06 and loses digits above 2^53.
+		PreserveJSONNumbers: true,
 	}
 }
 
@@ -400,6 +403,9 @@ func renderExeSQLMarkdown(columns, rows, messageRows []any) string {
 		}
 		cells := make([]string, len(names))
 		for i, column := range names {
+			if row[column] == nil {
+				continue // NULL is an empty cell.
+			}
 			cells[i] = strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(row[column]), "|", "\\|"), "\n", "<br>")
 		}
 		fmt.Fprintf(&builder, "| %s |\n", strings.Join(cells, " | "))
