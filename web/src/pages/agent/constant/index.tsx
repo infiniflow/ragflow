@@ -449,6 +449,24 @@ export const initialOctenSearchValues = {
   },
 };
 
+export enum BattleTrainingOperation {
+  Ladder = 'ladder',
+  Bot = 'bot',
+  Matches = 'matches',
+  Live = 'live',
+}
+
+export const initialBattleTrainingValues = {
+  query: AgentGlobals.SysQuery,
+  operation: BattleTrainingOperation.Ladder,
+  bot_name: '',
+  top_n: 20,
+  outputs: {
+    formalized_content: { value: '', type: 'string' },
+    json: { value: [], type: 'Array<Object>' },
+  },
+};
+
 export enum GainflowFreshness {
   Any = 'any',
   Day = 'day',
@@ -1168,6 +1186,7 @@ export const RestrictedUpstreamMap = {
   [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.BattleTraining]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1239,6 +1258,7 @@ export const NodeMap = {
   [Operator.OctenSearch]: 'ragNode',
   [Operator.ExaSearch]: 'ragNode',
   [Operator.GainflowSearch]: 'ragNode',
+  [Operator.BattleTraining]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
