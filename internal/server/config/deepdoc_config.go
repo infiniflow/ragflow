@@ -31,6 +31,7 @@ func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 	c.deepdoc.Name = "deepdoc"
 	c.deepdoc.Host = "localhost"
 	c.deepdoc.Port = 9388
+	c.deepdoc.ModelDir = "models"
 
 	if v.IsSet("deepdoc.name") {
 		c.deepdoc.Name = v.GetString("deepdoc.name")
@@ -42,6 +43,10 @@ func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 
 	if v.IsSet("deepdoc.port") {
 		c.deepdoc.Port = v.GetInt("deepdoc.port")
+	}
+
+	if v.IsSet("model_dir") {
+		c.deepdoc.ModelDir = v.GetString("deepdoc.model_dir")
 	}
 
 	return nil
