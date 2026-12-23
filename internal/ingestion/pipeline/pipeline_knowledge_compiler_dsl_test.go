@@ -236,9 +236,6 @@ func TestKnowledgeCompilerDSL_ParamBinding(t *testing.T) {
 		t.Errorf("Extra = %v, want prompt=summarize", p.Extra)
 	}
 	// Defaults must be applied for fields the DSL omits.
-	if p.MaxWorkers != 4 {
-		t.Errorf("MaxWorkers default = %d, want 4", p.MaxWorkers)
-	}
 	if p.SimilarityThreshold != 0.99 {
 		t.Errorf("SimilarityThreshold default = %v, want 0.99", p.SimilarityThreshold)
 	}
@@ -248,13 +245,16 @@ func TestKnowledgeCompilerDSL_ParamBinding(t *testing.T) {
 	if p.Plan != nil {
 		t.Errorf("Plan = %v, want nil when omitted from DSL", *p.Plan)
 	}
+	if p.PlanEnabled() {
+		t.Error("PlanEnabled() = true, want false when omitted from DSL")
+	}
 
 	for _, tc := range []struct {
 		name string
 		plan bool
 	}{
-		{name: "mode_a", plan: false},
-		{name: "mode_b", plan: true},
+		{name: "entity_mode_no_plan", plan: false},
+		{name: "topic_mode_plan", plan: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := kc.ParseParam(map[string]any{

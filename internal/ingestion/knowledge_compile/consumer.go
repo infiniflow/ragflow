@@ -73,6 +73,10 @@ type Consumer struct {
 	pollInterval   time.Duration
 	sweepInterval  time.Duration
 	mergeThreshold float64 // KNN similarity threshold for "existing merged row is a duplicate"
+	// maxClaimAttempts bounds automatic retries of a failed dataset batch;
+	// claimRetryBackoff is the first retry delay (doubled per attempt, capped).
+	maxClaimAttempts  int
+	claimRetryBackoff time.Duration
 
 	mu    sync.Mutex
 	tombs map[string]map[string]uint64 // dataset -> docID -> delete marker (tombstone)
@@ -113,18 +117,20 @@ type rewriteScheduler interface {
 // rather than silently processing an empty dataset.
 func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 	c := &Consumer{
-		scheduler:      scheduler,
-		reader:         engineReader{},
-		writer:         engineWriter{},
-		factory:        defaultDeduperFactory,
-		contributions:  newWikiContributionStore(nil),
-		ttl:            2 * time.Minute,
-		heartbeat:      20 * time.Second,
-		pollInterval:   2 * time.Second,
-		sweepInterval:  30 * time.Second,
-		mergeThreshold: 0.85,
-		tombs:          map[string]map[string]uint64{},
-		rebuildPause:   map[string]bool{},
+		scheduler:         scheduler,
+		reader:            engineReader{},
+		writer:            engineWriter{},
+		factory:           defaultDeduperFactory,
+		contributions:     newWikiContributionStore(nil),
+		ttl:               2 * time.Minute,
+		heartbeat:         20 * time.Second,
+		pollInterval:      2 * time.Second,
+		sweepInterval:     30 * time.Second,
+		mergeThreshold:    0.85,
+		maxClaimAttempts:  defaultClaimMaxAttempts,
+		claimRetryBackoff: defaultClaimRetryBackoff,
+		tombs:             map[string]map[string]uint64{},
+		rebuildPause:      map[string]bool{},
 	}
 	// docLister reads the injected db at call time (see defaultDocLister), so it
 	// reflects whatever WithStorage configured after construction.
@@ -141,6 +147,11 @@ func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 // engine + db via WithStorage. The production ingestor must build it that way;
 // an unconfigured consumer fails fast on storage access, so this flag lets the
 // assembly point assert wiring before any batch is processed.
+const (
+	defaultClaimMaxAttempts  = 3
+	defaultClaimRetryBackoff = 30 * time.Second
+)
+
 func (c *Consumer) IsStorageConfigured() bool {
 	return c.storageConfigured
 }
@@ -296,15 +307,34 @@ func (c *Consumer) processClaim(ctx context.Context, cr ClaimResult) {
 		if errors.Is(batchErr, errClaimSuperseded) {
 			return
 		}
-		common.Error("knowledge_compile: batch processing failed, leaving batch for retry",
-			batchErr,
-			zap.String("dataset_id", datasetID),
-			zap.Int("entries", len(cr.Entries)))
-		if err := c.scheduler.SetError(ctx, datasetID, cr.Token, batchErr.Error()); err != nil {
-			common.Warn("knowledge_compile: failed to record error_msg",
-				zap.String("dataset_id", datasetID), zap.Error(err))
+		attempt, terminal, failErr := c.scheduler.FailClaim(ctx, datasetID, cr.Token, batchErr.Error(), c.maxClaimAttempts, c.claimRetryBackoff)
+		if failErr != nil && !errors.Is(failErr, ErrClaimTokenMismatch) {
+			common.Warn("knowledge_compile: failed to release claim",
+				zap.String("dataset_id", datasetID), zap.Error(failErr))
+			if err := c.scheduler.SetError(ctx, datasetID, cr.Token, batchErr.Error()); err != nil {
+				common.Warn("knowledge_compile: failed to record error_msg",
+					zap.String("dataset_id", datasetID), zap.Error(err))
+			}
 		}
-		if err := c.finishDatasetCompileLog(ctx, cr.Token, logTaskTypes, common.FAILED, batchErr.Error(), -1); err != nil {
+		message := batchErr.Error()
+		if terminal {
+			common.Error("knowledge_compile: batch processing failed permanently after retry budget",
+				batchErr,
+				zap.String("dataset_id", datasetID),
+				zap.Int("attempt", attempt),
+				zap.Int("max_attempts", c.maxClaimAttempts),
+				zap.Int("entries", len(cr.Entries)))
+			message = fmt.Sprintf("Knowledge compilation failed after %d attempts: %s", attempt, batchErr.Error())
+		} else {
+			common.Error("knowledge_compile: batch processing failed, requeued for retry",
+				batchErr,
+				zap.String("dataset_id", datasetID),
+				zap.Int("attempt", attempt),
+				zap.Int("max_attempts", c.maxClaimAttempts),
+				zap.Int("entries", len(cr.Entries)))
+			message = fmt.Sprintf("Knowledge compilation attempt %d/%d failed; retry scheduled: %s", attempt, c.maxClaimAttempts, batchErr.Error())
+		}
+		if err := c.finishDatasetCompileLog(ctx, cr.Token, logTaskTypes, common.FAILED, message, -1); err != nil {
 			common.Warn("knowledge_compile: failed to finalize dataset ingestion log",
 				zap.String("dataset_id", datasetID), zap.Error(err))
 		}
@@ -1184,7 +1214,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	mergedFinal = append(mergedFinal, newMerged...)
 	mergedFinal = append(mergedFinal, unmatched...)
 	mergedFinal, staleTopicIDs := mergeTopicProducts(tenant, kb, mergedFinal)
-	mergedFinal = refreshWikiProductVectors(ctx, tenant, mergedFinal)
+	mergedFinal = refreshWikiProductVectors(ctx, c.db, tenant, mergedFinal)
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.90, "writing_products", fmt.Sprintf("Writing %d merged products", len(mergedFinal)))
 	if err := c.withWriteLock(ctx, kb, token, func() error {
 		if err := c.writer.WriteMerged(ctx, tenant, kb, mergedFinal); err != nil {
@@ -1345,7 +1375,7 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 			}
 		}
 	}
-	if err := rewriteMergedWikiPages(ctx, tenant, merged, rewriteIndexes); err != nil {
+	if err := rewriteMergedWikiPages(ctx, c.db, tenant, merged, rewriteIndexes); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -1362,22 +1392,96 @@ the editing process.`
 // rewriteMergedWikiPages lets the LLM compose the final dataset-level page
 // after deterministic slug grouping has selected the evidence that belongs to
 // that page. The calls are independent and use the shared compiler pool.
-func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon.Product, indexes []int) error {
+// wikiTemplateModelRefs resolves the chat/embedding model ids configured by the
+// compilation template that produced these pages, falling back to the process
+// defaults when the template or its model fields are unavailable.
+func wikiTemplateModelRefs(ctx context.Context, db *gorm.DB, products []kccommon.Product, indexes []int) (string, string) {
+	if db == nil {
+		return "", ""
+	}
+	var llmID, embeddingModel string
+	visit := func(page kccommon.Product) bool {
+		for _, templateID := range kccommon.MetaStringSlice(page.Meta, "compilation_template_ids") {
+			templateID = strings.TrimSpace(templateID)
+			if templateID == "" {
+				continue
+			}
+			tmpl, err := dao.NewCompilationTemplateDAO().GetByID(ctx, db, templateID)
+			if err != nil || tmpl == nil {
+				continue
+			}
+			if llmID == "" {
+				if v, ok := tmpl.Config["llm_id"].(string); ok {
+					llmID = strings.TrimSpace(v)
+				}
+			}
+			if embeddingModel == "" {
+				if v, ok := tmpl.Config["embedding_model"].(string); ok {
+					embeddingModel = strings.TrimSpace(v)
+				}
+			}
+			if llmID != "" && embeddingModel != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if len(indexes) > 0 {
+		for _, idx := range indexes {
+			if idx >= 0 && idx < len(products) && visit(products[idx]) {
+				break
+			}
+		}
+	} else {
+		for _, page := range products {
+			if visit(page) {
+				break
+			}
+		}
+	}
+	return llmID, embeddingModel
+}
+
+func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pages []kccommon.Product, indexes []int) error {
 	if len(indexes) == 0 {
 		return nil
 	}
-	deps, err := kccommon.ResolveDeps(ctx, tenant, defaultLLMID, defaultEmbedding)
-	if err != nil {
-		return fmt.Errorf("resolve Wiki page rewrite dependencies: %w", err)
+	llmID, embeddingModel := wikiTemplateModelRefs(ctx, db, pages, indexes)
+	if llmID == "" {
+		llmID = defaultLLMID
 	}
-	if deps.Chat == nil {
-		return fmt.Errorf("Wiki page rewrite chat model is unavailable")
+	if embeddingModel == "" {
+		embeddingModel = defaultEmbedding
+	}
+	deps, err := kccommon.ResolveDeps(ctx, tenant, llmID, embeddingModel)
+	if err != nil || deps.Chat == nil {
+		common.Warn("knowledge_compile: Wiki page rewrite unavailable; keeping deterministic evidence merge",
+			zap.String("tenant_id", tenant), zap.Error(err))
+		return nil
+	}
+	contextLen := deps.ModelContextLen
+	if contextLen <= 0 {
+		contextLen = kccommon.DefaultLLMContextLength
+	}
+	outputReserve := deps.ModelMaxOutput
+	if outputReserve <= 0 {
+		outputReserve = 2048
+		if maxReserve := contextLen / 4; maxReserve < outputReserve {
+			outputReserve = maxReserve
+		}
+	}
+	inputBudget := contextLen - outputReserve - 64
+	if inputBudget < 256 {
+		common.Warn("knowledge_compile: Wiki page rewrite input budget unavailable; keeping deterministic evidence merge",
+			zap.String("tenant_id", tenant), zap.Int("context_window", contextLen), zap.Int("output_reserve", outputReserve))
+		return nil
 	}
 	jobs := make([]CompilerJob, 0, len(indexes))
 	for _, idx := range indexes {
 		idx := idx
 		jobs = append(jobs, func() error {
 			page := pages[idx]
+			slug := kccommon.MetaString(page.Meta, "slug")
 			prompt := fmt.Sprintf("PAGE TYPE: %s\nTITLE: %s\nTOPIC: %s\nENTITIES: %s\nSUMMARY: %s\n\nEVIDENCE MARKDOWN:\n%s",
 				kccommon.MetaString(page.Meta, "page_type"),
 				kccommon.MetaString(page.Meta, "title"),
@@ -1385,21 +1489,34 @@ func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon
 				strings.Join(kccommon.MetaStringSlice(page.Meta, "entity_names"), ", "),
 				kccommon.MetaString(page.Meta, "summary"),
 				page.Content)
+			if kccommon.EstimateTokens(wikiPageRewriteSystemPrompt+"\n"+prompt) > inputBudget {
+				common.Warn("knowledge_compile: Wiki page rewrite prompt exceeds model budget; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug),
+					zap.Int("estimated_tokens", kccommon.EstimateTokens(wikiPageRewriteSystemPrompt+"\n"+prompt)),
+					zap.Int("input_budget", inputBudget))
+				return nil
+			}
 			response, err := deps.Chat.Chat(ctx, kccommon.ChatRequest{
-				LLMID:        defaultLLMID,
+				LLMID:        llmID,
 				SystemPrompt: wikiPageRewriteSystemPrompt,
 				UserPrompt:   prompt,
 				Temperature:  floatPtr(0.1),
 			})
 			if err != nil {
-				return fmt.Errorf("rewrite Wiki page %q: %w", kccommon.MetaString(page.Meta, "slug"), err)
+				common.Warn("knowledge_compile: Wiki page rewrite failed; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
+				return nil
 			}
 			if response == nil {
-				return fmt.Errorf("rewrite Wiki page %q returned no response", kccommon.MetaString(page.Meta, "slug"))
+				common.Warn("knowledge_compile: Wiki page rewrite returned no response; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug))
+				return nil
 			}
 			content := kccommon.DeduplicateMarkdownBlocks(response.Content)
 			if content == "" {
-				return fmt.Errorf("rewrite Wiki page %q returned empty content", kccommon.MetaString(page.Meta, "slug"))
+				common.Warn("knowledge_compile: Wiki page rewrite returned empty content; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug))
+				return nil
 			}
 			pages[idx].Content = content
 			return nil
@@ -1521,11 +1638,18 @@ func buildTopicPagesByKey(pages []kccommon.Product, excludedIDs map[string]struc
 	return out
 }
 
-func refreshWikiProductVectors(ctx context.Context, tenant string, products []kccommon.Product) []kccommon.Product {
+func refreshWikiProductVectors(ctx context.Context, db *gorm.DB, tenant string, products []kccommon.Product) []kccommon.Product {
 	if len(products) == 0 {
 		return products
 	}
-	deps, err := kccommon.ResolveDeps(ctx, tenant, defaultLLMID, defaultEmbedding)
+	llmID, embeddingModel := wikiTemplateModelRefs(ctx, db, products, nil)
+	if llmID == "" {
+		llmID = defaultLLMID
+	}
+	if embeddingModel == "" {
+		embeddingModel = defaultEmbedding
+	}
+	deps, err := kccommon.ResolveDeps(ctx, tenant, llmID, embeddingModel)
 	if err != nil || deps.Embed == nil {
 		return products
 	}

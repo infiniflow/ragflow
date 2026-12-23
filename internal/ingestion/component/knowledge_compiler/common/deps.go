@@ -19,6 +19,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -234,12 +235,85 @@ type MapCheckpointStore interface {
 	Set(context.Context, string, string, time.Duration) bool
 }
 
+// BatchSubmitter fans out independent compiler jobs on the shared worker
+// pool. Production wiring supplies knowledge_compile.SubmitCompilerLLMJobs;
+// nil falls back to bounded local concurrency so direct package use never
+// silently serializes work.
+type BatchSubmitter func(ctx context.Context, jobs []func() error) error
+
+// RunBatches executes jobs with the configured submitter, or with a local
+// fail-fast concurrent runner when none is injected.
+func RunBatches(ctx context.Context, submit BatchSubmitter, jobs []func() error) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	if submit != nil {
+		return submit(ctx, jobs)
+	}
+	return runLocalBatches(ctx, jobs)
+}
+
+func runLocalBatches(ctx context.Context, jobs []func() error) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	jobCh := make(chan func() error)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				if runCtx.Err() != nil {
+					continue
+				}
+				if err := job(); err != nil {
+					recordErr(err)
+				}
+			}
+		}()
+	}
+	for _, job := range jobs {
+		select {
+		case <-runCtx.Done():
+			goto drain
+		case jobCh <- job:
+		}
+	}
+drain:
+	close(jobCh)
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
+}
+
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
 // internal/ingestion/task.
 type Deps struct {
 	// Progress is the fraction budget allocated to this compilation template.
 	Progress             progress.Window
+	BatchSubmitter       BatchSubmitter
 	MapCheckpoints       MapCheckpointStore
 	MapCheckpointAttempt int
 	Chat                 ChatInvoker

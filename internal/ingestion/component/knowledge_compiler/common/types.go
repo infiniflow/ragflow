@@ -100,12 +100,10 @@ type Param struct {
 	ChunksPerBatch int
 	// SimilarityThreshold defaults to 0.99 when not provided (see Defaults).
 	SimilarityThreshold   float64
-	MaxWorkers            int
 	EnableHistoricalDedup bool
-	// Plan selects the wiki compilation mode. nil means the DSL did not specify a
-	// mode, so template config may decide; the effective default is false
-	// (entity mode). true selects topic mode, which allows related identities to
-	// be merged during PLAN; both modes assign pages to MAP topics.
+	// Plan selects the wiki compilation mode: true is topic mode (LLM planner),
+	// false is entity mode (no planner). The template config's `mode`
+	// (entity/topic) maps onto this boolean in overlayTemplateConfig.
 	Plan *bool
 	// Extra carries arbitrary caller-provided overrides merged into the
 	// resolved template config.
@@ -129,7 +127,6 @@ type Param struct {
 // Defaults returns a Param populated with safe production fallbacks.
 func (p Param) Defaults() Param {
 	p.SimilarityThreshold = 0.99
-	p.MaxWorkers = 4
 	p.Extra = map[string]any{}
 	return p
 }
@@ -271,8 +268,6 @@ func ParseParam(m map[string]any) (Param, error) {
 	if v, ok := m["enable_historical_dedup"].(bool); ok {
 		p.EnableHistoricalDedup = v
 	}
-	// Keep presence separate from the boolean value: nil means template config may
-	// supply the mode, while an explicit false still overrides template plan:true.
 	if v, ok := m["plan"].(bool); ok {
 		p.Plan = &v
 	}
@@ -383,8 +378,8 @@ func numericValue(value any) (float64, bool) {
 	}
 }
 
-// PlanEnabled reports whether wiki topic mode is selected. An unset value
-// defaults to entity mode.
+// PlanEnabled reports whether wiki topic mode (the LLM planner) is selected.
+// An unset value defaults to entity mode (no plan).
 func (p Param) PlanEnabled() bool {
 	return p.Plan != nil && *p.Plan
 }

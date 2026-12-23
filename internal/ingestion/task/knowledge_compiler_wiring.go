@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -953,6 +955,7 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 		})
 
 		return kc.Deps{
+			BatchSubmitter:  knowledge_compile.SubmitCompilerLLMJobs,
 			Chat:            &kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB},
 			Embed:           embedder,
 			WikiPages:       &kcWikiPageStore{docEngine: kcWiringDeps.Engine},
@@ -1049,7 +1052,9 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 			if req.DisableRetry {
 				return call()
 			}
-			return appcommon.RetryWithBackoff(ctx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
+			budgetCtx, cancel := context.WithTimeout(ctx, kcChatTotalTimeout)
+			defer cancel()
+			return appcommon.RetryWithBackoff(budgetCtx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
 		}, func(m *models.ChatModel) string { return m.ModelID },
 		service.AuxChatFailoverCanRetry)
 	if err != nil {
@@ -1098,17 +1103,39 @@ func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 }
 
 // kcChatRetryMax bounds how many times a transient LLM transport failure is
-// retried. Each attempt may run up to the driver's HTTP timeout, so the count
-// stays small to avoid unbounded wall-clock latency inside one compile.
-const kcChatRetryMax = 5
+// retried. Each attempt may run up to kcChatAttemptTimeout, and all attempts
+// share kcChatTotalTimeout so one stalled call cannot hold a compile worker for
+// hours. Overridable via KC_CHAT_RETRY_MAX.
+var kcChatRetryMax = envPositiveInt("KC_CHAT_RETRY_MAX", 2)
 
-// kcChatAttemptTimeout bounds a single Chat call per retry attempt. It matches
-// the non-streaming provider deadline so the knowledge-compiler adapter does
-// not cancel a valid long-running response before the provider does.
-const kcChatAttemptTimeout = 20 * time.Minute
+// kcChatAttemptTimeout bounds a single Chat call per retry attempt.
+// Overridable via KC_CHAT_ATTEMPT_TIMEOUT (Go duration syntax).
+var kcChatAttemptTimeout = envDuration("KC_CHAT_ATTEMPT_TIMEOUT", 5*time.Minute)
+
+// kcChatTotalTimeout bounds the wall-clock time spent across every retry
+// attempt of one non-JSON Chat call. Overridable via KC_CHAT_TOTAL_TIMEOUT.
+var kcChatTotalTimeout = envDuration("KC_CHAT_TOTAL_TIMEOUT", 15*time.Minute)
 
 // kcChatRetryDelay is the initial exponential-backoff delay between retries.
 const kcChatRetryDelay = 2 * time.Second
+
+func envPositiveInt(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			return v
+		}
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
+}
 
 // kcEmbedder adapts model resolution to the knowledge_compiler Embedder seam.
 // Vectors are returned as []float32 to match the component's product schema.

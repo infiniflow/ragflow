@@ -96,16 +96,27 @@ func runCompilerJobs(ctx context.Context, jobs []CompilerJob) error {
 	if len(jobs) == 0 {
 		return nil
 	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	futures := make([]utility.WorkerPoolFuture[CompilerJob, struct{}], 0, len(jobs))
 	var firstErr error
 	for _, j := range jobs {
-		f, err := compilerPool.Submit(ctx, j)
+		job := j
+		wrapped := func() error {
+			err := job()
+			if err != nil {
+				cancel()
+			}
+			return err
+		}
+		f, err := compilerPool.Submit(runCtx, wrapped)
 		if err != nil {
 			// Pool stopped / ctx done before we could enqueue the rest:
 			// remember it and stop submitting; we still await what is queued.
 			if firstErr == nil {
 				firstErr = err
 			}
+			cancel()
 			break
 		}
 		futures = append(futures, f)

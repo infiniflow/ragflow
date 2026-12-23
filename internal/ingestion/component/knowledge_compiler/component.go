@@ -190,7 +190,9 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		specParam.Variant = variant
 		specParam.TemplateID = spec.ID
 		specParam.TemplateConfig = spec.Config
-		overlayTemplateConfig(&specParam, spec.Config)
+		if err := overlayTemplateConfig(&specParam, spec.Config); err != nil {
+			return nil, err
+		}
 		if specParam.EmbeddingModel == "" {
 			specParam.EmbeddingModel = datasetEmbeddingModelFromContext(ctx)
 		}
@@ -413,13 +415,19 @@ func narrowSpecs(specs []common.TemplateInfo, param common.Param) ([]common.Temp
 
 // overlayTemplateConfig layers scalar fields from the resolved template config
 // (the template "content") onto the param. For self-documenting defaults
-// (language, similarity_threshold, max_workers, enable_historical_dedup) the
-// config value wins when the param is unset. For llm_id / embedding_model, the
-// caller's per-call override always wins; the config only fills them in when
-// the caller left them empty.
-func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
+// (language, similarity_threshold, enable_historical_dedup) the config value
+// wins when the param is unset. For llm_id / embedding_model, the caller's
+// per-call override always wins; the config only fills them in when the caller
+// left them empty.
+//
+// Wiki mode is a single boolean: entity mode = no plan (false), topic mode =
+// plan (true). The template's canonical `mode` field maps onto Plan. It wins
+// over an old canvas snapshot that baked plan=false, while legacy template
+// configs that only carry plan/no_plan keep the original precedence against the
+// DSL plan override.
+func overlayTemplateConfig(param *common.Param, cfg map[string]any) error {
 	if cfg == nil {
-		return
+		return nil
 	}
 	if v, ok := cfg["language"].(string); ok && v != "" {
 		param.Language = v
@@ -427,13 +435,16 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
 	if v, ok := cfg["similarity_threshold"].(float64); ok && v > 0 {
 		param.SimilarityThreshold = v
 	}
-	if v, ok := cfg["max_workers"].(float64); ok && int(v) > 0 {
-		param.MaxWorkers = int(v)
-	}
 	if v, ok := cfg["enable_historical_dedup"].(bool); ok {
 		param.EnableHistoricalDedup = v
 	}
-	if param.Plan == nil {
+	modePlan, modeSet, err := wikiPlanFromTemplateMode(cfg)
+	if err != nil {
+		return err
+	}
+	if modeSet {
+		param.Plan = &modePlan
+	} else if param.Plan == nil {
 		if v, ok := cfg["no_plan"].(bool); ok && v {
 			disabled := false
 			param.Plan = &disabled
@@ -449,6 +460,30 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
 	}
 	if v, ok := cfg["embedding_model"].(string); ok && v != "" && param.EmbeddingModel == "" {
 		param.EmbeddingModel = v
+	}
+	return nil
+}
+
+// wikiPlanFromTemplateMode maps the template's canonical `mode` (entity/topic)
+// onto the plan boolean. An empty mode means the template did not choose one.
+func wikiPlanFromTemplateMode(cfg map[string]any) (plan bool, set bool, err error) {
+	raw, ok := cfg["mode"]
+	if !ok || raw == nil {
+		return false, false, nil
+	}
+	value, isString := raw.(string)
+	if !isString {
+		return false, false, fmt.Errorf("knowledge_compiler: template mode must be a string")
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "":
+		return false, false, nil
+	case "entity":
+		return false, true, nil
+	case "topic":
+		return true, true, nil
+	default:
+		return false, false, fmt.Errorf("knowledge_compiler: unsupported wiki mode %q (expected entity or topic)", value)
 	}
 }
 

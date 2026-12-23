@@ -21,6 +21,7 @@ import "time"
 const (
 	WikiDirtyStatePending = "pending"
 	WikiDirtyStateRunning = "running"
+	WikiDirtyStateFailed  = "failed"
 )
 
 // WikiDocumentDirty is the durable trailing-edge debounce row for direct chunk
@@ -51,6 +52,7 @@ type WikiDocumentDirty struct {
 	ClaimOwner       string     `gorm:"column:claim_owner;size:64;not null;default:''" json:"claim_owner"`
 	ClaimExpiresAt   *time.Time `gorm:"column:claim_expires_at;default:null;index" json:"claim_expires_at"`
 	ErrorMsg         string     `gorm:"column:error_msg;type:text;not null" json:"error_msg"`
+	AttemptCount     int        `gorm:"column:attempt_count;not null;default:0" json:"attempt_count"`
 	CreatedAt        time.Time  `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 	UpdatedAt        time.Time  `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 }

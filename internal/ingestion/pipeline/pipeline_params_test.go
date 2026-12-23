@@ -868,7 +868,6 @@ func compilerDSL(t *testing.T) []byte {
 						"outputs":                       map[string]any{},
 						"compilation_template_group_id": "",
 						"llm_id":                        "",
-						"plan":                          false,
 					},
 				},
 			},
@@ -955,8 +954,8 @@ func TestBuildParserConfig_CompilerRuntimeParamsSurvive(t *testing.T) {
 	if params["thinking"] != "disabled" {
 		t.Errorf("expected thinking override to survive, got %#v", params)
 	}
-	if plan, ok := params["plan"].(bool); !ok || plan {
-		t.Errorf("expected DSL default plan=false to be baked in, got %#v", params["plan"])
+	if _, hasPlan := params["plan"]; hasPlan {
+		t.Errorf("compiler DSL must not bake plan; wiki mode comes from template config, got %#v", params["plan"])
 	}
 }
 
