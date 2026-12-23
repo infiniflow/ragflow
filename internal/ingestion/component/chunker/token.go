@@ -1565,11 +1565,11 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		if tagIdx < len(tags) && tags[tagIdx].start < offsets[q] && offsets[q] < tags[tagIdx].end {
 			tag := tags[tagIdx]
 			endTok := q
-			for endTok < len(tokens) && (offsets[endTok] < tag.end || splitsRune(text, offsets[endTok])) {
+			for endTok < len(tokens) && (offsets[endTok] < tag.end || isInsideRune(text, offsets[endTok])) {
 				endTok++
 			}
 			startTok := q
-			for startTok > p && (offsets[startTok] > tag.start || splitsRune(text, offsets[startTok])) {
+			for startTok > p && (offsets[startTok] > tag.start || isInsideRune(text, offsets[startTok])) {
 				startTok--
 			}
 			// Extend past the tag when the piece stays within budget, or when
@@ -1583,14 +1583,14 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 			} else {
 				q = startTok
 			}
-		} else if splitsRune(text, offsets[q]) {
+		} else if isInsideRune(text, offsets[q]) {
 			cut := q
-			for q > p && splitsRune(text, offsets[q]) {
+			for q > p && isInsideRune(text, offsets[q]) {
 				q--
 			}
 			if q == p {
 				// The budget is smaller than one rune: keep the rune whole.
-				for q = cut; splitsRune(text, offsets[q]); q++ {
+				for q = cut; isInsideRune(text, offsets[q]); q++ {
 				}
 			}
 		}
@@ -1604,10 +1604,10 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 	return out
 }
 
-// splitsRune reports whether a cut at byte offset i would fall inside a
-// multibyte rune of text. Bytes that are not part of a valid rune never count,
+// isInsideRune reports whether byte offset i of text falls inside a multibyte
+// rune. Bytes that are not part of a valid rune never count,
 // so malformed input cannot push a cut away from its token boundary.
-func splitsRune(text string, i int) bool {
+func isInsideRune(text string, i int) bool {
 	if i <= 0 || i >= len(text) || utf8.RuneStart(text[i]) {
 		return false
 	}
