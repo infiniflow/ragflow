@@ -431,7 +431,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 	if len(items) == 0 {
 		return emptyOutputs()
 	}
-	if isExplicitPDFInput(upstream, items) && hasPDFPositions(items) {
+	if hasPDFGeometry(items) {
 		items = sortPDFUnits(items)
 	}
 
@@ -454,14 +454,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					perItem[i] = splitTokenTable(items[i], c.param.ChunkTokenSize, upstream.DocID)
 					continue
 				}
-				if isTextParserSentenceFallback(upstream.FileType, c.param.Delimiters, items[i]) {
-					perItem[i] = splitTextParserSentences(items[i])
-				} else {
-					// A custom (backtick) delimiter is an explicit split
-					// instruction, not text to preserve: drop it like
-					// _split_text_by_pattern. Bare delimiters are retained losslessly.
-					perItem[i] = chunkFromItem(items[i], delimPattern, !customDelim)
-				}
+				perItem[i] = chunkFromItem(items[i], delimPattern, !customDelim)
 				src := items[i]
 				if customDelim && itemDocType(src) == "text" {
 					dropFigureDelimiters(&src, src.Text, delimPattern)
@@ -499,7 +492,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 	var flatSources [][]pdfSourceSpan
 	if !customDelim {
 		flat = attachTokenMediaContext(flat, c.param.TableContextSize, imageWindow, delimPattern, false)
-		trackSources := childrenPattern != nil && hasPDFPositions(flat)
+		trackSources := childrenPattern != nil && hasPDFGeometry(flat)
 		flat, flatSources = mergeUnitsWithSources(flat, c.param.ChunkTokenSize, c.param.OverlappedPercent, "", trackSources)
 	}
 
@@ -534,52 +527,6 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 	return map[string]any{
 		"chunks": schema.ChunkDocsToMaps(materialized),
 	}
-}
-
-// isTextParserSentenceFallback restores the semantic sentence units that the
-// shared TextParser used to emit. Parser boundaries remain owned by the
-// chunker: this only applies the text/code parser's default sentence grammar
-// before TokenChunker merges units by its configured token budget.
-func isTextParserSentenceFallback(fileType string, delimiters []string, item schema.ChunkDoc) bool {
-	if itemDocType(item) != "text" || len(delimiters) != 1 || delimiters[0] != "\n" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(fileType)) {
-	case "txt", "py", "js", "java", "c", "cpp", "h", "php", "go", "ts", "sh", "cs", "kt", "sql":
-		return true
-	default:
-		return false
-	}
-}
-
-func splitTextParserSentences(item schema.ChunkDoc) []schema.ChunkDoc {
-	text := itemTextOrFallback(item)
-	// This path bypasses chunkFromItem, so it needs the same line-ending
-	// normalization the rest of the JSON path applies. Without it the pieces
-	// below — kept verbatim — would carry "\r" into the chunk text of a Windows
-	// document.
-	text = normalizeGeneralNewlines(text)
-	if !sentenceDelimiter.MatchString(text) {
-		return []schema.ChunkDoc{buildChunkDoc(item, "text", text, "", "")}
-	}
-	parts := splitSentencesLossless(text)
-	out := make([]schema.ChunkDoc, 0, len(parts))
-	for _, part := range parts {
-		// Keep each sentence piece exactly as split, delimiter included. The
-		// merge that follows joins units with an empty separator because every
-		// unit is expected to carry its own trailing delimiter (the same
-		// contract splitByDelim keeps for bare delimiters); trimming the
-		// delimiter here glued the sentences together — a .txt/.py/.js item with
-		// the default "\n" delimiter lost every newline ("Alpha.Beta.Gamma.").
-		if part == "" {
-			continue
-		}
-		out = append(out, buildChunkDoc(item, "text", part, "", ""))
-	}
-	if len(out) == 0 {
-		return []schema.ChunkDoc{buildChunkDoc(item, "text", text, "", "")}
-	}
-	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -765,6 +712,7 @@ func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp, keepDelim bo
 	if ckType != "text" {
 		return []schema.ChunkDoc{buildChunkDoc(it, ckType, txt, "", "")}
 	}
+	txt = normalizeGeneralNewlines(txt)
 	if !hasActiveDelimiter(delimPattern) {
 		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
 	}

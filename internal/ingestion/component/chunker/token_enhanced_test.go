@@ -667,22 +667,39 @@ func TestTokenChunkerBareDelimiterMediaContextStaysLossless(t *testing.T) {
 	assertMaterializedMediaContext(t, tbl, "第一句。第二句。<table><tr><td>A</td></tr></table>")
 }
 
-func TestTokenChunkerDoesNotPDFSortUnnamedNonPDFOrSpreadsheet(t *testing.T) {
-	// Unnamed spreadsheet items carry [sheet, row_start, row_end, col_start, col_end]
-	// positions; TokenChunker must never sort them as PDF (page, top, left) boxes.
-	chunks := invokeTokenChunks(t, map[string]any{
-		"chunk_token_size": 512,
-	}, map[string]any{
-		"name":          "unnamed",
-		"output_format": "json",
-		"json": []map[string]any{
-			{"text": "first item", "doc_type_kwd": "text", "positions": [][]float64{{1, 1, 1, 5, 6}}},
-			{"text": "second item", "doc_type_kwd": "text", "positions": [][]float64{{1, 2, 2, 1, 2}}},
-		},
+func TestTokenChunkerPDFGeometryDrivenByDataShapeNotFileType(t *testing.T) {
+	t.Run("spreadsheet items are never sorted as PDF boxes", func(t *testing.T) {
+		chunks := invokeTokenChunks(t, map[string]any{
+			"chunk_token_size": 512,
+		}, map[string]any{
+			"name":          "unnamed",
+			"output_format": "json",
+			"json": []map[string]any{
+				{"text": "first item", "doc_type_kwd": "text", "sheet": "Sheet1", "sheet_index": 1, "positions": [][]float64{{1, 1, 1, 5, 6}}},
+				{"text": "second item", "doc_type_kwd": "text", "sheet": "Sheet1", "sheet_index": 1, "positions": [][]float64{{1, 2, 2, 1, 2}}},
+			},
+		})
+		if len(chunks) != 1 || chunks[0]["text"] != "first item\nsecond item" {
+			t.Fatalf("spreadsheet items were unexpectedly reordered: %#v", chunks)
+		}
 	})
-	if len(chunks) != 1 || chunks[0]["text"] != "first item\nsecond item" {
-		t.Fatalf("unnamed non-PDF items were unexpectedly reordered: %#v", chunks)
-	}
+
+	t.Run("layout-positioned JSON items sort in physical order regardless of file_type", func(t *testing.T) {
+		chunks := invokeTokenChunks(t, map[string]any{
+			"chunk_token_size": 512,
+		}, map[string]any{
+			"name":          "docling.json",
+			"file_type":     "json",
+			"output_format": "json",
+			"json": []map[string]any{
+				{"text": "page two", "doc_type_kwd": "text", "positions": [][]float64{{2, 10, 100, 10, 20}}},
+				{"text": "page one", "doc_type_kwd": "text", "positions": [][]float64{{1, 10, 100, 10, 20}}},
+			},
+		})
+		if len(chunks) != 1 || chunks[0]["text"] != "page one\npage two" {
+			t.Fatalf("layout-positioned items not ordered by page: %#v", chunks)
+		}
+	})
 }
 
 func TestTokenChunkerDecodeSkipsEagerTableHTMLMaterialization(t *testing.T) {

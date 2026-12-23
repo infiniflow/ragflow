@@ -58,20 +58,15 @@ func decodeChunkerFromUpstreamRaw(inputs map[string]any) (schema.ChunkerFromUpst
 	return out, nil
 }
 
-func isExplicitPDFInput(upstream schema.ChunkerFromUpstream, items []schema.ChunkDoc) bool {
-	ft := strings.ToLower(strings.TrimSpace(upstream.FileType))
-	if ft == "" {
-		ft = inferGeneralFileType(upstream)
-	}
-	if ft != "pdf" {
-		return false
-	}
+// hasPDFGeometry reports whether items carry PDF/layout position boxes rather
+// than spreadsheet row/column tuples, using data shape instead of file_type.
+func hasPDFGeometry(items []schema.ChunkDoc) bool {
 	for _, it := range items {
 		if hasSpreadsheetIdentity(it) {
 			return false
 		}
 	}
-	return true
+	return hasPDFPositions(items)
 }
 
 // splitTokenTable splits oversized TableData items via splitLargeTable and
