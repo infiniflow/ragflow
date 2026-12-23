@@ -232,7 +232,11 @@ func (e *ReplayEngine) Replay(ctx context.Context, cfg *ReplayConfig) (*ReplayRe
 			}
 			if substituted != nil {
 				payload.Result = substituted
-				replayEv.Payload, _ = jsonMarshal(payload)
+				encoded, err := jsonMarshal(payload)
+				if err != nil {
+					return nil, fmt.Errorf("encode substituted tool result: %w", err)
+				}
+				replayEv.Payload = encoded
 				replayEv.Seal()
 			}
 		}

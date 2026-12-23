@@ -18,7 +18,9 @@ package replay
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 
@@ -120,6 +122,29 @@ func TestReplayEngine_ToolOverride(t *testing.T) {
 	}
 	if result.OriginalLen != result.ReplayLen {
 		t.Fatalf("replay should have same length: %d vs %d", result.OriginalLen, result.ReplayLen)
+	}
+}
+
+func TestReplayEngine_ToolOverrideEncodingError(t *testing.T) {
+	ctx := t.Context()
+	store := events.NewMemoryEventStore()
+	rec := events.NewEventRecorder(store, events.WithTraceID("invalid-result"))
+	rec.RecordToolCall(ctx, "calc", nil, 2, 0, 0, "")
+	output := events.NewMemoryEventStore()
+
+	result, err := NewReplayEngine(store).Replay(ctx, &ReplayConfig{
+		TraceID:     "invalid-result",
+		OutputStore: output,
+		ToolOverride: func(string, map[string]any, any) (any, error) {
+			return math.NaN(), nil
+		},
+	})
+	var unsupported *json.UnsupportedValueError
+	if result != nil || !errors.As(err, &unsupported) {
+		t.Errorf("expected no replay and a JSON encoding error, got result %v, error %v", result, err)
+	}
+	if n, err := output.Length(ctx); err != nil || n != 0 {
+		t.Fatalf("expected no events in output store, got %d (err %v)", n, err)
 	}
 }
 
