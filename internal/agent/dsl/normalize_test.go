@@ -396,6 +396,265 @@ func TestNormalizeForCanvasCategorizeItemsPreserveUUID(t *testing.T) {
 	}
 }
 
+func TestNormalizeForCanvasCategorizeEdgeIDsEncodeHandleBoundary(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"b-a", "a"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"items": []any{
+					map[string]any{"name": "one", "uuid": "u", "to": []any{"b-a"}},
+					map[string]any{"name": "two", "uuid": "u-b", "to": []any{"a"}},
+				},
+			}},
+		},
+		"b-a": map[string]any{"name": "Message"},
+		"a":   map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	ids := map[string]bool{}
+	routes := map[string]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		id := edge["id"].(string)
+		if id == "" || ids[id] {
+			t.Errorf("missing or duplicate edge id %q", id)
+		}
+		ids[id] = true
+		routes[edge["sourceHandle"].(string)] = edge["target"].(string)
+	}
+	if routes["u"] != "b-a" || routes["u-b"] != "a" {
+		t.Fatalf("routes = %v, want u->b-a and u-b->a", routes)
+	}
+}
+
+func TestNormalizeForCanvasCategorizeEmptyDescriptionKeepsItems(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"a"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"items": []any{map[string]any{
+					"name":        "keep",
+					"uuid":        "item-uuid",
+					"description": "kept description",
+					"examples":    []any{map[string]any{"value": "example"}},
+					"to":          []any{"a"},
+				}},
+				"category_description": map[string]any{},
+			}},
+		},
+		"a": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	var form map[string]any
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] == "cat" {
+			form = node["data"].(map[string]any)["form"].(map[string]any)
+		}
+	}
+	items, _ := form["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v, want preserved keep item", items)
+	}
+	item := items[0].(map[string]any)
+	if item["name"] != "keep" || item["uuid"] != "item-uuid" || item["description"] != "kept description" {
+		t.Fatalf("item = %v", item)
+	}
+	if examples, _ := item["examples"].([]any); len(examples) != 1 {
+		t.Fatalf("examples = %v, want 1", item["examples"])
+	}
+	var handle string
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		if edge["target"] == "a" {
+			handle = edge["sourceHandle"].(string)
+		}
+	}
+	if handle != "item-uuid" {
+		t.Fatalf("route handle = %q, want item-uuid", handle)
+	}
+}
+
+func TestNormalizeForCanvasCategorizeDuplicateHandles(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"a", "b"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"items": []any{
+					map[string]any{"name": "one", "uuid": "dup", "to": []any{"a"}},
+					map[string]any{"name": "two", "uuid": "dup", "to": []any{"b"}},
+				},
+			}},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	var form map[string]any
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] == "cat" {
+			form = node["data"].(map[string]any)["form"].(map[string]any)
+		}
+	}
+	items := form["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v, want 2", items)
+	}
+	handles := map[string]string{}
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		handles[item["name"].(string)] = item["uuid"].(string)
+	}
+	if handles["one"] != "dup" || handles["two"] == "" || handles["two"] == "dup" {
+		t.Fatalf("duplicate supplied handles were not separated: %v", handles)
+	}
+	ids := map[string]bool{}
+	routes := map[string]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		id := edge["id"].(string)
+		if id == "" || ids[id] {
+			t.Errorf("missing or duplicate edge id %q", id)
+		}
+		ids[id] = true
+		routes[edge["sourceHandle"].(string)] = edge["target"].(string)
+	}
+	if routes[handles["one"]] != "a" || routes[handles["two"]] != "b" {
+		t.Fatalf("routes = %v, want %s->a and %s->b", routes, handles["one"], handles["two"])
+	}
+	if !reflect.DeepEqual(NormalizeForCanvas(in)["graph"], graph) {
+		t.Error("deriving duplicate-handle graph twice was not deterministic")
+	}
+}
+
+func TestNormalizeForCanvasCategorizeDuplicateDescriptionHandles(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"a", "b"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"category_description": map[string]any{
+					"one": map[string]any{"uuid": "dup", "to": []any{"a"}},
+					"two": map[string]any{"uuid": "dup", "to": []any{"b"}},
+				},
+			}},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	var form map[string]any
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] == "cat" {
+			form = node["data"].(map[string]any)["form"].(map[string]any)
+		}
+	}
+	items := form["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v, want 2", items)
+	}
+	handles := map[string]string{}
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		handles[item["name"].(string)] = item["uuid"].(string)
+	}
+	if handles["one"] != "dup" || handles["two"] == "" || handles["two"] == "dup" {
+		t.Fatalf("duplicate description handles were not separated: %v", handles)
+	}
+	routes := map[string]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		routes[edge["sourceHandle"].(string)] = edge["target"].(string)
+	}
+	if routes[handles["one"]] != "a" || routes[handles["two"]] != "b" {
+		t.Fatalf("routes = %v, want %s->a and %s->b", routes, handles["one"], handles["two"])
+	}
+}
+
+func TestNormalizeForCanvasCategorizeMergesItemsAndDescription(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"b", "c", "d"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"items": []any{
+					map[string]any{
+						"name":        "shared",
+						"uuid":        "shared-uuid",
+						"description": "item description",
+						"examples":    []any{"old"},
+						"to":          []any{"a"},
+					},
+					map[string]any{
+						"name":        "item-only",
+						"uuid":        "only-uuid",
+						"description": "only description",
+						"examples":    []any{map[string]any{"value": "kept"}},
+						"to":          []any{"b"},
+					},
+				},
+				"category_description": map[string]any{
+					"shared": map[string]any{
+						"description": "map description",
+						"examples":    []any{"new"},
+						"to":          []any{"c"},
+					},
+					"map-only": map[string]any{
+						"description": "map only description",
+						"examples":    []any{map[string]any{"value": "m"}},
+						"to":          []any{"d"},
+					},
+				},
+			}},
+		},
+		"b": map[string]any{"name": "Message"},
+		"c": map[string]any{"name": "Message"},
+		"d": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	var form map[string]any
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] == "cat" {
+			form = node["data"].(map[string]any)["form"].(map[string]any)
+		}
+	}
+	items := form["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("items = %v, want 3 (both item categories plus map-only)", items)
+	}
+	if items[0].(map[string]any)["name"] != "shared" || items[1].(map[string]any)["name"] != "item-only" || items[2].(map[string]any)["name"] != "map-only" {
+		t.Fatalf("item order = %v", items)
+	}
+	shared := items[0].(map[string]any)
+	if shared["uuid"] != "shared-uuid" || shared["description"] != "map description" {
+		t.Fatalf("shared item = %v", shared)
+	}
+	if examples, _ := shared["examples"].([]any); len(examples) != 1 || examples[0].(map[string]any)["value"] != "new" {
+		t.Fatalf("shared examples = %v", shared["examples"])
+	}
+	only := items[1].(map[string]any)
+	if only["uuid"] != "only-uuid" || only["description"] != "only description" {
+		t.Fatalf("item-only = %v", only)
+	}
+	if examples, _ := only["examples"].([]any); len(examples) != 1 || examples[0].(map[string]any)["value"] != "kept" {
+		t.Fatalf("item-only examples = %v", only["examples"])
+	}
+	mapOnly := items[2].(map[string]any)
+	mapHandle, _ := mapOnly["uuid"].(string)
+	if mapHandle == "" || mapHandle == "shared-uuid" || mapHandle == "only-uuid" || mapOnly["description"] != "map only description" {
+		t.Fatalf("map-only item = %v", mapOnly)
+	}
+	routes := map[string]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		routes[edge["sourceHandle"].(string)] = edge["target"].(string)
+	}
+	if routes["shared-uuid"] != "c" || routes["only-uuid"] != "b" || routes[mapHandle] != "d" {
+		t.Fatalf("routes = %v", routes)
+	}
+}
+
 func TestNormalizeRestoresLoopGroupsFromComponents(t *testing.T) {
 	in := loadFixture(t, "all.json")
 	wantParents := buildParentMap(in)

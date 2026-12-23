@@ -374,11 +374,16 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		}
 		nodes = append(nodes, node)
 
-		addEdge := func(dst, handle, prefix string) {
+		addEdge := func(dst, handle, prefix string, encodeHandleLength bool) {
 			id := "xy-edge__" + key + "-" + dst
 			if handle != "start" {
-				// Component IDs may contain hyphens or end in a handle name.
-				id = prefix + strconv.Itoa(len(key)) + "-" + key + "-" + handle + "-" + dst
+				// Component IDs and Categorize UUID handles may contain
+				// hyphens; length-prefix key/handle boundaries where needed.
+				id = prefix + strconv.Itoa(len(key)) + "-" + key + "-"
+				if encodeHandleLength {
+					id += strconv.Itoa(len(handle)) + "-"
+				}
+				id += handle + "-" + dst
 			}
 			edges = append(edges, map[string]any{
 				"id":           id,
@@ -391,15 +396,15 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		switch {
 		case name == "Switch":
 			addSwitchEdges(params, downstream, func(dst, handle string) {
-				addEdge(dst, handle, "xy-switch__")
+				addEdge(dst, handle, "xy-switch__", false)
 			})
 		case hasCategorize:
 			addCategorizeEdges(categorizeRoutes, downstream, func(dst, handle string) {
-				addEdge(dst, handle, "xy-categorize__")
+				addEdge(dst, handle, "xy-categorize__", true)
 			})
 		default:
 			for _, dst := range downstream {
-				addEdge(dst, "start", "")
+				addEdge(dst, "start", "", false)
 			}
 		}
 
@@ -491,69 +496,141 @@ func addCategorizeEdges(routes []categorizeRoute, downstream []string, addEdge f
 	}
 }
 
-// categorizeCanvasData converts the runtime category_description map into the
-// canvas items shape and returns each category's source-handle routes. The
-// front-end binds handles to item UUIDs; this keeps the derived graph
-// renderable and round-trippable without changing the runtime components.
+type categorizeCategory struct {
+	name           string
+	seed           string
+	uuid           string
+	description    string
+	hasDescription bool
+	examples       []any
+	hasExamples    bool
+	targets        []string
+}
+
+// categorizeCanvasData converts both runtime Categorize forms into the canvas
+// items shape and returns each category's source-handle routes. The runtime
+// accepts an ordered item list and/or a category_description map and merges
+// the latter over the former; this projection preserves item-only categories
+// and metadata while giving every category a distinct handle UUID.
 func categorizeCanvasData(key string, params map[string]any) ([]any, []categorizeRoute, bool) {
-	if raw, ok := params["category_description"].(map[string]any); ok {
-		names := make([]string, 0, len(raw))
-		for name := range raw {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		items := make([]any, 0, len(names))
-		routes := make([]categorizeRoute, 0, len(names))
-		for _, name := range names {
-			entry, _ := raw[name].(map[string]any)
-			handle, _ := entry["uuid"].(string)
-			if handle == "" {
-				handle = uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"\x00"+name)).String()
-			}
-			item := map[string]any{"name": name, "uuid": handle}
-			if desc, ok := raw[name].(string); ok {
-				item["description"] = desc
-			} else if desc, ok := entry["description"].(string); ok {
-				item["description"] = desc
-			}
-			if examples, ok := entry["examples"]; ok {
-				item["examples"] = categorizeExamples(examples)
-			}
-			items = append(items, item)
-			for _, target := range routeTargets(entry["to"]) {
-				routes = append(routes, categorizeRoute{handle: handle, target: target})
-			}
-		}
-		return items, routes, true
+	rawItems, hasItems := params["items"].([]any)
+	rawDesc, hasDesc := params["category_description"].(map[string]any)
+	if !hasItems && !hasDesc {
+		return nil, nil, false
 	}
-	if raw, ok := params["items"].([]any); ok {
-		items := make([]any, 0, len(raw))
-		routes := make([]categorizeRoute, 0, len(raw))
-		for i, rawItem := range raw {
+	categories := make([]*categorizeCategory, 0, len(rawItems)+len(rawDesc))
+	byName := make(map[string]*categorizeCategory, len(rawItems)+len(rawDesc))
+	if hasItems {
+		for i, rawItem := range rawItems {
 			entry, _ := rawItem.(map[string]any)
 			name, _ := entry["name"].(string)
 			if name == "" {
 				continue
 			}
-			handle, _ := entry["uuid"].(string)
-			if handle == "" {
-				handle = uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"\x00"+name+"\x00"+strconv.Itoa(i))).String()
+			category := &categorizeCategory{
+				name:    name,
+				seed:    key + "\x00" + name + "\x00" + strconv.Itoa(i),
+				targets: routeTargets(entry["to"]),
 			}
-			item := map[string]any{"name": name, "uuid": handle}
+			if handle, ok := entry["uuid"].(string); ok {
+				category.uuid = handle
+			}
 			if desc, ok := entry["description"].(string); ok {
-				item["description"] = desc
+				category.description = desc
+				category.hasDescription = true
 			}
 			if examples, ok := entry["examples"]; ok {
-				item["examples"] = categorizeExamples(examples)
+				category.examples = categorizeExamples(examples)
+				category.hasExamples = true
 			}
-			items = append(items, item)
-			for _, target := range routeTargets(entry["to"]) {
-				routes = append(routes, categorizeRoute{handle: handle, target: target})
+			categories = append(categories, category)
+			if _, seen := byName[name]; !seen {
+				byName[name] = category
 			}
 		}
-		return items, routes, true
 	}
-	return nil, nil, false
+	if hasDesc {
+		names := make([]string, 0, len(rawDesc))
+		for name := range rawDesc {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			category, exists := byName[name]
+			if !exists {
+				category = &categorizeCategory{
+					name: name,
+					seed: key + "\x00" + name,
+				}
+				categories = append(categories, category)
+				byName[name] = category
+			}
+			rawEntry := rawDesc[name]
+			if desc, ok := rawEntry.(string); ok {
+				category.description = desc
+				category.hasDescription = true
+				continue
+			}
+			entry, _ := rawEntry.(map[string]any)
+			if entry == nil {
+				continue
+			}
+			if category.uuid == "" {
+				if handle, ok := entry["uuid"].(string); ok {
+					category.uuid = handle
+				}
+			}
+			if desc, ok := entry["description"].(string); ok {
+				category.description = desc
+				category.hasDescription = true
+			}
+			if examples, ok := entry["examples"]; ok {
+				category.examples = categorizeExamples(examples)
+				category.hasExamples = true
+			}
+			if targets := routeTargets(entry["to"]); len(targets) > 0 {
+				category.targets = targets
+			}
+		}
+	}
+	usedHandles := make(map[string]bool, len(categories))
+	items := make([]any, 0, len(categories))
+	routes := make([]categorizeRoute, 0, len(categories))
+	for _, category := range categories {
+		handle := uniqueCategorizeHandle(category, usedHandles)
+		category.uuid = handle
+		item := map[string]any{"name": category.name, "uuid": handle}
+		if category.hasDescription {
+			item["description"] = category.description
+		}
+		if category.hasExamples {
+			item["examples"] = category.examples
+		}
+		items = append(items, item)
+		for _, target := range category.targets {
+			routes = append(routes, categorizeRoute{handle: handle, target: target})
+		}
+	}
+	return items, routes, true
+}
+
+func uniqueCategorizeHandle(category *categorizeCategory, used map[string]bool) string {
+	candidate := category.uuid
+	if candidate == "" {
+		candidate = uuid.NewSHA1(uuid.NameSpaceOID, []byte(category.seed)).String()
+	}
+	if !used[candidate] {
+		used[candidate] = true
+		return candidate
+	}
+	for salt := 0; ; salt++ {
+		seed := category.seed + "\x00" + strconv.Itoa(salt) + "\x00" + candidate
+		next := uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String()
+		if !used[next] {
+			used[next] = true
+			return next
+		}
+	}
 }
 
 func categorizeExamples(v any) []any {
