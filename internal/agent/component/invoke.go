@@ -217,7 +217,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		fromRef := map[string]bool{}
 		// explicitString records rows declaring type "string": their
 		// ref-resolved JSON-array text stays a string instead of
-		// embedding structurally (the #21953 parameter-type contract).
+		// embedding structurally (the parameter-type contract).
 		explicitString := map[string]bool{}
 		variables, _ := inputs["variables"].([]any)
 		for _, raw := range variables {
