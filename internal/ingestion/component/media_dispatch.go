@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Media dispatch runs image OCR, table structure recognition, optional vision
@@ -432,9 +432,8 @@ func describeImage(
 	// --- Optional VLM description ---
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
-	// setup's lang is not consulted here: it is an OCR engine input (see
-	// pdf_vision_dispatch.go) and its old implicit default was the subject of
-	// issue #20727.
+	// setup's lang is not consulted here because it is an OCR engine input
+	// (see pdf_vision_dispatch.go).
 	lang := resolveVisionLanguage(inputs, vision.language)
 	if tenantID == "" {
 		return "", []string{"image VLM enhancement skipped: tenant ID is missing"}

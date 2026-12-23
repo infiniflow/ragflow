@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -73,11 +73,9 @@ func normalizeXLSXParseMethod(raw string) string {
 		return "tcadp"
 	}
 	// "deepdoc" / "deepdoc parser" is the default spreadsheet parse_method
-	// (see schema.ParserParam.Defaults and the matching Python ParserParam),
-	// and the DSL templates ship "DeepDOC". Normalize to "" so the default
-	// Excelize/CSV path is taken by all three spreadsheet parsers, mirroring
-	// rag/flow/parser/parser.py:_spreadsheet which only special-cases
-	// "tcadp parser" and routes every other value to the default parser.
+	// (see schema.ParserParam.Defaults), and the DSL templates ship "DeepDOC".
+	// Normalize to "" so only "tcadp parser" is special-cased and every other
+	// value routes to the default local spreadsheet parser.
 	if method == "deepdoc" || method == "deepdoc parser" {
 		return ""
 	}
@@ -100,9 +98,7 @@ func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data 
 		// Continue with the local Excelize parser.
 	default:
 		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for XLSX; treat them as the default excelize path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for spreadsheet processing.
+		// are meaningless for XLSX; fall through to the default excelize path.
 	}
 
 	var sink *officeMediaSink

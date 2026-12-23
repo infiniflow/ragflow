@@ -45,9 +45,10 @@ class Chunk(Base):
         self.vector_similarity = 0.0
         self.term_similarity = 0.0
         self.positions = []
-        self.doc_type = ""
+        doc_type = res_dict.get("doc_type_kwd")
+        self.doc_type = doc_type if isinstance(doc_type, str) else ""
         for k in list(res_dict.keys()):
-            if k not in self.__dict__:
+            if k not in self.__dict__ and k not in ("compile_kwd", "source_doc_ids"):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 

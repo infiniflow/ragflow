@@ -25,8 +25,8 @@ func (p *Parser) parseDeepDocLoginUser() (*Command, error) {
 	cmd := NewCommand("deepdoc_login_user")
 
 	p.nextToken() // consume LOGIN
-	if p.curToken.Type != TokenUser {
-		return nil, fmt.Errorf("expected USER after LOGIN")
+	if p.curToken.Type != TokenAdmin {
+		return nil, fmt.Errorf("expected ADMIN after LOGIN")
 	}
 
 	p.nextToken()
@@ -420,6 +420,8 @@ func (p *Parser) parseDeepDocUseCommands() (*Command, error) {
 		return p.parseDeepDocUseIngestor()
 	case TokenSyncer:
 		return p.parseDeepDocUseSyncer()
+	case TokenDeepDoc:
+		return p.parseDeepDocUseDeepDoc()
 	default:
 		return nil, fmt.Errorf("expected MODEL or SKILL after USE")
 	}

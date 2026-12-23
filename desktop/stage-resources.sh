@@ -85,11 +85,12 @@ stage_conf() {
     cp -R "$conf_src/." "$conf_dest/"
   fi
   chmod -R u+w "$conf_dest"
-  # The two template catalogues seed the canvas_template table. They live under
-  # source directories a packaged app never ships, so they ride along inside conf/
-  # where findTemplateDirs resolves them from the executable.
-  copy_templates "$repo_root/internal/agent/templates" "$conf_dest/canvas_templates"
   copy_templates "$repo_root/internal/ingestion/pipeline/template" "$conf_dest/pipeline_templates"
+  # The built-in compilation templates (knowledge_graph, memory_facts, wiki, ...).
+  # memory_facts.yaml is what the memory pipeline extracts with; without this copy
+  # a clean install resolves the directory against the working directory, finds
+  # nothing, and extracts zero facts.
+  copy_templates "$repo_root/internal/ingestion/knowledge_compile/templates" "$conf_dest/knowledge_compile_templates"
   chmod -R u+w "$conf_dest"
   echo "stage-resources: conf/ $(du -sh "$conf_dest" | cut -f1)"
 }

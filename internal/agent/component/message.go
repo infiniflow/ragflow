@@ -23,8 +23,7 @@
 // Capabilities:
 //   - output_format rendering (html / Markdown / plain) via render.go
 //   - auto_play → TTS engine dispatch via internal/agent/audio
-//   - download extraction from inputs (the {doc_id, filename,
-//     mime_type} walk from Python's _extract_downloads)
+//   - download extraction from inputs ({doc_id, filename, mime_type} entries)
 //   - memory_save persistence via the registered MemorySaver
 //     (default stub returns ErrMemoryServiceMissing until a real
 //     implementation is wired at boot)
@@ -202,8 +201,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 
 	// A direct Agent→Message edge stores a lazy DeferredStream in the Agent
 	// output. Message is the owner of that stream: opening it here preserves
-	// Python's partial(async_generator) execution order and makes this node the
-	// only visible SSE producer.
+	// execution order and makes this node the only visible SSE producer.
 	resolved, streamed, streamErr := m.resolveDeferredTemplate(ctx, text, state)
 	if streamErr != nil {
 		return nil, streamErr
@@ -252,9 +250,9 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		runtime.EmitCanvasMessage(ctx, presented)
 	}
 
-	// Python's Message output schema always contains downloads, including an
-	// empty list. Keeping the key is also important for the full terminal
-	// output recorded in Canvas history between conversation turns.
+	// Always include `downloads` (even when empty) in the output schema so
+	// the full terminal output recorded in Canvas history remains consistent
+	// across conversation turns.
 	out := map[string]any{
 		"content":   rendered,
 		"downloads": downloads,
@@ -262,13 +260,11 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	safeResolved := compliance.FilterText(ctx, resolved)
 	safeRendered := compliance.FilterText(ctx, rendered)
 
-	// File export (the "Download file type" selector). Python's
-	// _convert_content receives the resolved, un-rendered content and
-	// converts it via pypandoc/pandas; each format writer owns its own
-	// markdown handling. Exporting the format-rendered string instead
-	// would double-process the body (html export would ship the escaped
-	// text as literal content). Failures are logged, never fatal —
-	// mirroring Python's try/except around the conversion.
+	// File export (the "Download file type" selector): pass the resolved,
+	// un-rendered content to exportMessageAttachment so each format writer owns
+	// its own markdown handling. Exporting the format-rendered string instead
+	// would double-process the body (html export would ship the escaped text as
+	// literal content). Failures are logged, never fatal.
 	if exportFmt := messageExportFormat(string(format)); exportFmt != "" && resolved != "" {
 		attachment, exportErr := exportMessageAttachment(ctx, exportFmt, safeResolved)
 		if exportErr != nil {
@@ -329,8 +325,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// flows.
 	//
 	// The effective memory IDs come from inputs (runtime override)
-	// or fall back to the DSL-declared m.memoryIDs. This matches
-	// the Python Message component, which saves whenever
+	// or fall back to the DSL-declared m.memoryIDs, saving whenever
 	// memory_ids is non-empty.
 	memIDs := extractMemoryIDs(inputs)
 	if len(memIDs) == 0 {
@@ -339,8 +334,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	if len(memIDs) > 0 {
 		userID := m.userID
 		// If userID is a canvas variable reference (e.g. "{cpn@user_id}"),
-		// resolve it against the current state. Mirrors Python's
-		// agent/component/message.py:569-571.
+		// resolve it against the current state.
 		if userID != "" && runtime.VarRefPattern.MatchString(userID) {
 			userID = runtime.ResolveTemplateForDisplay(userID, state)
 		}
@@ -666,8 +660,8 @@ func stringFromStateSys(state *runtime.CanvasState, key string) string {
 }
 
 // Stream resolves the message and emits the content chunk. The outer
-// Agent SSE handler owns the final [DONE] frame, matching Python's
-// agent_api.py rather than leaking a component-local done marker.
+// Agent SSE handler owns the final [DONE] frame rather than leaking a
+// component-local done marker.
 func (m *MessageComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	ch := make(chan map[string]any, 16)
 	go func() {

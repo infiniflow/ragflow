@@ -23,9 +23,9 @@ import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
+import { builtinParserOptions } from '@/hooks/use-parser-options';
 import {
   AgentListItem,
-  AgentListItemType,
   DSL,
   IAgentLogResponse,
   IAgentLogsRequest,
@@ -38,12 +38,12 @@ import {
   ITraceData,
   IWebhookTrace,
 } from '@/interfaces/database/agent';
-import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
+
 import { IAgentWebhookTraceRequest } from '@/interfaces/request/agent';
 import i18n from '@/locales/config';
 import { IInputs } from '@/pages/agent/interface';
 import { useGetSharedChatSearchParams } from '@/pages/next-chats/hooks/use-send-shared-message';
-import { compilationTemplateGroupService } from '@/services/compilation-template-group-service';
+
 import agentService, {
   createAgentSession,
   deleteAgentSession,
@@ -262,42 +262,6 @@ export const useFetchAgentListByPage = (canvasCategory?: string) => {
     },
     gcTime: 0,
     queryFn: async () => {
-      if (IS_DESKTOP_BUILD) {
-        // Desktop Studio keeps compilation templates and built-in ingestion
-        // pipelines, but has no workflow canvases and no generic /agents API.
-        if (canvasCategory === AgentListItemType.CompilationTemplateGroup) {
-          const { data } = await compilationTemplateGroupService.listGroups(
-            {
-              params: {
-                keywords: debouncedSearchString || '',
-                page: pagination.current,
-                page_size: pagination.pageSize,
-              },
-            },
-            true,
-          );
-          const groups = (data?.data?.groups ??
-            []) as unknown as ICompilationTemplateGroup[];
-          return {
-            canvas: groups.map((group) => ({
-              ...group,
-              type: AgentListItemType.CompilationTemplateGroup,
-            })) as unknown as AgentListItem[],
-            total: Number(data?.data?.total ?? groups.length),
-          };
-        }
-        if (canvasCategory === AgentCategory.DataflowCanvas) {
-          const { data } = await agentService.listAgents(
-            {
-              params: requestParams,
-            },
-            true,
-          );
-          return data?.data ?? { canvas: [], total: 0 };
-        }
-        return { canvas: [], total: 0 };
-      }
-
       const { data } = await agentService.listAgents(
         {
           params: requestParams,
@@ -1341,11 +1305,10 @@ export const useFetchBuiltinPipelines = (requestedAccessUserId?: string) => {
     },
   });
 
-  const options =
-    data?.canvas?.map((item) => ({
-      label: item.title,
-      value: item.id,
-    })) ?? [];
+  // options feeds the parser pickers, so it keeps the parsing family only; the
+  // catalog itself (data.canvas) also lists memory pipelines, which are canvases
+  // a user can open but never a parsing method.
+  const options = builtinParserOptions(data?.canvas);
 
   return { data, loading, isError, options };
 };

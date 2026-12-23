@@ -34,7 +34,11 @@ type SyncerConfig struct {
 }
 
 func (c *Config) ParseSyncerConfig(v *viper.Viper) error {
-	// Default Syncer config
+	// Default Syncer config. The packaged desktop app runs without a
+	// service_conf.yaml on some hosts, so the endpoint defaults must mirror
+	// conf/service_conf.yaml instead of remaining 0 (which disables it).
+	c.syncer.Host = "0.0.0.0"
+	c.syncer.Port = 9384
 	c.syncer.MaxConcurrentSyncs = 5
 
 	if !v.IsSet("file_syncer") {

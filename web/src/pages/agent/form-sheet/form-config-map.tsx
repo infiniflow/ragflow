@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import type { ComponentType } from 'react';
 import { Operator } from '../constant';
+import { ChunkerImageForm } from '../form/chunker-image-form';
 import AgentForm from '../form/agent-form';
 import ArXivForm from '../form/arxiv-form';
 import BeginForm from '../form/begin-form';
@@ -21,12 +38,15 @@ import InvokeForm from '../form/invoke-form';
 import IterationForm from '../form/iteration-form';
 import IterationStartForm from '../form/iteration-start-from';
 import KeenableForm from '../form/keenable-form';
+import MemoryMessageForm from '../form/memory-message-form';
 import SofyaForm from '../form/sofya-form';
 import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
 import Search1APIForm from '../form/search1api-form';
 import SearchApiForm from '../form/searchapi-form';
 import OctenForm from '../form/octen-form';
+import ExaForm from '../form/exa-form';
+import GainflowForm from '../form/gainflow-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
 import TinyFishSearchForm from '../form/tinyfish-form';
@@ -66,8 +86,6 @@ type OperatorFormConfig = {
   component: ComponentType<INextOperatorForm>;
 };
 
-// Not every operator has a config form (e.g. QAChunker/OneChunker/
-// PageChunker); consumers fall back to empty content.
 export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Begin]: {
     component: BeginForm,
@@ -116,6 +134,12 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.OctenSearch]: {
     component: OctenForm,
+  },
+  [Operator.ExaSearch]: {
+    component: ExaForm,
+  },
+  [Operator.GainflowSearch]: {
+    component: GainflowForm,
   },
   [Operator.TinyFishSearch]: {
     component: TinyFishSearchForm,
@@ -232,6 +256,11 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Tokenizer]: {
     component: TokenizerForm,
   },
+  [Operator.GroupTitleChunker]: { component: ChunkerImageForm },
+  [Operator.HierarchyTitleChunker]: { component: ChunkerImageForm },
+  [Operator.QAChunker]: { component: ChunkerImageForm },
+  [Operator.OneChunker]: { component: ChunkerImageForm },
+  [Operator.PageChunker]: { component: ChunkerImageForm },
   [Operator.GeneralChunker]: {
     component: (props: INextOperatorForm) => (
       <TokenChunkerForm {...props} isGeneralChunker />
@@ -256,6 +285,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.Compiler]: {
     component: CompilationForm,
+  },
+  [Operator.MemoryMessage]: {
+    component: MemoryMessageForm,
   },
   [Operator.DataOperations]: {
     component: DataOperationsForm,

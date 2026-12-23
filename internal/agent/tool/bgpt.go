@@ -28,8 +28,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const bgptToolName = "bgpt_search"
@@ -214,7 +214,7 @@ func buildBGPTReferences(envelope map[string]any) ([]map[string]any, []map[strin
 			continue
 		}
 		content := bgptDataImagePattern.ReplaceAllString(formatBGPTPaper(paper), "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

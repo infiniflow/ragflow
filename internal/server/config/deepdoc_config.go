@@ -21,9 +21,10 @@ import (
 )
 
 type DeepDocConfig struct {
-	Name string `mapstructure:"name"`
-	Host string `mapstructure:"host"`
-	Port int    `mapstructure:"port"`
+	Name     string `mapstructure:"name"`
+	Host     string `mapstructure:"host"`
+	Port     int    `mapstructure:"port"`
+	ModelDir string `mapstructure:"model_dir"`
 }
 
 func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
