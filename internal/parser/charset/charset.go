@@ -402,8 +402,9 @@ func extractCharsetHint(hint string) string {
 	}
 }
 
-// hasHZShiftedText reports whether data contains a complete ~{...~} HZ-GB-2312
-// shift sequence; a lone shift-in marker is not encoded text.
+// hasHZShiftedText reports whether data contains a non-empty ~{...~} HZ-GB-2312
+// shifted run, including a run left open at EOF (the x/text encoder emits that
+// form). A lone shift-in marker is not encoded text.
 func hasHZShiftedText(data []byte) bool {
 	for start := 0; ; {
 		i := bytes.Index(data[start:], []byte("~{"))
@@ -411,10 +412,15 @@ func hasHZShiftedText(data []byte) bool {
 			return false
 		}
 		i += start
-		if bytes.Index(data[i+2:], []byte("~}")) > 0 {
-			return true
+		rest := data[i+2:]
+		if end := bytes.Index(rest, []byte("~}")); end >= 0 {
+			if end > 0 {
+				return true
+			}
+			start = i + 4 // skip an empty ~{~} run
+			continue
 		}
-		start = i + 2
+		return len(rest) > 0
 	}
 }
 

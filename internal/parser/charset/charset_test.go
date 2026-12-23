@@ -288,6 +288,15 @@ func TestDecodeToUTF8_HTMLMetaCharset_SevenBitEscapeEncodings(t *testing.T) {
 				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
 			},
 		},
+		{
+			name:    "hz-gb-2312 shifted run open at EOF",
+			source:  `<html><head><meta charset="hz-gb-2312"></head><body>中文测试`,
+			charset: "hz-gb-2312",
+			label:   "hzgb2312",
+			encode: func(b []byte) ([]byte, error) {
+				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -438,6 +447,26 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 				t.Errorf("got (%q, %q), want the input unchanged as utf-8", out, label)
 			}
 		})
+	}
+}
+
+func TestHasHZShiftedText(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"lone shift-in", []byte("literal ~{"), false},
+		{"empty shift", []byte("~{~}"), false},
+		{"shift open at EOF", []byte("~{VPND2bJT"), true},
+		{"closed shift", []byte("~{VPND2bJT~}"), true},
+		{"empty shift before real shift", []byte("~{~}~{VPND2bJT"), true},
+		{"many shift-ins without shift-out", []byte(strings.Repeat("~{", 10000)), true},
+	}
+	for _, tc := range cases {
+		if got := hasHZShiftedText(tc.data); got != tc.want {
+			t.Errorf("%s: hasHZShiftedText = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
