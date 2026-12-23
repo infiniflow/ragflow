@@ -348,6 +348,36 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 			hint: "text/html; charset=utf-8",
 		},
 		{
+			name: "explicit UTF-8 HTML hint with whitespace blocks escape meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html; charset = utf-8",
+		},
+		{
+			name: "explicit UTF-8 HTML hint with single quotes blocks escape meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html; charset='utf-8'",
+		},
+		{
+			name: "XML declaration without encoding blocks escape meta",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "XML declaration without encoding blocks HZ meta tildes",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"hz-gb-2312\"><p>~~x~~</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "XML declaration without encoding blocks HZ meta payload",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"hz-gb-2312\"><p>~{VPND2bJT~}</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "HZ meta without shift-in leaves ASCII tildes unchanged",
+			src:  "<html><head><meta charset=\"hz-gb-2312\"></head><body>~~x~~</body></html>",
+			hint: "text/html",
+		},
+		{
 			name: "XML UTF-8 declaration blocks escape meta",
 			src:  "<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
 			hint: "application/xhtml+xml",
@@ -360,6 +390,44 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 				t.Errorf("got (%q, %q), want the input unchanged as utf-8", out, label)
 			}
 		})
+	}
+}
+
+func TestExtractCharsetHint(t *testing.T) {
+	cases := []struct {
+		hint string
+		want string
+	}{
+		{"gbk", "gbk"},
+		{"text/html", ""},
+		{"text/html; charset=utf-8", "utf-8"},
+		{"text/html; charset = utf-8", "utf-8"},
+		{`text/html; charset = "UTF-8"`, "UTF-8"},
+		{"text/html; charset='utf-8'", "utf-8"},
+		{"text/html; charset = 'iso-2022-jp'", "iso-2022-jp"},
+		{`text/html; name="charset=gbk"; charset=utf-8`, "utf-8"},
+		{"text/plain; CHARSET=cp949; name=x", "cp949"},
+		{"text/html; charset = iso-2022-jp", "iso-2022-jp"},
+		{"text/html; charset=gbk; foo", "gbk"},
+	}
+	for _, tc := range cases {
+		if got := extractCharsetHint(tc.hint); got != tc.want {
+			t.Errorf("extractCharsetHint(%q) = %q, want %q", tc.hint, got, tc.want)
+		}
+	}
+}
+
+func TestDecodeToUTF8_SpacedNonUTf8HintStillDecodes(t *testing.T) {
+	src := "日本語テキスト"
+	raw, err := japanese.ISO2022JP.NewEncoder().Bytes([]byte(src))
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	for _, hint := range []string{"text/plain; charset = iso-2022-jp", "text/plain; charset='iso-2022-jp'"} {
+		out, label := DecodeToUTF8(raw, hint)
+		if string(out) != src || label != "iso2022jp" {
+			t.Errorf("hint %q: got (%q, %q), want source decoded as iso2022jp", hint, out, label)
+		}
 	}
 }
 

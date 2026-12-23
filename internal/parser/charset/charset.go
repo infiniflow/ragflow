@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -192,8 +193,17 @@ var (
 	htmlMetaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 	// An XML declaration exists only at the start of a document (XML 1.0
 	// §2.8); one quoted later, e.g. in a code sample, declares nothing.
-	xmlEncodingRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
+	xmlEncodingRe    = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
+	xmlDeclarationRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml(?:[ \t\r\n]|\?)`)
 )
+
+func hasXMLDeclaration(data []byte) bool {
+	sample := data
+	if len(sample) > 1024 {
+		sample = sample[:1024]
+	}
+	return xmlDeclarationRe.Match(sample)
+}
 
 func declaresWindows1252(data []byte) bool {
 	if len(data) > 1024 {
@@ -357,13 +367,22 @@ func extractCharsetHint(hint string) string {
 	if !strings.Contains(hint, "/") {
 		return hint
 	}
-	if idx := strings.Index(strings.ToLower(hint), "charset="); idx != -1 {
-		cs := hint[idx+len("charset="):]
-		cs = strings.Trim(cs, `"' `)
-		if end := strings.IndexAny(cs, "; \t\r\n"); end != -1 {
-			cs = cs[:end]
+	if _, params, err := mime.ParseMediaType(hint); err == nil {
+		return strings.TrimSpace(strings.Trim(strings.TrimSpace(params["charset"]), `"'`))
+	}
+	// Fallback for media types Go's MIME parser rejects (for example a
+	// malformed trailing parameter): still accept charset with spaces around '='.
+	lower := strings.ToLower(hint)
+	if idx := strings.Index(lower, "charset"); idx != -1 {
+		rest := strings.TrimLeft(hint[idx+len("charset"):], " \t")
+		if strings.HasPrefix(rest, "=") {
+			cs := strings.TrimLeft(rest[1:], " \t")
+			cs = strings.Trim(cs, `"' `)
+			if end := strings.IndexAny(cs, "; \t\r\n"); end != -1 {
+				cs = cs[:end]
+			}
+			return cs
 		}
-		return cs
 	}
 	return ""
 }
@@ -426,11 +445,12 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 3b. HTML meta charset for 7-bit escape encodings (ISO-2022-JP, HZ-GB-2312).
 	// Their bytes are valid UTF-8, so honor the first HTML meta declaration before
-	// the fast path, but only for HTML/XHTML documents and when no XML declaration
-	// already declared the encoding.
-	if hintCharset == "" && xmlEnc == "" && isHTMLContentType(hint) {
+	// the fast path, but only for HTML/XHTML documents with no explicit hint and
+	// no XML declaration at all.
+	if hintCharset == "" && !hasXMLDeclaration(data) && isHTMLContentType(hint) {
 		if htmlEnc := firstHTMLMetaCharset(data); htmlEnc != "" {
-			if decodeLabel, resultLabel, ok := sevenBitEscapeLabel(htmlEnc); ok {
+			if decodeLabel, resultLabel, ok := sevenBitEscapeLabel(htmlEnc); ok &&
+				(resultLabel != "hzgb2312" || bytes.Contains(data, []byte("~{"))) {
 				if decoded, err := decodeWithCharset(data, decodeLabel); err == nil {
 					return []byte(decoded), resultLabel
 				}
