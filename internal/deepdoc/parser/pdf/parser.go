@@ -23,6 +23,7 @@ import (
 	"image"
 	"math"
 	"sort"
+	"strings"
 
 	"go.uber.org/zap"
 
@@ -31,6 +32,7 @@ import (
 	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 	util "ragflow/internal/deepdoc/parser/pdf/util"
+	doctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/utility"
 )
 
@@ -40,38 +42,22 @@ type Parser struct {
 	Config pdf.ParserConfig
 }
 
-// pageResult holds per-page worker-local artifacts produced by
-// processAllPagesParallel. The struct is keyed by page number in a
-// map so worker completion order does not affect collection order;
-// final assembly sorts by page number before merging into ParseResult.
+// pageResult is the per-page worker artifact. It is an alias of the wire
+// result so the operator path and the page-service path feed the same document
+// assembly routine — no conversion layer and no duplicate structure.
 //
-// Fatal vs recoverable policy:
-//   - RenderPageToImage failure → recoverable: page may still produce
-//     boxes from charsToBoxes fallback. The Err field carries the
-//     render error for logging visibility.
-//   - OCR detect/recognize failure → recoverable: page falls back to
-//     embedded chars; Err carries the underlying failure if any.
-//   - DLA/TSR failure → recoverable: page produces no tables for that
-//     page; tables remain empty in the worker artifact.
-//   - Worker-pool orchestration bugs → fatal: panic surfaces immediately.
-type pageResult struct {
-	PageNumber  int
-	Boxes       []pdf.TextBox
-	Chars       []pdf.TextChar
-	MedianH     float64
-	MedianW     float64
-	IsEnglish   bool
-	IsScanNoise bool
-	OCRUsed     bool
-	// PageHeight and PageWidth record the PDF-point dimensions of the
-	// winning page render (pixel dimensions divided by the per-page
-	// zoom). They are used by buildLayout without needing a zoom map.
-	PageHeight float64
-	PageWidth  float64
-	Tables     []pdf.TableItem
-	DLARegions []pdf.DLAPageRegions
-	Issue      error
-	Err        error
+// Two signal levels govern page results (see doctype.PageParseResult):
+// Err (plus Cancelled) is an explicit page failure or cancellation; Warnings
+// with empty Err is a recoverable degradation such as a render or transport
+// fallback. Worker-pool orchestration bugs still panic immediately.
+type pageResult = doctype.PageParseResult
+
+// errString renders an error into the serializable Err field; nil -> "".
+func errString(e error) string {
+	if e == nil {
+		return ""
+	}
+	return e.Error()
 }
 
 // New creates a new Parser with the given config.
@@ -79,30 +65,7 @@ func NewParser(cfg pdf.ParserConfig) *Parser {
 	return &Parser{Config: cfg}
 }
 
-// ── TableBuilder factory ───────────────────────────────────────────────────
-
-var tableBuilderFactory func(pdf.DocAnalyzer) pdf.TableBuilder
-
-// RegisterTableBuilder registers a TableBuilder factory for the PDF parser.
-// EE packages call this from init() to inject EE-specific implementations.
-func RegisterTableBuilder(factory func(pdf.DocAnalyzer) pdf.TableBuilder) {
-	tableBuilderFactory = factory
-}
-
-func NewTableBuilderFor(doc pdf.DocAnalyzer) pdf.TableBuilder {
-	if tableBuilderFactory != nil {
-		return tableBuilderFactory(doc)
-	}
-	return tbl.NewDeepDocTableBuilder(doc)
-}
-
 // ── Public API ─────────────────────────────────────────────────────────────
-
-// ParseRaw is the internal entry point: runs the core pipeline on an
-// already-opened engine. Exported for tests that inject mock engines.
-func (p *Parser) ParseRaw(ctx context.Context, engine pdf.PDFEngine, docAnalyzer pdf.DocAnalyzer) (*pdf.ParseResult, error) {
-	return p.processPages(ctx, engine, docAnalyzer)
-}
 
 // ── ParseRaw helper functions ───────────────────────────────────────────────
 
@@ -167,164 +130,6 @@ func (p *Parser) extractOutlines(engine pdf.PDFEngine) []pdf.Outline {
 
 // ── Page worker pool ─────────────────────────────────────────────────────────
 
-// processPage executes a single page through the unified page-local path.
-// Both clean and garbled/empty pages flow through this function; the OCR
-// strategy is selected page-locally based on character quality. Worker
-// artifacts are returned in pageResult for the global assembly phase.
-//
-// Zoom retry is per-page: if the default zoom produces no boxes and
-// conditions allow (Zoom < 9, render succeeded), the page is
-// re-rendered at Config.Zoom × DlaScale and OCR/DLA are re-run. This
-// replaces the old document-wide retryZoom pass and ensures only pages
-// that actually need a higher zoom pay the memory cost.
-//
-// Cancellation: workers honor ctx.Err() before issuing expensive work.
-// Page-local OCR detection / recognition failures are recoverable; the
-// page falls back to charsToBoxes. RenderPageToImage failure is also
-// recoverable — the page may still emit chars-derived boxes.
-func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
-	docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder,
-) pageResult {
-	// Stamp the page number up front so replay DocAnalyzers can route their
-	// per-page lookups in BOTH the OCR path (processPageBoxes -> OCRDetect/
-	// OCRRecognize) and the DLA/TSR path (enrichOnePageWithDeepDoc also stamps
-	// it later; this covers the earlier OCR calls). Production analyzers ignore
-	// the key, so this is behavior-neutral.
-	ctx = context.WithValue(ctx, pageNumCtxKey, pg)
-	chars, extractErr := engine.ExtractChars(pg)
-	if extractErr != nil {
-		common.Warn("deepdoc pdf parse: processPage ExtractChars failed",
-			zap.Int("page", pg), zap.Error(extractErr))
-		chars = nil
-	}
-	res := pageResult{
-		PageNumber: pg, Chars: chars,
-		MedianH: util.MedianCharHeight(chars), MedianW: util.MedianCharWidth(chars),
-		IsEnglish:   util.DetectEnglishPage(chars, nil),
-		IsScanNoise: util.IsScanNoise(util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars})),
-	}
-	if err := ctx.Err(); err != nil {
-		res.Err = err
-		return res
-	}
-
-	issue := &pageIssue{}
-	ctx = context.WithValue(ctx, issueKey{}, issue)
-	if w, h, large := oversized(engine, pg); large {
-		res.PageWidth, res.PageHeight = w, h
-		return p.oversizedPage(ctx, engine, docAnalyzer, tb, res, issue)
-	}
-	// First pass: render at the default DLA DPI (216 DPI).
-	common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "render start"))
-	pageImg, renderErr := p.renderPageToImage(ctx, engine, pg)
-	common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "render done"))
-	pageZoom := pdf.DlaScale
-	var ocrBoxes []pdf.TextBox
-	var updatedChars []pdf.TextChar
-	var ocrUsed bool
-	var annotated []pdf.TextBox
-	var pageTables []pdf.TableItem
-	var dlaRegions []pdf.DLAPageRegions
-
-	if pageImg != nil && renderErr == nil {
-		common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "ocr start"))
-		ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, pageImg, chars, pg, renderErr, res.IsScanNoise, docAnalyzer, pageZoom)
-		common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "ocr done"))
-		annotated, pageTables, dlaRegions = p.enrichOnePageWithDeepDoc(
-			ctx, pageImg, ocrBoxes, pg, renderErr, docAnalyzer, tb, pageZoom)
-		common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "dla_tsr done"))
-	}
-
-	if renderErr != nil {
-		issue.record(renderErr)
-		if len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars) {
-			annotated = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-			updatedChars = chars
-		}
-		common.Warn("deepdoc pdf parse: processPage RenderPageToImage failed",
-			zap.Int("page", pg), zap.Error(renderErr))
-	}
-
-	// Per-page zoom retry: if no boxes were produced at the default zoom
-	// and conditions allow, re-render at a higher zoom and re-run OCR/DLA.
-	if len(annotated) == 0 && p.Config.Zoom > 1 && renderErr == nil && pageImg != nil && issue.err == nil && ctx.Err() == nil {
-		// Cap the retry zoom so a large Config.Zoom cannot drive the retry
-		// render to an unsafe DPI and spike memory on large pages.
-		const maxRetryZoom = 9.0
-		retryZoom := math.Min(p.Config.Zoom*pdf.DlaScale, maxRetryZoom)
-		common.Debug("deepdoc pdf parse: per-page zoom retry",
-			zap.Int("page", pg), zap.Float64("zoom", retryZoom))
-		var retryImg image.Image
-		var retryRenderErr error
-		b := pageImg.Bounds()
-		factor := retryZoom / pdf.DlaScale
-		if fitsInference(math.Ceil((float64(b.Dx())+.5)*factor), math.Ceil((float64(b.Dy())+.5)*factor)) {
-			retryImg, retryRenderErr = p.renderAtDPI(ctx, engine, pg, retryZoom*72)
-		}
-		if retryRenderErr == nil && retryImg != nil {
-			ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, retryImg, chars, pg, retryRenderErr, res.IsScanNoise, docAnalyzer, retryZoom)
-			annotated, pageTables, dlaRegions = p.enrichOnePageWithDeepDoc(
-				ctx, retryImg, ocrBoxes, pg, retryRenderErr, docAnalyzer, tb, retryZoom)
-			pageImg = retryImg
-			pageZoom = retryZoom
-		} else if retryRenderErr != nil {
-			issue.record(retryRenderErr)
-			common.Warn("deepdoc pdf parse: processPage retry-zoom render failed",
-				zap.Int("page", pg), zap.Error(retryRenderErr))
-		}
-	}
-
-	// Compute PDF-point page dimensions from the winning render so
-	// buildLayout can use them without needing a per-page zoom map.
-	if pageImg != nil && pageZoom > 0 {
-		res.PageHeight = float64(pageImg.Bounds().Dy()) / pageZoom
-		res.PageWidth = float64(pageImg.Bounds().Dx()) / pageZoom
-	}
-	res.Boxes, res.Chars, res.OCRUsed = annotated, updatedChars, ocrUsed
-	res.Tables, res.DLARegions = pageTables, dlaRegions
-	res.Issue = issue.err
-	if err := ctx.Err(); err != nil && res.Err == nil {
-		res.Err = err
-	}
-	return res
-}
-
-// processPageBoxes picks the OCR strategy for a single page based on
-// character quality. There is no async/sync split: the decision is
-// page-local and the OCR call path is selected here.
-//
-//   - Clean embedded chars (count > 0 and not garbled):
-//     use ocrMergeChars, which detect-merges chars into boxes and falls
-//     back to single-image OCR recognize for empty boxes.
-//   - Garbled or empty chars: use ocrDetectAndRecognize for full OCR,
-//     then fall back to ocrMergeChars if detect succeeds but recognize
-//     produced no useful output. Synthetic chars are appended to support
-//     subsequent median calculations.
-//
-// updatedChars includes synthetic OCR chars when detect+recognize was
-// used; callers must use the returned slice instead of the original.
-// processPageBoxes builds the page's text boxes — line/word-level, NOT
-// per-rune — either from embedded chars or via OCR, chosen by page quality.
-//
-// Parameters:
-//   - pageImg: the page bitmap rendered at the DLA DPI (216 by default),
-//     consumed by OCR detection/recognition.
-//   - chars: per-glyph characters from ExtractChars (0-based page pg); the
-//     finest-grained text unit. nil when the page has no embedded text.
-//   - pg: page number (0-based), stamped onto every produced box.
-//   - renderErr: non-nil skips OCR entirely and falls back to chars.
-//   - isScanNoise: true marks a scanned/noisy page → prefer full OCR
-//     detect+recognize over the embedded-char merge path.
-//   - docAnalyzer: the DLA/OCR/Tensor backend (DeepDOC model) used for
-//     detection and recognition.
-//
-// Returns:
-//   - ocrBoxes: line/word-level []pdf.TextBox in PDF-point space; this is
-//     the granularity fed into enrichOnePageWithDeepDoc as pageBoxes
-//     (one box per line or per column-subline, never per rune).
-//   - updatedChars: chars, possibly augmented with synthetic OCR-derived
-//     glyphs so downstream median-height/width stats stay meaningful.
-//   - bool: whether OCR was actually used to produce ocrBoxes.
 func (p *Parser) processPageBoxes(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, pg int,
 	renderErr error, isScanNoise bool, docAnalyzer pdf.DocAnalyzer, zoom float64,
 ) ([]pdf.TextBox, []pdf.TextChar, bool) {
@@ -376,89 +181,6 @@ func (p *Parser) processPageBoxes(ctx context.Context, pageImg image.Image, char
 	return ocrBoxes, chars, ocrUsed
 }
 
-// runPageWorkers executes pages through the single process-wide worker
-// pool (parserPageWorkerPool). Page concurrency is bounded by that pool's
-// worker count — there is no per-Parser parallelism knob; callers tune
-// throughput via SetPageWorkerPoolSize. Each page produces one pageResult
-// stored by page number so worker completion order does not affect
-// collection order. Workers record the first page-level error for caller
-// visibility, while context cancellation still stops new dispatch and lets
-// in-flight work observe ctx.Err().
-//
-// OnPageDone is reported by the worker itself as its page finishes (see
-// pageProgress), not by the collection loop below: the loop only starts after
-// every page has been submitted, and SubmitTo blocks once the worker queue is
-// full, so collector-side reporting would stay silent until submission
-// finished, then deliver every completion in one burst.
-//
-// Pages are returned sorted by page number so callers can stream them
-// directly into downstream assembly without re-sorting.
-func (p *Parser) runPageWorkers(ctx context.Context, engine pdf.PDFEngine,
-	pages []int,
-	docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder,
-) ([]*pageResult, error) {
-	if len(pages) == 0 {
-		return nil, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	resultMap := make(map[int]*pageResult, len(pages))
-	var firstErr error
-	recordErr := func(e error) {
-		if e != nil && firstErr == nil {
-			firstErr = e
-		}
-	}
-
-	type pageTaskResult = utility.WorkerPoolResult[pageTask, pageResult]
-	resultCh := make(chan pageTaskResult, len(pages))
-	progress := &pageProgress{total: len(pages), onDone: p.Config.OnPageDone}
-
-	submitted := 0
-	for _, pg := range pages {
-		task := pageTask{
-			parser:      p,
-			engine:      engine,
-			pageNumber:  pg,
-			docAnalyzer: docAnalyzer,
-			tb:          tb,
-			progress:    progress,
-		}
-		if err := parserPageWorkerPool().SubmitTo(ctx, task, resultCh); err != nil {
-			recordErr(err)
-			break
-		}
-		submitted++
-	}
-
-	for i := 0; i < submitted; i++ {
-		taskResult := <-resultCh
-		r := taskResult.Value
-		r.PageNumber = taskResult.Input.pageNumber
-		if taskResult.Err != nil && r.Err == nil {
-			r.Err = taskResult.Err
-		}
-		if r.Err != nil {
-			recordErr(r.Err)
-		}
-		resultMap[r.PageNumber] = &r
-		common.Info("deepdoc pdf parse: page finished",
-			zap.Int("page", r.PageNumber),
-			zap.Int("done", i+1),
-			zap.Int("total", submitted))
-	}
-
-	results := make([]*pageResult, 0, len(pages))
-	for _, pg := range pages {
-		if r, ok := resultMap[pg]; ok {
-			results = append(results, r)
-		}
-	}
-	return results, firstErr
-}
-
 // ── Internal pipeline steps ────────────────────────────────────────────────
 
 // runAssembly merges per-page worker artifacts into the final document-wide
@@ -482,9 +204,9 @@ func (p *Parser) assembleDocument(ctx context.Context, pages []int, pageResults 
 		if r == nil {
 			continue
 		}
-		if r.Err != nil && !errors.Is(r.Err, context.Canceled) {
+		if r.Err != "" && !r.Cancelled {
 			common.Warn("deepdoc pdf parse: page worker failed",
-				zap.Int("page", r.PageNumber), zap.Error(r.Err))
+				zap.Int("page", r.PageNumber), zap.String("err", r.Err))
 		}
 		// Store per-page PDF-point dimensions for buildLayout.
 		if r.PageHeight > 0 {
@@ -648,55 +370,427 @@ func (p *Parser) buildLayout(ctx context.Context,
 	return nil
 }
 
-// processPages drives the page worker pool and the global assembly step.
-// Page-local work (including per-page zoom retry) happens inside processPage;
-// document-wide work happens in assembleDocument.
-func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine, docAnalyzer pdf.DocAnalyzer) (*pdf.ParseResult, error) {
+func (p *Parser) ParsePageFromRender(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, pageNumber int, zoom float64, docAnalyzer pdf.DocAnalyzer, features []doctype.PageFeature, boxes []pdf.TextBox) pdf.PageParseResult {
+	ctx = context.WithValue(ctx, pageNumCtxKey, pageNumber)
+	res := pageResultFromChars(pageNumber, chars)
+	if pageImg != nil && zoom > 0 {
+		res.PageHeight = float64(pageImg.Bounds().Dy()) / zoom
+		res.PageWidth = float64(pageImg.Bounds().Dx()) / zoom
+	}
+
+	if err := ctx.Err(); err != nil {
+		res.Err = err.Error()
+		return res
+	}
+	issue := &pageIssue{}
+	ctx = context.WithValue(ctx, issueKey{}, issue)
+	if docAnalyzer == nil || !docAnalyzer.Health() {
+		res.Err = "deepdoc: analyzer unavailable"
+		return res
+	}
+	if pageImg == nil {
+		res.Err = "deepdoc: nil page image"
+		return res
+	}
+
+	// Single source of truth for the explicit-features contract.
+	if err := doctype.ValidatePageRequest(features, len(boxes) > 0, false); err != nil {
+		res.Err = err.Error()
+		return res
+	}
+	runOCR, runLayout := false, false
+	for _, f := range features {
+		switch f {
+		case doctype.PageFeatureOCR:
+			runOCR = true
+		case doctype.PageFeatureLayout:
+			runLayout = true
+		}
+	}
+
+	// OCR/box assembly: for a digital page, match embedded chars into boxes;
+	// for a scan/garbled page, run OCR det+rec. Both emit PDF-point boxes.
+	// updatedChars carries OCR-synthesised glyphs when OCR was used. It must be
+	// written back so the ragflow-side assembleDocument can recompute median
+	// height/width from the same chars the in-process path uses — otherwise an
+	// OCR page falls back to a constant median and a false English flag.
+	ocrBoxes := boxes
+	if runOCR {
+		var updatedChars []pdf.TextChar
+		var ocrUsed bool
+		ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, pageImg, chars, pageNumber, nil, res.IsScanNoise, docAnalyzer, zoom)
+		res.OCRUsed = ocrUsed
+		res.Chars = updatedChars
+		res.Boxes = ocrBoxes
+	}
+
+	// DLA + table enrichment writes R/C/SP annotations back into ocrBoxes and
+	// returns the annotated boxes plus assembled tables and DLA regions.
+	if runLayout {
+		annotated, tables, dlaRegions := p.enrichOnePageWithDeepDoc(
+			ctx, pageImg, ocrBoxes, pageNumber, nil, docAnalyzer, zoom)
+		res.Boxes = annotated
+		res.Tables = tables
+		res.DLARegions = dlaRegions
+	}
+	if issue.err != nil {
+		res.Warnings = append(res.Warnings, issue.err.Error())
+	}
+	return res
+}
+
+// PageParser is the narrow surface the ragflow side needs from a page-level
+// Deep Doc Parser service. Both the in-process LocalPageParser and the HTTP
+// client satisfy it; PDF's own package defines it so the parser does not depend
+// on any concrete implementation. It carries image.Image (not a base64 payload)
+// so the pipeline never pays for an encode that only the remote transport needs.
+type PageParser interface {
+	ParsePage(ctx context.Context, in doctype.PageInput) (doctype.PageParseResult, error)
+}
+
+// ApplyRegion shifts a tile-local page result into whole-page coordinates when
+// the input carries a Region. Both the local parser implementation and the HTTP
+// handler call it so the two paths share one scale contract.
+func ApplyRegion(res *doctype.PageParseResult, region *doctype.Region, zoom float64) {
+	if region == nil {
+		return
+	}
+	scale := zoom
+	if scale <= 0 {
+		scale = 1
+	}
+	res.Offset(region.OffsetX, region.OffsetY, scale)
+}
+
+// pageResultFromChars builds the char-derived page stats shared by all page
+// paths. Median helpers fall back to constants in util on empty chars.
+func pageResultFromChars(pg int, chars []pdf.TextChar) pageResult {
+	return pageResult{
+		PageNumber:  pg,
+		MedianH:     util.MedianCharHeight(chars),
+		MedianW:     util.MedianCharWidth(chars),
+		IsEnglish:   util.DetectEnglishPage(chars, nil),
+		IsScanNoise: util.IsScanNoise(util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars})),
+	}
+}
+
+// setPageSize records PDF-point page dimensions from the winning render.
+func setPageSize(r *pageResult, img image.Image, zoom float64) {
+	if img != nil && zoom > 0 {
+		r.PageHeight = float64(img.Bounds().Dy()) / zoom
+		r.PageWidth = float64(img.Bounds().Dx()) / zoom
+	}
+}
+
+// mergePageResult folds page-service artifacts into page-local stats and size
+// without overwriting either. Err/Cancelled are only set when reported so an
+// explicit failure is never cleared. It is a function because pageResult is a
+// type alias and Go does not allow methods on non-local alias types.
+func mergePageResult(r *pageResult, pr doctype.PageParseResult) {
+	r.Boxes = pr.Boxes
+	r.Tables = pr.Tables
+	r.DLARegions = pr.DLARegions
+	r.OCRUsed = pr.OCRUsed
+	r.Chars = pr.Chars
+	if pr.Err != "" {
+		r.Err = pr.Err
+	}
+	if pr.Cancelled {
+		r.Cancelled = true
+	}
+	r.Warnings = append(r.Warnings, pr.Warnings...)
+}
+
+// parsePageViaParser renders one page and runs it through the PageParser,
+// including the per-page zoom retry. It is the worker body for the shared page
+// pool. A single pageResult is used on every branch so char-derived stats are
+// never lost: Err (plus Cancelled) reports explicit failure or cancellation,
+// while recoverable render/transport fallbacks are recorded in Warnings with
+// empty Err (see doctype.PageParseResult).
+func (p *Parser) parsePageViaParser(ctx context.Context, engine pdf.PDFEngine, pg int, zoom float64, pageParser PageParser) pageResult {
+	if err := ctx.Err(); err != nil {
+		return pageResult{PageNumber: pg, Err: err.Error(), Cancelled: errors.Is(err, context.Canceled)}
+	}
+	// Oversized pages are split into tiles, each parsed through the page
+	// service with its whole-page Region. The server returns whole-page
+	// coordinates, so results concatenate without field-level fixes.
+	if w, h, large := oversized(engine, pg); large {
+		return p.parseOversizedViaParser(ctx, engine, pg, zoom, pageParser, w, h)
+	}
+	chars, _ := engine.ExtractChars(pg)
+	res := pageResultFromChars(pg, chars)
+
+	img, rerr := engine.RenderPageImage(pg, zoom*72)
+	if rerr != nil || img == nil {
+		res.Cancelled = errors.Is(rerr, context.Canceled)
+		if rerr != nil && (errors.Is(rerr, context.Canceled) || ctx.Err() != nil) {
+			res.Err = rerr.Error()
+			return res
+		}
+		reason := errString(rerr)
+		if reason == "" {
+			reason = "nil page image"
+		}
+		res.Warnings = append(res.Warnings, reason)
+		if len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars) {
+			res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
+			res.Chars = chars
+		}
+		return res
+	}
+
+	in := doctype.PageInput{PageNumber: pg, Image: img, Zoom: zoom, TextLayer: chars,
+		Features: []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout}}
+	pr, perr := pageParser.ParsePage(ctx, in)
+	if perr != nil {
+		if errors.Is(perr, context.Canceled) || ctx.Err() != nil {
+			res.Err = perr.Error()
+			res.Cancelled = true
+		} else {
+			res.Warnings = append(res.Warnings, perr.Error())
+		}
+		res.Warnings = append(res.Warnings, pr.Warnings...)
+		return res
+	}
+	// Per-page zoom retry at parity with the in-process path: if the page
+	// produced no boxes at the default DLA zoom and Config.Zoom>=1, re-render
+	// at min(Zoom*DlaScale, 9)*72 DPI and re-run the page parser. Skip retry
+	// when a degradation warning was already produced (e.g. transport failure).
+	winningImg, winningZoom := img, zoom
+	if len(pr.Boxes) == 0 && pr.Err == "" && len(pr.Warnings) == 0 && p.Config.Zoom >= 1.0 {
+		const maxRetryZoom = 9.0
+		retryZoom := math.Min(p.Config.Zoom*pdf.DlaScale, maxRetryZoom)
+		var retryImg image.Image
+		var retryErr error
+		if zoom > 0 {
+			b := img.Bounds()
+			factor := retryZoom / zoom
+			if fitsInference(math.Ceil((float64(b.Dx())+.5)*factor), math.Ceil((float64(b.Dy())+.5)*factor)) {
+				retryImg, retryErr = engine.RenderPageImage(pg, retryZoom*72)
+			}
+		}
+		if retryErr == nil && retryImg != nil {
+			winningImg, winningZoom = retryImg, retryZoom
+			retryIn := doctype.PageInput{PageNumber: pg, Image: retryImg, Zoom: retryZoom, TextLayer: chars,
+				Features: []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout}}
+			retried, rperr := pageParser.ParsePage(ctx, retryIn)
+			if rperr != nil {
+				if errors.Is(rperr, context.Canceled) || ctx.Err() != nil {
+					res.Err = rperr.Error()
+					res.Cancelled = true
+				} else {
+					res.Warnings = append(res.Warnings, rperr.Error())
+				}
+				res.Warnings = append(res.Warnings, retried.Warnings...)
+				return res
+			}
+			pr = retried
+		}
+	}
+	setPageSize(&res, winningImg, winningZoom)
+	mergePageResult(&res, pr)
+	return res
+}
+
+// parseOversizedViaParser handles an oversized page the way the in-process
+// path does (saas oversize.go:87-143): a clean digital page emits native
+// CharsToBoxes and skips tiling; a scanned page tiles at high resolution for
+// text only. Both then run a single low-resolution whole-page overview that
+// owns DLA/TSR and writes layout annotations back onto the text boxes.
+// Median/chars/English are computed once here from the whole page and are
+// never overwritten by sub-call results.
+func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngine, pg int, zoom float64, pageParser PageParser, w, h float64) pageResult {
+	chars, _ := engine.ExtractChars(pg)
+	res := pageResultFromChars(pg, chars)
+	res.PageWidth, res.PageHeight = w, h
+	res.Chars = chars
+
+	overviewZoom := 4096 / math.Max(w, h)
+	issue := &pageIssue{}
+	digital := len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars)
+	if digital {
+		res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
+	} else {
+		tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
+		if err != nil {
+			res.Warnings = append(res.Warnings, err.Error())
+			return res
+		}
+		renderer, ok := engine.(regionRenderer)
+		if !ok {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("oversized page %d: no region renderer", pg+1))
+			return res
+		}
+		for _, tile := range tiles {
+			if err := ctx.Err(); err != nil {
+				res.Err = errString(err)
+				res.Cancelled = errors.Is(err, context.Canceled)
+				return res
+			}
+			im, rerr := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
+			if rerr != nil {
+				issue.record(fmt.Errorf("render %v: %w", tile.clip, rerr))
+				continue
+			}
+			region := &doctype.Region{
+				OffsetX: float64(tile.clip.Min.X) / pdf.DlaScale,
+				OffsetY: float64(tile.clip.Min.Y) / pdf.DlaScale,
+			}
+			// Tiles run OCR only: no DLA/TSR, so their boxes carry no LayoutType
+			// and the overview can annotate them; tables/dla come from overview.
+			pr, perr := pageParser.ParsePage(ctx, doctype.PageInput{
+				PageNumber: pg, Image: im, Zoom: pdf.DlaScale, Region: region,
+				Features: []doctype.PageFeature{doctype.PageFeatureOCR},
+			})
+			if perr != nil {
+				// pr is a zero-value result on transport error; perr is the only signal.
+				res.Warnings = append(res.Warnings, fmt.Sprintf("tile %v: %v", tile.clip, perr))
+				continue
+			}
+			if pr.Err != "" {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("tile %v: %s", tile.clip, pr.Err))
+			}
+			res.Warnings = append(res.Warnings, pr.Warnings...)
+			for _, b := range pr.Boxes {
+				if !tileOwnsBox(b, tile) {
+					continue
+				}
+				res.Boxes = append(res.Boxes, b)
+			}
+			if pr.OCRUsed {
+				res.OCRUsed = true
+			}
+		}
+	}
+
+	overviewImg, oerr := engine.RenderPageImage(pg, overviewZoom*72)
+	if oerr != nil {
+		issue.record(oerr)
+	} else if overviewImg != nil {
+		pr, perr := pageParser.ParsePage(ctx, doctype.PageInput{
+			PageNumber: pg, Image: overviewImg, Zoom: overviewZoom,
+			Features: []doctype.PageFeature{doctype.PageFeatureLayout},
+			Boxes:    res.Boxes,
+		})
+		if perr != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("overview: %v", perr))
+		} else {
+			if pr.Err != "" {
+				res.Warnings = append(res.Warnings, "overview: "+pr.Err)
+			}
+			res.Warnings = append(res.Warnings, pr.Warnings...)
+			// Only boxes/tables/dla are owned by the overview; chars/median/
+			// English stay as computed from the whole page at entry.
+			res.Boxes = pr.Boxes
+			res.Tables = pr.Tables
+			res.DLARegions = pr.DLARegions
+		}
+	}
+	if issue.err != nil {
+		res.Warnings = append(res.Warnings, issue.err.Error())
+	}
+	return res
+}
+
+// ParseWithPageClient parses a PDF by shipping each rendered page to a page-
+// level Deep Doc Parser service instead of running DLA/OCR/TSR locally. ragflow
+// still opens the PDF, renders pages and extracts the text layer; the service
+// returns assembled boxes/tables. The resulting per-page artifacts are the very
+// same type as the in-process path's pageResult, so assembleDocument/buildLayout
+// are reused unchanged. On success the engine is carried on the result for the
+// serialization step to release; on a page-level failure the assembled partial
+// result is returned without the engine, and ParsePageService closes the engine
+// on its own error path.
+func (p *Parser) ParseWithPageClient(ctx context.Context, engine pdf.PDFEngine, pageParser PageParser) (*pdf.ParseResult, error) {
 	pageCount, err := engine.PageCount()
 	if err != nil {
 		return nil, fmt.Errorf("page count: %w", err)
 	}
-	// The outlines are read before the layout is built: buildLayout uses them to
-	// select TOC pages on the intact box geometry (see Parser.buildLayout), so
-	// they cannot be attached to the result afterwards.
 	outlines := p.extractOutlines(engine)
+	result := &pdf.ParseResult{
+		PageHeight: make(map[int]float64),
+		PageWidth:  make(map[int]float64),
+		Outlines:   outlines,
+	}
 	if pageCount == 0 {
-		return &pdf.ParseResult{
-			PageHeight: make(map[int]float64),
-			PageWidth:  make(map[int]float64),
-			Outlines:   outlines,
-		}, nil
+		return result, nil
+	}
+	if pageParser == nil {
+		return nil, errors.New("pdf: page parser unavailable")
 	}
 
-	tb := NewTableBuilderFor(docAnalyzer)
 	pages := resolvePagesToProcess(p.Config.Pages, pageCount)
-	common.Info("deepdoc pdf parse: total pages",
-		zap.Int("page_count", pageCount),
-		zap.Int("pages_to_parse", len(pages)))
-	if len(p.Config.Pages) > 0 {
-		common.Info("deepdoc pdf parse: page ranges applied",
-			zap.Any("configured_ranges", p.Config.Pages),
-			zap.Int("page_count", pageCount),
-			zap.Ints("pages_to_parse", pages))
-	} else {
-		common.Info("deepdoc pdf parse: parsing all pages", zap.Int("page_count", pageCount))
+	progress := &pageProgress{total: len(pages), onDone: p.Config.OnPageDone}
+	zoom := pdf.DlaScale
+
+	type taskResult = utility.WorkerPoolResult[pageTask, pageResult]
+	resultCh := make(chan taskResult, len(pages))
+	submitted := 0
+	var firstErr error
+	recordErr := func(e error) {
+		if e != nil && firstErr == nil {
+			firstErr = e
+		}
+	}
+	for _, pg := range pages {
+		task := pageTask{
+			parser: p, engine: engine, pageNumber: pg,
+			zoom: zoom, pageParser: pageParser, progress: progress,
+		}
+		if err := parserPageWorkerPool().SubmitTo(ctx, task, resultCh); err != nil {
+			recordErr(err)
+			break
+		}
+		submitted++
 	}
 
-	pageResults, pageErr := p.runPageWorkers(ctx, engine, pages, docAnalyzer, tb)
-	if pageErr != nil && !errors.Is(pageErr, context.Canceled) {
-		common.Warn("deepdoc pdf parse: runPageWorkers some pages failed",
-			zap.Error(pageErr))
+	pageResults := make(map[int]*pageResult, submitted)
+	for i := 0; i < submitted; i++ {
+		tr := <-resultCh
+		r := tr.Value
+		r.PageNumber = tr.Input.pageNumber
+		recordErr(tr.Err)
+		if r.Err != "" {
+			// Page failures (including cancellation) are carried on the wire
+			// result as a string. Surface them as an error so a failed page is
+			// never silently downgraded to a partial success. Keep the live
+			// context error for cancellation so errors.Is still recognizes it.
+			if cerr := ctx.Err(); cerr != nil && (r.Cancelled || r.Err == cerr.Error()) {
+				recordErr(cerr)
+			} else {
+				recordErr(errors.New(r.Err))
+			}
+		}
+		pageResults[r.PageNumber] = &r
 	}
 
-	result, err := p.assembleDocument(ctx, pages, pageResults, outlines, pageCount)
+	ordered := make([]*pageResult, 0, len(pages))
+	for _, pg := range pages {
+		if r, ok := pageResults[pg]; ok {
+			ordered = append(ordered, r)
+		}
+	}
+	assembled, err := p.assembleDocument(ctx, pages, ordered, outlines, pageCount)
 	if err != nil {
 		return nil, err
 	}
-	// Preserve a hard failure from the page workers (e.g. context
-	// cancellation) — assembleDocument may still succeed on an empty
-	// result, which would otherwise swallow the error.
-	if pageErr != nil {
-		return result, pageErr
+	// Collect warnings before any error return so degradation signals survive
+	// both normal and hard-failure paths.
+	for _, r := range ordered {
+		if r == nil {
+			continue
+		}
+		for _, w := range r.Warnings {
+			assembled.Warnings = append(assembled.Warnings, fmt.Sprintf("page %d: %s", r.PageNumber+1, w))
+		}
+	}
+	// Preserve a hard failure from page workers (e.g. cancellation) —
+	// assembleDocument may still succeed on a partial result, which would
+	// otherwise swallow the error. The partial document is returned so the
+	// caller still sees the pages that did parse; the engine is not attached
+	// on this path (the caller closes it on error).
+	if firstErr != nil {
+		return assembled, firstErr
 	}
 	// Carry the engine on the result so the JSON/markdown serialization
 	// step can crop section images on demand, then release it. This also
@@ -705,15 +799,51 @@ func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine, docAnal
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	for _, r := range pageResults {
-		if r != nil && r.Issue != nil {
-			warning := fmt.Sprintf("page %d: %v", r.PageNumber+1, r.Issue)
-			result.Warnings = append(result.Warnings, warning)
+	if len(assembled.Warnings) > 0 && len(assembled.Sections) == 0 && len(assembled.Tables) == 0 {
+		return nil, fmt.Errorf("PDF inference failed without usable output: %s", strings.Join(assembled.Warnings, "; "))
+	}
+	assembled.Engine = engine
+	return assembled, nil
+}
+
+// ParsePageService parses raw PDF bytes via a page-level service. It opens the
+// PDF engine and delegates to ParseWithPageClient, releasing the engine on its
+// own error path (on success the engine is carried on the result for the caller
+// to release, matching Parse).
+func (p *Parser) ParsePageService(ctx context.Context, data []byte, pageParser PageParser) (*pdf.ParseResult, error) {
+	engine, err := NewEngine(data)
+	if err != nil {
+		return nil, fmt.Errorf("pdfoxide.NewEngine: %w", err)
+	}
+	res, err := p.ParseWithPageClient(ctx, engine, pageParser)
+	if err != nil {
+		_ = engine.Close()
+		if res != nil && len(res.Warnings) > 0 {
+			return nil, fmt.Errorf("%w (warnings: %s)", err, strings.Join(res.Warnings, "; "))
 		}
+		return nil, err
 	}
-	if len(result.Warnings) > 0 && len(result.Sections) == 0 && len(result.Tables) == 0 {
-		return nil, fmt.Errorf("PDF inference failed without usable output: %s", result.Warnings[0])
+	return res, nil
+}
+
+// AssemblePageSections runs the full single-page layout assembly (the same
+// buildLayout chain PDF pages use) on a page-service result. This restores the
+// dedup/merge/ConsolidateFigures steps the image path needs. pageChars is nil
+// because buildLayout does not read it; median/English maps are keyed by page 0.
+func AssemblePageSections(ctx context.Context, boxes []pdf.TextBox, tables []pdf.TableItem,
+	pageHeight, medianH, medianW float64, isEnglish bool, cfg pdf.ParserConfig) ([]pdf.Section, error) {
+	result := &pdf.ParseResult{
+		PageHeight: map[int]float64{0: pageHeight},
+		Tables:     tables,
 	}
-	result.Engine = engine
-	return result, nil
+	p := NewParser(cfg)
+	if err := p.buildLayout(ctx, result, boxes,
+		nil,
+		map[int]float64{0: medianH},
+		map[int]float64{0: medianW},
+		map[int]bool{0: isEnglish},
+		0, 1); err != nil {
+		return nil, err
+	}
+	return result.Sections, nil
 }

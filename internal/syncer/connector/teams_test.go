@@ -527,6 +527,33 @@ func TestTeamsMessageToSourceDocument(t *testing.T) {
 	}
 }
 
+func TestTeamsMixedThreadBodies(t *testing.T) {
+	text := teamsMessage{Body: teamsMessageBody{Content: "Use <branch> &lt;", ContentType: "text"}}
+	rich := teamsMessage{Body: teamsMessageBody{Content: "<p>OK &amp; done</p>", ContentType: "html"}}
+	for _, tc := range []struct {
+		name      string
+		post      teamsMessage
+		replies   []teamsMessage
+		ext, want string
+	}{
+		{"text post", text, []teamsMessage{rich}, ".html", "Use &lt;branch&gt; &amp;lt;\n\n<p>OK &amp; done</p>"},
+		{"text reply", rich, []teamsMessage{text}, ".html", "<p>OK &amp; done</p>\n\nUse &lt;branch&gt; &amp;lt;"},
+		{"text only", text, []teamsMessage{text}, ".txt", "Use <branch> &lt;\n\nUse <branch> &lt;"},
+		{"empty reply before HTML", text, []teamsMessage{{}, rich, text}, ".html",
+			"Use &lt;branch&gt; &amp;lt;\n\n<p>OK &amp; done</p>\n\nUse &lt;branch&gt; &amp;lt;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := tc.post.toSourceDocument(teamsTeam{}, teamsChannel{DisplayName: "General"}, tc.replies)
+			if doc.Extension != tc.ext || string(doc.Blob) != tc.want {
+				t.Fatalf("got %s %q, want %s %q", doc.Extension, doc.Blob, tc.ext, tc.want)
+			}
+			if !strings.Contains(doc.SemanticIdentifier, "Use <branch> &lt;") {
+				t.Fatalf("escaped display name: %q", doc.SemanticIdentifier)
+			}
+		})
+	}
+}
+
 func TestRegisterBuiltInsOpensTeams(t *testing.T) {
 	registry := NewRegistry()
 	RegisterBuiltIns(registry)

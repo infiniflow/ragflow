@@ -41,7 +41,7 @@ func TestDeepDocTableBuilderFinalizeGridIdentity(t *testing.T) {
 		{{Text: "a"}},
 		{{Text: "b"}},
 	}
-	got := b.FinalizeGrid(annotGrid, nil)
+	got := b.finalizeGrid(annotGrid, nil)
 	if len(got) != len(annotGrid) {
 		t.Fatalf("FinalizeGrid changed row count: got %d want %d", len(got), len(annotGrid))
 	}
@@ -55,7 +55,7 @@ func TestDeepDocTableBuilderFinalizeGridIdentity(t *testing.T) {
 	}
 
 	// nil grid must round-trip as nil, not a zero-value allocation.
-	if out := b.FinalizeGrid(nil, nil); out != nil {
+	if out := b.finalizeGrid(nil, nil); out != nil {
 		t.Errorf("FinalizeGrid(nil) = %#v, want nil", out)
 	}
 }
@@ -67,10 +67,10 @@ func TestDeepDocTableBuilderAttachSpanInfoNoop(t *testing.T) {
 	b := NewDeepDocTableBuilder(nil)
 
 	// nil item must not panic.
-	b.AttachSpanInfo(nil)
+	b.attachSpanInfo(nil)
 
 	item := &pdf.TableItem{Rows: [][]string{{"x"}}}
-	b.AttachSpanInfo(item)
+	b.attachSpanInfo(item)
 	if len(item.Rows) != 1 || item.Rows[0][0] != "x" {
 		t.Errorf("AttachSpanInfo mutated the item: %+v", item.Rows)
 	}

@@ -644,6 +644,7 @@ A `Document` object contains the following attributes:
 - `chunk_count`: `int` The number of chunks in the document. Defaults to `0`.
 - `progress`: `float` The current processing progress as a percentage. Defaults to `0.0`.
 - `progress_msg`: `string` A message indicating the current progress status. Defaults to `""`.
+- `latest_ingestion_event` holds the latest event returned for the current ingestion run. It is `None` when the event is missing or unavailable, including after a successful update that omits the event. When present, read `doc.latest_ingestion_event.message` for progress or failure details. Use `doc.latest_ingestion_event.to_json()` to get all fields, including `error_code` when available.
 - `process_begin_at`: `datetime` The start time of document processing. Defaults to `None`.
 - `process_duration`: `float` Duration of the processing in seconds. Defaults to `0.0`.
 - `run`: `string` The document's processing status:
@@ -969,6 +970,8 @@ The ID of the chunk to retrieve. Default: `None`
 - Success: A list of `Chunk` objects.
 - Failure: `Exception`.
 
+For passages with inline images, `chunk.image_refs` lists the images in document order. Each entry includes an `image_id` and a zero-based `text_offset` measured in Unicode code points. On an image description chunk, `chunk.source_image_id` identifies the image and `chunk.mom_id` identifies the parent passage. These attributes are present only when returned by the server.
+
 #### Examples
 
 ```python
@@ -1150,6 +1153,8 @@ filter condition for `meta_fields`.
 - Success: A list of `Chunk` objects representing the document chunks.
   For a dataset-level compilation result, `document_id` can be the dataset ID. When present, `chunk.compile_kwd` identifies the compilation type and `chunk.source_doc_ids` lists the contributing documents.
 - Failure: `Exception`
+
+When a retrieved passage has inline images, `chunk.image_refs` keeps them in document order. If an image matched the query, its one-based `match_rank` points to the description at `chunk.matched_image_descriptions[match_rank - 1]`.
 
 #### Examples
 

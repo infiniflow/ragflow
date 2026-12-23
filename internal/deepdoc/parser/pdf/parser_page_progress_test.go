@@ -42,7 +42,7 @@ func TestParseRaw_OnPageDone_ReportsEveryPage(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestParseRaw_OnPageDone_TotalIsSubmittedPages(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
@@ -93,7 +93,7 @@ func TestParseRaw_OnPageDone_NilIsNoop(t *testing.T) {
 	eng := makePageTaggedEngine(4)
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -117,9 +117,9 @@ func TestParseRaw_OnPageDone_SkipsCanceledPage(t *testing.T) {
 	cfg.OnPageDone = func(_, _ int) { calls.Add(1) }
 	p := NewParser(cfg)
 
-	_, err := p.ParseRaw(ctx, eng, &MockDocAnalyzer{Healthy: true})
+	_, err := p.ParseRawViaPageClient(ctx, eng, &MockDocAnalyzer{Healthy: true})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("ParseRaw err = %v, want context.Canceled", err)
+		t.Fatalf("ParseRawViaPageClient err = %v, want context.Canceled", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("OnPageDone calls = %d, want 0 for a canceled page", calls.Load())
@@ -162,7 +162,7 @@ func TestParseRaw_OnPageDone_FiresBeforeSubmissionDrains(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 	if late.Load() {

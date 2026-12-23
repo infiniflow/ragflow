@@ -249,6 +249,31 @@ func TestMergeProviderModelsInheritsCatalogTypesOnConflict(t *testing.T) {
 	}
 }
 
+// A catalog model keeps its tool capability when the live listing returns the
+// same model without declaring features, so adding it from a saved instance
+// leaves Tool Call enabled.
+func TestMergeProviderModelsInheritsCatalogFeatures(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "Tool-Model", "model_types": []string{"chat"}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+		{"name": "remote-tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	for _, name := range []string{"tool-model", "remote-tool-model"} {
+		if features := got[name]["features"]; !reflect.DeepEqual(features, []string{modelModule.FeatureTools}) {
+			t.Errorf("%s features = %v, want [%s]", name, features, modelModule.FeatureTools)
+		}
+	}
+	if features, ok := got["plain-model"]["features"]; ok {
+		t.Errorf("plain-model features = %v, want none", features)
+	}
+}
+
 func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "vision-chat", "model_types": []string{"chat", "vision"}},

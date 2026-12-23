@@ -73,7 +73,7 @@ func TestProductionAssemblySmoke(t *testing.T) {
 			continue
 		}
 		p := NewParser(cfg)
-		result, err := p.Parse(t.Context(), data, client)
+		result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 		if err != nil {
 			t.Errorf("%s: Parse: %v", name, err)
 			continue

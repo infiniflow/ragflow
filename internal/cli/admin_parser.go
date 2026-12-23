@@ -2554,11 +2554,11 @@ func (p *Parser) parseAdminDeleteCommands() (*Command, error) {
 	case TokenAPI:
 		return p.parseAdminDeleteAPIServer()
 	case TokenIngestor:
-		return p.parseAdminDeleteIngestorClient()
+		return p.parseAdminDeleteIngestor()
 	case TokenSyncer:
-		return p.parseAdminDeleteSyncerClient()
+		return p.parseAdminDeleteSyncer()
 	case TokenDeepDoc:
-		return p.parseAdminDeleteDeepDocClient()
+		return p.parseAdminDeleteDeepDoc()
 	case TokenProvider:
 		return p.parseAdminDeleteProvider()
 	case TokenSoft:
@@ -2590,7 +2590,7 @@ func (p *Parser) parseAdminDeleteAPIServer() (*Command, error) {
 }
 
 // syntax: delete ingestor 'abc'
-func (p *Parser) parseAdminDeleteIngestorClient() (*Command, error) {
+func (p *Parser) parseAdminDeleteIngestor() (*Command, error) {
 	p.nextToken() // consume INGESTOR
 
 	serverName, err := p.parseQuotedString()
@@ -2611,7 +2611,7 @@ func (p *Parser) parseAdminDeleteIngestorClient() (*Command, error) {
 }
 
 // syntax: delete syncer 'abc'
-func (p *Parser) parseAdminDeleteSyncerClient() (*Command, error) {
+func (p *Parser) parseAdminDeleteSyncer() (*Command, error) {
 	p.nextToken() // consume SYNCER
 
 	serverName, err := p.parseQuotedString()
@@ -2632,7 +2632,7 @@ func (p *Parser) parseAdminDeleteSyncerClient() (*Command, error) {
 }
 
 // syntax: delete deepdoc 'abc'
-func (p *Parser) parseAdminDeleteDeepDocClient() (*Command, error) {
+func (p *Parser) parseAdminDeleteDeepDoc() (*Command, error) {
 	p.nextToken() // consume DEEPDOC
 
 	serverName, err := p.parseQuotedString()
