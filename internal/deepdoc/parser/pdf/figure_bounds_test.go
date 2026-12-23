@@ -30,7 +30,7 @@ func TestEnrichFigureBoundsUseRenderScale(t *testing.T) {
 	}}
 	boxes := []pdf.TextBox{{Text: "SDA", X0: 5, X1: 25, Top: 30, Bottom: 35}}
 	p := NewParser(pdf.DefaultParserConfig())
-	annotated, _, _ := p.enrichOnePageWithDeepDoc(t.Context(), image.NewRGBA(image.Rect(0, 0, 900, 900)), boxes, 4, nil, analyzer, NewTableBuilderFor(analyzer), 9)
+	annotated, _, _ := p.enrichOnePageWithDeepDoc(t.Context(), image.NewRGBA(image.Rect(0, 0, 900, 900)), boxes, 4, nil, analyzer, 9)
 	if len(annotated) != 2 || annotated[0].X0 != 5 || annotated[0].X1 != 25 {
 		t.Fatalf("annotation changed native text geometry: %+v", annotated)
 	}
@@ -47,7 +47,7 @@ func TestParsePreservesFigureWithoutText(t *testing.T) {
 	}}
 	cfg := pdf.DefaultParserConfig()
 	cfg.Pages = [][]int{{4, 4}}
-	result, err := NewParser(cfg).ParseRaw(t.Context(), engine, analyzer)
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}

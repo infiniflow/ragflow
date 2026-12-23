@@ -978,10 +978,10 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
 			if _, exists := seenChunkIDs[id]; exists {
-				for _, value := range chunkValues {
+				for i, value := range chunkValues {
 					existing, ok := value.(map[string]any)
 					if ok && retrievalReferenceIDEquals(existing, id) {
-						mergeRetrievalImageReferences(existing, chunk)
+						chunkValues[i] = mergeRetrievalImageReferences(existing, chunk)
 						break
 					}
 				}
@@ -1049,10 +1049,10 @@ func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
 	return ok && got == id
 }
 
-func mergeRetrievalImageReferences(dst, src map[string]any) {
+func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
 	incoming := entity.DecodeChunkImageRefs(src)
 	if len(incoming) == 0 {
-		return
+		return dst
 	}
 	merged := entity.DecodeChunkImageRefs(dst)
 	positions := make(map[string]int, len(merged))
@@ -1069,7 +1069,10 @@ func mergeRetrievalImageReferences(dst, src map[string]any) {
 		positions[ref.ImageID] = len(merged)
 		merged = append(merged, ref)
 	}
-	dst[entity.ChunkImageRefsKey] = merged
+	// Earlier retrieval snapshots still share the original chunk map.
+	updated := maps.Clone(dst)
+	updated[entity.ChunkImageRefsKey] = merged
+	return updated
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {

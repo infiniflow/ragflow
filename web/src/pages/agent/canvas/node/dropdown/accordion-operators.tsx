@@ -118,6 +118,7 @@ export function AccordionOperators({
     Operator.TinyFishSearch,
     Operator.OctenSearch,
     Operator.ExaSearch,
+    Operator.GainflowSearch,
     Operator.SpecStreamSearch,
     Operator.SpecStreamExtract,
     Operator.AnySearchSearch,

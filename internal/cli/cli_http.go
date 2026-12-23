@@ -529,6 +529,12 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "api_use_admin_server":
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "api_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "api_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "api_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	case "api_set_default_model":
 		return c.APISetDefaultModelCommand(commandCount, cmd)
 	case "api_reset_default_model":
@@ -595,14 +601,26 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListEnvironmentsCommand(commandCount, cmd)
 	case "api_check_license":
 		return c.APICheckLicenseCommand(commandCount, cmd)
+	case "api_add_admin_client":
+		return c.CommonAddAdminClient(commandCount, cmd)
+	case "api_delete_admin_client":
+		return c.CommonDeleteAdminClient(commandCount, cmd)
 	case "api_add_api_client":
 		return c.CommonAddAPIClient(commandCount, cmd)
-	case "api_delete_api_server":
+	case "api_delete_api_client":
 		return c.CommonDeleteAPIClient(commandCount, cmd)
-	case "api_add_admin_client":
-		return c.AddAdminServerCommand(commandCount, cmd)
-	case "api_delete_admin_server":
-		return c.DeleteAdminServerCommand(commandCount, cmd)
+	case "api_add_ingestor_client":
+		return c.CommonAddIngestorClient(commandCount, cmd)
+	case "api_delete_ingestor_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "api_add_syncer_client":
+		return c.CommonAddSyncerClient(commandCount, cmd)
+	case "api_delete_syncer_client":
+		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "api_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "api_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	case "api_save_config_command":
 		return c.CommonSaveServerConfigCommand(commandCount, cmd)
 	case "api_list_features":
@@ -692,6 +710,26 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
 	case "ingestor_use_deepdoc_server":
 		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
+	case "ingestor_add_admin_client":
+		return c.CommonAddAdminClient(commandCount, cmd)
+	case "ingestor_delete_admin_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "ingestor_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
+	case "ingestor_delete_api_client":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "ingestor_add_ingestor_client":
+		return c.CommonAddIngestorClient(commandCount, cmd)
+	case "ingestor_delete_ingestor_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "ingestor_add_syncer_client":
+		return c.CommonAddSyncerClient(commandCount, cmd)
+	case "ingestor_delete_syncer_client":
+		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "ingestor_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "ingestor_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
@@ -743,6 +781,26 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	case "syncer_use_syncer_server":
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "syncer_add_admin_client":
+		return c.CommonAddAdminClient(commandCount, cmd)
+	case "syncer_delete_admin_client":
+		return c.CommonDeleteAdminClient(commandCount, cmd)
+	case "syncer_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
+	case "syncer_delete_api_client":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "syncer_add_ingestor_client":
+		return c.CommonAddIngestorClient(commandCount, cmd)
+	case "syncer_delete_ingestor_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "syncer_add_syncer_client":
+		return c.CommonAddSyncerClient(commandCount, cmd)
+	case "syncer_delete_syncer_client":
+		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "syncer_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "syncer_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
@@ -750,10 +808,6 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 
 func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	switch cmd.Type {
-	case "deepdoc_login_user":
-		return c.LoginUserByCommand(commandCount, cmd)
-	case "deepdoc_logout":
-		return c.Logout()
 	case "deepdoc_ping_server":
 		return c.PingServerByCommand(commandCount, cmd)
 	case "deepdoc_show_version_command":
@@ -795,6 +849,26 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
 	case "deepdoc_use_deepdoc_server":
 		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
+	case "deepdoc_add_admin_client":
+		return c.CommonAddAdminClient(commandCount, cmd)
+	case "deepdoc_delete_admin_client":
+		return c.CommonDeleteAdminClient(commandCount, cmd)
+	case "deepdoc_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
+	case "deepdoc_delete_api_client":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "deepdoc_add_ingestor_client":
+		return c.CommonAddIngestorClient(commandCount, cmd)
+	case "deepdoc_delete_ingestor_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "deepdoc_add_syncer_client":
+		return c.CommonAddSyncerClient(commandCount, cmd)
+	case "deepdoc_delete_syncer_client":
+		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "deepdoc_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "deepdoc_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}

@@ -102,9 +102,6 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case SyncerMode:
 		baseURL = "/syncer/login"
 		httpClient = c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
-	case DeepDocMode:
-		baseURL = "/deepdoc/login"
-		httpClient = c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
 	case CommandMode:
 		return fmt.Errorf("invalid server type")
 	default:
@@ -136,10 +133,6 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken = &token
 		c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].AdminName = &email
 		c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].AdminPassword = &password
-	case DeepDocMode:
-		c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].LoginToken = &token
-		c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].AdminName = &email
-		c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].AdminPassword = &password
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -301,12 +294,6 @@ func (c *CLI) Logout() (ResponseIf, error) {
 			return nil, fmt.Errorf("not logged in")
 		}
 		resp, err = httpClient.Request(1, "POST", "/syncer/logout", httpClient.AuthKind(), nil, nil)
-	case DeepDocMode:
-		httpClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
-		if httpClient.LoginToken == nil {
-			return nil, fmt.Errorf("not logged in")
-		}
-		resp, err = httpClient.Request(1, "POST", "/deepdoc/logout", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1748,7 +1735,7 @@ func (c *CLI) CommonDeleteDeepDocClient(commandCount int, cmd *Command) (Respons
 	return &result, nil
 }
 
-func (c *CLI) AddAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonAddAdminClient(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.AdminServerClient != nil && c.AdminServerClient.LoginToken != nil {
 		return nil, fmt.Errorf("admin server already login, please logout")
@@ -1802,7 +1789,7 @@ func (c *CLI) AddAdminServerCommand(commandCount int, cmd *Command) (ResponseIf,
 	return &result, nil
 }
 
-func (c *CLI) DeleteAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonDeleteAdminClient(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.AdminServerClient == nil && c.Config.AdminClientConfig == nil {
 		return nil, fmt.Errorf("admin server not exists")

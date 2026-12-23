@@ -101,7 +101,7 @@ type ChatSessionService struct {
 // NewChatSessionService create chat session service
 func NewChatSessionService() *ChatSessionService {
 	return &ChatSessionService{
-		chatSessionDAO:    dao.NewChatSessionDAO(),
+		chatSessionDAO:    NewChatSessionHistoryStore(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
 		pipeline:          NewChatPipelineService(),
 		modelFactory:      NewModelFactory(),

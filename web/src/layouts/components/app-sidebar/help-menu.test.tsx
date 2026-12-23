@@ -27,6 +27,10 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+jest.mock('@/ee/hooks/use-show-docs-entry', () => ({
+  useShowDocsEntry: () => true,
+}));
+
 jest.mock('@/hooks/use-user-setting-request', () => ({
   useFetchSystemVersion: () => ({
     version: 'v0.15.1',

@@ -392,7 +392,7 @@ type AgentService struct {
 	userDAO                     *dao.UserDAO
 	userTenantDAO               *dao.UserTenantDAO
 	versionDAO                  *dao.UserCanvasVersionDAO
-	api4ConversationDAO         *dao.API4ConversationDAO
+	api4ConversationDAO         *APIConversationHistoryStore
 	compilationTemplateGroupDAO *dao.CompilationTemplateGroupDAO
 	compilationTemplateDAO      *dao.CompilationTemplateDAO
 
@@ -522,7 +522,7 @@ func NewAgentServiceWithOptions(
 		userDAO:                     dao.NewUserDAO(),
 		userTenantDAO:               dao.NewUserTenantDAO(),
 		versionDAO:                  dao.NewUserCanvasVersionDAO(),
-		api4ConversationDAO:         dao.NewAPI4ConversationDAO(),
+		api4ConversationDAO:         NewAPIConversationHistoryStore(),
 		compilationTemplateGroupDAO: dao.NewCompilationTemplateGroupDAO(),
 		compilationTemplateDAO:      dao.NewCompilationTemplateDAO(),
 		runner:                      canvas.NewRunner(),

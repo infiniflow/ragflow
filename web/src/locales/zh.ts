@@ -699,7 +699,7 @@ export default {
       keywordSimilarityWeightTip:
         '此项用于设置混合相似度分数中的关键词相似度权重。向量与关键词相似度权重的总和必须等于 1.0。',
       testText: '测试文本',
-      testTextPlaceholder: '请输问题！',
+      testTextPlaceholder: '请输入问题...',
       testIntegerValidation: '请输入整数',
       testingLabel: '运行',
       similarity: '混合相似度',
@@ -3930,6 +3930,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       octenTimeRangeMonth: '过去一月',
       octenTimeRangeYear: '过去一年',
       octenApiKeyTip: '必填。请在 octen.ai 申请 API Key。',
+      gainflowSearch: 'Gainflow',
+      gainflowSearchDescription:
+        '使用 Gainflow Search API 搜索实时网页。每条结果包含标题、URL、与查询相关的摘要，以及（如已知）发布日期。需要配置 API Key。',
+      gainflowFreshness: '时间范围',
+      gainflowFreshnessTip: '只返回最近一段时间内的结果。',
+      gainflowFreshnessAny: '不限',
+      gainflowFreshnessDay: '过去一天',
+      gainflowFreshnessWeek: '过去一周',
+      gainflowFreshnessMonth: '过去一月',
+      gainflowFreshnessYear: '过去一年',
+      gainflowApiKeyTip: '必填。请在 app.gainflow.ai/api-keys 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',

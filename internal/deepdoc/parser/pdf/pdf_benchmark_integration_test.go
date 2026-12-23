@@ -50,12 +50,13 @@ func BenchmarkNativePDFParse(b *testing.B) {
 		b.Fatal(err)
 	}
 	parser := NewParser(pdf.DefaultParserConfig())
+	pageParser := testLocalParser(analyzer)
 
 	b.ReportAllocs()
 	b.SetBytes(int64(len(data)))
 	b.ResetTimer()
 	for range b.N {
-		result, err := parser.Parse(b.Context(), data, analyzer)
+		result, err := parser.ParsePageService(b.Context(), data, pageParser)
 		if err != nil {
 			b.Fatal(err)
 		}

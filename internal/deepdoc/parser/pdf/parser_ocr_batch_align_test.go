@@ -311,3 +311,7 @@ func TestOCRCropsFailedRetryMarksPage(t *testing.T) {
 		t.Fatalf("missing retry failure: %v", issue.err)
 	}
 }
+
+func (*nonBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+func (*recordingBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

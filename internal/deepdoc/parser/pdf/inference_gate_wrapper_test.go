@@ -132,3 +132,5 @@ func TestInferDLAAbortsOnContextCancellation(t *testing.T) {
 		t.Fatalf("backend DLA called %d times on a cancelled request, want 0", got)
 	}
 }
+
+func (*gatingDocAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
