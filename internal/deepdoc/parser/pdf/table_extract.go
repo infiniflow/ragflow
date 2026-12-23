@@ -206,6 +206,14 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		renderOwn = vh.RendersOwnHTML()
 	}
 	if len(cells) > 0 && len(boxInCrop) > 0 && !renderOwn {
+		// Merge phantom row components from a cross-page continuation before
+		// the grid is built, so per-box R/C annotations see physical rows
+		// (issue #18569).
+		var separator func(prev, cur pdf.TSRCell) bool
+		if bestAngle == 0 {
+			separator = tbl.ImageGridlineSeparator(tsrImg, cells)
+		}
+		cells = tbl.MergeContinuationRowComponents(cells, boxInCrop, separator)
 		// Cross-product grid (de-duplicated structure lines) is used ONLY to
 		// derive per-box R/C annotations.
 		annotGrid := tb.GroupCells(cells)
