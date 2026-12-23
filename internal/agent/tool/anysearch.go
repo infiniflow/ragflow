@@ -66,14 +66,15 @@ const anySearchToolDescription = `AnySearch searches the web, or a specialised v
    - Use a focused query of the most important terms (and synonyms).
    - Leave tag out for a general web search. For a vertical search call anysearch_discover first to learn the current tags and the params each one needs, then pass tag and params exactly as discovered.
    - To run several independent searches in parallel, put them in queries (1 to 5 items). Every result list stays attached to its own query, and one failing query does not lose the others.
-   - zone (cn or intl), language and max_results are optional; leave them out to use the node's settings.`
+   - zone (cn or intl), language and max_results are optional; leave them out to use the node's settings. Set format to json or markdown to choose the result text format.`
 
 const anySearchItemProperties = `
       "query":       {"type": "string", "description": "The search keywords. The most important words/terms (and synonyms) from the original request."},
       "tag":         {"type": "string", "description": "Vertical capability tag such as code.doc or finance.quote, exactly as returned by anysearch_discover. Leave it out for a general web search."},
-      "params":      {"type": "object", "description": "Parameters the chosen tag declares, as an object. Pass every required one, with an empty string when it does not apply. Only valid together with tag."},
+      "params":      {"type": "object", "description": "Parameters for the chosen tag. Follow the discovered requirements and omit unspecified optional fields. Only valid together with tag."},
       "zone":        {"type": "string", "enum": ["cn", "intl"], "description": "Region preference. Leave it out to use the node's zone."},
       "language":    {"type": "string", "description": "Preferred result language such as en or zh-CN. Leave it out to use the node's language."},
+      "format":      {"type": "string", "enum": ["json", "markdown"], "description": "Format of the result text. The overall response remains JSON."},
       "max_results": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Number of results, 1 to 10. Leave it out to use the Top N set on the node."}`
 
 // anySearchItem is one search as the model sends it, either at the top level of
@@ -85,6 +86,7 @@ type anySearchItem struct {
 	Params     any    `json:"params"`
 	Zone       string `json:"zone"`
 	Language   string `json:"language"`
+	Format     string `json:"format"`
 	MaxResults any    `json:"max_results"`
 }
 
@@ -101,7 +103,7 @@ func (i anySearchItem) hasSearchFields() bool {
 		hasMaxResults = strings.TrimSpace(text) != ""
 	}
 	return strings.TrimSpace(i.Tag) != "" || hasParams || strings.TrimSpace(i.Zone) != "" ||
-		strings.TrimSpace(i.Language) != "" || hasMaxResults
+		strings.TrimSpace(i.Language) != "" || strings.TrimSpace(i.Format) != "" || hasMaxResults
 }
 
 type anySearchArgs struct {
@@ -129,6 +131,7 @@ type anySearchRequestBody struct {
 	Params     map[string]any `json:"params,omitempty"`
 	Zone       string         `json:"zone,omitempty"`
 	Language   string         `json:"language,omitempty"`
+	Format     string         `json:"format,omitempty"`
 	MaxResults int            `json:"max_results"`
 }
 
@@ -489,7 +492,7 @@ func (a *AnySearchTool) requests(args anySearchArgs) ([]anySearchQueryPlan, erro
 		return nil, fmt.Errorf("anysearch: queries must contain at most %d items", anySearchMaxQueries)
 	}
 	if len(queries) > 0 && args.anySearchItem.hasSearchFields() {
-		return nil, errors.New("anysearch: with queries, set tag, params, zone, language and max_results inside each item, not at the top level")
+		return nil, errors.New("anysearch: with queries, set tag, params, zone, language, format and max_results inside each item, not at the top level")
 	}
 	if queries != nil && len(queries) == 0 && strings.TrimSpace(args.Query) == "" {
 		return nil, errors.New("anysearch: queries must contain at least one item")
@@ -563,13 +566,14 @@ func (a *AnySearchTool) request(label string, item anySearchItem) (anySearchRequ
 			return anySearchRequestBody{}, fmt.Errorf("anysearch: %sparams.flight_number is required", label)
 		}
 		if departure, present := params["departure"]; present {
-			if _, ok := departure.(string); !ok {
-				return anySearchRequestBody{}, fmt.Errorf("anysearch: %sparams.departure must be a string, or empty when unspecified", label)
+			airport, ok := departure.(string)
+			if !ok {
+				return anySearchRequestBody{}, fmt.Errorf("anysearch: %sparams.departure must be a string", label)
 			}
-		} else {
-			// The API requires the field even when no airport was specified.
-			params = maps.Clone(params)
-			params["departure"] = ""
+			if strings.TrimSpace(airport) == "" {
+				params = maps.Clone(params)
+				delete(params, "departure")
+			}
 		}
 	}
 	zone := strings.ToLower(strings.TrimSpace(item.Zone))
@@ -583,12 +587,17 @@ func (a *AnySearchTool) request(label string, item anySearchItem) (anySearchRequ
 	if language == "" {
 		language = a.defaults.Language
 	}
+	format := strings.ToLower(strings.TrimSpace(item.Format))
+	if format != "" && format != "json" && format != "markdown" {
+		return anySearchRequestBody{}, fmt.Errorf("anysearch: %sformat must be json or markdown", label)
+	}
 	return anySearchRequestBody{
 		Query:      query,
 		Tag:        tag,
 		Params:     params,
 		Zone:       zone,
 		Language:   language,
+		Format:     format,
 		MaxResults: anySearchMaxResultsArg(item.MaxResults, a.defaults.TopN),
 	}, nil
 }
@@ -716,6 +725,7 @@ func (a *AnySearchTool) ComponentSpec() ComponentSpec {
 			"query":       "The search keywords to execute with AnySearch.",
 			"tag":         "Optional vertical capability tag such as code.doc.",
 			"params":      "Optional parameters the tag declares, as an object.",
+			"format":      "Optional result text format, json or markdown.",
 			"max_results": "Optional number of results, 1 to 10.",
 		},
 		Outputs: map[string]string{
@@ -726,6 +736,7 @@ func (a *AnySearchTool) ComponentSpec() ComponentSpec {
 			"query":       map[string]any{"name": "Query", "type": "line"},
 			"tag":         map[string]any{"name": "Tag", "type": "line", "optional": true},
 			"params":      map[string]any{"name": "Params", "type": "object", "optional": true},
+			"format":      map[string]any{"name": "Format", "type": "line", "optional": true},
 			"max_results": map[string]any{"name": "Max results", "type": "integer", "optional": true},
 		},
 		PreserveJSONNumbers: true,

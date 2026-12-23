@@ -156,6 +156,7 @@ func TestAnySearch_FlightStatusParameters(t *testing.T) {
 	}{
 		{"airport omitted", `{"flight_number":"CA981"}`, "", ""},
 		{"airport empty", `{"flight_number":"CA981","departure":""}`, "", ""},
+		{"airport blank", `{"flight_number":"CA981","departure":"  "}`, "", ""},
 		{"airport supplied", `{"flight_number":"CA981","departure":"PEK"}`, "PEK", ""},
 		{"flight missing", `{"departure":"PEK"}`, "", "flight_number"},
 		{"flight blank", `{"flight_number":"  "}`, "", "flight_number"},
@@ -179,8 +180,9 @@ func TestAnySearch_FlightStatusParameters(t *testing.T) {
 				t.Fatalf("result=%s requests=%d", out, len(rec.all()))
 			}
 			params := decodeAnySearchBody(t, rec.all()[0].Body)["params"].(map[string]any)
-			if params["flight_number"] != "CA981" || params["departure"] != tc.departure {
-				t.Fatalf("request params=%#v, want flight_number CA981 and departure %q", params, tc.departure)
+			departure, present := params["departure"]
+			if params["flight_number"] != "CA981" || present != (tc.departure != "") || (present && departure != tc.departure) {
+				t.Fatalf("request params=%#v, want flight_number CA981 and omit departure unless %q is supplied", params, tc.departure)
 			}
 		})
 	}
@@ -216,6 +218,10 @@ func TestAnySearch_BodyMappingAndNodeDefaults(t *testing.T) {
 			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en"}},
 		{"model overrides node", `{"query":"q","zone":"cn","language":"zh-CN","max_results":3}`,
 			map[string]any{"query": "q", "max_results": json.Number("3"), "zone": "cn", "language": "zh-CN"}},
+		{"json format", `{"query":"q","format":"json"}`,
+			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en", "format": "json"}},
+		{"markdown format in batch", `{"queries":[{"query":"q","format":"markdown"}]}`,
+			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en", "format": "markdown"}},
 		{"vertical with params", `{"query":"AAPL","tag":" finance.quote ","params":{"type":"stock","symbol":"AAPL","cn_code":""}}`,
 			map[string]any{"query": "AAPL", "tag": "finance.quote", "max_results": json.Number("7"), "zone": "intl", "language": "en",
 				"params": map[string]any{"type": "stock", "symbol": "AAPL", "cn_code": ""}}},
@@ -290,6 +296,8 @@ func TestAnySearch_ArgumentErrorsNeverReachTheAPI(t *testing.T) {
 		{"params without tag", `{"query":"q","params":{"a":"b"}}`, "params require a tag"},
 		{"bad zone", `{"query":"q","zone":"mars"}`, `zone "mars"`},
 		{"bad zone inside queries", `{"queries":[{"query":"q","zone":"mars"}]}`, `zone "mars"`},
+		{"unsupported format", `{"query":"q","format":"html"}`, "format must be json or markdown"},
+		{"top-level format with queries", `{"format":"json","queries":[{"query":"q"}]}`, "inside each item"},
 		{"unparseable arguments", `{"query":`, "parse arguments"},
 		{"trailing data", `{"query":"a"}{"query":"b"}`, "trailing data"},
 		{"empty queries array", `{"queries":[]}`, "at least one item"},
@@ -954,6 +962,9 @@ func TestAnySearch_InfoSchema(t *testing.T) {
 	if strings.Contains(string(raw), "api_key") || strings.Contains(info.Desc, "api_key") {
 		t.Errorf("api_key must not be model-visible: %s / %s", raw, info.Desc)
 	}
+	if !strings.Contains(string(raw), `"format"`) || !strings.Contains(string(raw), `["json","markdown"]`) {
+		t.Errorf("schema lacks the search format selector: %s", raw)
+	}
 	if strings.Contains(string(raw), `"anyOf"`) || strings.Contains(string(raw), `"oneOf"`) {
 		t.Errorf("top-level anyOf/oneOf is rejected by several providers: %s", raw)
 	}
@@ -965,12 +976,12 @@ func TestAnySearch_ComponentSpec(t *testing.T) {
 	if !spec.PreserveJSONNumbers {
 		t.Error("PreserveJSONNumbers = false, want exact integers from vertical results")
 	}
-	for _, key := range []string{"query", "tag", "params", "max_results"} {
+	for _, key := range []string{"query", "tag", "params", "format", "max_results"} {
 		if _, ok := spec.Inputs[key]; !ok {
 			t.Errorf("Inputs lacks %q", key)
 		}
 	}
-	for key, want := range map[string]string{"query": "line", "tag": "line", "params": "object", "max_results": "integer"} {
+	for key, want := range map[string]string{"query": "line", "tag": "line", "params": "object", "format": "line", "max_results": "integer"} {
 		form, _ := spec.InputForm[key].(map[string]any)
 		if form["type"] != want {
 			t.Errorf("InputForm[%s] = %#v, want type %q", key, form, want)
