@@ -3941,6 +3941,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gainflowFreshnessMonth: '过去一月',
       gainflowFreshnessYear: '过去一年',
       gainflowApiKeyTip: '必填。请在 app.gainflow.ai/api-keys 申请 API Key。',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        '读取 battle.training 公开竞技场 API：排行榜、单个机器人资料、近期比赛或正在进行的比赛。无需 API Key。',
+      battleTrainingOperation: '操作',
+      battleTrainingOperationTip:
+        '选择排行榜、单个机器人、近期比赛或正在进行的比赛。',
+      battleTrainingOperationLadder: '排行榜',
+      battleTrainingOperationBot: '机器人',
+      battleTrainingOperationMatches: '近期比赛',
+      battleTrainingOperationLive: '进行中比赛',
+      battleTrainingBotName: '机器人名称',
+      battleTrainingBotNameTip: '机器人操作必填；其他操作忽略。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',
