@@ -174,7 +174,10 @@ class DataSet(Base):
             try:
                 self.async_cancel_parse_documents([doc_id])
             except Exception as e:  # noqa: BLE001 - SDK raises plain Exception; re-raised below.
-                docs = self.list_documents(id=doc_id)
+                try:
+                    docs = self.list_documents(id=doc_id)
+                except Exception:  # noqa: BLE001 - keep the stop error and go on with the next document.
+                    docs = []
                 if not docs or docs[0].ingestion_status not in {"COMPLETED", "FAILED"}:
                     error = error or e
         if error:

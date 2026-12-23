@@ -304,6 +304,21 @@ def test_parse_documents_interrupt_surfaces_cancel_error_after_trying_every_docu
     assert statuses == {"doc-1": "UNSTART", "doc-2": "STOPPED"}
 
 
+@pytest.mark.p2
+def test_parse_documents_interrupt_goes_on_when_the_status_lookup_fails(monkeypatch):
+    statuses = {"doc-1": "COMPLETED", "doc-2": "RUNNING"}
+    dataset = _interrupt_with_statuses(monkeypatch, statuses)
+
+    def _lookup_fails(**_kwargs):
+        raise Exception("lookup failed")
+
+    monkeypatch.setattr(dataset, "list_documents", _lookup_fails)
+
+    with pytest.raises(Exception, match="Can't stop doc-1"):
+        dataset._cancel_unfinished_documents(list(statuses))
+    assert statuses == {"doc-1": "COMPLETED", "doc-2": "STOPPED"}
+
+
 def test_parse_documents_returns_first_completed_status(monkeypatch):
     dataset = DataSet(None, {"id": "dataset-1"})
     state = {"status_calls": 0}
