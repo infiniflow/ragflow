@@ -306,10 +306,11 @@ func charsetFromMetaContent(content string) string {
 			if end < 0 {
 				return ""
 			}
-			if end == 0 {
+			val := strings.TrimSpace(rest[:end])
+			if val == "" {
 				continue
 			}
-			return rest[:end]
+			return val
 		}
 		if cut := strings.IndexAny(rest, "; \t\n\f\r"); cut >= 0 {
 			if cut == 0 {
@@ -439,7 +440,10 @@ var utf8BOM = []byte("\ufeff")
 // except text/html documents whose first recognized meta charset declares a
 // 7-bit escape encoding (ISO-2022-JP or HZ-GB-2312): their escape bytes are
 // valid UTF-8 but are decoded to UTF-8 before the fast path. application/xhtml+xml
-// follows XML rules (BOM/declaration, UTF-8 default) and never uses HTML meta.
+// follows XML rules (BOM, XML declaration, UTF-8 default) and never uses the
+// 7-bit HTML meta branch. For invalid UTF-8, a BOM and an explicit charset (hint
+// or charset parameter) take precedence; otherwise the DetermineEncoding fallback
+// can still honor an HTML meta charset, as it did before this change.
 // A leading byte-order mark is dropped on every path so it never leaks into
 // the first heading, CSV header, or JSON token.
 // hint can be:

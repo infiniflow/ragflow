@@ -537,6 +537,8 @@ func TestExtractCharsetHint(t *testing.T) {
 		{"text/plain; name=charset; charset=iso-2022-jp; foo", "iso-2022-jp"},
 		{"text/plain; charset=; charset=gbk; foo", "gbk"},
 		{`text/plain; charset=""; charset=gbk; foo`, "gbk"},
+		{`text/plain; charset=" "; bad`, ""},
+		{`text/plain; charset=" "; charset=iso-2022-jp; bad`, "iso-2022-jp"},
 		{`text/html; title="x; charset=utf-8"; charset=iso-2022-jp; bad`, "iso-2022-jp"},
 		{`text/html; title="x; charset=utf-8"; bad`, ""},
 		{`text/html; title="x\"; charset=utf-8"; bad`, ""},
@@ -562,11 +564,20 @@ func TestDecodeToUTF8_SpacedNonUTf8HintStillDecodes(t *testing.T) {
 		"text/plain; name=charset; charset=iso-2022-jp; foo",
 		"text/plain; name=Ⱥ; charset=iso-2022-jp; foo",
 		`text/html; title="x; charset=utf-8"; charset=iso-2022-jp; bad`,
+		`text/plain; charset=" "; charset=iso-2022-jp; bad`,
 	} {
 		out, label := DecodeToUTF8(raw, hint)
 		if string(out) != src || label != "iso2022jp" {
 			t.Errorf("hint %q: got (%q, %q), want source decoded as iso2022jp", hint, out, label)
 		}
+	}
+}
+
+func TestDecodeToUTF8_WhitespaceOnlyQuotedHintFallsBackToUTF8(t *testing.T) {
+	input := []byte("plain ASCII")
+	out, label := DecodeToUTF8(input, `text/plain; charset=" "; bad`)
+	if string(out) != string(input) || label != "utf-8" {
+		t.Errorf("got (%q, %q), want (%q, utf-8)", out, label, input)
 	}
 }
 
