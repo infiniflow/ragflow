@@ -15,8 +15,8 @@
  */
 
 import { DynamicForm } from '@/components/dynamic-form';
-import { HomeIcon } from '@/components/svg-icon';
 import { Modal } from '@/components/ui/modal/modal';
+import { CirclePile } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createMemoryFields } from './constants';
@@ -66,7 +66,7 @@ export const AddOrEditModal = memo(function AddOrEditModal(props: IProps) {
       title={
         <div className="flex flex-col">
           <div>
-            <HomeIcon name="memory" width={'24'} />
+            <CirclePile size={24} />
           </div>
           {isCreate ? t('memories.createMemory') : t('memories.editName')}
         </div>
