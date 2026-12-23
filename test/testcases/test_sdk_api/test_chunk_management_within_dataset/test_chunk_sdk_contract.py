@@ -157,6 +157,23 @@ def test_retrieve_payload_and_response(sdk, monkeypatch, options):
     assert [(row.id, row.content, row.similarity, row.document_id, row.dataset_id) for row in rows] == [("chunk", "text", 0.75, "document", "dataset")]
 
 
+def test_retrieve_preserves_compiled_chunk_sources(sdk, monkeypatch):
+    chunks = [
+        {"id": "compiled", "document_id": "dataset", "compile_kwd": "graph", "source_doc_ids": ["doc-1", "doc-2"]},
+        {"id": "ordinary", "document_id": "doc-1"},
+    ]
+    monkeypatch.setattr(sdk, "post", Mock(return_value=response({"code": 0, "data": {"chunks": chunks}})))
+
+    compiled, ordinary = sdk.retrieve(dataset_ids=["dataset"], question="text")
+
+    assert compiled.document_id == "dataset"
+    assert compiled.compile_kwd == "graph"
+    assert compiled.source_doc_ids == ["doc-1", "doc-2"]
+    assert compiled.to_json()["source_doc_ids"] == ["doc-1", "doc-2"]
+    assert "compile_kwd" not in ordinary.to_json()
+    assert "source_doc_ids" not in ordinary.to_json()
+
+
 def test_missing_datasets_is_python_argument_error(sdk):
     with pytest.raises(TypeError, match="dataset_ids"):
         sdk.retrieve(question="text")
