@@ -489,6 +489,7 @@ func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 		return
 	}
 	setAuthIdentity(c, identity)
+	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
 	ctx = c.Request.Context()
 	c.Set("auth_via_beta_token", true)
 	if h.searchSvc == nil {

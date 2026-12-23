@@ -17,9 +17,13 @@
 package dao
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"go.uber.org/zap"
@@ -186,7 +190,7 @@ func migrateConversationPayload(db *gorm.DB, tables conversationHistoryTables, r
 		}
 	}
 	if row.Reference != nil {
-		references, err = splitHistory(json.RawMessage(*row.Reference), "reference")
+		references, err = splitLegacyReferences(json.RawMessage(*row.Reference))
 		if err != nil {
 			return false, 0, fmt.Errorf("split %s %s reference payload: %w", tables.parentTable, row.ID, err)
 		}
@@ -220,4 +224,52 @@ func migrateConversationPayload(db *gorm.DB, tables conversationHistoryTables, r
 		return false, 0, fmt.Errorf("write %s %s messages: %w", tables.parentTable, row.ID, err)
 	}
 	return true, len(references), nil
+}
+
+func splitLegacyReferences(raw json.RawMessage) ([]json.RawMessage, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return []json.RawMessage{}, nil
+	}
+	if raw[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+	if raw[0] != '{' {
+		return nil, errors.New("conversation history must be a JSON array or object")
+	}
+
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, err
+	}
+	if len(object) == 0 {
+		return []json.RawMessage{}, nil
+	}
+	if _, ok := object["chunks"]; ok {
+		return []json.RawMessage{raw}, nil
+	}
+	if _, ok := object["doc_aggs"]; ok {
+		return []json.RawMessage{raw}, nil
+	}
+
+	positions := make([]int, 0, len(object))
+	byPosition := make(map[int]json.RawMessage, len(object))
+	for key, value := range object {
+		position, err := strconv.Atoi(key)
+		if err != nil {
+			return nil, fmt.Errorf("conversation reference key %q is not numeric", key)
+		}
+		positions = append(positions, position)
+		byPosition[position] = value
+	}
+	sort.Ints(positions)
+	items := make([]json.RawMessage, 0, len(positions))
+	for _, position := range positions {
+		items = append(items, byPosition[position])
+	}
+	return items, nil
 }

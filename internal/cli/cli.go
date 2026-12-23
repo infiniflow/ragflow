@@ -1106,6 +1106,8 @@ func (c *CLI) Run() error {
 			prompt = fmt.Sprintf("RAGFlow(ingestor/%s)> ", c.Config.IngestorClientConfig.CurrentIngestorServer)
 		case SyncerMode:
 			prompt = fmt.Sprintf("RAGFlow(syncer/%s)> ", c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		case DeepDocMode:
+			prompt = fmt.Sprintf("RAGFlow(deepdoc/%s)> ", c.Config.DeepDocClientConfig.CurrentDeepDocServer)
 		default:
 			return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
 		}

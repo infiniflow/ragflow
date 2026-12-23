@@ -33,7 +33,7 @@ var (
 
 // DocRemover is the narrow interface FileService needs from the document domain.
 type DocRemover interface {
-	RemoveDocumentKeepFile(ctx context.Context, docID string) error
+	RemoveLinkedDocument(ctx context.Context, docID string) error
 }
 
 // FileService file service

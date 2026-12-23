@@ -103,12 +103,12 @@ export function HelpMenu() {
         sideOffset={12}
         className="w-60 p-2"
       >
-        <DropdownMenuItem className="px-3 py-2.5" onClick={openDocs}>
+        <DropdownMenuItem className="group px-3 py-2.5" onClick={openDocs}>
           <span className="flex items-center gap-2">
             <LucideBookOpen />
             {t('sidebar.docs')}
           </span>
-          <LucideArrowUpRight />
+          <LucideArrowUpRight className="opacity-0 transition-opacity group-hover:opacity-100 group-data-[highlighted]:opacity-100" />
         </DropdownMenuItem>
 
         <DropdownMenuSeparator />

@@ -98,7 +98,7 @@ func claimChatTurn(ctx context.Context, db *gorm.DB, update ConversationHistoryU
 		return err
 	}
 	if update.History != nil {
-		history, err := loadHistory(ctx, db, conversationMessageTable, []string{turn.SessionID}, ConversationHistoryOptions{})
+		history, err := loadHistory(ctx, db, conversationMessageTable, []string{turn.SessionID}, entity.ConversationHistoryOptions{})
 		if err != nil {
 			return err
 		}
@@ -172,7 +172,7 @@ func finishChatTurn(ctx context.Context, db *gorm.DB, update ConversationHistory
 		if err != nil {
 			return err
 		}
-		fields, err := flattenMessage(raw)
+		fields, err := entity.FlattenConversationMessage(raw)
 		if err != nil {
 			return err
 		}

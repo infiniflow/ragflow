@@ -151,8 +151,9 @@ type pageProgress struct {
 
 // finish records one completed page and reports it. It is a no-op when no
 // callback is configured (the default), so an unwatched parse pays nothing.
-func (p *pageProgress) finish() {
-	if p.onDone == nil {
+// Pages aborted by cancellation before parsing never count as completed.
+func (p *pageProgress) finish(parsed bool) {
+	if p.onDone == nil || !parsed {
 		return
 	}
 	p.mu.Lock()
@@ -186,9 +187,10 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 		}
 		pagePool = utility.NewWorkerPool(workers, workers*pageWorkerQueueFactor,
 			func(ctx context.Context, task pageTask) (pageResult, error) {
-				defer task.progress.finish()
-				return task.parser.processPage(ctx, task.engine, task.pageNumber,
-					task.docAnalyzer, task.tb), nil
+				result := task.parser.processPage(ctx, task.engine, task.pageNumber,
+					task.docAnalyzer, task.tb)
+				task.progress.finish(result.Err == nil)
+				return result, nil
 			})
 	})
 	return pagePool

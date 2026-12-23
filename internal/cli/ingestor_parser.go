@@ -25,8 +25,8 @@ func (p *Parser) parseIngestorLoginUser() (*Command, error) {
 	cmd := NewCommand("ingestor_login_user")
 
 	p.nextToken() // consume LOGIN
-	if p.curToken.Type != TokenUser {
-		return nil, fmt.Errorf("expected USER after LOGIN")
+	if p.curToken.Type != TokenAdmin {
+		return nil, fmt.Errorf("expected ADMIN after LOGIN")
 	}
 
 	p.nextToken()
