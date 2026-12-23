@@ -285,25 +285,15 @@ func TestBm25Adapter_TokenizedMatchExpr(t *testing.T) {
 // the language the searched datasets were indexed with, so a Slovak dataset's
 // folded index tokens are matched by a folded query.
 func TestBm25Adapter_TokenizesWithDatasetLanguage(t *testing.T) {
-	orig := resolveDatasetsLanguage
-	t.Cleanup(func() { resolveDatasetsLanguage = orig })
-	var gotIDs []string
-	resolveDatasetsLanguage = func(_ context.Context, ids []string) string {
-		gotIDs = ids
-		return "Slovak"
-	}
-
+	ctx := bm25LanguageContext(t)
 	qt := &fakeQueryTokenizer{}
 	adapter := NewBm25Adapter(&grepFakeEngine{})
 	adapter.SetQueryBuilder(qt)
-	if _, err := adapter.SearchBm25(context.Background(), runtime.Bm25Request{
+	if _, err := adapter.SearchBm25(ctx, runtime.Bm25Request{
 		Queries:    []string{"škola"},
-		DatasetIDs: []string{"kb1"},
+		DatasetIDs: []string{"sk"},
 	}); err != nil {
 		t.Fatalf("SearchBm25: %v", err)
-	}
-	if len(gotIDs) != 1 || gotIDs[0] != "kb1" {
-		t.Fatalf("language resolved for %v, want [kb1]", gotIDs)
 	}
 	if qt.language != "Slovak" {
 		t.Fatalf("Question language = %q, want Slovak", qt.language)
