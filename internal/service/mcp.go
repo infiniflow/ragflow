@@ -156,7 +156,7 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, req CreateMCPServerReq
 
 	// The address comes from the request, not from a stored server, so ambient
 	// request-scoped headers must not follow it.
-	tools, err := fetchMCPTools(forwardheaders.Detach(ctx), req.URL, req.ServerType, headers, variables, req.Timeout)
+	tools, err := fetchMCPTools(ctx, req.URL, req.ServerType, headers, variables, req.Timeout)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
@@ -217,23 +217,17 @@ func optionalFloat64(req UpdateMCPServerRequest, key string, defaultValue float6
 	return value, nil
 }
 
-// mcpRefreshContext keeps request-scoped headers only when the refresh targets
-// the stored address. A URL supplied by the request can point anywhere, so the
-// headers that identify the caller must not follow it.
-func mcpRefreshContext(ctx context.Context, urlProvided bool) context.Context {
-	if urlProvided {
-		return forwardheaders.Detach(ctx)
-	}
-	return ctx
-}
-
+// fetchMCPTools lists tools for server management: create, update, refresh and
+// preview. The result is stored as the shared catalogue and returned to every
+// permitted reader, so it must stay independent of who asked. Only an agent run
+// forwards request-scoped headers; this path never does.
 func fetchMCPTools(ctx context.Context, url, serverType string, headers, variables entity.JSONMap, timeoutSeconds float64) (map[string]interface{}, error) {
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = defaultMCPFetchTimeoutSec
 	}
 	timeout := time.Duration(timeoutSeconds * float64(time.Second))
 
-	tools, err := mcpclient.FetchTools(ctx, mcpclient.FetchOptions{
+	tools, err := mcpclient.FetchTools(forwardheaders.Detach(ctx), mcpclient.FetchOptions{
 		URL:               url,
 		ServerType:        serverType,
 		Headers:           jsonMapHeaderValues(headers),
@@ -459,7 +453,7 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, mcpID string, req Upda
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
-		tools, err := fetchMCPTools(mcpRefreshContext(ctx, serverURLProvided), serverURL, serverType, headers, variables, timeoutSeconds)
+		tools, err := fetchMCPTools(ctx, serverURL, serverType, headers, variables, timeoutSeconds)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}

@@ -157,7 +157,9 @@ func (s *ActionBindingService) ModelMCPTools(ctx context.Context, db *gorm.DB, t
 	if err != nil {
 		return nil, err
 	}
-	return mcpclient.FetchTools(forwardTarget(target, ctx), mcpclient.FetchOptions{
+	// The endpoint may be a raw address chosen by the caller, so the preview
+	// keeps the configured headers only.
+	return mcpclient.FetchTools(forwardheaders.Detach(ctx), mcpclient.FetchOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,
@@ -165,16 +167,6 @@ func (s *ActionBindingService) ModelMCPTools(ctx context.Context, db *gorm.DB, t
 		Timeout:           10 * time.Second,
 		AllowPrivateHosts: server.MCPAllowPrivateHosts(),
 	})
-}
-
-// forwardTarget keeps request-scoped identity only for an address this tenant
-// registered. A raw address is chosen by the caller, so ambient headers must not
-// follow it.
-func forwardTarget(target *mcpTarget, ctx context.Context) context.Context {
-	if target != nil && target.Registered {
-		return ctx
-	}
-	return forwardheaders.Detach(ctx)
 }
 
 // effectiveMCPServer is the address a binding actually dials: its own when it
@@ -271,11 +263,6 @@ var actionToolCache sync.Map
 const actionToolCacheTTL = 60 * time.Second
 
 func (s *ActionBindingService) serverTools(ctx context.Context, db *gorm.DB, tenantID, serverName string) (map[string]mcpclient.Tool, error) {
-	// Forwarded headers make tools/list caller-dependent, so such a result must
-	// not be served to, or stored for, another caller through the shared cache.
-	if len(forwardheaders.From(ctx)) > 0 {
-		return s.fetchServerTools(ctx, db, tenantID, serverName)
-	}
 	key := tenantID + "\x00" + serverName
 	if cached, ok := actionToolCache.Load(key); ok {
 		entry := cached.(toolCacheEntry)
@@ -293,7 +280,10 @@ func (s *ActionBindingService) fetchServerTools(ctx context.Context, db *gorm.DB
 	if err != nil {
 		return nil, err
 	}
-	tools, err := mcpclient.FetchTools(forwardTarget(target, ctx), mcpclient.FetchOptions{
+	// Ontology reads run with the binding's own configuration, never with the
+	// reader's ambient identity: a binding can name any address, and this result
+	// is cached and shared. Only an agent run forwards request-scoped headers.
+	tools, err := mcpclient.FetchTools(forwardheaders.Detach(ctx), mcpclient.FetchOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,
