@@ -354,15 +354,20 @@ func nextRetainedMsg(ctx context.Context, stream jetstream.Stream, subjects []st
 func (n *NatsEngine) InitConsumer(subject string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// The ingestor's startup and the administrative pull endpoint both call
+	// this, so the two can run together. Each one only creates or updates the
+	// same consumer with the same configuration, which is why nothing here
+	// takes work away from a running ingestor.
 	return n.ensureConsumers(ctx)
 }
 
 // ensureConsumers creates or updates one durable consumer per tier stream and
 // stores every handle (high/medium/low in EE, one in OSS). It is idempotent, so
 // it doubles as the repair path when a stored handle is found to have outlived
-// its consumer. Consumer names
-// are fixed and durable: a restart must reattach to the same consumers (and
-// their pending messages) instead of leaving orphans behind.
+// its consumer. Consumer names are fixed and the consumers are durable on
+// purpose: a restart must reattach to the same consumers, with their pending
+// messages and delivery counts, instead of fresh ones that redeliver every
+// poison message up to MaxDeliver again.
 func (n *NatsEngine) ensureConsumers(ctx context.Context) error {
 	consumers := make(map[common.Tier]jetstream.Consumer, len(tierOrder))
 	for _, tier := range tierOrder {
@@ -388,21 +393,39 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 		return nil, fmt.Errorf("NATS stream for tier %s is nil, engine not properly initialized", tier)
 	}
 	spec := tierStreams[tier]
+	existing, err := existingConsumerConfig(ctx, stream, spec.consumerName)
+	if err != nil {
+		return nil, err
+	}
 
 	// Explicit redelivery schedule: BackOff paces successive redeliveries
 	// (5s/15s/30s, then 60s repeated) so an unsettled message (crash, slow
 	// DB) is retried with breathing room instead of the broker default.
 	// INVARIANT: the worker's InProgress heartbeat must stay below BackOff[0]
 	// = 5s, or in-flight messages get redelivered mid-run.
-	// MaxWaiting is immutable after consumer creation; the fallback below keeps
-	// an existing consumer whose MaxWaiting differs.
 	consumerCfg := jetstream.ConsumerConfig{
 		Name:          spec.consumerName,
+		Durable:       spec.consumerName,
 		AckPolicy:     jetstream.AckExplicitPolicy,
-		MaxDeliver:    16,
+		MaxDeliver:    common.TaskMaxDeliver,
 		MaxAckPending: 1024 * 128,
-		AckWait:       60 * time.Second,
+		AckWait:       common.TaskAckWait,
 		BackOff:       []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second},
+	}
+	if existing != nil {
+		// MaxWaiting is immutable, so the update has to carry the value the
+		// consumer already has: submitting a different one is refused
+		// wholesale, which would leave MaxDeliver at whatever the old
+		// consumer had.
+		consumerCfg.MaxWaiting = existing.MaxWaiting
+		// A consumer created before this lane was durable carries the
+		// server's 5s inactivity threshold, and a zero value cannot clear it:
+		// the client omits it. Push it out of reach instead. The consumer
+		// keeps its unacknowledged messages and their delivery counts, which
+		// on a WorkQueue stream are the only record of the work in flight.
+		if existing.InactiveThreshold != 0 {
+			consumerCfg.InactiveThreshold = retainedConsumerInactivity
+		}
 	}
 	// Each lane currently owns exactly one subject, so the singular
 	// FilterSubject path is taken. FilterSubjects (plural) is retained as a
@@ -415,16 +438,38 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 	}
 	consumer, err := stream.CreateOrUpdateConsumer(ctx, consumerCfg)
 	if err != nil {
-		if strings.Contains(err.Error(), "max waiting can not be updated") {
-			consumer, err = stream.Consumer(ctx, spec.consumerName)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get existing consumer %s: %w", spec.consumerName, err)
-			}
-		} else {
+		if !strings.Contains(err.Error(), "max waiting can not be updated") {
 			return nil, fmt.Errorf("failed to create consumer %s: %w", spec.consumerName, err)
+		}
+		// The consumer stands as it is, with whatever MaxDeliver it was
+		// created with. This warning is the only record that the lane is not
+		// running on the limit asked for here.
+		common.Warn(fmt.Sprintf("NATS consumer %s kept as it is: %v", spec.consumerName, err))
+		consumer, err = stream.Consumer(ctx, spec.consumerName)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get existing consumer %s: %w", spec.consumerName, err)
 		}
 	}
 	return consumer, nil
+}
+
+// retainedConsumerInactivity is the inactivity threshold given to a consumer
+// that carries one and cannot be rid of it. It outlasts any downtime that
+// would still make the pending messages worth delivering.
+const retainedConsumerInactivity = 365 * 24 * time.Hour
+
+// existingConsumerConfig returns the configuration of a lane's consumer, or
+// nil when the lane has none yet.
+func existingConsumerConfig(ctx context.Context, stream jetstream.Stream, name string) (*jetstream.ConsumerConfig, error) {
+	consumer, err := stream.Consumer(ctx, name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect consumer %s: %w", name, err)
+	}
+	cfg := consumer.CachedInfo().Config
+	return &cfg, nil
 }
 
 // consumerHandle returns one lane's consumer handle, or an error when the
@@ -730,9 +775,7 @@ type NatsMessageHandle struct {
 }
 
 func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
-	return &NatsMessageHandle{
-		message: message,
-	}
+	return &NatsMessageHandle{message: message}
 }
 
 func (m *NatsMessageHandle) Subject() string { return m.message.Subject() }
