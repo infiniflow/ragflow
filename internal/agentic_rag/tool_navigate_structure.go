@@ -369,16 +369,15 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	return out, rels
 }
 
-// structureRelationEndpoint reads the first usable endpoint in alias order.
+// structureRelationEndpoint reads the first usable endpoint in alias order,
+// following the compiler's empty-value and "-1" sentinel contract.
 func structureRelationEndpoint(relation map[string]any, fields ...string) string {
 	for _, field := range fields {
 		value, _ := relation[field].(string)
 		value = strings.TrimSpace(value)
-		switch strings.ToLower(value) {
-		case "", "-1", "unknown", "none", "null", "nan", "n/a", "undefined", "other":
-			continue
+		if value != "" && value != "-1" {
+			return value
 		}
-		return value
 	}
 	return ""
 }

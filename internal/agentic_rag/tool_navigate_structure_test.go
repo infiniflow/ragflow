@@ -493,7 +493,7 @@ func TestStructureGraphFromRawRelationEndpoints(t *testing.T) {
 		{"self loop", map[string]any{"source": "Gateway Guide", "target": " Gateway Guide "}, nil},
 		{"compiler sentinel", map[string]any{"from": "-1", "to": "Certificate rotation"}, nil},
 		{"sentinel alias fallback", map[string]any{"source": "-1", "from": "Gateway Guide", "target": "Certificate rotation", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
-		{"graph sentinel", map[string]any{"from": "Gateway Guide", "to": " Unknown "}, nil},
+		{"compiler sentinel target", map[string]any{"from": "Gateway Guide", "to": " -1 "}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -531,6 +531,46 @@ func TestParseCompiledStructureRelationColumns(t *testing.T) {
 			_, rels := structureGraphFromRaw(nil, raw)
 			if !slices.Equal(rels, tt.want) {
 				t.Fatalf("relations = %+v, want %+v", rels, tt.want)
+			}
+		})
+	}
+}
+
+// A compiler-generated entity name can be any nonempty string except "-1".
+func TestStructureGraphPreservesCompilerEntityNames(t *testing.T) {
+	for _, name := range []string{"Other", "None", "Unknown", "Null", "NaN", "N/A", "Undefined"} {
+		t.Run(name, func(t *testing.T) {
+			entities := []map[string]any{{"name": "Root"}, {"name": name}, {"name": "Leaf"}}
+			parent, _ := json.Marshal(map[string]any{"from": "Root", "to": name, "type": "include"})
+			child, _ := json.Marshal(map[string]any{"source": name, "target": "Leaf", "type": "include"})
+			for _, tt := range []struct {
+				name string
+				rows []structureRow
+			}{
+				{"payload", []structureRow{
+					{KnowledgeGraphKwd: "relation", Content: string(parent)},
+					{KnowledgeGraphKwd: "relation", Content: string(child)},
+				}},
+				{"stored columns", []structureRow{
+					{KnowledgeGraphKwd: "relation", Content: `{"type":"include"}`, FromEntity: "Root", ToEntity: name},
+					{KnowledgeGraphKwd: "relation", Content: `{"type":"include"}`, FromEntity: name, ToEntity: "Leaf"},
+				}},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					_, raw := parseCompiledStructure(tt.rows, nil)
+					nodes, rels := structureGraphFromRaw(entities, raw)
+					want := []structureRel{
+						{from: "Root", to: name, relType: "include"},
+						{from: name, to: "Leaf", relType: "include"},
+					}
+					if len(nodes) != 3 || !slices.Equal(rels, want) {
+						t.Fatalf("nodes=%d relations=%+v, want 3 nodes and %+v", len(nodes), rels, want)
+					}
+					_, _, parents, roots := buildTocTree(nodes, rels)
+					if !slices.Equal(roots, []string{"Root"}) || parents[name] != "Root" || parents["Leaf"] != name {
+						t.Fatalf("unexpected hierarchy: roots=%v parents=%v", roots, parents)
+					}
+				})
 			}
 		})
 	}
