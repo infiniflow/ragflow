@@ -78,7 +78,7 @@ func TestGMICloudProviderConfig(t *testing.T) {
 	types := map[string][]string{
 		"deepseek-ai/DeepSeek-V4-Pro":   {"chat"},
 		"deepseek-ai/DeepSeek-V4-Flash": {"chat"},
-		"Qwen/Qwen3.8-Flash":            {"chat", "vlm"},
+		"Qwen/Qwen3.8-Flash":            {"chat"},
 		"moonshotai/kimi-k3":            {"chat", "vlm"},
 		"zai-org/GLM-5.2-FP8":           {"chat"},
 		"MiniMaxAI/MiniMax-M3":          {"chat", "vlm"},
