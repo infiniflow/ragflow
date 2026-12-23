@@ -970,6 +970,8 @@ The ID of the chunk to retrieve. Default: `None`
 - Success: A list of `Chunk` objects.
 - Failure: `Exception`.
 
+For passages with inline images, `chunk.image_refs` lists the images in document order. Each entry includes an `image_id` and a zero-based `text_offset` measured in Unicode code points. On an image description chunk, `chunk.source_image_id` identifies the image and `chunk.mom_id` identifies the parent passage. These attributes are present only when returned by the server.
+
 #### Examples
 
 ```python
@@ -1151,6 +1153,8 @@ filter condition for `meta_fields`.
 - Success: A list of `Chunk` objects representing the document chunks.
   For a dataset-level compilation result, `document_id` can be the dataset ID. When present, `chunk.compile_kwd` identifies the compilation type and `chunk.source_doc_ids` lists the contributing documents.
 - Failure: `Exception`
+
+When a retrieved passage has inline images, `chunk.image_refs` keeps them in document order. If an image matched the query, its one-based `match_rank` points to the description at `chunk.matched_image_descriptions[match_rank - 1]`.
 
 #### Examples
 
