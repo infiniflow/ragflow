@@ -287,3 +287,72 @@ func TestExtractMode_NotFound(t *testing.T) {
 		t.Errorf("err = %v, want ErrComponentNotFound", err)
 	}
 }
+
+func TestExtractComponentFromNormalizedDSL(t *testing.T) {
+	canvas := happyDSL()
+	begin := canvas["components"].(map[string]any)["begin"].(map[string]any)
+	begin["obj"].(map[string]any)["params"].(map[string]any)["prologue"] = "Welcome"
+	normalized := NormalizeForCanvas(canvas)
+
+	t.Run("name", func(t *testing.T) {
+		if got, err := ExtractComponentName(normalized, "begin"); err != nil || got != "Begin" {
+			t.Fatalf("name = %q, err = %v; want Begin, nil", got, err)
+		}
+	})
+	t.Run("input-form", func(t *testing.T) {
+		form, err := ExtractComponentInputForm(normalized, "begin")
+		query, _ := form["query"].(map[string]any)
+		if err != nil || query["type"] != "string" {
+			t.Fatalf("form = %v, err = %v; want query:string, nil", form, err)
+		}
+	})
+	t.Run("params", func(t *testing.T) {
+		params, err := ExtractComponentParams(normalized, "begin")
+		if err != nil || params["mode"] != "Manual" {
+			t.Fatalf("params = %v, err = %v; want mode Manual, nil", params, err)
+		}
+	})
+}
+
+func TestFlatDSLDoesNotChangeBeginMetadataLookup(t *testing.T) {
+	normalized := NormalizeForCanvas(happyDSL())
+	if id, err := FindBeginComponentID(normalized); id != "" || !errors.Is(err, ErrComponentNotFound) {
+		t.Fatalf("flat Begin ID = %q, err = %v; want empty ID and ErrComponentNotFound", id, err)
+	}
+}
+
+func TestExtractNestedAgentFromNormalizedDSL(t *testing.T) {
+	canvas := map[string]any{
+		"components": map[string]any{
+			"Agent:parent": map[string]any{
+				"obj": map[string]any{
+					"component_name": "Agent",
+					"params": map[string]any{
+						"tools": []any{map[string]any{
+							"id": "Agent:child", "component_name": "Agent",
+							"params": map[string]any{"description": "child tool"},
+						}},
+					},
+				},
+			},
+		},
+	}
+	params, err := ExtractComponentParams(NormalizeForCanvas(canvas), "Agent:child")
+	if err != nil || params["description"] != "child tool" {
+		t.Fatalf("params = %v, err = %v; want child tool, nil", params, err)
+	}
+}
+
+func TestExtractComponentRejectsMalformedObjWithFlatName(t *testing.T) {
+	canvas := map[string]any{
+		"components": map[string]any{
+			"begin": map[string]any{
+				"obj": "not an object", "name": "Begin",
+				"params": map[string]any{"inputs": map[string]any{}},
+			},
+		},
+	}
+	if _, err := ExtractComponentParams(canvas, "begin"); !errors.Is(err, ErrMalformedDSL) {
+		t.Fatalf("err = %v, want ErrMalformedDSL", err)
+	}
+}

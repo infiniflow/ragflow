@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tree
 
 import (
@@ -26,8 +42,8 @@ type EvidenceGateMode string
 
 const (
 	// EvidenceGateSoft keeps the claim with its evidence dropped — the default,
-	// because enumeration / multi-hop questions degrade badly when facts are
-	// discarded (see claim_evidence.md §4.2).
+	// because enumeration and multi-hop questions degrade badly when facts are
+	// discarded.
 	EvidenceGateSoft EvidenceGateMode = "soft"
 	// EvidenceGateHard drops the claim along with its evidence, the behaviour
 	// the ISC paper validated on single-document dialogue QA.

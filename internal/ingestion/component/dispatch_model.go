@@ -77,7 +77,8 @@ func configuredAudioModelID(setup schema.ParserSetup) string {
 }
 
 // defaultResolveTenantModelByType resolves the user's or Tenant's configured
-// default, then falls back to the Tenant or system role default.
+// default (the authoritative *_id columns), then falls back to the system role
+// default. The legacy tenant_*_id columns are no longer read.
 func defaultResolveTenantModelByType(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 	membership, err := resolveDefaultModelMembership(ctx, db, tenantID)
 	if err != nil {
@@ -102,12 +103,7 @@ func defaultResolveTenantModelByType(ctx context.Context, db *gorm.DB, tenantID 
 	default:
 		return nil, "", "", nil, 0, fmt.Errorf("invalid model type: %s", modelType)
 	}
-	tenantModelID := tenantModelIDByType(membership, modelType)
 	if modelID == "" {
-		modelID = tenantModelID
-	}
-	if modelID == "" {
-		var err error
 		modelID, err = roleDefaultModelReference(ctx, db, tenantID, membership, modelType)
 		if err != nil {
 			return nil, "", "", nil, 0, fmt.Errorf("load role default %s model: %w", modelType, err)
@@ -115,12 +111,6 @@ func defaultResolveTenantModelByType(ctx context.Context, db *gorm.DB, tenantID 
 	}
 	if modelID == "" {
 		return nil, "", "", nil, 0, fmt.Errorf("no default %s model is set", modelType)
-	}
-	if tenantModelID != "" {
-		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, modelType, tenantModelID)
-		if err == nil {
-			return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, resolved.contextLength, nil
-		}
 	}
 	return resolveModelConfig(ctx, db, tenantID, modelType, modelID)
 }
@@ -207,30 +197,6 @@ func resolveDefaultModelMembership(ctx context.Context, db *gorm.DB, tenantID st
 		return membershipDAO.FilterByUserIDAndTenantID(ctx, db, userID, tenantID)
 	}
 	return membershipDAO.GetOwnerByTenantID(ctx, db, tenantID)
-}
-
-func tenantModelIDByType(membership *entity.UserTenant, modelType entity.ModelType) string {
-	if membership == nil {
-		return ""
-	}
-	switch modelType {
-	case entity.ModelTypeChat:
-		return stringValue(membership.TenantLLMID)
-	case entity.ModelTypeEmbedding:
-		return stringValue(membership.TenantEmbdID)
-	case entity.ModelTypeRerank:
-		return stringValue(membership.TenantRerankID)
-	case entity.ModelTypeSpeech2Text:
-		return stringValue(membership.TenantASRID)
-	case entity.ModelTypeImage2Text:
-		return stringValue(membership.TenantImg2TxtID)
-	case entity.ModelTypeTTS:
-		return stringValue(membership.TenantTTSID)
-	case entity.ModelTypeOCR:
-		return stringValue(membership.TenantOCRID)
-	default:
-		return ""
-	}
 }
 
 func stringValue(value *string) string {

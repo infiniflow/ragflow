@@ -193,7 +193,7 @@ func TestPageChunker_MergesMultipleSlidesAndSplitsOversizedSlide(t *testing.T) {
 		{Text: longPara1, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
 		{Text: longPara2, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
 	}
-	chunks := mergeSlideItems(items, 30)
+	chunks := buildSlideChunks(items, 30, false)
 	if len(chunks) < 3 {
 		t.Fatalf("expected slide 1 (1 chunk) + split slide 3 (>=2 chunks), got %d: %#v", len(chunks), chunks)
 	}
@@ -261,7 +261,7 @@ func TestPageChunker_SplitsOversizedSingleLineAndTableWithinBudget(t *testing.T)
 		{Text: longSingleLine, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
 		{DocType: "table", TableData: td, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
 	}
-	chunks := mergeSlideItems(items, budget)
+	chunks := buildSlideChunks(items, budget, false)
 	if len(chunks) < 4 {
 		t.Fatalf("expected oversized single-line text + table to split into >=4 chunks, got %d", len(chunks))
 	}
@@ -304,7 +304,7 @@ func TestPageChunker_SkipsUnrenderableMetafileMediaRefs(t *testing.T) {
 		{Text: "Slide 2", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
 		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "only-emf", MIME: "image/x-emf", Size: 150_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
 	}
-	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
+	chunks := buildSlideChunks(items, defaultMaxSlideChunkTokens, false)
 	if len(chunks) != 2 {
 		t.Fatalf("chunks = %d, want 2", len(chunks))
 	}
@@ -389,7 +389,7 @@ func TestPageChunker_FirstUnitReservesHeadingBudget(t *testing.T) {
 		DocType: "text",
 		Extra:   map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)},
 	}}
-	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
+	chunks := buildSlideChunks(items, defaultMaxSlideChunkTokens, false)
 	if len(chunks) < 2 {
 		t.Fatalf("expected >=2 chunks for Title + 2048 words, got %d", len(chunks))
 	}
@@ -480,7 +480,7 @@ func TestPageChunker_MediaRefClearsInlineImageAndSkipsEmptyDecorativeSlide(t *te
 		// Slide 2: image item whose decorative media was stripped by VLM (NONE) and has no text -> skipped.
 		{DocType: "image", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
 	}
-	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
+	chunks := buildSlideChunks(items, defaultMaxSlideChunkTokens, false)
 	if len(chunks) != 1 {
 		t.Fatalf("chunks = %d, want 1 (slide 2 stripped decorative-only skipped)", len(chunks))
 	}

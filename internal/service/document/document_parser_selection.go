@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -20,6 +36,13 @@ import (
 // family the dataset's selection does not declare and which no dedicated
 // pipeline owns falls back to it.
 const generalParserID = "general"
+
+// General parses JSON and EPUB with the runtime defaults even when its template
+// omits those setup blocks. The historical naive ID resolves to the same template.
+func isImplicitGeneralParserFamily(parserID, family string) bool {
+	return (parserID == generalParserID || parserID == "naive") &&
+		(family == string(utility.FileTypeJSON) || family == string(utility.FileTypeEPUB))
+}
 
 // dedicatedDocumentParserID returns the pipeline that owns a document of the
 // given file type, or "" when no pipeline owns it and the dataset's selection

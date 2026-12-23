@@ -43,8 +43,21 @@ func isTenantRoleID(ctx context.Context, db *gorm.DB, tenantID, roleValue string
 // WithRequestCache keeps the shared search call site edition-independent.
 func WithRequestCache(ctx context.Context) context.Context { return ctx }
 
+// WithoutRequestCache keeps mutation authorization independent of earlier reads.
+func WithoutRequestCache(ctx context.Context) context.Context { return ctx }
+
 // ResourcePermissionFilterEnabled reports whether resource permission-bit filtering is available.
 func ResourcePermissionFilterEnabled() bool { return false }
+
+func CheckDatasetFileAccess(context.Context, *gorm.DB, *entity.File) error { return nil }
+
+func ApplyDatasetAvailability(_ context.Context, _, query *gorm.DB, _ string) *gorm.DB {
+	return query
+}
+
+func ApplyDatasetFileAvailability(_ context.Context, _, query *gorm.DB) *gorm.DB {
+	return query
+}
 
 // CheckModelGroupUse keeps the model-group call site edition-independent.
 // Model groups are unsupported in OSS, so the group resolver returns its

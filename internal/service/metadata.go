@@ -185,8 +185,7 @@ func (s *MetadataService) searchMetadataByKBs(ctx context.Context, kbIDs []strin
 	return response, nil
 }
 
-// metadataScanPageSize is the page size of a full metadata scan. It mirrors
-// Python's DocMetadataService.get_flatted_meta_by_kbs.
+// metadataScanPageSize is the page size of a full metadata scan.
 const metadataScanPageSize = 1000
 
 // searchAllMetadataByKBs reads every metadata row of the given datasets: via
@@ -467,7 +466,7 @@ func flattenMetadataRecords(records []map[string]interface{}) (common.MetaData, 
 					}
 				}
 			case float64:
-				// Numeric value - convert to string (matching Python's str())
+				// Numeric value - convert to string
 				strVal := strconv.FormatFloat(v, 'f', -1, 64)
 				if _, exists := valueMap[strVal]; !exists {
 					valueMap[strVal] = []string{docID}

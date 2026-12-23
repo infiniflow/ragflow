@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package wikisearch defines the compiled-wiki search service contract. It is a
 // dependency-light leaf package so that both the agent tool layer
 // (internal/agent/tool) and any concrete engine-backed implementation can depend
@@ -13,7 +29,7 @@
 //     cannot fetch by chunk id).
 //   - AvailableFor: whether a dataset actually has wiki artifacts the tool may
 //     search, so the production runner only selects the wiki path when the bound
-//     KBs carry the artifact (Python's compilation_available gate).
+//     KBs carry compiled artifacts.
 //
 // The concrete implementation lives in the same package
 // (engineWikiService, see engine_service.go) and is backed by the document
@@ -22,8 +38,8 @@ package wikisearch
 
 import "context"
 
-// SearchResult is the normalized wiki_query return shape (mirrors Python's
-// {"answer":"", "chunks":[...], "doc_aggs":[...]}).
+// SearchResult is the normalized wiki_query return shape, pairing rendered
+// page chunks with document aggregations.
 //
 // Each chunk is a map with at least: chunk_id, content_with_weight, doc_id,
 // docnm_kwd, dataset_id, and (for a compiled page) wiki_slug_kwd.
@@ -36,8 +52,8 @@ type SearchResult struct {
 // production runner use.
 type Service interface {
 	// AvailableFor reports whether any of the given datasets carries searchable
-	// wiki/artifact pages (Python's compilation_available gate). Returning false
-	// means the wiki tool should not be selected for those datasets.
+	// wiki/artifact pages. Returning false means the wiki tool should not be
+	// selected for those datasets.
 	AvailableFor(ctx context.Context, tenantID string, datasetIDs []string) bool
 	// QueryPages hybrid-searches compiled wiki/artifact pages across the given
 	// datasets and returns rendered page chunks. Returns an empty result (never

@@ -233,9 +233,18 @@ func (dao *UserTenantDAO) DeleteByUserID(ctx context.Context, db *gorm.DB, userI
 
 // GetByUserIDAll get all user tenant relationships by user ID (including deleted)
 func (dao *UserTenantDAO) GetByUserIDAll(ctx context.Context, db *gorm.DB, userID string) ([]*entity.UserTenant, error) {
-	var relations []*entity.UserTenant
-	err := db.WithContext(ctx).Where("user_id = ?", userID).Find(&relations).Error
-	return relations, err
+	var tenants []*entity.UserTenant
+	err := db.WithContext(ctx).Where("user_id = ?", userID).Find(&tenants).Error
+	return tenants, err
+}
+
+// GetOwnerRelationsByUserIDAll returns every owner membership for userID,
+// regardless of status. Unlike GetByUserIDAndRole it does not filter on status,
+// so callers doing full cleanup can see inactive owner rows too.
+func (dao *UserTenantDAO) GetOwnerRelationsByUserIDAll(ctx context.Context, db *gorm.DB, userID string) ([]*entity.UserTenant, error) {
+	var tenants []*entity.UserTenant
+	err := db.WithContext(ctx).Where("user_id = ? AND role = ?", userID, "owner").Find(&tenants).Error
+	return tenants, err
 }
 
 // DeleteByUserAndTenant hard-deletes the join record for a specific user+tenant pair.

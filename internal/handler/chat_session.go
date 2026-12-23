@@ -29,7 +29,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
 
@@ -47,8 +47,8 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-func sessionHistoryQuery(c *gin.Context) (dao.ConversationHistoryOptions, error) {
-	var options dao.ConversationHistoryOptions
+func sessionHistoryQuery(c *gin.Context) (entity.ConversationHistoryOptions, error) {
+	var options entity.ConversationHistoryOptions
 	for name, target := range map[string]*bool{
 		"include_reference": &options.IncludeReference,
 		"include_prompt":    &options.IncludePrompt,
@@ -68,11 +68,11 @@ func sessionHistoryQuery(c *gin.Context) (dao.ConversationHistoryOptions, error)
 // @Tags chat_session
 // @Accept json
 // @Produce json
-// @Param chat_id query string true "chat ID"
+// @Param chat_id path string true "chat ID"
 // @Success 200 {object} service.ListChatSessionsResponse
 // @Router /api/v1/chats/<chat_id>/sessions [get]
 func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
-	// Get chat_id from query parameter
+	// Get chat_id from path parameter
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "chat_id is required")
@@ -387,7 +387,7 @@ func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 		if errors.Is(err, io.EOF) {
 			req = map[string]interface{}{}
 		} else {
-			// Mirror Python's malformed-JSON contract message.
+			// Return the expected malformed-JSON argument error message.
 			common.RespondError(c, common.CodeArgumentError, "Malformed JSON syntax: Missing commas/brackets or invalid encoding")
 			return
 		}
@@ -427,7 +427,7 @@ func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 		if errors.Is(err, io.EOF) {
 			req = map[string]interface{}{}
 		} else {
-			// Mirror Python's malformed-JSON contract message.
+			// Return the expected malformed-JSON argument error message.
 			common.RespondError(c, common.CodeArgumentError, "Malformed JSON syntax: Missing commas/brackets or invalid encoding")
 			return
 		}
@@ -467,7 +467,7 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 
 	chatID, sessionID := c.Param("chat_id"), c.Param("session_id")
 
-	// An empty payload is a valid no-op (mirrors Python's update_session).
+	// An empty payload is a valid no-op.
 	req := map[string]any{}
 	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())

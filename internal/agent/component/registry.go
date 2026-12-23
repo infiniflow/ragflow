@@ -14,19 +14,12 @@
 //  limitations under the License.
 //
 
-// Package component — registry adapter (legacy + new wiring co-exist).
+// Package component — registry adapter over runtime.DefaultRegistry.
 //
-// As of plan §4 Phase 0, this file is a THIN ADAPTER over
-// runtime.DefaultRegistry. The internal `registry` map has been
-// removed — all registrations flow through the runtime registry.
-//
-// The legacy `Register(name, f)` and `New(name, params)` signatures
-// are preserved unchanged so every existing call site in this package
-// and its tests keeps working without modification. The adapter
-// translates the legacy `Factory = func(params) (Component, error)`
-// shape into the runtime's `ComponentFactory = func(name, params)
-// (Component, error)` shape at registration time, so the legacy
-// signature (which takes no name argument) is honoured by wrapping.
+// All registrations flow through runtime.DefaultRegistry. The package-level
+// Register(name, f) and New(name, params) signatures wrap
+// Factory = func(params) (Component, error) into the runtime's
+// ComponentFactory = func(name, params) (Component, error).
 //
 // New code that wants Category metadata at registration time should
 // call runtime.DefaultRegistry.Register directly with an explicit
@@ -48,23 +41,14 @@ type Factory func(params map[string]any) (Component, error)
 // Register enrolls a component factory under name (case-insensitive).
 // Intended to be called from init() in each component's <name>.go file.
 //
-// Legacy semantics preserved: duplicate registrations PANIC (init-time
-// fail-fast). The runtime layer returns an error from Register; the
-// adapter panics on that error so existing init() call sites behave
-// identically to the pre-Phase-0 implementation.
+// Duplicate registrations panic (init-time fail-fast): runtime.Register returns
+// an error, which this adapter turns into a panic.
 //
-// Per plan §4 Phase 0 task 2, the legacy adapter stamps
-// Metadata{Version: "legacy"} so the runtime's empty-metadata
-// rejection (plan §4 Phase 0 task 1) lets the catalog serve
-// legacy agent components alongside ingestion components that
-// supply a real version. The migration rule is: agent/shared
-// components must be backfilled with real metadata before they
-// are exposed to the component catalog; ingestion components
-// must never register empty metadata. Today every call site
-// passes Metadata{Version: "legacy"} via this shim; new code
-// that wants full metadata should call
-// runtime.DefaultRegistry.Register directly with an explicit
-// Category (see component/pipeline_chunker.go for the canonical
+// This adapter stamps Metadata{Version: "legacy"} because runtime.Register
+// rejects empty metadata, letting agent components coexist in the catalog with
+// ingestion components that supply a real version. New code that needs full
+// metadata should call runtime.DefaultRegistry.Register directly with an
+// explicit Category (see component/pipeline_chunker.go for the canonical
 // example).
 func Register(name string, f Factory) {
 	if err := runtime.DefaultRegistry.Register(name, runtime.CategoryAgent,

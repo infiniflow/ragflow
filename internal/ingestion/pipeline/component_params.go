@@ -1,9 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
 	"encoding/json"
 	"fmt"
 
+	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -26,21 +43,28 @@ type ComponentParamsSchema struct {
 // present in the DSL JSON. It excludes the internal "outputs" key from each
 // component's params — those are wire-format definitions, not user-configurable.
 func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) {
-	var dsl struct {
-		Components map[string]struct {
-			Obj struct {
-				ComponentName string         `json:"component_name"`
-				Params        map[string]any `json:"params"`
-			} `json:"obj"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+	return extractComponentParams(dslJSON, nil)
+}
+
+func extractComponentParams(dslJSON []byte, overrides map[string]any) ([]ComponentParamsSchema, error) {
+	var raw map[string]any
+	if err := json.Unmarshal(dslJSON, &raw); err != nil {
 		return nil, fmt.Errorf("ExtractAllComponentParams: decode DSL: %w", err)
 	}
-	if dsl.Components == nil {
+	components, ok := raw["components"].(map[string]any)
+	if !ok {
 		return nil, fmt.Errorf("ExtractAllComponentParams: DSL has no components")
 	}
-
+	if len(components) == 0 && len(overrides) == 0 {
+		return []ComponentParamsSchema{}, nil
+	}
+	dsl, err := canvas.DecodeFromDSL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("ExtractAllComponentParams: %w", err)
+	}
+	if _, err := validateImageNodes(dsl, overrides); err != nil {
+		return nil, err
+	}
 	extractorCount := 0
 	for cpnID, comp := range dsl.Components {
 		if cpnID != common.ComponentNameFile && !common.IsComponentKey(cpnID) {

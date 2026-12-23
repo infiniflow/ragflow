@@ -46,19 +46,8 @@ func (SMTPInsecureAuthError) Error() string {
 	return "SMTP authentication refused over plaintext connection (set mail_use_ssl or mail_use_tls)"
 }
 
-// SendResetCodeEmail delivers the password-reset OTP email. It is the Go
-// analogue of:
-//
-//	await send_email_html(
-//	    subject="Your Password Reset Code",
-//	    to_email=email,
-//	    template_key="reset_code",
-//	    code=otp,
-//	    ttl_min=ttl_min,
-//	)
-//
-// — same subject, same plaintext body shape (see RESET_CODE_EMAIL_TMPL in
-// api/utils/email_templates.py).
+// SendResetCodeEmail delivers the password-reset OTP email with the one-time
+// code and its expiration window in minutes.
 func SendResetCodeEmail(cfg common.SMTPConfig, toEmail, otp string, ttlMinutes int) error {
 	if cfg.MailServer == "" || cfg.MailPort == 0 {
 		return SMTPNotConfiguredError{}

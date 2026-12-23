@@ -46,6 +46,7 @@ import (
 	"ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
@@ -1685,6 +1686,9 @@ func setupMinerUVisionDispatchDB(t *testing.T, baseURL string) (*gorm.DB, string
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate model tables: %v", err)
 	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "test-tenant"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
+	}
 	modelID := "061436bbd8474d54be5bba3efbeac109"
 	rows := []any{
 		&entity.TenantModelProvider{ID: "provider-mineru-1", UserID: "test-tenant", TenantID: "test-tenant", ProviderName: "MinerU"},
@@ -1858,6 +1862,9 @@ func TestResolveTenantOCRModelByProvider_MinerUProviderAlias(t *testing.T) {
 	}
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate model tables: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "test-tenant"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	rows := []any{
 		&entity.TenantModelProvider{ID: "provider-minerunet-1", UserID: "test-tenant", TenantID: "test-tenant", ProviderName: "MinerU.Net"},

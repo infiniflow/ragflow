@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	markdownlib "github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
@@ -35,6 +36,14 @@ import (
 	"ragflow/internal/parser/charset"
 	"ragflow/internal/parser/media"
 )
+
+type inlineImagesKey struct{}
+
+// WithInlineImages keeps the original text and figure order for chunkers
+// that associate multiple images with a single text span.
+func WithInlineImages(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inlineImagesKey{}, true)
+}
 
 // dataURIPrefix is the MIME prefix for data URI images.
 const dataURIPrefix = "data:image/"
@@ -296,17 +305,14 @@ func markdownNew() *mdparser.Parser {
 	// child; a real-world document that uses `$` as a currency symbol (a
 	// billing report, a price list) therefore had every span between two
 	// `$` silently deleted from the parsed text - with two far-apart `$`
-	// the whole middle of the document disappears. Python's markdown
-	// library has no math extension, so masking it also keeps the Go and
-	// Python parsers in parity. walkLeaf still handles ast.Math /
-	// ast.MathBlock defensively so that turning the extension back on
-	// cannot lose text again.
+	// the whole middle of the document disappears. walkLeaf still handles
+	// ast.Math / ast.MathBlock defensively so that turning the extension
+	// back on cannot lose text again.
 	// OrderedListStart is not part of CommonExtensions, and without it the parser leaves
 	// ast.List.Start at zero for every ordered list: markdownListMarker then falls back to 1 and
 	// renumbers the entries 1..N, so a list that the source spells "996. graphql: ..." is
 	// indexed as "1. graphql: ...". The numbers are then gone from the index (a query for
-	// "996" cannot match anything, and the gap counts against coverage), while Python's
-	// _extract_list_block keeps the raw lines - markers included - verbatim. Enabling it
+	// "996" cannot match anything, and the gap counts against coverage). Enabling it
 	// makes Start carry the number the source wrote (gomarkdown normalises a literal 1 to 0,
 	// which markdownListMarker turns back into 1).
 	extensions := mdparser.CommonExtensions&^mdparser.MathJax | mdparser.AutoHeadingIDs | mdparser.NoEmptyLineBeforeBlock | mdparser.OrderedListStart
@@ -599,6 +605,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		}
 		defer func() { htmlState.resolveImage = previousResolver }()
 	}
+	inlineImages := htmlState.refOnly && ctx.Value(inlineImagesKey{}) == true
 	for _, child := range doc.GetChildren() {
 		if htmlState.err != nil {
 			break
@@ -625,6 +632,9 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 				walkHTMLBlocksWithState(doc, out, htmlState)
 				continue
 			}
+			if inlineImages && appendMarkdownInlineImages(n, out, htmlState, "", "") {
+				continue
+			}
 			txt = leafText(n)
 			docTypeKwd = "text"
 		case *ast.List:
@@ -644,9 +654,13 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 					}
 					continue
 				}
+				marker := markdownListMarker(n, i, entry)
+				if inlineImages && appendMarkdownInlineImages(entry, out, htmlState, marker, "list") {
+					continue
+				}
 				text := strings.TrimSpace(leafText(entry))
 				if text != "" {
-					*out = append(*out, map[string]any{"text": markdownListMarker(n, i, entry) + text, "doc_type_kwd": "text", "layout": "list"})
+					*out = append(*out, map[string]any{"text": marker + text, "doc_type_kwd": "text", "layout": "list"})
 				}
 			}
 
@@ -654,6 +668,9 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		case *ast.BlockQuote:
 			if containsMarkdownTable(n) {
 				unresolvedImages += walkMarkdownBlocksWithImages(ctx, n, out, fetchRemoteImages, htmlState)
+				continue
+			}
+			if inlineImages && appendMarkdownInlineImages(n, out, htmlState, "", "") {
 				continue
 			}
 			txt = leafText(n)
@@ -726,6 +743,73 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		*out = append(*out, item)
 	}
 	return unresolvedImages
+}
+
+// Keep each block intact and anchor resolved images in its visible text.
+func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWalkState, prefix, layout string) bool {
+	if _, ok := findBlockImage(n); !ok {
+		return false
+	}
+	var text bytes.Buffer
+	var images []map[string]any
+	var offsets []int
+	var visit func(ast.Node, bool)
+	visit = func(node ast.Node, linked bool) {
+		if state.err != nil {
+			return
+		}
+		if img, ok := node.(*ast.Image); ok {
+			if _, ref, ok := state.imageSource(string(img.Destination)); ok && ref != nil {
+				var alt bytes.Buffer
+				for _, child := range img.GetChildren() {
+					walkLeaf(child, &alt)
+				}
+				appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
+				offsets = append(offsets, text.Len())
+				if linked {
+					text.Write(alt.Bytes())
+				}
+				return
+			}
+		} else if _, ok := findBlockImage(node); ok {
+			link, isLink := node.(*ast.Link)
+			if isLink {
+				text.WriteByte('[')
+			}
+			for i, child := range node.GetChildren() {
+				if i > 0 {
+					switch node.(type) {
+					case *ast.List, *ast.ListItem, *ast.BlockQuote:
+						text.WriteByte('\n')
+					}
+				}
+				visit(child, linked || isLink)
+			}
+			if isLink {
+				text.WriteString("](")
+				text.Write(link.Destination)
+				text.WriteByte(')')
+			}
+			return
+		}
+		walkLeaf(node, &text)
+	}
+	visit(n, false)
+	raw := text.String()
+	body := strings.TrimSpace(raw)
+	if body != "" {
+		appendHTMLTextItem(out, prefix+body, layout, false)
+		start := strings.Index(raw, body)
+		cursor, offset := start, utf8.RuneCountInString(prefix)
+		for i, pos := range offsets {
+			end := min(start+len(body), max(cursor, pos))
+			offset += utf8.RuneCountInString(raw[cursor:end])
+			images[i]["text_offset"] = offset
+			cursor = end
+		}
+	}
+	*out = append(*out, images...)
+	return true
 }
 
 // markdownMediaResolver resolves one Markdown image source against the run
@@ -903,15 +987,17 @@ func containsMarkdownTable(node ast.Node) bool {
 	return found
 }
 
-// writeListItems emits a list's items separated by a newline. Without the separator the item texts
-// run together ("bullet onebullet two"), because the marker lives in the list structure rather than
-// in the item's leaf text - the same defect that merged table rows showed as "ChinaChina" in the
+// writeListItems emits a list's items one per line, each with its marker. The marker lives in the
+// list structure rather than in the item's leaf text, so without it a nested list's items read as
+// continuation lines of the parent item, and without the separator the item texts run together
+// ("bullet onebullet two") - the same defect that merged table rows showed as "ChinaChina" in the
 // indexed chunks.
 func writeListItems(list *ast.List, buf *bytes.Buffer) {
 	for i, item := range list.GetChildren() {
 		if i > 0 {
 			buf.WriteByte('\n')
 		}
+		buf.WriteString(markdownListMarker(list, i, item))
 		walkLeaf(item, buf)
 	}
 }
@@ -1004,9 +1090,8 @@ func walkLeaf(n ast.Node, buf *bytes.Buffer) {
 		// items glued the last word of one item to the first word of the next
 		// ("ChinaChina", "HathiTrustThe"). That is not a cosmetic difference: it
 		// destroys the word boundaries the tokenizer and the retrieval index rely
-		// on, so a query for "China" can no longer match the merged token. Python's
-		// _markdown keeps the source lines, so a newline between items restores
-		// parity and keeps the words separate.
+		// on, so a query for "China" can no longer match the merged token. Putting
+		// a newline between items keeps the words separate.
 		writeListItems(t, buf)
 	case *ast.ListItem:
 		for i, c := range t.GetChildren() {

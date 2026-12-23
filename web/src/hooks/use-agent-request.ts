@@ -18,10 +18,12 @@ import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
 import { AgentCategory, AgentGlobals } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
+import { builtinParserOptions } from '@/hooks/use-parser-options';
 import {
   AgentListItem,
   DSL,
@@ -36,10 +38,12 @@ import {
   ITraceData,
   IWebhookTrace,
 } from '@/interfaces/database/agent';
+
 import { IAgentWebhookTraceRequest } from '@/interfaces/request/agent';
 import i18n from '@/locales/config';
 import { IInputs } from '@/pages/agent/interface';
 import { useGetSharedChatSearchParams } from '@/pages/next-chats/hooks/use-send-shared-message';
+
 import agentService, {
   createAgentSession,
   deleteAgentSession,
@@ -475,6 +479,7 @@ export const useFetchAgentTags = (canvasCategory?: string) => {
     queryKey: AgentKeys.tags(canvasCategory),
     initialData: [],
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgentTags(
         {
@@ -915,7 +920,7 @@ export const useFetchCanvasVersionList = (canvasId?: string) => {
   } = useQuery({
     ...canvasVersionListQuery(canvasId),
     gcTime: 0,
-    enabled: !!canvasId,
+    enabled: !IS_DESKTOP_BUILD && !!canvasId,
   });
 
   return { data, loading, isError };
@@ -1237,6 +1242,7 @@ export const useFetchAgentFilters = (canvasCategory?: string) => {
       total: 0,
     },
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgents(
         {
@@ -1299,11 +1305,10 @@ export const useFetchBuiltinPipelines = (requestedAccessUserId?: string) => {
     },
   });
 
-  const options =
-    data?.canvas?.map((item) => ({
-      label: item.title,
-      value: item.id,
-    })) ?? [];
+  // options feeds the parser pickers, so it keeps the parsing family only; the
+  // catalog itself (data.canvas) also lists memory pipelines, which are canvases
+  // a user can open but never a parsing method.
+  const options = builtinParserOptions(data?.canvas);
 
   return { data, loading, isError, options };
 };

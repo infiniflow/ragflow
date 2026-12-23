@@ -96,7 +96,7 @@ Document parsing and response times depend on the file size, model, and availabl
 
 The **Chat model** generates answers. The **Embedding model** makes document content searchable. If both models are already available in your account, skip to [Create Your First Dataset](#create-your-first-dataset). Otherwise, configure them as follows:
 
-1. Open **User settings** from your avatar, then select **Model providers**.
+1. Open **Integrations > Models**.
 2. Under **Available models**, select your provider and create a provider instance.
 3. Enter the required connection details, such as **API Key** and **Base URL**.
 4. Add or select the Chat and Embedding models you will use, verify them, and save the instance.
@@ -138,11 +138,11 @@ If parsing fails, open the document's **Logs** to view the error. See [Dataset D
 
 ### Create a Chat and Ask a Question {#set-up-an-ai-chat}
 
-1. Select **Chat** in the navigation bar and click **Create chat**.
+1. Open **Application > Chat** and click **Create chat**.
 2. Enter a name, such as `My first Chat`, and confirm creation.
-3. Click the gear icon to open **Chat setting**. In **Model**, select your Chat model. In **Datasets**, select the Dataset you just prepared.
+3. Select **Configuration** in the left sidebar. Select your **LLM Model** and choose the prepared Dataset under **Datasets**.
 
-   <img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/configure_chat.jpg" alt="Select the Chat model and the prepared Dataset in Chat setting" width="600" />
+   <img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/configure_chat.jpg" alt="Select the LLM Model and the prepared Dataset in Configuration" width="600" />
 
 4. Expand **Advanced settings** and enable **Show citations**. Keep the other settings at their defaults and click **Save**.
 5. In the chat window, select **Naive** beside the message box and ask a question whose answer is in your document.
@@ -166,7 +166,7 @@ Use this optional check to inspect the document content or investigate answers t
 
 ### If You Need Help
 
-- **A model is not available for selection**: Check that it has been added and verified under **User settings > Model providers**. See [Configure Model Providers](./guides/models/llm_api_key_setup.md#verify-models).
+- **A model is not available for selection**: Check that it has been added and verified under **Integrations > Models**. See [Configure Model Providers](./guides/models/llm_api_key_setup.md#verify-models).
 - **Document parsing fails**: Open the document's **Logs** to view the error, then follow [View Parsing Status](./guides/dataset/files_dataset_document_management.md#view-parsing-status).
 - **The answer has no citations**: Check that **Show citations** is enabled and that your Dataset contains parsed, enabled documents. Use [Retrieval](#intervene-with-file-parsing) to check whether your question finds supporting content.
 

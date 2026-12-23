@@ -14,9 +14,9 @@
 //  limitations under the License.
 //
 
-// run_tracker.go persists canvas-run business metadata to a Redis Hash.
-// See plan §2.6 (Key 2: "agent:run:{run_id}"). This is the *business*
-// channel — checkpoint payload (eino bytes) lives in checkpoint_store.go.
+// run_tracker.go persists canvas-run business metadata to a Redis Hash under
+// "agent:run:{run_id}". This is the *business* channel — checkpoint payload
+// (eino bytes) lives in checkpoint_store.go.
 //
 // Status code mapping (stored as int under the "status" field):
 //
@@ -48,7 +48,7 @@ const (
 )
 
 // runFieldInterruptID is the hash field that holds the eino interrupt id a
-// run is paused on (plan §4.4, M3). Reuses the run hash — no dedicated key.
+// run is paused on. Reuses the run hash — no dedicated key.
 const runFieldInterruptID = "interrupt_id"
 
 func runKey(runID string) string { return runKeyPrefix + runID }
@@ -111,7 +111,7 @@ func (t *RunTracker) setRunFields(ctx context.Context, runID string, values ...i
 
 // Start records a new run as in-progress. canvasID and tenantID identify
 // the source DSL and tenant; parentRunID may be empty for fresh runs and
-// carries the source run-id for resume chains (R1 in plan §2.6).
+// carries the source run-id for resume chains.
 //
 // The HSet + Expire are sent through a pipeline so a TTL is set on the
 // first write — without that, the key would have no expiry and a crashed
@@ -137,8 +137,8 @@ func (t *RunTracker) Start(ctx context.Context, runID, canvasID, tenantID, paren
 }
 
 // AttachCheckpoint writes the latest checkpoint id for this run. It is the
-// ONLY writer of the "checkpoint_id" field; every W1/W2/W3/W4 path (plan
-// §2.6) must call this once before the run goroutine returns.
+// ONLY writer of the "checkpoint_id" field; every run completion or pause path
+// must call this once before the run goroutine returns.
 func (t *RunTracker) AttachCheckpoint(ctx context.Context, runID, checkpointID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
@@ -146,8 +146,8 @@ func (t *RunTracker) AttachCheckpoint(ctx context.Context, runID, checkpointID s
 	return t.setRunFields(ctx, runID, "checkpoint_id", checkpointID)
 }
 
-// AttachInterrupt persists the eino interrupt id that paused this run
-// (plan §4.4, M3). The id is written to the SAME hash key as the other run
+// AttachInterrupt persists the eino interrupt id that paused this run.
+// The id is written to the SAME hash key as the other run
 // metadata — no new Redis key — so a process that crashes between "Invoke
 // returned an interrupt" and "the next loop iteration resumes" can recover:
 // the next process reads GetInterruptID at the top of its resume loop and

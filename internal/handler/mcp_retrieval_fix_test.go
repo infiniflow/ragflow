@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -12,9 +28,6 @@ import (
 	"ragflow/internal/service"
 )
 
-// TestMCPRetrievalDeduplicatesRepeatedDatasetIDs is the RED test for #7: a
-// repeated dataset ID must be enriched only once, while the response's
-// dataset_count still reflects the original request length.
 func TestMCPRetrievalDeduplicatesRepeatedDatasetIDs(t *testing.T) {
 	probe := &recordingDatasetService{response: &service.SearchDatasetsResponse{
 		Chunks: []map[string]interface{}{
@@ -24,7 +37,7 @@ func TestMCPRetrievalDeduplicatesRepeatedDatasetIDs(t *testing.T) {
 	}}
 	docs := batchTestDocuments()
 
-	var result string
+	var result *mcp.RetrievalOutput
 	var err error
 	result, err = mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "user-1", ""), probe, docs, mcp.RetrievalRequest{
 		DatasetIDs: []string{"ds-1", "ds-1"}, Question: "q", Page: 1, PageSize: 10,
@@ -38,13 +51,9 @@ func TestMCPRetrievalDeduplicatesRepeatedDatasetIDs(t *testing.T) {
 	if docs.listCalls != 1 || docs.metaCalls != 1 {
 		t.Fatalf("list=%d metadata=%d, want 1/1 for a repeated dataset ID", docs.listCalls, docs.metaCalls)
 	}
-	payload := decodeBatchResult(t, result)
-	queryInfo, ok := payload["query_info"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("query_info missing: %#v", payload)
-	}
-	if queryInfo["dataset_count"] != float64(2) {
-		t.Fatalf("dataset_count = %v, want 2 (original request length)", queryInfo["dataset_count"])
+	queryInfo := result.QueryInfo
+	if queryInfo["dataset_count"] != 1 || len(probe.request.DatasetIDs) != 1 {
+		t.Fatalf("dataset_count = %v, want 1 unique dataset", queryInfo["dataset_count"])
 	}
 }
 
@@ -82,7 +91,7 @@ func TestMCPRetrievalRetriesTransientListFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mcpRetrievalWithDocs failed: %v", err)
 	}
-	chunks := batchResultChunks(t, decodeBatchResult(t, result))
+	chunks := result.Chunks
 	if len(chunks) != 1 {
 		t.Fatalf("chunks = %d, want 1", len(chunks))
 	}

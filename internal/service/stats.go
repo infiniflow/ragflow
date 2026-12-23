@@ -36,7 +36,7 @@ func NewStatsService() *StatsService {
 	return &StatsService{}
 }
 
-// ChatStatsResponse matches Python GET /api/v1/system/stats response data.
+// ChatStatsResponse is the GET /api/v1/system/stats response data.
 type ChatStatsResponse struct {
 	PV      []StatPoint `json:"pv"`
 	UV      []StatPoint `json:"uv"`

@@ -19,10 +19,12 @@ import axios from 'axios';
 
 import message from '@/components/ui/message';
 import { Authorization } from '@/constants/authorization';
+import { ResponseCode } from '@/constants/response';
 import i18n from '@/locales/config';
 import { Routes } from '@/routes';
 import api from '@/utils/api';
 import { adminStorage } from '@/utils/authorization-util';
+import notification from '@/utils/notification';
 import { convertTheKeysOfTheObjectToSnake } from '@/utils/common-util';
 import { ResultCode, RetcodeMessage } from '@/utils/request';
 import {
@@ -68,6 +70,12 @@ request.interceptors.response.use(
       adminStorage.removeAll();
       history.push(Routes.Admin);
       window.location.reload();
+    } else if (data?.code === ResponseCode.Warning) {
+      notification.warning({
+        message: `${i18n.t('message.hint')} : ${data?.code}`,
+        description: data?.message,
+        duration: 3,
+      });
     } else if (data?.code && data.code !== 0) {
       message.error(`${i18n.t('message.hint')}: ${data?.code}`, {
         description: data?.message,
@@ -99,6 +107,12 @@ request.interceptors.response.use(
       adminStorage.removeAll();
       history.push(Routes.Admin);
       window.location.reload();
+    } else if (data?.code === ResponseCode.Warning) {
+      notification.warning({
+        message: `${i18n.t('message.hint')} : ${data?.code}`,
+        description: data?.message,
+        duration: 3,
+      });
     } else if (data?.code && data.code !== 0) {
       message.error({
         message: `${i18n.t('message.hint')}: ${data?.code}`,

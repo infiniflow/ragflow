@@ -146,8 +146,10 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 	if scope.chatID != "" {
 		var chat entity.Chat
 		if err := dao.DB.Where("id = ?", scope.chatID).First(&chat).Error; err == nil {
-			if id := resolvedDecisionID(chat.TenantDecisionID, chat.DecisionID); id != "" {
-				return id
+			if chat.DecisionID != nil {
+				if id := strings.TrimSpace(*chat.DecisionID); id != "" {
+					return id
+				}
 			}
 		}
 	}
@@ -161,8 +163,10 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 			membership, err = membershipDAO.GetOwnerByTenantID(ctx, dao.DB, scope.tenantID)
 		}
 		if err == nil && membership != nil {
-			if id := resolvedDecisionID(membership.TenantDecisionID, membership.DecisionID); id != "" {
-				return id
+			if membership.DecisionID != nil {
+				if id := strings.TrimSpace(*membership.DecisionID); id != "" {
+					return id
+				}
 			}
 			if id, roleErr := decisionRoleDefaultModelReference(ctx, dao.DB, scope.tenantID, membership); roleErr == nil && id != "" {
 				return id
@@ -170,26 +174,6 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 				common.WarnCtx(ctx, "agentic_rag: load role default decision model", zap.Error(roleErr))
 			}
 		}
-	}
-	return ""
-}
-
-// resolvedDecisionID prefers the resolved tenant_model row id over the value the
-// operator typed.
-//
-// DecisionID holds whatever the caller sent — typically the composite
-// "name@provider@type" string — while TenantDecisionID holds the row id that
-// string resolved to at save time, which is what the model lookup keys on. Older
-// rows stored the row id in DecisionID, so that stays the fallback rather than
-// being ignored.
-func resolvedDecisionID(rowID, requested *string) string {
-	if rowID != nil {
-		if id := strings.TrimSpace(*rowID); id != "" {
-			return id
-		}
-	}
-	if requested != nil {
-		return strings.TrimSpace(*requested)
 	}
 	return ""
 }

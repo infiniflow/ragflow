@@ -142,7 +142,7 @@ type MessageQueue interface {
 	ShowMessageQueue() (map[string]string, error)
 	CheckStatus() string
 
-	// dataset-level compile consumer (§11) surface.
+	// dataset-level compile consumer surface.
 	InitKnowledgeCompileStream() error
 	InitKnowledgeCompileConsumer() error
 	PublishKnowledgeCompile(subject string, payload []byte) error
@@ -153,8 +153,8 @@ type MessageQueue interface {
 	ReleaseKnowledgeCompileLease(key, holder string, revision uint64) error
 
 	// SubscribeNotify returns a channel of dataset ids pushed by
-	// PublishKnowledgeCompile on the notify.kc.workers subject (Option E
-	// §11.4: NATS as a wake-up, MySQL as the scheduling system of record).
+	// PublishKnowledgeCompile on the notify.kc.workers subject (NATS acts as a
+	// wake-up while MySQL is the scheduling system of record).
 	// Implementations return (nil, nil) when push wake-up is unavailable;
 	// callers must fall back to periodic polling in that case.
 	SubscribeNotify(ctx context.Context) (<-chan string, error)

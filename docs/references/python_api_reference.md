@@ -156,6 +156,8 @@ RAGFlow.create_dataset(
     permission: str = "me",
     parser_config: Optional[DataSet.ParserConfig] = None,
     language: Optional[str] = None,
+    *,
+    pipeline_version_id: str | None = None,
 ) -> DataSet
 ```
 
@@ -177,7 +179,7 @@ The unique name of the dataset to create. It must adhere to the following requir
 Selects the parser mode. Defaults to `1`.
 
 - `1`: BuiltIn. Use the builtin parser selected by `parser_id`.
-- `2`: Pipeline. Use the ingestion pipeline selected by `pipeline_id`.
+- `2`: Pipeline. Requires `pipeline_id` and `pipeline_version_id`.
 
 ##### parser_id: `string | None`
 
@@ -190,6 +192,10 @@ Must be omitted when `parse_type` is `2`.
 ##### pipeline_id: `string | None`
 
 The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
+
+##### pipeline_version_id: `string | None`
+
+Required when `parse_type` is `2`. Select a saved version belonging to `pipeline_id`; omitting it causes a missing-version error.
 
 ##### embedding_model: `string | None`
 
@@ -229,6 +235,7 @@ dataset = rag_object.create_dataset(
     name="kb_pipeline",
     parse_type=2,
     pipeline_id="<PIPELINE_ID>",
+    pipeline_version_id="<PIPELINE_VERSION_ID>",
 )
 ```
 
@@ -395,6 +402,8 @@ A dictionary representing the attributes to update, with the following keys:
   The builtin parser ID. Required when `parse_type` is `1`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Required when switching to a custom pipeline. If the pipeline is unchanged, omitting this field keeps its selected version. An empty version is not allowed in Pipeline mode.
 
 `DataSet.update` does not support `chunk_method`; use `parse_type` together with `parser_id` or `pipeline_id`.
 
@@ -635,6 +644,7 @@ A `Document` object contains the following attributes:
 - `chunk_count`: `int` The number of chunks in the document. Defaults to `0`.
 - `progress`: `float` The current processing progress as a percentage. Defaults to `0.0`.
 - `progress_msg`: `string` A message indicating the current progress status. Defaults to `""`.
+- `latest_ingestion_event` holds the latest event returned for the current ingestion run. It is `None` when the event is missing or unavailable, including after a successful update that omits the event. When present, read `doc.latest_ingestion_event.message` for progress or failure details. Use `doc.latest_ingestion_event.to_json()` to get all fields, including `error_code` when available.
 - `process_begin_at`: `datetime` The start time of document processing. Defaults to `None`.
 - `process_duration`: `float` Duration of the processing in seconds. Defaults to `0.0`.
 - `run`: `string` The document's processing status:
@@ -1139,6 +1149,7 @@ filter condition for `meta_fields`.
 #### Returns
 
 - Success: A list of `Chunk` objects representing the document chunks.
+  For a dataset-level compilation result, `document_id` can be the dataset ID. When present, `chunk.compile_kwd` identifies the compilation type and `chunk.source_doc_ids` lists the contributing documents.
 - Failure: `Exception`
 
 #### Examples
@@ -1631,7 +1642,7 @@ session = agent.create_session()
 ### Converse with agent
 
 ```python
-Session.ask(question: str = "", stream: bool = False, **kwargs) -> Optional[Message | iter[Message]]
+Session.ask(question: str = "", stream: bool = False, **kwargs) -> Iterator[Message]
 ```
 
 Asks a specified agent through the unified completion endpoint.
@@ -1665,8 +1676,12 @@ Additional request parameters forwarded to the completion API. Common options:
 
 #### Returns
 
-- A `Message` object containing the response to the question if `stream` is set to `False`
-- An iterator containing multiple `message` objects (`iter[Message]`) if `stream` is set to `True`
+Returns an iterator of `Message` objects. The request starts when you consume the iterator.
+
+- With `stream=False`, use `next()` to read the single response.
+- With `stream=True`, iterate over the responses as they arrive.
+
+When an agent pauses for input, the stream yields a `Message` whose `waiting_for_user` attribute is a dictionary containing the server-provided `cpn_id` and, when provided, `tips` and `inputs`. Normally `cpn_id` identifies the component that requested input. For a raw interrupt, it can contain error text instead, so do not assume it is a valid component ID. The message content is the prompt text or an empty string. Check `message.waiting_for_user is not None` before skipping empty messages. Other messages have `waiting_for_user=None`.
 
 The following shows the attributes of a `Message` object:
 
@@ -1724,6 +1739,14 @@ while True:
 
     cont = ""
     for ans in session.ask(question, stream=True):
+        if ans.waiting_for_user is not None:
+            # A pause prompt is independent of the cumulative answer.
+            print()
+            if ans.content:
+                print(ans.content)
+            if ans.waiting_for_user.get("inputs"):
+                print("Requested inputs:", ans.waiting_for_user["inputs"])
+            continue
         print(ans.content[len(cont):], end='', flush=True)
         cont = ans.content
 ```
@@ -1737,7 +1760,7 @@ rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:
 agent = rag_object.get_agent("AGENT_ID")
 session = agent.create_session()
 
-message = session.ask(
+responses = session.ask(
     "",
     stream=False,
     inputs={
@@ -1749,6 +1772,7 @@ message = session.ask(
     return_trace=True,
 )
 
+message = next(responses)
 print(message.content)
 print(message.reference)
 ```
@@ -2108,10 +2132,8 @@ The unique name of the memory to create. It must adhere to the following require
 
 Specifies the types of memory to extract. Available options:
 
-- `raw`: The raw dialogue content between the user and the agent . *Required by default*.
-- `semantic`: General knowledge and facts about the user and world.
-- `episodic`: Time-stamped records of specific events and experiences.
-- `procedural`: Learned skills, habits, and automated procedures.
+- `raw`: The raw dialogue content between the user and the agent. *Required by default*.
+- `memory_facts`: The extraction pipeline — one durable statement per row with its fact type, kind, occurrence window and entities.
 
 ##### embd_id: `string`, *Required*
 
@@ -2272,9 +2294,7 @@ The owner's ID, supports search multiple IDs.
 The type of memory (as set during creation). A memory matches if its type is **included in** the provided value(s). Available options:
 
 - `raw`
-- `semantic`
-- `episodic`
-- `procedural`
+- `memory_facts`
 
 ##### storage_type: `string`, *Optional*
 

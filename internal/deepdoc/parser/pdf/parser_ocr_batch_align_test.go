@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -260,3 +276,42 @@ func absf(x float64) float64 {
 }
 
 var _ doctype.DocAnalyzer = (*recordingBatchAnalyzer)(nil)
+
+type retryCropAnalyzer struct{ recordingBatchAnalyzer }
+
+func (a *retryCropAnalyzer) OCRRecognize(ctx context.Context, img image.Image) ([]pdf.OCRText, error) {
+	return []pdf.OCRText{{Text: "retried"}}, ctx.Err()
+}
+
+func TestOCRCropsFallback(t *testing.T) {
+	a := &retryCropAnalyzer{recordingBatchAnalyzer{healthy: true, failOnCall: 1}}
+	crops := []image.Image{image.NewGray(image.Rect(0, 0, 12, 4)), image.NewGray(image.Rect(0, 0, 4, 4))}
+	issue := &pageIssue{}
+	rows, err := RecognizeCrops(context.WithValue(t.Context(), issueKey{}, issue), a, 1, crops)
+	if issue.err != nil {
+		t.Fatalf("successful per-crop retry marked the page as failed: %v", issue.err)
+	}
+	if err != nil || len(rows) != 2 || len(rows[0]) != 1 || rows[0][0].Text != "retried" {
+		t.Fatal(rows, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = RecognizeCrops(ctx, a, 1, crops); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestOCRCropsFailedRetryMarksPage(t *testing.T) {
+	issue := &pageIssue{}
+	ctx := context.WithValue(t.Context(), issueKey{}, issue)
+	analyzer := &recordingBatchAnalyzer{healthy: true, failOnCall: 1}
+	failure := errors.New("crop failed")
+	(&Parser{}).ocrRecognizeBatchAligned(ctx, analyzer, 1, makeCrops([]float64{1, 2}), func(int, image.Image) ([]pdf.OCRText, error) { return nil, failure })
+	if !errors.Is(issue.err, failure) {
+		t.Fatalf("missing retry failure: %v", issue.err)
+	}
+}
+
+func (*nonBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+func (*recordingBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

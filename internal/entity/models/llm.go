@@ -499,8 +499,7 @@ func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []
 		return nil, fmt.Errorf("%s: %w", *cm.ModelName, err)
 	}
 	// Record the per-call token usage so the canvas-level aggregator (and
-	// Langfuse) can compute the run total. Mirrors Python's
-	// LLMBundle._report_usage() / self.mdl.last_usage pattern.
+	// Langfuse) can compute the run total.
 	if resp != nil && resp.Usage != nil {
 		// The run sink gets this call's own split. The canvas component gets the same
 		// numbers from the message it is handed (ResponseMeta.Usage, set in

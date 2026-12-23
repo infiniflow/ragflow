@@ -274,6 +274,95 @@ func TestGrounding_LLMError(t *testing.T) {
 	}
 }
 
+type groundingWithSibling struct {
+	*mockStreamingInvoker
+	sibling context.Context
+}
+
+func (g *groundingWithSibling) Stream(ctx context.Context, db *gorm.DB, req ChatInvokeRequest, onDelta func(string, bool) error) (*ChatInvokeResponse, error) {
+	resp, err := g.mockStreamingInvoker.Stream(ctx, db, req, onDelta)
+	// Order the sibling's output after the grounding delta but before the
+	// Agent handles the interruption, without relying on scheduler timing.
+	var wg sync.WaitGroup
+	wg.Go(func() { runtime.EmitCanvasMessageEvent(g.sibling, "sibling", false, false) })
+	wg.Wait()
+	return resp, err
+}
+
+func TestDeferredGroundingInterruptedAfterDelta(t *testing.T) {
+	withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
+		return &schema.Message{Role: schema.Assistant, Content: "original"}, nil
+	})
+	for _, tc := range []struct {
+		name    string
+		shared  bool
+		sibling bool
+	}{
+		{name: "shared", shared: true},
+		{name: "shared with concurrent sibling", shared: true, sibling: true},
+		{name: "incremental"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := getDefaultChatInvoker()
+			defer SetDefaultChatInvoker(prev)
+			inv := &mockStreamingInvoker{deltas: []string{"partial"}, postErr: errors.New("grounding interrupted")}
+			state := canvas.NewCanvasState("run", "task")
+			state.SetRetrievalChunks([]map[string]any{{"id": "0", "content": "source"}})
+			ctx := runtime.WithState(t.Context(), state)
+			var events []string
+			record := func(text string) { events = append(events, text) }
+			ctx = runtime.WithAgentMessageEmitter(ctx, func(text, _ string) { record(text) })
+			ctx = runtime.WithCanvasMessageEmitter(ctx, record)
+			ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _, _ bool) { record(text) })
+			if tc.sibling {
+				SetDefaultChatInvoker(&groundingWithSibling{mockStreamingInvoker: inv, sibling: ctx})
+			} else {
+				SetDefaultChatInvoker(inv)
+			}
+			agent := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, UserPrompt: "q"})
+			out, err := agent.Invoke(runtime.WithComponentExecutionOptions(ctx, runtime.ComponentExecutionOptions{
+				DeferAgentToMessage: true, ShareAgentResult: tc.shared,
+			}), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.SetVar("agent_0", "content", out["content"])
+			message, err := NewMessageComponent(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err = message.Invoke(ctx, nil, map[string]any{"text": "{agent_0@content}"})
+			if inv.calls != 1 {
+				t.Fatalf("grounding calls = %d, want 1", inv.calls)
+			}
+			if !tc.shared {
+				if err == nil || !strings.Contains(err.Error(), inv.postErr.Error()) {
+					t.Fatalf("expected grounding error after visible output, got %v", err)
+				}
+				if len(events) != 1 || events[0] != "partial" {
+					t.Fatalf("visible events = %q, want only the partial answer", events)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.sibling {
+				if len(events) == 0 || events[0] != "sibling" {
+					t.Fatalf("missing sibling output, got %q", events)
+				}
+				events = events[1:]
+			}
+			if out["content"] != "original" || len(events) != 1 || events[0] != "original" {
+				t.Fatalf("content = %v, events = %q, want only the original answer", out["content"], events)
+			}
+			if status, _ := state.GetVar("agent_0@grounding_status"); status != "error: grounding interrupted" {
+				t.Fatalf("grounding_status = %v, want recorded interruption", status)
+			}
+		})
+	}
+}
+
 // TestGrounding_EmptyContent: grounding LLM returns empty
 // content → original is preserved.
 func TestGrounding_EmptyContent(t *testing.T) {

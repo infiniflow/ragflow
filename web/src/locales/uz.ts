@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -1137,9 +1153,6 @@ export default {
       howUseId: 'Chat ID’dan qanday foydalanish?',
       description: 'Yordamchi tavsifi',
       descriptionPlaceholder: 'Men chat yordamchisiman.',
-      useKnowledgeGraph: 'Bilimlar grafidan foydalanish',
-      useKnowledgeGraphTip:
-        'Ko‘p bosqichli savol-javob uchun qidiruvda belgilangan to‘plamlardagi bilimlar grafi(lar)i ishlatilsinmi. Yoqilganda obyekt, munosabat va jamoa hisoboti bo‘laklari bo‘ylab iterativ qidiruvlar o‘tkaziladi, bu qidiruv vaqtini sezilarli oshiradi.',
       keyword: 'Kalit so‘z tahlili',
       keywordTip:
         'LLM yordamida foydalanuvchi savollarini tahlil qilib, tegishlilik hisoblashda urg‘u beriladigan kalit so‘zlarni ajratib oladi. Uzun so‘rovlar bilan yaxshi ishlaydi, lekin javob vaqtini oshiradi.',

@@ -33,22 +33,20 @@ import (
 	"ragflow/internal/service/nav"
 )
 
-// Content-recall fallback tunables, mirroring Python _content_recall_docs
-// (navigation.py:387-394, :539, :547-549).
+// Content-recall fallback tunables.
 const (
-	// datasetNavRecallTopN is _NAV_RECALL_TOP_N: chunk candidates fetched
+	// datasetNavRecallTopN is the number of chunk candidates fetched
 	// before doc aggregation.
 	datasetNavRecallTopN = 40
-	// datasetNavRecallMinScore is the literal similarity_threshold Python
-	// passes (:548).
+	// datasetNavRecallMinScore is the similarity_threshold for content recall.
 	datasetNavRecallMinScore = 0.2
-	// datasetNavRecallVectorWeight is the hybrid vector blend Python hardcodes
-	// when an embedder exists (:539): `vector_weight = 0.3 if embd_mdl else 0`.
+	// datasetNavRecallVectorWeight is the hybrid vector blend when an embedder
+	// exists (vector weight 0.3, keyword weight 0.7).
 	datasetNavRecallVectorWeight = 0.3
 )
 
-// datasetNavigationToolName mirrors Python's dataset_navigation_by_tree router
-// tool. It navigates the dataset nav tree and returns the doc_ids to read.
+// datasetNavigationToolName is the router tool that navigates the dataset nav
+// tree and returns the doc_ids to read.
 const datasetNavigationToolName = "dataset_navigation_by_tree"
 
 const datasetNavigationToolDescription = "Navigate a dataset's navigation tree by topic and return the document ids that are likely relevant."
@@ -58,8 +56,7 @@ type datasetNavigationArgs struct {
 	Topic      string   `json:"topic" doc:"The topic to navigate to. Use the core subject from the original request." required:"true"`
 	Keywords   string   `json:"keywords,omitempty" doc:"Optional additional keywords to disambiguate the topic."`
 	DatasetIDs []string `json:"dataset_ids,omitempty" schema:"-"`
-	// DocScope restricts the routed documents, mirroring Python's
-	// dataset_navigation_by_tree(doc_scope: list[str] | None = None).
+	// DocScope restricts the routed documents to the supplied doc ids.
 	DocScope []string `json:"doc_scope,omitempty" doc:"Optional doc ids to restrict the navigation to."`
 	MaxDocs  int      `json:"max_docs,omitempty" schema:"-"`
 }
@@ -146,12 +143,10 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 	// The topic is the routing signal — we must not return arbitrary doc ids.
 	query := strings.TrimSpace(args.Topic + " " + args.Keywords)
 
-	// Honor the supplied doc scope. Python's dataset_navigation_by_tree threads
-	// tools.scoped_doc_ids(doc_scope) into BOTH its tree walk and its
-	// content-recall fallback; the canvas context carries no session scope, so
-	// only the caller-supplied scope applies here. It is enforced in collect()
-	// rather than only at the Search call, because the cluster-walk fallback's
-	// ListClusters/ListChildren take no scope argument.
+	// Honor the supplied doc scope. The canvas context carries no session
+	// scope, so only the caller-supplied scope applies here. It is enforced in
+	// collect() rather than only at the Search call, because the cluster-walk
+	// fallback's ListClusters/ListChildren take no scope argument.
 	docScope := compactStrings(args.DocScope)
 	scopeSet := make(map[string]struct{}, len(docScope))
 	for _, id := range docScope {
@@ -185,6 +180,9 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 	// forwarded so the service also trims each cluster's returned coverage to it
 	// (a cluster that merely OVERLAPS the scope must not surface extra docs).
 	for _, datasetID := range datasetIDs {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		hits, err := ns.Search(ctx, tenantID, datasetID, query, nil, docScope, maxDocs)
 		if err != nil {
 			continue
@@ -200,16 +198,17 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 		}
 	}
 
-	// Fallback 1 — content recall (Python _content_recall_docs,
-	// navigation.py:514-565, the miss-tier of dataset_navigation_by_tree): when
-	// no compiled tree routed — the nav rows do not exist or matched nothing —
-	// recall documents by chunk CONTENT. A plain hybrid retrieval runs over the
-	// datasets' chunk index and the hits aggregate to docs most-hit-first: a
-	// question matching detail that only lives in a document BODY never appears
-	// in the tree, so the retrieval that reads real chunk text is what catches
-	// it. The caller's doc scope is forwarded as DocScope (Python forwards it
-	// as doc_ids to the retrieval), and collect()'s inScope still applies.
+	// Fallback 1 — content recall: when no compiled tree routed (nav rows do
+	// not exist or matched nothing), recall documents by chunk CONTENT. A plain
+	// hybrid retrieval runs over the datasets' chunk index and the hits
+	// aggregate to docs most-hit-first: a question matching detail that only
+	// lives in a document BODY never appears in the tree, so retrieval over
+	// real chunk text catches it. The caller's doc scope is forwarded as
+	// DocScope, and collect()'s inScope still applies.
 	if len(docs) == 0 {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		threshold := datasetNavRecallMinScore
 		keywordsWeight := 1 - datasetNavRecallVectorWeight
 		chunks, err := GetRetrievalService().Search(ctx, dao.DB, RetrievalRequest{
@@ -227,9 +226,8 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 		if err != nil {
 			common.Warn("dataset navigation: content-recall retrieval failed", zap.Error(err))
 		} else {
-			// Python :557-563 — the retrieval's doc_aggs read in order; the ES
-			// aggregation orders by hit count descending, so the same order is
-			// derived from the flat chunk hits here.
+			// Aggregate chunk hits by document ID, ordered by hit count descending
+			// (matching ES doc_aggs order).
 			order := []string{}
 			counts := map[string]int{}
 			for _, c := range chunks {
@@ -250,19 +248,24 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 		}
 	}
 
-	// Fallback 2 — Go-only last resort: if even content recall found nothing
-	// (e.g. no retrieval service wired), walk the root clusters so the tool
-	// still returns a useful (if coarse) doc set. Python has no such tier — its
-	// walk ends at content recall — and this one applies no relevance signal
-	// beyond cluster order, so it must stay BEHIND the recall tier. The scope
-	// still applies — collect() filters these leaves.
+	// Fallback 2 — last resort: if even content recall found nothing (e.g. no
+	// retrieval service wired), walk the root clusters so the tool still
+	// returns a useful (if coarse) doc set. Because this applies no relevance
+	// signal beyond cluster order, it must stay BEHIND the recall tier. The
+	// scope still applies — collect() filters these leaves.
 	if len(docs) == 0 {
 		for _, datasetID := range datasetIDs {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			clusters, _, err := ns.ListClusters(ctx, tenantID, datasetID, "", 0, 100)
 			if err != nil {
 				continue
 			}
 			for _, c := range clusters {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
 				children, _, err := ns.ListChildren(ctx, tenantID, datasetID, c.Name, "", 0, 100)
 				if err != nil {
 					continue
@@ -283,6 +286,9 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if len(docs) == 0 {
 		return datasetNavigationJSON(datasetNavigationResult{NotFound: true}), nil
 	}
@@ -296,9 +302,8 @@ func (d *DatasetNavigationByTree) mergeDefaults(args datasetNavigationArgs) data
 	// compact away at the use site — leaving an empty scope, which inScope() and
 	// ns.Search read as "unscoped". The configured restriction was therefore
 	// silently disabled by a value that carries no document id, letting the tool
-	// return documents the default scope excludes. Python's
-	// RAGTools.scoped_doc_ids treats a falsy request scope the same way this now
-	// does: fall back to the configured scope (agentic_rag.py:352-358).
+	// return documents the default scope excludes. Compact first so a blank
+	// request scope falls back to the configured default scope.
 	args.DocScope = compactStrings(args.DocScope)
 	if len(args.DatasetIDs) == 0 && len(d.defaults.DatasetIDs) != 0 {
 		args.DatasetIDs = append([]string(nil), d.defaults.DatasetIDs...)

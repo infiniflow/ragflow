@@ -1,5 +1,3 @@
-//go:build cgo
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build cgo
 
 // Package chunker renders previews whose regions depend on the final chunks.
 // Parser figures already carry their own deferred media references.
@@ -76,7 +76,7 @@ func newPDFEngineFromUpstream(ctx context.Context, db *gorm.DB, up schema.Chunke
 		var ref *component.DocumentStorageRef
 		ref, err = component.ResolveDocumentStorage(ctx, db, up.DocID)
 		if err == nil && ref != nil {
-			data, err = component.FetchBinary(ctx, ref.Bucket, ref.Path)
+			data, err = component.FetchRef(ctx, ref)
 		}
 	default:
 		return nil, nil
@@ -230,7 +230,19 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 				return
 			}
 
-			img := cropChunkPreview(cache, render, chunkType, positions)
+			var img string
+			if raster, err := deepdocpdf.CropLargePage(engine, positions, chunkType == "text"); err != nil {
+				common.WarnCtx(ctx, "PDF preview crop failed", zap.Int("chunk", chunkIdx), zap.Error(err))
+				return
+			} else if raster != nil {
+				data, err := util.EncodePNG(raster)
+				if err != nil {
+					return
+				}
+				img = base64.StdEncoding.EncodeToString(data)
+			} else {
+				img = cropChunkPreview(cache, render, chunkType, positions)
+			}
 			if img == "" {
 				return
 			}

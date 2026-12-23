@@ -22,6 +22,37 @@ import (
 	"time"
 )
 
+func TestParallelMessageScope(t *testing.T) {
+	ctx := WithMessageContentSplitter(t.Context(), func(structured bool) MessageContentSplitter {
+		return func(content, reasoning string, final bool) string {
+			if structured {
+				return "structured"
+			}
+			return "plain"
+		}
+	})
+	SetMessageOutputMode(ctx, "outer@content", true)
+	first, second := WithParallelMessageScope(ctx), WithParallelMessageScope(ctx)
+	SetMessageOutputMode(first, "model@content", true)
+	SetMessageOutputMode(second, "model@content", false)
+	for _, tc := range []struct {
+		ctx       context.Context
+		ref, want string
+	}{
+		{first, "model@content", "structured"},
+		{second, "model@content", "plain"},
+		{second, "outer@content", "structured"},
+	} {
+		split := MessageSplitterFromContext(tc.ctx)(tc.ref)
+		if split == nil || split("", "", true) != tc.want {
+			t.Errorf("%s: want %s mode", tc.ref, tc.want)
+		}
+	}
+	if MessageSplitterFromContext(ctx)("model@content") != nil {
+		t.Error("item mode leaked into parent")
+	}
+}
+
 func TestAgentMessageCallbacksRunOutsideStateLocks(t *testing.T) {
 	assertCompletes := func(name string, fn func()) {
 		t.Helper()
@@ -45,7 +76,7 @@ func TestAgentMessageCallbacksRunOutsideStateLocks(t *testing.T) {
 
 	var sinkCtx context.Context
 	sinkCtx = WithAgentDeltaSink(t.Context(), func(string, string) {
-		_ = DeferredAgentMessageEventsEmitted(sinkCtx)
+		_ = AgentMessageEventsEmitted(sinkCtx)
 	})
 	assertCompletes("deferred sink", func() { EmitAgentMessage(sinkCtx, "token", "") })
 

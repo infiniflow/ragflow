@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -70,7 +86,7 @@ func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	}{
 		{"> First quote\n>\n> Second quote\n", "First quote\nSecond quote"},
 		{"> One\n>\n> Two\n>\n> Three\n", "One\nTwo\nThree"},
-		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\nitem one\nitem two"},
+		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\n- item one\n- item two"},
 	} {
 		res := p.ParseWithResult(t.Context(), "test.md", []byte(tc.md))
 		if res.Err != nil {
@@ -251,6 +267,11 @@ func TestMarkdownParser_OrderedListKeepsNumbers(t *testing.T) {
 			name: "starts at one",
 			md:   "1. first item\n2. second item\n",
 			want: []string{"1. first item", "2. second item"},
+		},
+		{
+			name: "nested list keeps its own numbers",
+			md:   "1. Install\n   1. Download the archive\n   2. Run the installer\n2. Configure\n",
+			want: []string{"1. Install\n1. Download the archive\n2. Run the installer", "2. Configure"},
 		},
 	}
 	for _, tc := range cases {

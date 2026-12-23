@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package pdf
@@ -10,7 +26,6 @@ import (
 	"ragflow/internal/deepdoc/native"
 	infnative "ragflow/internal/deepdoc/parser/pdf/inference/native_analyzer"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
-	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // mustConnectInProcessAnalyzer builds the in-process NativeAnalyzer (real ONNX
@@ -19,7 +34,7 @@ import (
 // should exercise the same backend. The test is skipped (not failed) when
 // MODEL_DIR is unset (ONNX Runtime is statically linked and resolved via
 // dlopen(NULL)); native.InitORT is idempotent across tests.
-func mustConnectInProcessAnalyzer(t *testing.T) deepdoctype.DocAnalyzer {
+func mustConnectInProcessAnalyzer(t *testing.T) *infnative.NativeAnalyzer {
 	t.Helper()
 	modelDir := os.Getenv("MODEL_DIR")
 	if modelDir == "" {

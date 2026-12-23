@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Exposes GET /api/v1/components?category=ingestion,agent,shared
 // (case-insensitive, comma-separated). The data source is
 // runtime.DefaultRegistry — there is no separate catalog map.

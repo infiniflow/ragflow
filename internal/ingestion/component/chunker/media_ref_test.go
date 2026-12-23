@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package chunker
 
@@ -473,7 +475,15 @@ func TestPDFFigureUploads(t *testing.T) {
 				if cache.gets != want {
 					t.Fatalf("item=%v: cache reads=%d, want %d", item, cache.gets, want)
 				}
-				if want > 0 && len(uploadedMediaChunks(t, chunks)) != want {
+				if want == 0 {
+					for _, ck := range chunks {
+						if toString(ck["img_id"]) != "" || toString(ck["image"]) != "" || len(entity.StoredChunkImageRefs(ck)) != 0 {
+							t.Fatalf("empty preview uploaded: %v", ck)
+						}
+					}
+					return
+				}
+				if len(uploadedMediaChunks(t, chunks)) != want {
 					t.Fatalf("missing image: %v", chunks)
 				}
 				if item["page_number"] == nil && item["_pdf_positions"] == nil {

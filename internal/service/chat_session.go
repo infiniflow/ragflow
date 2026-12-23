@@ -40,18 +40,17 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
 
 type chatSessionStore interface {
-	GetByID(ctx context.Context, db *gorm.DB, id string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error)
-	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
 	Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error
 	UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error
 	DeleteByID(ctx context.Context, db *gorm.DB, id string) error
-	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...dao.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
+	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
 	GetDialogByID(ctx context.Context, db *gorm.DB, chatID string) (*entity.Chat, error)
 }
 
@@ -102,7 +101,7 @@ type ChatSessionService struct {
 // NewChatSessionService create chat session service
 func NewChatSessionService() *ChatSessionService {
 	return &ChatSessionService{
-		chatSessionDAO:    dao.NewChatSessionDAO(),
+		chatSessionDAO:    NewChatSessionHistoryStore(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
 		pipeline:          NewChatPipelineService(),
 		modelFactory:      NewModelFactory(),
@@ -137,7 +136,7 @@ type ChatSessionPayload struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...dao.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		_, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, normalizedErr
@@ -185,7 +184,7 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessi
 }
 
 // GetSession returns one chat session after ownership validation.
-func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...dao.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
+func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...entity.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
@@ -264,7 +263,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 		}
 		name = strings.TrimSpace(nameStr)
 	}
-	name = utility.TruncateRunes(name, 255)
+	name = common.TruncateRunes(name, 255)
 
 	prologue := ""
 	if dialog.PromptConfig != nil {
@@ -319,7 +318,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 				code, normalizedErr := permissionresponse.NormalizeHidden(err)
 				return nil, "", code, normalizedErr
 			}
-			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, dao.ConversationHistoryOptions{NoHistory: true})
+			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, entity.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
@@ -365,9 +364,9 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 			return nil, "", common.CodeServerError, err
 		}
 
-		// Drop the mode 8 thread mapping and revoke its handle (see the plan, §5.2). The
-		// in-flight turn (if any) is guarded at its mapping write, which checks the handle
-		// is still alive.
+		// Drop the mode 8 thread mapping and revoke its handle. The in-flight turn
+		// (if any) is guarded at its mapping write, which checks the handle is
+		// still alive.
 		cleanupCodexThread(ctx, sid)
 
 		successCount++
@@ -515,7 +514,7 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		if !ok || strings.TrimSpace(nameStr) == "" {
 			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
-		req["name"] = utility.TruncateRunes(strings.TrimSpace(nameStr), 255)
+		req["name"] = common.TruncateRunes(strings.TrimSpace(nameStr), 255)
 	}
 
 	updateFields := make(map[string]interface{})
@@ -738,9 +737,9 @@ type feedbackChunkRow struct {
 }
 
 // applyChunkFeedback records a thumb vote against the chunks that produced a
-// session message. It mirrors Python's ChunkFeedbackService.apply_feedback:
-// feature-flagged by CHUNK_FEEDBACK_ENABLED, split by relevance unless
-// CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the document engine.
+// session message. It is feature-flagged by CHUNK_FEEDBACK_ENABLED, split by
+// relevance unless CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the
+// document engine.
 func (s *ChatSessionService) applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error) {
 	if !chunkFeedbackEnabled() {
 		common.Debug("Chunk feedback feature is disabled")
@@ -1005,8 +1004,8 @@ func floatValue(value interface{}) (float64, bool) {
 	return common.ToFloat(value)
 }
 
-func sessionHistoryOptions(options ...dao.ConversationHistoryOptions) dao.ConversationHistoryOptions {
-	var result dao.ConversationHistoryOptions
+func sessionHistoryOptions(options ...entity.ConversationHistoryOptions) entity.ConversationHistoryOptions {
+	var result entity.ConversationHistoryOptions
 	if len(options) > 0 {
 		result = options[0]
 	}
@@ -1015,7 +1014,7 @@ func sessionHistoryOptions(options ...dao.ConversationHistoryOptions) dao.Conver
 	return result
 }
 
-func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...dao.ConversationHistoryOptions) *ChatSessionPayload {
+func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...entity.ConversationHistoryOptions) *ChatSessionPayload {
 	var avatar *string
 	if includeAvatar {
 		value := ""
@@ -1035,7 +1034,7 @@ func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *e
 	for _, message := range messages {
 		for key := range message {
 			switch key {
-			case "id", "role", "content", "content_display", "status", "thumbup", "feedback", "created_at", "prompt", "usage", "elapsed_ms", "reference", "files", "doc_ids", "audio_binary", "turn_id", "error_code", "has_turn_view", "turn_view_version", "tool_call_counts", "tool_call_errors":
+			case "id", "role", "content", "content_display", "status", "thumbup", "feedback", "created_at", "prompt", "usage", "elapsed_ms", "reference", "files", "doc_ids", "audio_binary", "turn_id", "error_code", "has_turn_view", "turn_view_version", "tool_call_counts", "tool_call_errors", "mode_fallback":
 			default:
 				delete(message, key)
 			}
@@ -1078,9 +1077,8 @@ func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *e
 // `if len(raw) > 0 && messages == nil` checks in
 // DeleteSessionMessage / UpdateMessageFeedback fire — without it,
 // a corrupted blob silently parses to an empty slice and the
-// message-repair logic no-ops. PR review round 7 (CI red): the
-// helpers previously returned `make([]T, 0)` on parse failure,
-// so the upstream-introduced guards in a55388698 never matched.
+// message-repair logic no-ops (returning `make([]T, 0)` on parse
+// failure would prevent those guards from matching).
 func parseMessages(raw json.RawMessage) []map[string]interface{} {
 	messages := make([]map[string]interface{}, 0)
 	if len(raw) == 0 {
@@ -1211,7 +1209,7 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 
 		if sessionID != "" {
-			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, dao.ConversationHistoryOptions{NoHistory: true})
+			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, entity.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return fail(common.NewCodedError(common.CodeDataError, "Session not found!"))
 			}
@@ -1455,7 +1453,8 @@ func (s *ChatSessionService) normalizeCompletionMessages(
 	return requestMsg, messageID, nil
 }
 
-// buildDefaultCompletionDialog mirrors Python _build_default_completion_dialog.
+// buildDefaultCompletionDialog constructs a default Chat config for standalone
+// completions when no dialog is specified.
 func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *entity.Chat {
 	return &entity.Chat{
 		TenantID:               tenantID,
@@ -1567,19 +1566,19 @@ func channelSessionName(firstQuery, channelName string) string {
 	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
 	channel := normalizeChannelSessionNameText(channelName)
 	if channel == "" {
-		return utility.TruncateRunes(query, channelSessionNameMaxRunes)
+		return common.TruncateRunes(query, channelSessionNameMaxRunes)
 	}
 
 	prefix := "(channel: " + channel + ") "
 	if query == "" {
-		return utility.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+		return common.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
 	}
 	prefixRunes := []rune(prefix)
 	if len(prefixRunes) >= channelSessionNameMaxRunes {
 		return string(prefixRunes[:channelSessionNameMaxRunes])
 	}
 	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
-		query = utility.TruncateRunes(query, room)
+		query = common.TruncateRunes(query, room)
 	}
 	return prefix + query
 }
@@ -1672,7 +1671,7 @@ func (s *ChatSessionService) checkTenantLLMAPIKey(ctx context.Context, tenantID,
 	return true, nil
 }
 
-// sseAnswerChunk has deterministic JSON field order matching Python's structure_answer output.
+// sseAnswerChunk is the SSE response payload with deterministic JSON field order.
 type sseAnswerChunk struct {
 	turnFrame
 	Answer string `json:"answer"`
@@ -1691,6 +1690,7 @@ type sseAnswerChunk struct {
 	StartToThink bool                   `json:"start_to_think,omitempty"`
 	EndToThink   bool                   `json:"end_to_think,omitempty"`
 	ThinkEvent   interface{}            `json:"think_event,omitempty"`
+	ModeFallback *chatModeFallback      `json:"mode_fallback,omitempty"`
 	// What the turn cost. Only the final event carries it: a delta is partial
 	// and would need merging, and a zero total would render as "0 tokens",
 	// which reads as a measurement rather than an absence.
@@ -1725,8 +1725,8 @@ type sseWrapper struct {
 	Data    interface{} `json:"data"`
 }
 
-// marshalJSONWithSpaces marshals v to JSON and adds spaces after ':' and ','
-// to match Python's json.dumps format.
+// marshalJSONWithSpaces marshals v to JSON with spaces after ':' and ',' to
+// preserve the expected SSE wire formatting.
 func marshalJSONWithSpaces(v interface{}) string {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -1761,8 +1761,8 @@ func addJSONSpacesOutsideStrings(data []byte) string {
 	return b.String()
 }
 
-// sanitizeJSONFloats recursively replaces NaN/Infinity with nil.
-// Matches Python's _sanitize_json_floats in chat_api.py.
+// sanitizeJSONFloats recursively replaces NaN/Infinity with nil so JSON
+// marshaling never fails on non-finite floats.
 func sanitizeJSONFloats(v interface{}) interface{} {
 	switch val := v.(type) {
 	case float64:
@@ -1853,6 +1853,7 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		EndToThink:   endToThink,
 		ThinkEvent:   ans["think_event"],
 	}
+	chunk.ModeFallback, _ = ans["mode_fallback"].(*chatModeFallback)
 	if v, ok := ans["elapsed_seconds"].(float64); ok {
 		chunk.ElapsedSeconds = v
 	}
@@ -1907,27 +1908,5 @@ func (s *ChatSessionService) chunksFormat(reference map[string]interface{}) []ma
 			}
 		}
 	}
-	if len(raw) == 0 {
-		return []map[string]interface{}{}
-	}
-	out := make([]map[string]interface{}, 0, len(raw))
-	for _, chunk := range raw {
-		out = append(out, map[string]interface{}{
-			"id":                getValue(chunk, "chunk_id", "id"),
-			"content":           getValue(chunk, "content", "content_with_weight"),
-			"document_id":       getValue(chunk, "doc_id", "document_id"),
-			"document_name":     getValue(chunk, "docnm_kwd", "document_name"),
-			"dataset_id":        getValue(chunk, "kb_id", "dataset_id"),
-			"image_id":          getValue(chunk, "image_id", "img_id"),
-			"positions":         getValue(chunk, "positions", "position_int"),
-			"url":               chunk["url"],
-			"similarity":        sanitizeJSONFloats(chunk["similarity"]),
-			"vector_similarity": sanitizeJSONFloats(chunk["vector_similarity"]),
-			"term_similarity":   sanitizeJSONFloats(chunk["term_similarity"]),
-			"row_id":            chunk["row_id"],
-			"doc_type":          getValue(chunk, "doc_type_kwd", "doc_type"),
-			"document_metadata": chunk["document_metadata"],
-		})
-	}
-	return out
+	return chunksFormat(raw)
 }

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Media dispatch runs image OCR, table structure recognition, optional vision
@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	imageparser "ragflow/internal/deepdoc/parser/image"
+	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
@@ -271,18 +272,24 @@ func maybeDispatchImage(
 // runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
 // model against one image. When a remote OCR model is selected, release is
 // called early so media admission does not span database lookup or network I/O.
-// errImageInstanceResolution marks a failure to resolve the selected DeepDoc
-// instance. Unlike an OCR execution failure it is a configuration error and
-// must fail the parse instead of being downgraded to a warning.
+// errImageInstanceResolution marks a failure to resolve an explicitly selected
+// DeepDoc instance. Unlike an OCR execution failure it is a configuration error
+// and must fail the parse instead of being downgraded to a warning. A failure
+// with an empty reference is treated as an OCR execution failure and degrades to
+// a warning at the dispatch boundary (maybeDispatchImage).
 var errImageInstanceResolution = errors.New("deepdoc instance resolution failed")
 
-// resolveImageDeepDocAnalyzerHook resolves the analyzer for the image DeepDoc
-// path from an instance reference. The default keeps the historical in-process
-// backend; a deployment may install a tenant-scoped resolver that honors the
-// unified layout_recognizer reference (startup URL / in-memory / tenant
-// instance).
-var resolveImageDeepDocAnalyzerHook = func(_ context.Context, _ *gorm.DB, _ string, _ string) (deepdoctype.DocAnalyzer, error) {
-	return parser.GetDocAnalyzer()
+// resolveImagePageServiceHook resolves a page-level parser for the image path.
+// A nil result keeps the in-process analyzer path; a routing build installs it
+// so remote instances use the unified /parse/page protocol.
+var resolveImagePageServiceHook = func(_ context.Context, _ *gorm.DB, _ string, _ string) (deepdocpdf.PageParser, error) {
+	// The default (non-routing) build parses images in-process through the same
+	// PageParser seam as PDF; a local parser here keeps runImageOCR on the single
+	// unified pipeline. A routing build replaces this hook to select remote.
+	return deepdocpdf.NewLocalPageParser(
+		deepdocpdf.NewParser(deepdoctype.DefaultParserConfig()),
+		deepdoctype.NativeDocAnalyzerFactory,
+	), nil
 }
 
 func runImageOCR(
@@ -296,29 +303,27 @@ func runImageOCR(
 	release func(),
 ) (string, []imageparser.Block, error) {
 	if engine != "paddleocr" {
-		// The image family can select a DeepDoc inference instance just like
-		// PDF does. Empty reference is delegated to the resolver (startup URL
-		// when a startup URL is configured, in-process backend otherwise).
 		ref := strings.TrimSpace(instanceRef)
-		analyzer, err := resolveImageDeepDocAnalyzerHook(
-			ctx, db, getStringOr(inputs, "tenant_id", ""), ref,
-		)
-		if err != nil {
-			// Only an explicit reference makes this a configuration error. An
-			// empty reference with no local backend remains a recoverable OCR
-			// failure and keeps the existing warning path.
+		tenantID := getStringOr(inputs, "tenant_id", "")
+		// Remote instances use the unified page-level service. A nil parser
+		// violates the hook contract and fails loud below.
+		if pageParser, perr := resolveImagePageServiceHook(ctx, db, tenantID, ref); perr != nil {
 			if ref != "" {
-				return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, err)
+				return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, perr)
 			}
-			return "", nil, err
+			return "", nil, perr
+		} else if pageParser != nil {
+			finish := agentruntime.TrackIO(ctx, "DeepDOC", "image page parse", "media=image")
+			blocks, err := imageparser.ParseViaPageService(ctx, img, pageParser)
+			finish()
+			if err != nil {
+				return "", nil, err
+			}
+			return imageBlockText(blocks), blocks, nil
 		}
-		finish := agentruntime.TrackIO(ctx, "DeepDOC", "image OCR", "media=image")
-		blocks, err := imageparser.Parse(ctx, img, analyzer)
-		finish()
-		if err != nil {
-			return "", nil, err
-		}
-		return imageBlockText(blocks), blocks, nil
+		// The unified page-service hook always returns a parser, so reaching
+		// here would mean a resolver returned (nil, nil) — fail loud.
+		return "", nil, fmt.Errorf("%w: no image page parser resolved", errImageInstanceResolution)
 	}
 	release()
 	finish := agentruntime.TrackIO(ctx, "Parser", "OCR model", "media=image backend=selected")
@@ -432,9 +437,8 @@ func describeImage(
 	// --- Optional VLM description ---
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
-	// setup's lang is not consulted here: it is an OCR engine input (see
-	// pdf_vision_dispatch.go) and its old implicit default was the subject of
-	// issue #20727.
+	// setup's lang is not consulted here because it is an OCR engine input
+	// (see pdf_vision_dispatch.go).
 	lang := resolveVisionLanguage(inputs, vision.language)
 	if tenantID == "" {
 		return "", []string{"image VLM enhancement skipped: tenant ID is missing"}
@@ -655,38 +659,4 @@ func writeTempAudioFile(filename string, binary []byte) (string, error) {
 		return "", err
 	}
 	return tmp.Name(), nil
-}
-
-// videoMIME maps common video filename extensions to MIME types
-// for constructing base64 data URIs. Retained as a reference for the
-// future real video-parsing implementation (provider-specific frame
-// extraction / inline_data / file://); not currently used because
-// maybeDispatchVideo returns an explicit unsupported error.
-func videoMIME(filename string) string {
-	dot := strings.LastIndex(filename, ".")
-	if dot == -1 {
-		return "video/mp4"
-	}
-	switch strings.ToLower(filename[dot+1:]) {
-	case "mp4":
-		return "video/mp4"
-	case "avi":
-		return "video/x-msvideo"
-	case "mkv":
-		return "video/x-matroska"
-	case "mov":
-		return "video/quicktime"
-	case "wmv":
-		return "video/x-ms-wmv"
-	case "flv":
-		return "video/x-flv"
-	case "webm":
-		return "video/webm"
-	case "mpeg", "mpg":
-		return "video/mpeg"
-	case "3gp":
-		return "video/3gpp"
-	default:
-		return "video/mp4"
-	}
 }

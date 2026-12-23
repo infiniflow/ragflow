@@ -1035,6 +1035,8 @@ func (c *CLI) Run() error {
 			prompt = fmt.Sprintf("RAGFlow(syncer/%s)> ", c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
 		case CommandMode:
 			prompt = "RAGFlow(user)> "
+		case DeepDocMode:
+			prompt = fmt.Sprintf("RAGFlow(deepdoc/%s)> ", c.Config.DeepDocClientConfig.CurrentDeepDocServer)
 		default:
 			return fmt.Errorf("unexpected CLI mode: %s", c.Config.CLIMode)
 		}
@@ -1209,6 +1211,7 @@ For more information, see documentation.
 
 func (c *CLI) printHelp() {
 	fmt.Print(helpText)
+	fmt.Print(eeUserHelp())
 }
 
 // Cleanup performs cleanup before exit
@@ -1422,7 +1425,6 @@ Datasets syntax (full filter set):
     similarity_threshold    <float>   Minimum similarity score (0.0-1.0)
     vector_similarity_weight <float>  Weight given to vector vs text score
     keyword                 true|false  Enable keyword extraction via LLM
-    use_kg                  true|false  Enable knowledge-graph augmentation
     rerank_id               'id'      Rerank model to apply
     search_id               'id'      Apply a saved search configuration
     metadata_condition      '<json>'  Metadata filter (must be valid JSON)

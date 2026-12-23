@@ -118,9 +118,8 @@ type MessageEvent struct {
 }
 
 // MessageEndEvent is the JSON payload for Type=="message_end" frames.
-// Attachment mirrors Python's _build_message_end: the {doc_id, format,
-// file_name} descriptor of a Message-component file export, present
-// only when one was produced.
+// Attachment carries the {doc_id, format, file_name} descriptor of a
+// Message-component file export, present only when one was produced.
 type MessageEndEvent struct {
 	Status     *string        `json:"status,omitempty"`
 	Attachment map[string]any `json:"attachment,omitempty"`
@@ -488,8 +487,8 @@ func pushErr(ctx context.Context, out chan<- RunEvent, msg, sessionID string) {
 
 // safeEventJSON marshals v to a JSON string, falling back to
 // runtime.SafeJSONMarshal when the value contains non-serializable
-// types (funcs, channels). Mirrors the Python PR #14210
-// _canvas_json_default fallback for SSE event serialization.
+// types (funcs, channels). Mirrors Python's _canvas_json_default
+// fallback for SSE event serialization.
 func safeEventJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {

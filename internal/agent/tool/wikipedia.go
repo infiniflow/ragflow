@@ -29,8 +29,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const wikipediaToolName = "wikipedia_search"
@@ -59,8 +59,8 @@ var wikipediaLanguages = map[string]struct{}{
 	"th": {}, "tg": {}, "azb": {}, "tr": {}, "uk": {}, "ur": {}, "vi": {}, "war": {}, "zh": {}, "yue": {},
 }
 
-// WikipediaLanguageSupported mirrors Python WikipediaParam.check's accepted
-// language list.
+// WikipediaLanguageSupported reports whether language is in the supported
+// Wikipedia language set.
 func WikipediaLanguageSupported(language string) bool {
 	_, ok := wikipediaLanguages[strings.TrimSpace(language)]
 	return ok
@@ -76,8 +76,7 @@ type wikipediaParams struct {
 	MaxResults int    `json:"max_results,omitempty" schema:"-" component:"-"`
 }
 
-// wikipediaResult mirrors the fields Python passes to _retrieve_chunks:
-// title, url, and summary content.
+// wikipediaResult carries the title, URL, and summary content for a match.
 type wikipediaResult struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
@@ -86,6 +85,10 @@ type wikipediaResult struct {
 
 // wikipediaResponse is the upstream MediaWiki generator=search envelope.
 type wikipediaResponse struct {
+	Error *struct {
+		Code string `json:"code"`
+		Info string `json:"info"`
+	} `json:"error"`
 	Query struct {
 		Pages map[string]struct {
 			Index   int    `json:"index"`
@@ -96,8 +99,8 @@ type wikipediaResponse struct {
 	} `json:"query"`
 }
 
-// wikipediaEnvelope is what the model sees. The formalized_content field
-// is the canvas-facing equivalent of Python ToolBase._retrieve_chunks().
+// wikipediaEnvelope is what the model sees, with formalized_content
+// carrying the formatted search summary for downstream canvas nodes.
 type wikipediaEnvelope struct {
 	FormalizedContent string            `json:"formalized_content,omitempty"`
 	Results           []wikipediaResult `json:"results"`
@@ -129,7 +132,7 @@ func NewWikipediaToolWith(h *HTTPHelper) *WikipediaTool {
 }
 
 // NewWikipediaToolWithParams returns a WikipediaTool with node-level
-// parameters matching Python's WikipediaParam.top_n and language fields.
+// top_n and language parameters.
 func NewWikipediaToolWithParams(h *HTTPHelper, topN int, language string) *WikipediaTool {
 	if h == nil {
 		h = NewHTTPHelper()
@@ -220,6 +223,10 @@ func (w *WikipediaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 		return wikipediaErrJSON(fmt.Errorf("wikipedia: decode response: %w", err)),
 			fmt.Errorf("wikipedia: decode response: %w", err)
 	}
+	if raw.Error != nil {
+		err := fmt.Errorf("wikipedia: upstream API error %s: %s", raw.Error.Code, raw.Error.Info)
+		return wikipediaErrJSON(err), err
+	}
 
 	pages := make([]struct {
 		Index   int
@@ -248,7 +255,7 @@ func (w *WikipediaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 		if content == "" {
 			continue
 		}
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		fullURL := p.FullURL
 		if fullURL == "" {
 			fullURL = fmt.Sprintf("https://%s.wikipedia.org/wiki/%s", lang, url.PathEscape(p.Title))
@@ -288,7 +295,7 @@ func buildWikipediaReferences(envelope map[string]any) ([]map[string]any, []map[
 			continue
 		}
 		content := wikipediaDataImagePattern.ReplaceAllString(wikipediaText(item["content"]), "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

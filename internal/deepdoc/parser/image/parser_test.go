@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package imageparser
@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 
+	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
+	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
@@ -97,37 +99,6 @@ func tableCells() []deepdoctype.TSRCell {
 	}
 }
 
-func TestPageEngine(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 20, 10))
-	engine := &pageEngine{img: img}
-
-	if count, err := engine.PageCount(); err != nil || count != 1 {
-		t.Fatalf("PageCount() = %d, %v", count, err)
-	}
-	if chars, err := engine.ExtractChars(0); err != nil || chars != nil {
-		t.Fatalf("ExtractChars() = %v, %v", chars, err)
-	}
-	rendered, err := engine.RenderPageImage(0, 216)
-	if err != nil || rendered != img {
-		t.Fatalf("RenderPageImage() = %v, %v", rendered, err)
-	}
-	if _, err := engine.RenderPageImage(1, 216); err == nil {
-		t.Fatal("expected an error for a missing page")
-	}
-	if _, err := engine.RenderPage(0, 216); err == nil {
-		t.Fatal("expected an error for PDF byte rendering")
-	}
-	if engine.RawData() != nil {
-		t.Fatal("RawData() must be nil so the renderer falls back to the image")
-	}
-	if outlines, err := engine.Outlines(); err != nil || outlines != nil {
-		t.Fatalf("Outlines() = %v, %v", outlines, err)
-	}
-	if err := engine.Close(); err != nil {
-		t.Fatalf("Close() = %v", err)
-	}
-}
-
 func TestParseFindsTable(t *testing.T) {
 	img, boxes, texts := newTestImage(240, 140, []testCell{
 		{image.Rect(20, 20, 60, 40), "Name", color.RGBA{R: 255, A: 255}},
@@ -142,7 +113,7 @@ func TestParseFindsTable(t *testing.T) {
 		cells:   tableCells(),
 	}
 
-	blocks, err := Parse(t.Context(), img, analyzer)
+	blocks, err := ParseViaPageService(t.Context(), img, localPageParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +145,7 @@ func TestParseKeepsTextWhenNoTable(t *testing.T) {
 		{image.Rect(20, 80, 50, 100), "A", color.RGBA{B: 255, A: 255}},
 		{image.Rect(120, 80, 150, 100), "42", color.RGBA{R: 255, G: 255, A: 255}},
 	})
-	blocks, err := Parse(t.Context(), img, &testAnalyzer{boxes: boxes, texts: texts})
+	blocks, err := ParseViaPageService(t.Context(), img, localPageParser(&testAnalyzer{boxes: boxes, texts: texts}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +189,7 @@ func TestParseMergesTableCaption(t *testing.T) {
 		},
 	}
 
-	blocks, err := Parse(t.Context(), img, analyzer)
+	blocks, err := ParseViaPageService(t.Context(), img, localPageParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +220,7 @@ func TestParseKeepsSingleColumnTable(t *testing.T) {
 		},
 	}
 
-	blocks, err := Parse(t.Context(), img, analyzer)
+	blocks, err := ParseViaPageService(t.Context(), img, localPageParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,10 +249,12 @@ func TestParseEmitsFigureImage(t *testing.T) {
 		regions: []deepdoctype.DLARegion{{X0: 0, Y0: 0, X1: 240, Y1: 120, Label: "figure", Confidence: 0.9}},
 	}
 
-	blocks, err := Parse(t.Context(), img, analyzer)
+	result, err := deepdocpdf.NewParser(deepdoctype.DefaultParserConfig()).ParseWithPageClient(
+		t.Context(), &testPageEngine{img: img}, localPageParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}
+	blocks := blocksFromSections(img, result.Sections)
 	if len(blocks) != 1 || blocks[0].Kind != BlockImage {
 		t.Fatalf("blocks = %+v, want one image block", blocks)
 	}
@@ -310,10 +283,12 @@ func TestParseTableAndFigure(t *testing.T) {
 		},
 	}
 
-	blocks, err := Parse(t.Context(), img, analyzer)
+	result, err := deepdocpdf.NewParser(deepdoctype.DefaultParserConfig()).ParseWithPageClient(
+		t.Context(), &testPageEngine{img: img}, localPageParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}
+	blocks := blocksFromSections(img, result.Sections)
 	var tables, images int
 	for _, block := range blocks {
 		switch block.Kind {
@@ -343,7 +318,7 @@ func TestParseKeepsTextWhenTableStructureMissing(t *testing.T) {
 		// No TSR cells: the table region keeps its plain OCR text.
 	}
 
-	blocks, err := Parse(t.Context(), img, analyzer)
+	blocks, err := ParseViaPageService(t.Context(), img, localPageParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,14 +342,21 @@ func TestParseKeepsTextWhenTableStructureMissing(t *testing.T) {
 }
 
 func TestParseNilImage(t *testing.T) {
-	if _, err := Parse(context.Background(), nil, &testAnalyzer{}); err == nil {
+	if _, err := ParseViaPageService(context.Background(), nil, localPageParser(&testAnalyzer{})); err == nil {
 		t.Fatal("expected an error for a nil image")
 	}
 }
 
 func TestParseUnhealthyAnalyzer(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 10, 10))
-	if _, err := Parse(context.Background(), img, &testAnalyzer{unhealthy: true}); err == nil {
-		t.Fatal("expected an error for an unhealthy analyzer")
+	// An unhealthy analyzer is a configuration/runtime fault and must fail
+	// explicitly instead of silently returning an empty page.
+	_, err := ParseViaPageService(context.Background(), img, localPageParser(&testAnalyzer{unhealthy: true}))
+	if err == nil || !strings.Contains(err.Error(), "analyzer unavailable") {
+		t.Fatalf("ParseViaPageService error = %v, want explicit analyzer unavailable", err)
 	}
+}
+
+func (a *testAnalyzer) Table() deepdoctype.TableBuilder {
+	return tbl.NewDeepDocTableBuilder(a)
 }
