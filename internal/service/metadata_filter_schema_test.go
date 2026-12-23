@@ -74,7 +74,7 @@ func TestDeclaredMetaFilterSchema(t *testing.T) {
 		"author":     {Type: "string", Description: "Who wrote it."},
 		"year":       {Type: "number"},
 		"published":  {Type: "time", Description: strings.Repeat("š", metaFilterDescriptionLimit) + "…"},
-		"status":     {Type: "string", Description: "Review state.", Enum: []string{"draft", "final", "archived"}},
+		"status":     {Type: "string", Description: "Review state.", Enum: []string{"draft", " final ", "final", "archived"}},
 		"untyped":    {},
 		"blank_enum": {Type: "string"},
 		// One dataset accepts any tag, so the other's enum is not complete.
@@ -214,7 +214,8 @@ func TestApplyMetaDataFilter_SchemaOnlyConditionOutcomes(t *testing.T) {
 	pushServiceDB(t, setupServiceTestDB(t))
 	insertTestKBWithDeclaredMetadata(t, "kb-1", "tenant-a",
 		map[string]interface{}{"key": "author", "type": "string"},
-		map[string]interface{}{"key": "year", "type": "number"})
+		map[string]interface{}{"key": "year", "type": "number"},
+		map[string]interface{}{"key": "status", "type": "string", "enum": []interface{}{"draft", "final"}})
 	filter := map[string]interface{}{"method": "auto", "schema_only": true}
 	base := []string{"doc-1", "doc-2"}
 
@@ -228,6 +229,8 @@ func TestApplyMetaDataFilter_SchemaOnlyConditionOutcomes(t *testing.T) {
 		{name: "no conditions", answer: `{"conditions": [], "logic": "and"}`},
 		{name: "no document matches", answer: `{"conditions": [{"key": "author", "op": "=", "value": "Bob"}]}`, pushed: []string{}},
 		{name: "operator invalid for the type", answer: `{"conditions": [{"key": "year", "op": "contains", "value": "20"}]}`, pushed: []string{"doc-1"}},
+		{name: "empty on a number field", answer: `{"conditions": [{"key": "year", "op": "empty", "value": ""}]}`, pushed: []string{"doc-1"}, want: []string{"doc-1"}},
+		{name: "empty on an enum field", answer: `{"conditions": [{"key": "status", "op": "empty", "value": ""}]}`, pushed: []string{"doc-1"}, want: []string{"doc-1"}},
 		{name: "undeclared key", answer: `{"conditions": [{"key": "color", "op": "≠", "value": "blue"}]}`, pushed: []string{"doc-1"}, want: base},
 		// The conditions still have to be evaluated when the engine cannot.
 		{name: "push-down not viable", answer: `{"conditions": [{"key": "author", "op": "=", "value": "Alice"}]}`, want: []string{"doc-2"}, wantReads: 1},

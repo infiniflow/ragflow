@@ -40,7 +40,8 @@ type metaFilterFieldSchema struct {
 //
 // The enum is the union of the declared ones, but only while every declaration
 // of the key has one: a dataset that declares the key without an enum accepts
-// any value, so the union would wrongly present itself as complete.
+// any value, so the union would wrongly present itself as complete. Values keep
+// their declared spelling, whitespace included, because "=" and "≠" do not trim.
 func declaredMetaFilterSchema(fields []common.MetadataFieldDef) map[string]metaFilterFieldSchema {
 	types := make(map[string]string, len(fields))
 	enums := make(map[string][]string)
@@ -51,7 +52,7 @@ func declaredMetaFilterSchema(fields []common.MetadataFieldDef) map[string]metaF
 		}
 		hasValue := false
 		for _, value := range field.Enum {
-			if value = strings.TrimSpace(value); value == "" {
+			if strings.TrimSpace(value) == "" {
 				continue
 			}
 			hasValue = true
