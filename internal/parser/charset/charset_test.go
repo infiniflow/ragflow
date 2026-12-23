@@ -208,6 +208,161 @@ func TestDecodeToUTF8_XMLEncoding_HZGB2312(t *testing.T) {
 	}
 }
 
+func TestDecodeToUTF8_HTMLMetaCharset_SevenBitEscapeEncodings(t *testing.T) {
+	cases := []struct {
+		name    string
+		source  string
+		charset string
+		label   string
+		encode  func([]byte) ([]byte, error)
+	}{
+		{
+			name:    "iso-2022-jp meta charset",
+			source:  `<html><head><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
+			name:    "iso-2022-jp http-equiv",
+			source:  `<html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-2022-JP"></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
+			name:    "iso-2022-jp unquoted uppercase",
+			source:  `<html><head><META CHARSET=ISO-2022-JP></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
+			name:    "csiso2022jp alias",
+			source:  `<html><head><meta charset="csiso2022jp"></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
+			name:    "hz-gb-2312 meta charset",
+			source:  `<html><head><meta charset="hz-gb-2312"></head><body>中文测试</body></html>`,
+			charset: "hz-gb-2312",
+			label:   "hzgb2312",
+			encode: func(b []byte) ([]byte, error) {
+				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
+			},
+		},
+		{
+			name:    "hz-gb-2312 single-quoted uppercase",
+			source:  `<html><head><meta charset='HZ-GB-2312'></head><body>中文测试</body></html>`,
+			charset: "hz-gb-2312",
+			label:   "hzgb2312",
+			encode: func(b []byte) ([]byte, error) {
+				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := tc.encode([]byte(tc.source))
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if !utf8.Valid(raw) {
+				t.Fatalf("test fixture is not 7-bit ASCII: %q", raw)
+			}
+			out, label := DecodeToUTF8(raw, "text/html")
+			if string(out) != tc.source {
+				t.Errorf("got %q, want %q", out, tc.source)
+			}
+			if label != tc.label {
+				t.Errorf("label = %q, want %q", label, tc.label)
+			}
+		})
+	}
+}
+
+func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		hint string
+	}{
+		{
+			name: "markdown code fence HZ meta with tilde text",
+			src:  "```html\n<meta charset=\"hz-gb-2312\">\n```\n~~strike~~ and a~~b\n",
+			hint: "text/markdown",
+		},
+		{
+			name: "markdown code fence ISO meta is ASCII-only",
+			src:  "<p>hello</p>\n```html\n<meta charset=\"iso-2022-jp\">\n```\n",
+			hint: "text/markdown",
+		},
+		{
+			name: "non-HTML hint does not scan meta",
+			src:  "<meta charset=\"hz-gb-2312\">\n~~~\ncode\n~~~\n",
+			hint: "text/plain",
+		},
+		{
+			name: "HTML comment meta is ignored",
+			src:  "<!-- <meta charset=\"hz-gb-2312\"> --><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "HTML script string meta is ignored",
+			src:  "<script>var s='<meta charset=\"hz-gb-2312\">';</script><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "HTML data-charset attribute is ignored",
+			src:  "<meta data-charset=\"hz-gb-2312\"><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "first UTF-8 meta wins over later escape meta",
+			src:  "<meta charset=\"utf-8\"><meta charset=\"hz-gb-2312\"><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "meta after first 1024 bytes is ignored",
+			src:  strings.Repeat(" ", 1025) + "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html",
+		},
+		{
+			name: "meta http-equiv non-param charset ignored",
+			src:  "<meta http-equiv=\"content-type\" content=\"text/html; xcharset=hz-gb-2312\"><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "explicit UTF-8 HTML hint blocks escape meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html; charset=utf-8",
+		},
+		{
+			name: "XML UTF-8 declaration blocks escape meta",
+			src:  "<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "application/xhtml+xml",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, label := DecodeToUTF8([]byte(tc.src), tc.hint)
+			if string(out) != tc.src || label != "utf-8" {
+				t.Errorf("got (%q, %q), want the input unchanged as utf-8", out, label)
+			}
+		})
+	}
+}
+
 // An XML declaration is only an XML declaration at the very start of a
 // document (XML 1.0 §2.8). A UTF-8 Markdown or text file that quotes one in a
 // code sample keeps its UTF-8 text instead of being re-decoded under the
