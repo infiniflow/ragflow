@@ -170,7 +170,7 @@ class DataSet(Base):
         # A stop request fails at the first document that has already finished and
         # leaves the others parsing, so send one request per document.
         error = None
-        for doc_id in document_ids:
+        for doc_id in dict.fromkeys(document_ids):
             try:
                 self.async_cancel_parse_documents([doc_id])
             except Exception as e:  # noqa: BLE001 - SDK raises plain Exception; re-raised below.

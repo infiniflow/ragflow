@@ -290,7 +290,7 @@ def test_parse_documents_interrupt_cancels_the_unfinished_documents(monkeypatch)
     statuses = {"doc-1": "COMPLETED", "doc-2": "RUNNING", "doc-3": "FAILED", "doc-4": "RUNNING"}
     dataset = _interrupt_with_statuses(monkeypatch, statuses)
 
-    finished = dataset.parse_documents(list(statuses))
+    finished = dataset.parse_documents([*statuses, "doc-2"])
     assert sorted(finished) == [("doc-1", "DONE", 1, 2), ("doc-2", "CANCEL", 1, 2), ("doc-3", "FAIL", 1, 2), ("doc-4", "CANCEL", 1, 2)]
 
 
@@ -309,13 +309,17 @@ def test_parse_documents_interrupt_goes_on_when_the_status_lookup_fails(monkeypa
     statuses = {"doc-1": "COMPLETED", "doc-2": "RUNNING"}
     dataset = _interrupt_with_statuses(monkeypatch, statuses)
 
-    def _lookup_fails(**_kwargs):
+    lookups = []
+
+    def _lookup_fails(**kwargs):
+        lookups.append(kwargs)
         raise Exception("lookup failed")
 
     monkeypatch.setattr(dataset, "list_documents", _lookup_fails)
 
     with pytest.raises(Exception, match="Can't stop doc-1"):
         dataset._cancel_unfinished_documents(list(statuses))
+    assert lookups == [{"id": "doc-1"}]
     assert statuses == {"doc-1": "COMPLETED", "doc-2": "STOPPED"}
 
 
