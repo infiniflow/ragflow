@@ -21,6 +21,7 @@ import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import exaLogo from '@/assets/exa.png';
 import gainflowLogo from '@/assets/svg/gainflow.svg';
+import battleTrainingLogo from '@/assets/svg/battle-training.svg';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import onecliLogo from '@/assets/svg/onecli.svg';
@@ -95,6 +96,7 @@ export const SVGIconMap = {
   [Operator.OctenSearch]: 'octen',
   [Operator.ExaSearch]: 'exa',
   [Operator.GainflowSearch]: 'gainflow',
+  [Operator.BattleTraining]: 'battle-training',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
@@ -212,7 +214,17 @@ const OperatorIcon = ({ name, className }: IProps) => {
     );
   }
 
-  if (name === Operator.GainflowSearch) {
+  if (name === Operator.BattleTraining) {
+      return (
+        <img
+          src={battleTrainingLogo}
+          alt=""
+          className={cn('size-5 object-contain', className)}
+        />
+      );
+    }
+
+    if (name === Operator.GainflowSearch) {
     return (
       <img
         src={gainflowLogo}
