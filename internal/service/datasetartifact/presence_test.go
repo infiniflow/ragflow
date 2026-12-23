@@ -126,10 +126,11 @@ func TestCompilationPresenceReportsVisibleArtifacts(t *testing.T) {
 		t.Fatalf("CompilationPresence() error = %v", err)
 	}
 	for kind, want := range map[string]bool{
-		"wiki":    true,
-		"tree":    true,
-		"graph":   true,
-		"mindmap": false,
+		"wiki":     true,
+		"tree":     true,
+		"graph":    true,
+		"mindmap":  false,
+		"ontology": false,
 	} {
 		if presence[kind] != want {
 			t.Errorf("presence[%q] = %t, want %t", kind, presence[kind], want)
@@ -170,7 +171,7 @@ func TestCompilationPresenceHonorsSourceAccess(t *testing.T) {
 func TestCompilationPresenceProbesMatchViewFilters(t *testing.T) {
 	eng := &presenceGroupEngine{
 		wiki:           true,
-		structureKinds: map[string]bool{"graph": true, "mind_map": true},
+		structureKinds: map[string]bool{"graph": true, "mind_map": true, "ontology": true},
 	}
 	svc := NewWithEngine(eng)
 	usePresenceNav(t, 1)
@@ -181,7 +182,7 @@ func TestCompilationPresenceProbesMatchViewFilters(t *testing.T) {
 		t.Fatalf("CompilationPresence() error = %v", err)
 	}
 
-	var wikiReq, graphReq, mindmapReq *types.ChunkGroupRequest
+	var wikiReq, graphReq, mindmapReq, ontologyReq *types.ChunkGroupRequest
 	for i := range eng.requests {
 		req := &eng.requests[i]
 		switch presenceFilterValue(req.Filter, "type_kwd") {
@@ -193,6 +194,8 @@ func TestCompilationPresenceProbesMatchViewFilters(t *testing.T) {
 				graphReq = req
 			case "mind_map":
 				mindmapReq = req
+			case "ontology":
+				ontologyReq = req
 			}
 		}
 	}
@@ -206,9 +209,9 @@ func TestCompilationPresenceProbesMatchViewFilters(t *testing.T) {
 	}
 	wantStructureFilter := func(kind string) map[string]any {
 		return map[string]any{
-			"knowledge_graph_kwd": []string{"entity"},
-			"scope_kwd":           []string{"dataset"},
-			"compile_kwd":         []string{kind},
+			"type_kwd":    []string{"entity"},
+			"scope_kwd":   []string{"dataset"},
+			"compile_kwd": []string{kind},
 		}
 	}
 	if graphReq == nil || !reflect.DeepEqual(graphReq.Filter, wantStructureFilter("graph")) {
@@ -216,5 +219,8 @@ func TestCompilationPresenceProbesMatchViewFilters(t *testing.T) {
 	}
 	if mindmapReq == nil || !reflect.DeepEqual(mindmapReq.Filter, wantStructureFilter("mind_map")) {
 		t.Errorf("mind map probe = %#v", mindmapReq)
+	}
+	if ontologyReq == nil || !reflect.DeepEqual(ontologyReq.Filter, wantStructureFilter("ontology")) {
+		t.Errorf("ontology probe = %#v", ontologyReq)
 	}
 }

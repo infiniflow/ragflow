@@ -1149,6 +1149,7 @@ filter condition for `meta_fields`.
 #### Returns
 
 - Success: A list of `Chunk` objects representing the document chunks.
+  For a dataset-level compilation result, `document_id` can be the dataset ID. When present, `chunk.compile_kwd` identifies the compilation type and `chunk.source_doc_ids` lists the contributing documents.
 - Failure: `Exception`
 
 #### Examples

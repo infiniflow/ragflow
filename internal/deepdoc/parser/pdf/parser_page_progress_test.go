@@ -17,6 +17,8 @@
 package pdf
 
 import (
+	"context"
+	"errors"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -97,6 +99,30 @@ func TestParseRaw_OnPageDone_NilIsNoop(t *testing.T) {
 	}
 	if len(result.PageHeight) != 4 {
 		t.Errorf("expected 4 parsed pages, got %d", len(result.PageHeight))
+	}
+}
+
+// TestParseRaw_OnPageDone_SkipsCanceledPage verifies a page interrupted by
+// cancellation is not reported as completed, so metering does not charge it.
+func TestParseRaw_OnPageDone_SkipsCanceledPage(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	eng := makePageTaggedEngine(1)
+	eng.RenderPageImageFunc = func(_ int, _ float64) (image.Image, error) {
+		cancel()
+		return image.NewRGBA(image.Rect(0, 0, eng.RenderW, eng.RenderH)), nil
+	}
+	var calls atomic.Int32
+	cfg := pdf.DefaultParserConfig()
+	cfg.OnPageDone = func(_, _ int) { calls.Add(1) }
+	p := NewParser(cfg)
+
+	_, err := p.ParseRaw(ctx, eng, &MockDocAnalyzer{Healthy: true})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ParseRaw err = %v, want context.Canceled", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("OnPageDone calls = %d, want 0 for a canceled page", calls.Load())
 	}
 }
 

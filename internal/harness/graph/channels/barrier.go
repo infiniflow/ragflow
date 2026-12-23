@@ -23,8 +23,8 @@ import (
 	"ragflow/internal/harness/graph/errors"
 )
 
-// NamedBarrierValue waits until all specified named values are received before making the value available.
-// This implementation matches Python LangGraph's NamedBarrierValue semantics.
+// NamedBarrierValue acts as a synchronization barrier that waits until all
+// specified named values are received before becoming available.
 type NamedBarrierValue struct {
 	BaseChannel
 	names map[string]bool // Set of expected values

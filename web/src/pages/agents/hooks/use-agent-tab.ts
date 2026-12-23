@@ -14,23 +14,15 @@
  *  limitations under the License.
  */
 
-import { AgentCategory, AgentQuery, FlowType } from '@/constants/agent';
-import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { AgentQuery, FlowType } from '@/constants/agent';
 import { AgentTabCategory, FlowTypeConfig } from '@/constants/flow-type';
 import { useCallback } from 'react';
 import { useSearchParams } from 'react-router';
 import { CanvasCategoryToFlowType } from '../constant';
 
-// Desktop has no workflow canvas: Studio opens on compilation templates and an
-// old/unknown workflow query falls back to the compilation tab.
-const DefaultTabCategory = IS_DESKTOP_BUILD
-  ? FlowTypeConfig[FlowType.Compiler].canvasCategory
-  : FlowTypeConfig[FlowType.Agent].canvasCategory;
+const DefaultTabCategory = FlowTypeConfig[FlowType.Agent].canvasCategory;
 
 function resolveTabCategory(value: string | null): AgentTabCategory {
-  if (IS_DESKTOP_BUILD && value === AgentCategory.AgentCanvas) {
-    return DefaultTabCategory;
-  }
   return value && CanvasCategoryToFlowType[value] !== undefined
     ? (value as AgentTabCategory)
     : DefaultTabCategory;

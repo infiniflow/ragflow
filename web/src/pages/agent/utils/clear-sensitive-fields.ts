@@ -17,10 +17,13 @@
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import { isExaOperator, isExaToolRecord } from './exa-tool-name';
+import { isGainflowOperator, isGainflowToolRecord } from './gainflow-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
   agentToolFunctionName,
+  goAgentToolNames,
   isTinyFishOperator,
   isTinyFishToolRecord,
 } from './tinyfish-tool-name';
@@ -115,6 +118,8 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isSearch1APIOperator(value) ||
     isSearchApiOperator(value) ||
     isTinyFishOperator(value) ||
+    isExaOperator(value) ||
+    isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
@@ -156,6 +161,8 @@ type ToolParamsSecretOwner = {
 };
 
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
+  { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
+  { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },
   { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
   // For OneCLI `api_key` holds the agent session's token.
   { isOperator: isOneCLIOperator, isToolRecord: isOneCLIToolRecord },
@@ -200,17 +207,14 @@ function clearToolParamsSecrets(
     if (!isPlainObject(entry) || !get(entry, 'api_key')) {
       continue;
     }
-    // An entry may name its own component; the Agent then builds the tool
-    // listed under this key from it, as BuildByName does for a function name.
-    // Otherwise the key or the tool it belongs to decides. BuildByName reads
-    // only `component_name` from these params, so `name` or `tool_name` on an
-    // entry must not change which tool the entry is taken for.
-    const entryComponent =
+    // Like BuildByName, only registered components override the tool name.
+    // An imported entry can say "Agent" even when its key selects Exa.
+    const component =
       typeof entry.component_name === 'string'
-        ? entry.component_name.trim()
+        ? normalizedToolKey(entry.component_name)
         : '';
-    const buildsOwnedTool = entryComponent
-      ? isToolRecord({ component_name: entryComponent, function_name: key })
+    const buildsOwnedTool = goAgentToolNames.has(component)
+      ? isOperator(component)
       : isOperator(key) || ownedNames.has(normalizedToolKey(key));
     if (buildsOwnedTool) {
       sanitized[key] = { ...entry, api_key: '' };
@@ -230,6 +234,18 @@ export function clearSensitiveFields<T>(obj: T): T {
       return;
     }
 
+    // A sub-Agent can have both a model key and nested tool credentials.
+    if (
+      typeof value.component_name === 'string' &&
+      value.component_name.trim().toLowerCase() === 'agent' &&
+      value.params?.api_key
+    ) {
+      return clearSensitiveFields({
+        ...value,
+        params: { ...value.params, api_key: '' },
+      });
+    }
+
     if (
       (apiKeyOperators.includes(value.component_name) ||
         isQueritOperator(value.component_name) ||
@@ -239,6 +255,8 @@ export function clearSensitiveFields<T>(obj: T): T {
         isTinyFishToolRecord(value) ||
         isOneCLIToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
+        isExaToolRecord(value) ||
+        isGainflowToolRecord(value) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')

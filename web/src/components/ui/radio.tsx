@@ -94,7 +94,7 @@ function Radio({
           'group-hover/radio:text-border-default hover:text-border-default',
           'peer-focus:text-text-primary',
           isChecked && 'border-primary bg-primary/10',
-          mergedDisabled && 'border-muted',
+          mergedDisabled && 'border-border-button',
         )}
       >
         <div

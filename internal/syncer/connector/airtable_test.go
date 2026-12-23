@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -256,14 +257,22 @@ func TestAirtableOpenSyncWindowUsesLastModifiedField(t *testing.T) {
 	connector := newAirtableTestConnector()
 	connector.lastModified = "Modified"
 	connector.batchSize = 10
-	connector.listRecords = func(ctx context.Context, pageURL string) (airtableRecordPage, error) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/base 1/My Table" || r.URL.Query().Get("pageSize") != "100" {
+			t.Errorf("unexpected list URL %s", r.URL.String())
+		}
 		inside := airtableTestRecordWithIDTime("inside", "2026-01-01T00:00:00Z", "inside.pdf")
 		inside.Fields["Modified"] = "2026-01-03T00:00:00Z"
 		after := airtableTestRecordWithIDTime("after", "2026-01-01T00:00:00Z", "after.pdf")
 		after.Fields["Modified"] = "2026-01-05T00:00:00Z"
 		fallback := airtableTestRecordWithIDTime("fallback", "2026-01-01T00:00:00Z", "fallback.pdf")
-		return airtableRecordPage{Records: []airtableRecord{inside, after, fallback}}, nil
-	}
+		if err := json.NewEncoder(w).Encode(airtableRecordPage{Records: []airtableRecord{inside, after, fallback}}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	connector.apiBaseURL = server.URL
+	connector.httpClient = server.Client()
 	session, err := connector.OpenSync(context.Background(), SyncRequest{
 		WindowStart: airtableMustTimePointer(t, "2026-01-02T00:00:00Z"),
 		WindowEnd:   mustTime(t, "2026-01-04T00:00:00Z"),
@@ -275,11 +284,79 @@ func TestAirtableOpenSyncWindowUsesLastModifiedField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "airtable:inside" {
-		t.Fatalf("documents = %#v, want inside record only", batch.Documents)
+	if len(batch.Documents) != 2 || batch.Documents[0].SourceID != "airtable:inside" || batch.Documents[1].SourceID != "airtable:inside:att-1" {
+		t.Fatalf("documents = %#v, want inside record and attachment", batch.Documents)
+	}
+	if !batch.Documents[1].UpdatedAt.Equal(mustTime(t, "2026-01-03T00:00:00Z")) {
+		t.Fatalf("attachment updated at = %s", batch.Documents[1].UpdatedAt)
+	}
+	if got := batch.Documents[1].Metadata["created_time"]; got != "2026-01-01T00:00:00Z" {
+		t.Fatalf("attachment created_time = %v", got)
 	}
 	if !batch.Documents[0].UpdatedAt.Equal(mustTime(t, "2026-01-03T00:00:00Z")) {
 		t.Fatalf("record updated at = %s, want 2026-01-03T00:00:00Z", batch.Documents[0].UpdatedAt)
+	}
+}
+
+func TestAirtableAttachmentWindowUsesRecordModificationTime(t *testing.T) {
+	for _, tc := range []struct {
+		name, created, modified, wantUpdated string
+		want                                 bool
+	}{
+		{"lower bound", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", true},
+		{"upper bound", "2026-01-03T00:00:00Z", "2026-01-04T00:00:00Z", "", false},
+		{"before window", "2025-12-30T00:00:00Z", "2026-01-01T00:00:00Z", "", false},
+		{"missing modified", "2026-01-03T00:00:00Z", "", "2026-01-03T00:00:00Z", true},
+		{"invalid modified", "2026-01-03T00:00:00Z", "invalid", "2026-01-03T00:00:00Z", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newAirtableTestConnector()
+			c.lastModified = "Modified"
+			c.batchSize = 1
+			record := airtableTestRecordWithIDTime("rec-1", tc.created, "report.pdf")
+			if tc.modified != "" {
+				record.Fields["Modified"] = tc.modified
+			}
+			c.listRecords = func(context.Context, string) (airtableRecordPage, error) {
+				return airtableRecordPage{Records: []airtableRecord{record}}, nil
+			}
+			request := SyncRequest{
+				WindowStart: airtableMustTimePointer(t, "2026-01-02T00:00:00Z"),
+				WindowEnd:   mustTime(t, "2026-01-04T00:00:00Z"),
+			}
+			session, err := c.OpenSync(t.Context(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			first, err := session.NextBatch(t.Context())
+			if !tc.want {
+				if !errors.Is(err, io.EOF) || len(first.Documents) != 0 {
+					t.Fatalf("outside window: got %v, %v", first.Documents, err)
+				}
+				return
+			}
+			if err != nil || len(first.Documents) != 1 || first.Checkpoint == nil {
+				t.Fatalf("first batch = %+v, %v", first, err)
+			}
+			request.Resume = first.Checkpoint
+			resumed, err := c.OpenSync(t.Context(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resumed.Close()
+			second, err := resumed.NextBatch(t.Context())
+			if err != nil || len(second.Documents) != 1 || second.Documents[0].SourceID != "airtable:rec-1:att-1" {
+				t.Fatalf("resumed batch = %+v, %v", second, err)
+			}
+			wantTime := mustTime(t, tc.wantUpdated)
+			if !second.Documents[0].UpdatedAt.Equal(wantTime) || second.Checkpoint == nil || second.Checkpoint.UpdatedAt == nil || !second.Checkpoint.UpdatedAt.Equal(wantTime) {
+				t.Fatalf("attachment timestamp or checkpoint = %+v, want %s", second, wantTime)
+			}
+			if _, err := resumed.NextBatch(t.Context()); !errors.Is(err, io.EOF) {
+				t.Fatalf("expected EOF, got %v", err)
+			}
+		})
 	}
 }
 

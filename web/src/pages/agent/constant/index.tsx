@@ -449,6 +449,55 @@ export const initialOctenSearchValues = {
   },
 };
 
+export enum GainflowFreshness {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialGainflowSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  freshness: GainflowFreshness.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum ExaSearchType {
+  Auto = 'auto',
+  Lite = 'lite',
+}
+
+export const initialExaSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  search_type: ExaSearchType.Auto,
+  include_domains: [] as string[],
+  exclude_domains: [] as string[],
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export enum TinyFishDomainType {
   Web = 'web',
   News = 'news',
@@ -771,11 +820,6 @@ export const initialCrawlerValues = {
   extract_type: 'markdown',
   query: '',
 };
-
-export const InvokeParameterTypeOptions = [
-  { label: 'String', value: 'string' },
-  { label: 'Object', value: 'object' },
-];
 
 export const initialInvokeValues = {
   url: '',
@@ -1122,6 +1166,8 @@ export const RestrictedUpstreamMap = {
   [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1191,6 +1237,8 @@ export const NodeMap = {
   [Operator.TinyFishSearch]: 'ragNode',
   [Operator.SearchApiSearch]: 'ragNode',
   [Operator.OctenSearch]: 'ragNode',
+  [Operator.ExaSearch]: 'ragNode',
+  [Operator.GainflowSearch]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
