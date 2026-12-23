@@ -390,3 +390,30 @@ func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
 		t.Fatalf("another memory = %d, %v; want 0, nil", count, err)
 	}
 }
+
+func TestMemoryTaskDAODeleteByMemoryID(t *testing.T) {
+	db := setupMemoryTaskTestDB(t)
+	d := NewMemoryTaskDAO()
+
+	_, mem1Task := newMemoryTaskPair("task-mem-1")
+	_, mem2Task := newMemoryTaskPair("task-mem-2")
+	mem2Task.MemoryID = "memory-2"
+	for _, row := range []*entity.MemoryTask{mem1Task, mem2Task} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %s: %v", row.TaskID, err)
+		}
+	}
+	if err := d.DeleteByMemoryID(t.Context(), db, "   "); err != nil {
+		t.Fatalf("blank memory id should be a no-op, got %v", err)
+	}
+	if err := d.DeleteByMemoryID(t.Context(), db, "memory-1"); err != nil {
+		t.Fatalf("DeleteByMemoryID: %v", err)
+	}
+	var remaining []entity.MemoryTask
+	if err := db.Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 1 || remaining[0].TaskID != "task-mem-2" {
+		t.Fatalf("remaining memory tasks = %+v, want only task-mem-2", remaining)
+	}
+}

@@ -406,7 +406,7 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Limit:        len(ids),
-		SelectFields: []string{"id", "content", "meta", "valid_at", "mentioned_at"},
+		SelectFields: []string{"id", "content", "meta", "valid_at", "mentioned_at", "forget_at", "status"},
 		Filter:       map[string]interface{}{"memory_id": []string{mem.ID}, "id": ids},
 	})
 	if err != nil {
@@ -435,6 +435,9 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 		}
 		var previousIDs []int64
 		if row, ok := existing[id]; ok {
+			if memoryEntityRowHidden(row) {
+				continue
+			}
 			previous := decodeMemoryRowMeta(memoryStringParam(row["meta"]))
 			previousIDs = previous.SourceMessageIDs
 			previousValidAt := memoryEntityTime(memoryStringParam(row["valid_at"]), firstSeen)
@@ -489,6 +492,38 @@ func (s *MemoryMessageService) upsertMemoryEntities(ctx context.Context, mem *Cr
 	}
 	if _, err := s.memories.docEngine.InsertChunks(ctx, docs, indexName, mem.ID, ""); err != nil {
 		common.Warn(fmt.Sprintf("memory: could not write %d entity row(s) for memory %s: %v", len(docs), mem.ID, err))
+	}
+}
+
+// memoryEntityRowHidden reports whether an existing entity row was forgotten or
+// explicitly disabled so upsertMemoryEntities preserves that state instead of
+// resurrecting the row.
+func memoryEntityRowHidden(row map[string]any) bool {
+	if strings.TrimSpace(memoryStringParam(row["forget_at"])) != "" {
+		return true
+	}
+	rawStatus, exists := row["status"]
+	if !exists || rawStatus == nil {
+		return false
+	}
+	switch status := rawStatus.(type) {
+	case bool:
+		return !status
+	case int:
+		return status == 0
+	case int32:
+		return status == 0
+	case int64:
+		return status == 0
+	case float32:
+		return status == 0
+	case float64:
+		return status == 0
+	case string:
+		trimmed := strings.ToLower(strings.TrimSpace(status))
+		return trimmed == "0" || trimmed == "false"
+	default:
+		return false
 	}
 }
 

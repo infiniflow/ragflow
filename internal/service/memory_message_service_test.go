@@ -203,9 +203,12 @@ func TestBuildRawAndTranscriptMessagesIgnoreYearZeroAnchor(t *testing.T) {
 	if got := raw["valid_at"]; got != "2026-08-20 10:05:00" {
 		t.Fatalf("raw valid_at = %v, want fallback now", got)
 	}
-	transcripts := buildTranscriptMessages(t.Context(), nil, "mem-1", msg, config.DefaultMemoryIngestConfig().WindowChars)
+	transcripts := buildTranscriptMessages(t.Context(), nil, 42, "mem-1", msg, config.DefaultMemoryIngestConfig().WindowChars)
 	if len(transcripts) == 0 || transcripts[0]["valid_at"] != "2026-08-20 10:05:00" {
 		t.Fatalf("transcript valid_at = %v, want fallback now", transcripts)
+	}
+	if got := transcripts[0]["source_id"]; got != int64(42) {
+		t.Fatalf("transcript source_id = %v, want 42", got)
 	}
 }
 
@@ -383,13 +386,16 @@ func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
 			CreatedAt:     "2024-04-05T10:00:00",
 		})
 	}
-	rows := buildTranscriptMessages(t.Context(), nil, "mem-1", MemoryMessage{SessionID: "s1", Turns: turns}, budget)
+	rows := buildTranscriptMessages(t.Context(), nil, 99, "mem-1", MemoryMessage{SessionID: "s1", Turns: turns}, budget)
 	if len(rows) < 2 {
 		t.Fatalf("transcript rows = %d, want more than one chunk", len(rows))
 	}
 	for _, row := range rows {
 		if row["message_type"] != memoryTranscriptMessageType {
 			t.Fatalf("row type = %v", row["message_type"])
+		}
+		if row["source_id"] != int64(99) {
+			t.Fatalf("row source_id = %v, want 99", row["source_id"])
 		}
 		if row["session_id"] != "s1" {
 			t.Fatalf("row session = %v", row["session_id"])
@@ -403,7 +409,7 @@ func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
 	// reads only `memory_transcript`, so a session that wrote none was invisible
 	// to every question about it (measured on LoComo conv-26: four of nineteen
 	// sessions had no row, and they were the early ones a question needed).
-	short := buildTranscriptMessages(t.Context(), nil, "mem-1", MemoryMessage{
+	short := buildTranscriptMessages(t.Context(), nil, 100, "mem-1", MemoryMessage{
 		SessionID: "s1",
 		Turns:     []MemoryTurn{{UserInput: "hi", AgentResponse: "hello"}},
 	}, budget)
@@ -412,6 +418,9 @@ func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
 	}
 	if short[0]["message_type"] != memoryTranscriptMessageType {
 		t.Fatalf("short transcript row type = %v", short[0]["message_type"])
+	}
+	if short[0]["source_id"] != int64(100) {
+		t.Fatalf("short transcript source_id = %v, want 100", short[0]["source_id"])
 	}
 }
 

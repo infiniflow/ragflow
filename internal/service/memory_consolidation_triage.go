@@ -257,13 +257,7 @@ func (s *MemoryMessageService) memoryDecisionTarget(ctx context.Context, mem *Cr
 	if mem == nil {
 		return nil, nil
 	}
-	ref := ""
-	if mem.TenantDecisionID != nil {
-		ref = strings.TrimSpace(*mem.TenantDecisionID)
-	}
-	if ref == "" && mem.DecisionID != nil {
-		ref = strings.TrimSpace(*mem.DecisionID)
-	}
+	ref := memoryDecisionRef(&mem.Memory)
 	if ref == "" {
 		return nil, nil
 	}
@@ -439,13 +433,7 @@ func modelReferenceOf(mem *CreateMemoryResponse) string {
 	if mem == nil {
 		return ""
 	}
-	if mem.TenantDecisionID != nil && strings.TrimSpace(*mem.TenantDecisionID) != "" {
-		return strings.TrimSpace(*mem.TenantDecisionID)
-	}
-	if mem.DecisionID != nil {
-		return strings.TrimSpace(*mem.DecisionID)
-	}
-	return ""
+	return memoryDecisionRef(&mem.Memory)
 }
 
 // triageIsPermanentFailure reports whether retrying would be pointless: the

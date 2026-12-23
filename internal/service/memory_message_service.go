@@ -230,7 +230,7 @@ func splitTranscriptChunks(content string, budget int) []string {
 // transcript rows on the page lifted summarization from 0.666 to 0.831, and
 // chunk-sized rows are what makes that affordable rather than a one-off.
 func buildTranscriptMessages(
-	ctx context.Context, kv *kvrocks.Client, memoryID string, msg MemoryMessage, windowChars int,
+	ctx context.Context, kv *kvrocks.Client, sourceID int64, memoryID string, msg MemoryMessage, windowChars int,
 ) []map[string]any {
 	content := renderTranscript(msg.turns())
 	chunks := splitTranscriptChunks(content, windowChars)
@@ -252,7 +252,7 @@ func buildTranscriptMessages(
 		messages = append(messages, map[string]any{
 			"message_id":     generateRawMessageID(ctx, kv),
 			"message_type":   memoryTranscriptMessageType,
-			"source_id":      0,
+			"source_id":      sourceID,
 			"memory_id":      memoryID,
 			"user_id":        msg.UserID,
 			"agent_id":       msg.AgentID,
@@ -435,7 +435,7 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 
 		if err := s.prepareMemorySource(ctx, memoryTask, func(writeCtx context.Context) error {
 			if ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw {
-				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, memoryID, msg, ingest.WindowChars)
+				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, rawMessageID, memoryID, msg, ingest.WindowChars)
 				if len(transcripts) > 0 {
 					if err := save(writeCtx, mem, transcripts); err != nil {
 						common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))

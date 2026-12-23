@@ -95,19 +95,19 @@ func memoryRerankEnabled(mem *entity.Memory) bool {
 }
 
 // memoryDecisionRef is the decision model the memory named, preferring the
-// resolved row id (TenantDecisionID) over the reference the operator typed, in
-// the same order as internal/agentic_rag's resolver.
+// authoritative DecisionID and falling back to TenantDecisionID only when
+// DecisionID is unset or empty.
 func memoryDecisionRef(mem *entity.Memory) string {
 	if mem == nil {
 		return ""
 	}
-	if mem.TenantDecisionID != nil {
-		if id := strings.TrimSpace(*mem.TenantDecisionID); id != "" {
-			return id
+	if mem.DecisionID != nil {
+		if ref := strings.TrimSpace(*mem.DecisionID); ref != "" {
+			return ref
 		}
 	}
-	if mem.DecisionID != nil {
-		return strings.TrimSpace(*mem.DecisionID)
+	if mem.TenantDecisionID != nil {
+		return strings.TrimSpace(*mem.TenantDecisionID)
 	}
 	return ""
 }

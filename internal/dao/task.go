@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -74,6 +75,17 @@ func (dao *TaskDAO) DeleteIngestionTasksByDocIDs(ctx context.Context, db *gorm.D
 		return 0, nil
 	}
 	result := db.WithContext(ctx).Unscoped().Where("document_id IN ?", docIDs).Delete(&entity.IngestionTask{})
+	return result.RowsAffected, result.Error
+}
+
+// DeleteMemoryTasksByMemoryID deletes the UI task rows belonging to a memory (hard delete).
+func (dao *TaskDAO) DeleteMemoryTasksByMemoryID(ctx context.Context, db *gorm.DB, memoryID string) (int64, error) {
+	if strings.TrimSpace(memoryID) == "" {
+		return 0, nil
+	}
+	result := db.WithContext(ctx).Unscoped().
+		Where("doc_id = ? AND task_type = ?", memoryID, common.TaskTypeMemory).
+		Delete(&entity.Task{})
 	return result.RowsAffected, result.Error
 }
 

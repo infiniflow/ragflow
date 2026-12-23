@@ -806,107 +806,21 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	// tenant_llm_id / tenant_embd_id stays consistent after an update.
 	// Resolution failure is non-fatal (e.g. Builtin models).
 	modelFactory := NewModelFactory()
-	if req.LLMID != nil {
-		// When the caller round-trips both llm_id and tenant_llm_id, the paired
-		// tenant value is the resolved row id; use it as such instead of leaving
-		// the authoritative llm_id as a composite display name.
-		resolvedLLMID := strings.TrimSpace(ptrStringValue(req.TenantLLMID))
-		if resolvedLLMID == "" && *req.LLMID != "" {
-			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, *req.LLMID)
-			if err != nil {
-				common.Warn("UpdateMemory: failed to resolve tenant LLM id",
-					zap.String("tenant_id", ownerTenantID), zap.String("llm_id", *req.LLMID), zap.Error(err))
-			} else if info != nil {
-				resolvedLLMID = info.ID
-			}
-		}
-		// llm_id is authoritative: persist the resolved row id (or gp-
-		// reference) there too, keeping tenant_llm_id in sync.
-		updateDict["llm_id"] = ModelWriteRef(*req.LLMID, resolvedLLMID)
-		if resolvedLLMID != "" {
-			updateDict["tenant_llm_id"] = resolvedLLMID
-		}
+	ownerCtx := permission.WithTenantID(ctx, ownerTenantID)
+	if err := applyRequiredMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeChat, "llm_id", "tenant_llm_id", req.LLMID, req.TenantLLMID, updateDict); err != nil {
+		return nil, err
 	}
-
-	if req.EmbdID != nil {
-		// Same paired-ID handling as llm_id: the tenant value from a
-		// round-tripped request is the resolved row id.
-		resolvedEmbdID := strings.TrimSpace(ptrStringValue(req.TenantEmbdID))
-		if resolvedEmbdID == "" && *req.EmbdID != "" {
-			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeEmbedding, *req.EmbdID)
-			if err != nil {
-				common.Warn("UpdateMemory: failed to resolve tenant embedding id",
-					zap.String("tenant_id", ownerTenantID), zap.String("embd_id", *req.EmbdID), zap.Error(err))
-			} else if info != nil {
-				resolvedEmbdID = info.ID
-			}
-		}
-		// embd_id is authoritative (dual-written with tenant_embd_id).
-		updateDict["embd_id"] = ModelWriteRef(*req.EmbdID, resolvedEmbdID)
-		if resolvedEmbdID != "" {
-			updateDict["tenant_embd_id"] = resolvedEmbdID
-		}
+	if err := applyRequiredMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeEmbedding, "embd_id", "tenant_embd_id", req.EmbdID, req.TenantEmbdID, updateDict); err != nil {
+		return nil, err
 	}
-
-	if req.TenantLLMID != nil {
-		updateDict["tenant_llm_id"] = *req.TenantLLMID
-		if _, ok := updateDict["llm_id"]; !ok {
-			updateDict["llm_id"] = ModelWriteRef("", *req.TenantLLMID)
-		}
+	// The decision and reranking models are optional and clearable: an empty
+	// id turns the pass off by writing NULL to both columns. Non-empty ids must
+	// resolve (except gp- group refs, which stay un-pinned with tenant_*_id cleared).
+	if err := applyOptionalMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeDecision, "decision_id", "tenant_decision_id", req.DecisionID, req.TenantDecisionID, updateDict); err != nil {
+		return nil, err
 	}
-
-	if req.TenantEmbdID != nil {
-		updateDict["tenant_embd_id"] = *req.TenantEmbdID
-		if _, ok := updateDict["embd_id"]; !ok {
-			updateDict["embd_id"] = ModelWriteRef("", *req.TenantEmbdID)
-		}
-	}
-
-	// The decision model is optional and clearable: an empty id turns the
-	// triage pass off, so the columns are written as NULL instead of "". A
-	// non-empty id that does not resolve is an error: writing it would leave the
-	// memory pointing at a model triage can never call, and the failure would
-	// only surface later as a silently disabled pass.
-	if req.DecisionID != nil {
-		if decision := strings.TrimSpace(*req.DecisionID); decision == "" {
-			updateDict["decision_id"] = nil
-			updateDict["tenant_decision_id"] = nil
-		} else {
-			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeDecision, decision)
-			if err != nil {
-				return nil, fmt.Errorf("`decision_id` %s doesn't exist: %w", decision, err)
-			}
-			if info == nil || info.ID == "" {
-				return nil, fmt.Errorf("`decision_id` %s doesn't exist", decision)
-			}
-			updateDict["decision_id"] = decision
-			updateDict["tenant_decision_id"] = info.ID
-		}
-	}
-	if req.TenantDecisionID != nil {
-		updateDict["tenant_decision_id"] = *req.TenantDecisionID
-	}
-
-	// The reranking model follows the same rules: clearable, and an id that does
-	// not resolve is an error rather than a silent no-op.
-	if req.RerankID != nil {
-		if rerank := strings.TrimSpace(*req.RerankID); rerank == "" {
-			updateDict["rerank_id"] = nil
-			updateDict["tenant_rerank_id"] = nil
-		} else {
-			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeRerank, rerank)
-			if err != nil {
-				return nil, fmt.Errorf("`rerank_id` %s doesn't exist: %w", rerank, err)
-			}
-			if info == nil || info.ID == "" {
-				return nil, fmt.Errorf("`rerank_id` %s doesn't exist", rerank)
-			}
-			updateDict["rerank_id"] = rerank
-			updateDict["tenant_rerank_id"] = info.ID
-		}
-	}
-	if req.TenantRerankID != nil {
-		updateDict["tenant_rerank_id"] = *req.TenantRerankID
+	if err := applyOptionalMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeRerank, "rerank_id", "tenant_rerank_id", req.RerankID, req.TenantRerankID, updateDict); err != nil {
+		return nil, err
 	}
 
 	// An explicit list replaces the selection, and nil keeps it. raw is always
@@ -1018,11 +932,27 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 				filteredUpdateDict[field] = value
 			}
 		case "tenant_llm_id":
-			if currentMemory.TenantLLMID == nil || *currentMemory.TenantLLMID != fmt.Sprint(value) {
+			if stringPtrDiffers(currentMemory.TenantLLMID, value) {
 				filteredUpdateDict[field] = value
 			}
 		case "tenant_embd_id":
-			if currentMemory.TenantEmbdID == nil || *currentMemory.TenantEmbdID != fmt.Sprint(value) {
+			if stringPtrDiffers(currentMemory.TenantEmbdID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "decision_id":
+			if stringPtrDiffers(currentMemory.DecisionID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "tenant_decision_id":
+			if stringPtrDiffers(currentMemory.TenantDecisionID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "rerank_id":
+			if stringPtrDiffers(currentMemory.RerankID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "tenant_rerank_id":
+			if stringPtrDiffers(currentMemory.TenantRerankID, value) {
 				filteredUpdateDict[field] = value
 			}
 		case "memory_type":
@@ -1131,6 +1061,160 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(updatedMemory)), nil
 }
 
+func stringPtrDiffers(current *string, value interface{}) bool {
+	if value == nil {
+		return current != nil
+	}
+	return current == nil || *current != fmt.Sprint(value)
+}
+
+func applyRequiredMemoryModelUpdate(
+	ctx context.Context,
+	modelFactory *ModelFactory,
+	modelType entity.ModelType,
+	fieldName, tenantFieldName string,
+	primaryPtr, tenantPtr *string,
+	updateDict map[string]interface{},
+) error {
+	if primaryPtr == nil && tenantPtr == nil {
+		return nil
+	}
+	if primaryPtr != nil {
+		primary := strings.TrimSpace(*primaryPtr)
+		tenant := strings.TrimSpace(ptrStringValue(tenantPtr))
+		hasNonEmptyTenant := tenantPtr != nil && tenant != ""
+		if primary == "" {
+			if hasNonEmptyTenant {
+				if _, isGroup := common.ParseGroupModelRef(tenant); isGroup {
+					updateDict[fieldName] = tenant
+					updateDict[tenantFieldName] = nil
+				} else {
+					updateDict[fieldName] = tenant
+					updateDict[tenantFieldName] = tenant
+				}
+			} else {
+				updateDict[fieldName] = ""
+				updateDict[tenantFieldName] = nil
+			}
+			return nil
+		}
+		if _, isGroup := common.ParseGroupModelRef(primary); isGroup {
+			updateDict[fieldName] = primary
+			updateDict[tenantFieldName] = nil
+			return nil
+		}
+		info, err := modelFactory.ResolveInfo(ctx, modelType, primary)
+		resolvedID := ""
+		if err != nil {
+			if hasNonEmptyTenant && primary != tenant {
+				return fmt.Errorf("%s %q could not be verified against %s %q: %w", fieldName, primary, tenantFieldName, tenant, err)
+			}
+			common.Warn("UpdateMemory: failed to resolve tenant model id",
+				zap.String("field", fieldName),
+				zap.String("tenant_id", permission.TenantIDFromContext(ctx)),
+				zap.String("model_ref", primary),
+				zap.Error(err))
+		} else if info != nil {
+			resolvedID = strings.TrimSpace(info.ID)
+		}
+		if err == nil && hasNonEmptyTenant && resolvedID != tenant {
+			return fmt.Errorf("%s %q resolves to %q, conflicting with %s %q", fieldName, primary, resolvedID, tenantFieldName, tenant)
+		}
+		if err != nil && hasNonEmptyTenant {
+			updateDict[fieldName] = primary
+			updateDict[tenantFieldName] = tenant
+			return nil
+		}
+		updateDict[fieldName] = ModelWriteRef(primary, resolvedID)
+		if resolvedID != "" {
+			updateDict[tenantFieldName] = resolvedID
+		} else {
+			updateDict[tenantFieldName] = nil
+		}
+		return nil
+	}
+
+	tenant := strings.TrimSpace(*tenantPtr)
+	if tenant == "" {
+		updateDict[fieldName] = ""
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	if _, isGroup := common.ParseGroupModelRef(tenant); isGroup {
+		updateDict[fieldName] = tenant
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	updateDict[fieldName] = ModelWriteRef("", tenant)
+	updateDict[tenantFieldName] = tenant
+	return nil
+}
+
+func applyOptionalMemoryModelUpdate(
+	ctx context.Context,
+	modelFactory *ModelFactory,
+	modelType entity.ModelType,
+	fieldName, tenantFieldName string,
+	primaryPtr, tenantPtr *string,
+	updateDict map[string]interface{},
+) error {
+	if primaryPtr == nil && tenantPtr == nil {
+		return nil
+	}
+	if primaryPtr != nil {
+		primary := strings.TrimSpace(*primaryPtr)
+		tenant := strings.TrimSpace(ptrStringValue(tenantPtr))
+		hasNonEmptyTenant := tenantPtr != nil && tenant != ""
+		if primary == "" {
+			updateDict[fieldName] = nil
+			updateDict[tenantFieldName] = nil
+			return nil
+		}
+		if _, isGroup := common.ParseGroupModelRef(primary); isGroup {
+			updateDict[fieldName] = primary
+			updateDict[tenantFieldName] = nil
+			return nil
+		}
+		info, err := modelFactory.ResolveInfo(ctx, modelType, primary)
+		if err != nil {
+			return fmt.Errorf("`%s` %s doesn't exist: %w", fieldName, primary, err)
+		}
+		if info == nil || strings.TrimSpace(info.ID) == "" {
+			return fmt.Errorf("`%s` %s doesn't exist", fieldName, primary)
+		}
+		resolvedID := strings.TrimSpace(info.ID)
+		if hasNonEmptyTenant && tenant != resolvedID {
+			return fmt.Errorf("%s %q resolves to %q, conflicting with %s %q", fieldName, primary, resolvedID, tenantFieldName, tenant)
+		}
+		updateDict[fieldName] = primary
+		updateDict[tenantFieldName] = resolvedID
+		return nil
+	}
+
+	tenant := strings.TrimSpace(*tenantPtr)
+	if tenant == "" {
+		updateDict[fieldName] = nil
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	if _, isGroup := common.ParseGroupModelRef(tenant); isGroup {
+		updateDict[fieldName] = tenant
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	info, err := modelFactory.ResolveInfo(ctx, modelType, tenant)
+	if err != nil {
+		return fmt.Errorf("`%s` %s doesn't exist: %w", tenantFieldName, tenant, err)
+	}
+	if info == nil || strings.TrimSpace(info.ID) == "" {
+		return fmt.Errorf("`%s` %s doesn't exist", tenantFieldName, tenant)
+	}
+	resolvedID := strings.TrimSpace(info.ID)
+	updateDict[fieldName] = resolvedID
+	updateDict[tenantFieldName] = resolvedID
+	return nil
+}
+
 func normalizeMemoryTypes(memoryTypes []string) []string {
 	normalized := make([]string, 0, len(memoryTypes))
 	seen := make(map[string]struct{}, len(memoryTypes))
@@ -1208,9 +1292,24 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 		}
 	}
 
-	// Delete memory record
-	if err := s.memoryDAO.DeleteByID(ctx, s.db, memoryID); err != nil {
-		return fmt.Errorf("failed to delete memory: %w", err)
+	// Clean up durable task/consolidation state alongside the memory record so
+	// reconcilers do not keep scanning orphans after deletion.
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := dao.NewMemoryTaskDAO().DeleteByMemoryID(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory tasks: %w", err)
+		}
+		if err := dao.NewMemoryConsolidationDAO().Delete(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory consolidation: %w", err)
+		}
+		if _, err := dao.NewTaskDAO().DeleteMemoryTasksByMemoryID(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory UI tasks: %w", err)
+		}
+		if err := s.memoryDAO.DeleteByID(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	return nil
@@ -1255,8 +1354,89 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 		}
 		return fmt.Errorf("failed to forget message '%d' in memory '%s': %w", messageID, memoryID, err)
 	}
+	if messageID > 0 {
+		if err = s.cascadeDerivedMessageUpdate(ctx, memory, messageID, updates, true); err != nil {
+			return fmt.Errorf("failed to cascade forget for message '%d' in memory '%s': %w", messageID, memoryID, err)
+		}
+	}
 
 	return nil
+}
+
+// memoryCascadedDerivedTypes are the derived rows tied directly to one raw
+// source_id. Observations, entities, links, and legacy source_id=0 transcript
+// rows are intentionally left untouched on forget/disable.
+var memoryCascadedDerivedTypes = []string{
+	"memory_facts",
+	memoryTopicsMessageType,
+	memoryTranscriptMessageType,
+}
+
+func (s *MemoryService) cascadeDerivedMessageUpdate(ctx context.Context, memory *entity.Memory, sourceID int64, updates map[string]interface{}, skipForgotten bool) error {
+	if sourceID <= 0 || s.docEngine == nil || memory == nil {
+		return nil
+	}
+	const batchSize = 256
+	indexName := MemoryIndexName(memory.TenantID)
+	indexNames := memorySearchIndexNames([]*entity.Memory{memory}, s.docEngine)
+	selectFields := []string{"id", "message_id", "source_id"}
+	if skipForgotten {
+		selectFields = append(selectFields, "forget_at")
+	}
+	for offset := 0; ; {
+		result, err := s.docEngine.Search(ctx, &enginetypes.SearchRequest{
+			IndexNames:   indexNames,
+			Offset:       offset,
+			Limit:        batchSize,
+			SelectFields: selectFields,
+			Filter: map[string]interface{}{
+				"memory_id":    []string{memory.ID},
+				"source_id":    []interface{}{sourceID},
+				"message_type": memoryCascadedDerivedTypes,
+			},
+			MatchExprs: []interface{}{},
+			OrderBy:    (&enginetypes.OrderByExpr{}).Asc("message_id"),
+		})
+		if err != nil {
+			return err
+		}
+		if result == nil || len(result.Chunks) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(result.Chunks))
+		for _, chunk := range result.Chunks {
+			if memoryInt64Param(chunk["source_id"]) != sourceID {
+				continue
+			}
+			if skipForgotten && strings.TrimSpace(memoryStringParam(chunk["forget_at"])) != "" {
+				continue
+			}
+			docID := strings.TrimSpace(memoryStringParam(chunk["id"]))
+			if docID == "" {
+				if derivedID := memoryInt64Param(chunk["message_id"]); derivedID > 0 {
+					docID = fmt.Sprintf("%s_%d", memory.ID, derivedID)
+				}
+			}
+			if docID != "" {
+				ids = append(ids, docID)
+			}
+		}
+		for _, docID := range ids {
+			// Update each derived row by string id so Elasticsearch takes the
+			// JSON partial-update path (updateChunksByQuery's Painless script
+			// omits the L suffix on int64 values like forget_at_flt).
+			if err := s.docEngine.UpdateChunks(ctx, map[string]interface{}{"id": docID}, updates, indexName, memory.ID); err != nil {
+				if isMessageDocumentNotFound(err) {
+					continue
+				}
+				return err
+			}
+		}
+		offset += len(result.Chunks)
+		if len(result.Chunks) < batchSize || (result.Total > 0 && int64(offset) >= result.Total) {
+			return nil
+		}
+	}
 }
 
 // MemoryIngestLimitError reports which write limit a message exceeds.
@@ -1447,6 +1627,15 @@ func (s *MemoryService) UpdateMessageStatus(ctx context.Context, memoryID string
 			return false, &ResourceNotFoundError{Resource: "Message", ID: messageDocID}
 		}
 		return false, fmt.Errorf("failed to set status for message '%d' in memory '%s': %w", messageID, memoryID, err)
+	}
+	if !status && messageID > 0 {
+		messageMap, _ := message.(map[string]interface{})
+		messageType := strings.TrimSpace(memoryStringParam(messageMap["message_type"]))
+		if messageType == "" || messageType == "raw" {
+			if err = s.cascadeDerivedMessageUpdate(ctx, memory, messageID, map[string]interface{}{"status": 0}, false); err != nil {
+				return false, fmt.Errorf("failed to cascade disable for message '%d' in memory '%s': %w", messageID, memoryID, err)
+			}
+		}
 	}
 
 	return true, nil
@@ -2359,26 +2548,19 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 		memoryIDs = append(memoryIDs, memory.ID)
 	}
 
-	conditionDict := map[string]interface{}{"memory_id": memoryIDs}
+	conditionDict := map[string]interface{}{
+		"memory_id": memoryIDs,
+		"status":    1,
+	}
 	if agentID = strings.TrimSpace(agentID); agentID != "" {
 		conditionDict["agent_id"] = agentID
 	}
 	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
 		conditionDict["session_id"] = sessionID
 	}
-	// Hide forgotten messages by default, matching Python's
-	// MessageService.get_recent_messages which relies on hide_forgotten=True in
-	// the store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
-	// Derived rows stay out of the recent-message feed: it is what the writer
-	// reads before answering. A topic row is a sequence position, a transcript
-	// chunk re-renders turns the raw row already carries, and neither is
-	// something the user said. Leaving the transcript in showed the conversation
-	// twice, once per chunk, next to the raw row that holds it whole.
-	conditionDict["must_not"] = append(memoryMessageExclusions(false),
-		map[string]interface{}{"message_type": []string{
-			memoryTopicsMessageType, memoryTranscriptMessageType,
-		}})
+	// Hide forgotten and derived rows (entity, link, topics, transcript) from
+	// the recent-message feed: it is what the writer reads before answering.
+	conditionDict["must_not"] = memoryMessageExclusions(true)
 	req := &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Offset:       0,
@@ -2596,17 +2778,18 @@ func (s *MemoryService) GetMemoryConfig(ctx context.Context, memoryID string) (*
 		return nil, err
 	}
 	response.OperatorPermission = access.PermissionMask
-	return response, nil
+	return s.withResolvedModelDisplayNames(ctx, response), nil
 }
 
 // getMemoryConfig retrieves the full configuration of a memory without access
-// control checks. This is for trusted internal callers such as queue processing.
+// control checks or display-name reverse lookups. This is for trusted internal
+// callers such as queue processing.
 func (s *MemoryService) getMemoryConfig(ctx context.Context, memoryID string) (*CreateMemoryResponse, error) {
 	memory, err := s.memoryDAO.GetWithOwnerNameByID(ctx, s.db, memoryID)
 	if err != nil {
 		return nil, fmt.Errorf("get memory %q: %w", memoryID, err)
 	}
-	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemoryListItem(memory)), nil
+	return formatRetDataFromMemoryListItem(memory), nil
 }
 
 func (s *MemoryService) GetMemoryMessages(ctx context.Context, memoryID string, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {
@@ -2760,6 +2943,9 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 			Filter: map[string]interface{}{
 				"memory_id": []string{memoryID},
 				"source_id": sourceIDs,
+				"must_not": []interface{}{
+					map[string]interface{}{"message_type": []string{memoryTranscriptMessageType}},
+				},
 			},
 			MatchExprs: []interface{}{},
 			OrderBy:    (&enginetypes.OrderByExpr{}).Desc("valid_at"),

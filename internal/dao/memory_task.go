@@ -19,6 +19,7 @@ package dao
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"ragflow/internal/entity"
@@ -440,6 +441,17 @@ func (d *MemoryTaskDAO) transition(ctx context.Context, db *gorm.DB, taskID, own
 		Where("task_id = ? AND state = ? AND lease_owner = ? AND lease_expires_at > ?", taskID, from, owner, now).
 		Updates(updates)
 	return result.RowsAffected == 1, result.Error
+}
+
+// DeleteByMemoryID removes all durable execution rows for a memory.
+func (d *MemoryTaskDAO) DeleteByMemoryID(ctx context.Context, db *gorm.DB, memoryID string) error {
+	if db == nil {
+		return errors.New("memory task: nil database")
+	}
+	if strings.TrimSpace(memoryID) == "" {
+		return nil
+	}
+	return db.WithContext(ctx).Where("memory_id = ?", memoryID).Delete(&entity.MemoryTask{}).Error
 }
 
 // isRunnableMemoryTaskState reports whether a task can still be executed.

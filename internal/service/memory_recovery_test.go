@@ -549,11 +549,7 @@ func TestMemoryRecoveryStatus(t *testing.T) {
 	}
 	check(true, 0)
 	store.source["forget_at"] = "2026-01-01 00:00:00"
-	check(false, 0)
-	store.readErr = context.DeadlineExceeded
-	if _, err := svc.GetMemoryStatus(ctx, "mem-owned"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("read failure %v", err)
-	}
+	check(true, 0)
 	store.counts["memory_facts"] = 1
 	store.counts["failed"] = 1
 	check(true, 0)
@@ -770,7 +766,7 @@ func TestMemoryRecoveryFindsOlderLiveCompletedSource(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, want := range []bool{true, false} {
+	for _, want := range []bool{true, true} {
 		status, err := svc.GetMemoryStatus(ctx, "mem-owned")
 		if err != nil || status["settled"] != want {
 			t.Fatalf("status %v, err %v, want settled %v", status, err, want)

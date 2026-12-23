@@ -580,7 +580,7 @@ func (s *MemoryService) answerWithChatModel(ctx context.Context, memory *entity.
 	llmRef := strings.TrimSpace(overrideLLM)
 	if llmRef == "" {
 		llmRef = strings.TrimSpace(memory.LLMID)
-		if memory.TenantLLMID != nil && strings.TrimSpace(*memory.TenantLLMID) != "" {
+		if llmRef == "" && memory.TenantLLMID != nil {
 			llmRef = strings.TrimSpace(*memory.TenantLLMID)
 		}
 	}

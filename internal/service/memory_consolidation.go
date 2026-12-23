@@ -1783,16 +1783,17 @@ func (s *MemoryMessageService) chatForConsolidationVerify(ctx context.Context, m
 }
 
 // chatWithMemoryModel runs one json-mode exchange against the model the memory
-// configured, preferring the tenant-scoped reference as the extractor does.
+// configured, preferring the authoritative LLMID and falling back to
+// TenantLLMID only when LLMID is empty.
 func (s *MemoryMessageService) chatWithMemoryModel(ctx context.Context, mem *CreateMemoryResponse, llmID string, tenantLLMID *string, systemPrompt, userPrompt string) (string, error) {
 	if mem == nil {
 		return "", errors.New("memory: nil memory config")
 	}
-	llmRef := llmID
-	if tenantLLMID != nil && *tenantLLMID != "" {
-		llmRef = *tenantLLMID
+	llmRef := strings.TrimSpace(llmID)
+	if llmRef == "" && tenantLLMID != nil {
+		llmRef = strings.TrimSpace(*tenantLLMID)
 	}
-	if strings.TrimSpace(llmRef) == "" {
+	if llmRef == "" {
 		return "", fmt.Errorf("%w: memory %s has no chat model", errModelConfigUnavailable, mem.ID)
 	}
 	messages := []models.Message{
@@ -2031,6 +2032,8 @@ func (s *MemoryService) countConsolidationFailures(ctx context.Context, memory *
 		Filter: map[string]interface{}{
 			"memory_id": []string{memory.ID},
 			"exists":    "consolidation_failed_at",
+			"status":    1,
+			"must_not":  []interface{}{map[string]interface{}{"exists": "forget_at"}},
 		},
 		MatchExprs: []interface{}{},
 	})
@@ -2073,6 +2076,10 @@ func (s *MemoryService) listMemoryObservations(ctx context.Context, memory *enti
 			"memory_id":    []string{memory.ID},
 			"message_type": []string{memoryObservationType},
 			"status":       1,
+			"must_not": []interface{}{
+				map[string]interface{}{"exists": "forget_at"},
+				map[string]interface{}{"exists": "invalid_at"},
+			},
 		},
 		MatchExprs: []interface{}{},
 		OrderBy:    (&enginetypes.OrderByExpr{}).Desc("valid_at").Desc("message_id"),

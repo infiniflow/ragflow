@@ -5879,10 +5879,18 @@ curl --location --request PUT 'http://{address}/api/v1/memories/d6775d4eeada11f0
 
 - `llm_id`: (*Body parameter*), `string`, *Optional*
 
-  The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
+  The name or ID of the chat model to use. When updated, `llm_id` is authoritative and synced with `tenant_llm_id`; a `gp-` group reference is preserved verbatim and clears any old `tenant_llm_id`. If `llm_id` is supplied without resolving to a model row ID, `tenant_llm_id` is cleared. If both `llm_id` and a non-empty `tenant_llm_id` are supplied and disagree after resolution, the request fails.
 
   - Maximum 255 characters
   - Must follow `model_name@model_factory` format
+
+- `decision_id` / `tenant_decision_id`: (*Body parameter*), `string`, *Optional*
+
+  The optional decision model used for triage and reranking. Passing an empty string for either clears both columns. Passing only `tenant_decision_id` validates it and syncs `decision_id`. Passing both with conflicting resolved IDs fails. A `gp-` group reference is preserved verbatim and clears `tenant_decision_id`.
+
+- `rerank_id` / `tenant_rerank_id`: (*Body parameter*), `string`, *Optional*
+
+  The optional reranking model. Follows the same sync, clear, validation, conflict, and `gp-` group reference rules as `decision_id` / `tenant_decision_id`.
 
 - `description`: (*Body parameter*), `string`, *Optional*
 
@@ -6432,7 +6440,7 @@ Failure
 
 **DELETE** `/api/v1/messages/{memory_id}:{message_id}`
 
-Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy.
+Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy. Forgetting a `raw` message cascades `forget_at` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id`; `observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are left untouched.
 
 #### Request
 
@@ -6485,7 +6493,7 @@ Failure
 
 **PUT** `/api/v1/messages/{memory_id}:{message_id}`
 
-Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents.
+Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents. Disabling a `raw` message (`"status": false`) cascades `status = 0` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id` (`observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are untouched). Re-enabling (`"status": true`) updates only the target row and does not reverse-cascade.
 
 #### Request
 
@@ -6926,7 +6934,7 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 - `rows`: `object`. Live row counts per family: extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
 - `tasks.outstanding` counts unfinished extraction and consolidation tasks, including raw writes in progress and retries.
 - `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
-- `settled` is true when ingestion has produced output or successfully processed a live raw message, no tasks are outstanding and consolidation is idle. A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
+- `settled` is true when no tasks are outstanding, consolidation is idle, and either ingestion has produced output (excluding standalone transcript chunks) or an extraction task has completed (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
 
 ### Retrieve Memory Facts
 
@@ -7096,7 +7104,7 @@ Success
 
 **GET** `/api/v1/messages?memory_id={memory_id}&agent_id={agent_id}&session_id={session_id}&limit={limit}`
 
-Retrieves the most recent messages from specified memories. Typically, accepts a `limit` parameter to control the number of messages returned.
+Retrieves the most recent messages from specified memories. Typically, accepts a `limit` parameter to control the number of messages returned. Disabled (`status = 0`), forgotten (`forget_at` set), and derived rows (`memory_topics`, `memory_transcript`, `entity`, `link`) are excluded.
 
 #### Request
 
