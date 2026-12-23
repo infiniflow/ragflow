@@ -40,9 +40,8 @@ func inferGeneralFileType(upstream schema.ChunkerFromUpstream) string {
 	return ext
 }
 
-// sortPDFUnits orders each contiguous positioned run by physical reading
-// order. Units with explicit parser order or without coordinates are barriers:
-// they stay at their parser positions and preserve their relative order.
+// sortPDFUnits orders contiguous positioned runs by physical reading order,
+// treating unpositioned or PreserveOrder items as barriers.
 func sortPDFUnits(units []schema.ChunkDoc) []schema.ChunkDoc {
 	ordered, _ := sortPDFUnitsWithSources(units, nil)
 	return ordered
@@ -61,7 +60,6 @@ func sortPDFUnitsWithSources(units []schema.ChunkDoc, sources [][]pdfSourceSpan)
 	return result, orderedSources
 }
 
-// Only contiguous runs of positioned items may be reordered.
 func pdfReadingOrder(units []schema.ChunkDoc) []int {
 	order := make([]int, len(units))
 	rows := make([][]float64, len(units))
@@ -142,8 +140,6 @@ func attachPDFOutline(chunks []schema.ChunkDoc, file *schema.ChunkerFileMeta) {
 	chunks[0].Extra["__outline__"] = encoded
 }
 
-// attachGeneralMediaContext selects complete configured delimiter units or
-// sentences from the neighboring source blocks.
 func attachGeneralMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens int, primaryPattern *regexp.Regexp) {
 	if tableTokens <= 0 && imageTokens <= 0 {
 		return
@@ -215,13 +211,8 @@ func collectGeneralMediaContext(units []schema.ChunkDoc, index, budget int, abov
 	return strings.Join(parts, "\n")
 }
 
-// generalContextSourceText returns the readable text a unit contributes as
-// media context. Text units contribute their body; spreadsheet table
-// segments contribute their data rows' cell text — the row IR's loose text
-// rows were the image context before the HTML wire unification, and the
-// repeating header stays out of the context exactly as it did then. Only
-// spreadsheet segments qualify: PDF and DOCX table items carry no spreadsheet
-// identity and contribute no media context.
+// generalContextSourceText returns text body or spreadsheet data-row cells for
+// media context; non-spreadsheet tables contribute nothing.
 func generalContextSourceText(doc schema.ChunkDoc) (string, bool) {
 	switch itemDocType(doc) {
 	case "text":
@@ -234,15 +225,7 @@ func generalContextSourceText(doc schema.ChunkDoc) (string, bool) {
 		if td == nil {
 			return "", false
 		}
-		// RowsData is the general-context view: data-origin row spans are
-		// resolved at the origin column, header-origin spans stay out of data
-		// rows, and a colspan is not duplicated. CellTexts would skip every
-		// Covered slot, dropping a data rowspan from the context entirely.
 		rows, headerCount := tableutil.ResolveRows(td, tableutil.RowsData), td.HeaderRows
-		// A header-only segment has no data row to contribute, and BuildTableData
-		// keeps HeaderRows==1 even when every cell was empty and the grid is nil,
-		// so headerCount can meet or exceed len(rows). Return instead of slicing
-		// past the grid.
 		if len(rows) <= headerCount {
 			return "", false
 		}
@@ -309,17 +292,10 @@ func spreadsheetPreviewPositions(matrix [][]float64, headerRows int) json.RawMes
 	return encoded
 }
 
-// takeContextSentences returns the whole sentences at one end of text whose
-// combined token count reaches the budget, taking the last sentence even when
-// it overshoots: a sentence is the smallest unit a context window may cut at,
-// so a text without a sentence boundary comes back whole. Shared by the media
-// context collectors of both chunkers using the supplied boundary pattern.
+// takeContextSentences returns whole sentences from one end of text until the
+// token budget is reached (always keeping at least one complete sentence).
 func takeContextSentences(text string, budget int, fromEnd bool, pattern *regexp.Regexp) string {
 	sentences := splitByDelim(text, pattern, true)
-	// The sentence pieces cover contiguous source segments. Track byte offsets
-	// instead of repeatedly prepending slices and joining the selected text;
-	// each candidate is still tokenized independently because BPE token counts
-	// are not additive across sentence boundaries.
 	if fromEnd {
 		start := len(text)
 		for i := len(sentences) - 1; i >= 0; i-- {

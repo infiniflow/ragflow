@@ -30,11 +30,8 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// compileTokenDelimPattern compiles a TokenChunker delimiter list. When any
-// entry is backtick-wrapped (custom mode), only the backtick entries are
-// compiled so bare delimiters (such as the default "\n") do not hijack custom
-// splitting or shatter multi-paragraph custom records. Otherwise every bare
-// entry is compiled as a lossless split hint.
+// compileTokenDelimPattern compiles only backtick entries in custom mode so
+// bare delimiters (e.g. "\n") do not split custom records.
 func compileTokenDelimPattern(delims []string) (*regexp.Regexp, bool) {
 	if hasCustomDelim(delims) {
 		return chunk.CompileDelimiterListPattern(delims), true
@@ -42,10 +39,8 @@ func compileTokenDelimPattern(delims []string) (*regexp.Regexp, bool) {
 	return compileDelimPattern(delims), false
 }
 
-// decodeChunkerFromUpstreamRaw decodes and validates the upstream payload
-// without eagerly rendering TableData to HTML, so large structured tables that
-// will be split by token budget are rendered once per emitted part rather than
-// once as an entire HTML string and again per part.
+// decodeChunkerFromUpstreamRaw decodes and validates inputs without eagerly
+// rendering TableData to HTML before table splitting.
 func decodeChunkerFromUpstreamRaw(inputs map[string]any) (schema.ChunkerFromUpstream, error) {
 	var out schema.ChunkerFromUpstream
 	if err := out.DecodeInputs(inputs); err != nil {
@@ -63,9 +58,6 @@ func decodeChunkerFromUpstreamRaw(inputs map[string]any) (schema.ChunkerFromUpst
 	return out, nil
 }
 
-// isExplicitPDFInput reports whether the upstream payload is explicitly a PDF
-// document (not a missing-extension fallback or a spreadsheet), so PDF reading
-// order sorting never reorders non-PDF or spreadsheet positions.
 func isExplicitPDFInput(upstream schema.ChunkerFromUpstream, items []schema.ChunkDoc) bool {
 	ft := strings.ToLower(strings.TrimSpace(upstream.FileType))
 	if ft == "" {
@@ -82,17 +74,9 @@ func isExplicitPDFInput(upstream schema.ChunkerFromUpstream, items []schema.Chun
 	return true
 }
 
-// splitTokenTable enforces the ChunkTokenSize budget on a structured TableData
-// table across all document formats (Spreadsheet, PDF, DOCX, Markdown).
-//
-// Whole tables that fit the budget stay as one chunk. Oversized tables are
-// split on complete data rows with replicated headers/caption and rowspan-safe
-// cuts via splitLargeTable. Spreadsheet row-aligned positions are sliced per
-// row range (with preview scroll order); non-spreadsheet PDF/DOCX table
-// positions are sliced proportionally by per-part data weight.
-//
-// Emitted chunks keep their part's TableData until the final output pass so
-// adjacent spreadsheet images can read data rows for media context.
+// splitTokenTable splits oversized TableData items via splitLargeTable and
+// slices spreadsheet or PDF positions per part. TableData stays attached until
+// finalization so adjacent spreadsheet images can collect data-row context.
 func splitTokenTable(unit schema.ChunkDoc, maxTokens int, docID string) []schema.ChunkDoc {
 	td := tableDataOf(unit)
 	if td == nil {
@@ -116,8 +100,6 @@ func splitTokenTable(unit schema.ChunkDoc, maxTokens int, docID string) []schema
 
 	parts, ranges, headerRows := splitLargeTable(td, maxTokens, tokenizeStr, docID)
 	if ranges == nil {
-		// Always render authoritative HTML from TableData so Text can never
-		// diverge from structured TableData.
 		html := tableutil.RenderTableHTML(td)
 		out := buildChunkDoc(unit, "table", html, "", "")
 		out.TableData = td
@@ -184,10 +166,8 @@ func tableDataPartWeight(part entity.TableData, headerRows int, dataRange [2]int
 	return max(1, dataRange[1]-dataRange[0])
 }
 
-// assignSplitTableFigures routes DOCX table-attached figures (identified by
-// 0-based grid row_index) to the sub-table carrying that row. Figures lacking
-// row_index fall back to the first sub-table (part 0) so no attached image is
-// silently dropped during table splitting.
+// assignSplitTableFigures routes figures by 0-based row_index, falling back to
+// part 0 when row_index is absent.
 func assignSplitTableFigures(figures []schema.ChunkFigure, parts []schema.ChunkDoc, headerRows int, ranges [][2]int) {
 	if len(figures) == 0 || len(parts) == 0 {
 		return
@@ -210,12 +190,6 @@ func assignSplitTableFigures(figures []schema.ChunkFigure, parts []schema.ChunkD
 	}
 }
 
-// attachTokenMediaContext attaches surrounding context to table and image
-// chunks in TokenChunker. It unifies TokenChunker's context collection with
-// GeneralChunker's format-aware capabilities:
-//   - DOCX table-cell local context (DOCXCellContextKey)
-//   - Spreadsheet same-sheet/same-table boundary enforcement and data-row text
-//   - Sentence truncation combining configured delimiters with sentence bounds
 func attachTokenMediaContext(chunks []schema.ChunkDoc, tableCtx, imageCtx int, primaryPattern *regexp.Regexp, customDelim bool) []schema.ChunkDoc {
 	if tableCtx <= 0 && imageCtx <= 0 {
 		return chunks
@@ -298,10 +272,6 @@ func collectTokenContext(chunks []schema.ChunkDoc, i, ctxTokens int, above bool,
 	return joinTokenContextParts(parts, customDelim)
 }
 
-// joinTokenContextParts joins collected context segments without breaking
-// lossless bare-delimiter text concatenation (e.g. "第一句。" + "第二句。"),
-// while inserting "\n" between trimmed custom chunks or spreadsheet table rows
-// that carry no boundary whitespace of their own.
 func joinTokenContextParts(parts []tokenContextPart, customDelim bool) string {
 	if len(parts) == 0 {
 		return ""
@@ -324,9 +294,6 @@ func joinTokenContextParts(parts []tokenContextPart, customDelim bool) string {
 	return b.String()
 }
 
-// visibleSourceText returns the tag-free, LF-normalized text that pdfUnitSources
-// measures byte offsets against, keeping pdfSourceSpan slicing aligned even when
-// source text carries CRLF line endings.
 func visibleSourceText(text string) string {
 	return removeTag(normalizeGeneralNewlines(text))
 }

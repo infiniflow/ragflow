@@ -27,16 +27,10 @@ import (
 	"ragflow/internal/parser/tableutil"
 )
 
-// ---------------------------------------------------------------------------
-// Phase 1: TokenChunker contract tests
-// ---------------------------------------------------------------------------
-
 func TestTokenChunkerContractMixedBareAndCustomDelimiters(t *testing.T) {
-	// Default templates carry bare "\n". Adding a backtick custom delimiter must
-	// not let bare "\n" hijack custom splitting or shatter multi-paragraph chunks.
 	chunks := invokeTokenChunks(t, map[string]any{
 		"chunk_token_size":   512,
-		"overlapped_percent": 30, // custom delimiter mode skips merge & overlap
+		"overlapped_percent": 30,
 		"delimiters":         []string{"\n", "`---`"},
 	}, map[string]any{
 		"name":          "doc.txt",
@@ -111,10 +105,6 @@ func TestTokenChunkerContractHardCapAndAtomicMedia(t *testing.T) {
 		t.Fatalf("text bled across media boundaries: first=%q last=%q", chunks[0]["text"], chunks[len(chunks)-1]["text"])
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Phase 2 & 3: Cross-format regressions
-// ---------------------------------------------------------------------------
 
 func TestTokenChunkerDOCXCustomRecords(t *testing.T) {
 	t.Run("multi-paragraph records with mixed bare newline", func(t *testing.T) {

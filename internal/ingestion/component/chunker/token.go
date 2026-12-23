@@ -14,42 +14,6 @@
 //  limitations under the License.
 //
 
-// TokenChunker splits text by configured delimiters, merges text units under a
-// strict chunk_token_size hard cap with optional overlap, splits oversized
-// structured TableData tables by data-row budget, attaches media context,
-// tracks PDF source spans for child splits, and crops PDF preview images on
-// demand.
-//
-//   - WHITELIST: delimiter_mode ∈ {"delimiter"} (single-chunk "one" mode
-//     dispatches to OneChunker in one.go). chunk_token_size > 0,
-//     overlapped_percent accepts a [0,1) fraction or a [0,90] percentage,
-//     table_context_size ≥ 0, image_context_size ≥ 0.
-//
-//   - DELIMITER MODES:
-//
-//   - Bare delimiters (no backtick-wrapped entry): every bare entry is
-//     compiled as a lossless split hint (retained at segment ends), then
-//     segments are greedily merged under chunk_token_size with optional
-//     hard-capped overlap.
-//
-//   - Custom delimiters (any backtick-wrapped entry, e.g. "`---`"): only the
-//     backtick entries are compiled so bare entries such as "\n" do not
-//     shatter multi-paragraph custom records. Matched custom delimiters are
-//     dropped, token-size merge and overlap are skipped, and adjacent items
-//     without a custom delimiter merge across item boundaries.
-//
-//   - CHILDREN DELIMITERS: secondary split via splitByChildrenWithSources;
-//     emitted chunks carry the parent ("mom") and child ("text"), with bare
-//     delimiters retained, backtick delimiters dropped, and PDF positions
-//     sliced from pdfSourceSpan (or proportionally when spans are absent).
-//
-//   - HARD CAP: every emitted text chunk is strictly <= chunk_token_size
-//     (oversized text units split on sentence boundaries first, then BPE
-//     token boundaries, protecting @@...## coordinate tags).
-//
-//   - STRUCTURED TABLES: TableData items exceeding chunk_token_size are split
-//     on complete data rows via splitLargeTable with replicated headers,
-//     rowspan-safe cuts, and format-appropriate position slicing.
 package chunker
 
 import (
@@ -517,12 +481,6 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 		separateItemBoundaries(perItem)
 	}
 
-	// Surrounding media context is attached on the flattened chunk list,
-	// mirroring _attach_context_to_media_chunks: the units are flat there, so a
-	// media block collects the text units
-	// around it across item boundaries. Attaching per upstream item instead
-	// leaves every media chunk without neighbours, because one item rarely
-	// yields more than one chunk.
 	var flat []schema.ChunkDoc
 	if customDelim && hasActiveDelimiter(delimPattern) {
 		maxDelimiterBytes := 0
@@ -536,26 +494,11 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 	} else {
 		flat = flatten(perItem)
 	}
-	// perItem is no longer needed once flattened: drop the [][]ChunkDoc
-	// scaffolding (its sub-slice backing arrays) so it can be collected. The
-	// ChunkDoc values now live solely in flat.
 	perItem = nil
 
 	var flatSources [][]pdfSourceSpan
-	// naive_merge: custom (backtick) delimiters produce one
-	// chunk per segment — no token-size merge (naive_merge:1194-1213).
-	// Otherwise split-then-merge: delimiter-split segments are greedily
-	// merged to chunk_token_size with optional overlap.
 	if !customDelim {
-		// Attach before the merge — non-delimiter branch collects the
-		// context from the pre-merge text units. The merge only joins text
-		// chunks, so a media chunk keeps what it collected.
 		flat = attachTokenMediaContext(flat, c.param.TableContextSize, imageWindow, delimPattern, false)
-		// _merge_text_chunks_by_token_size merges adjacent text
-		// chunks across JSON items into one global token budget. The join
-		// separator stays empty because delimiters within each item are
-		// retained. separateItemBoundaries adds separators only between
-		// adjacent text items that have none at their edges.
 		trackSources := childrenPattern != nil && hasPDFPositions(flat)
 		flat, flatSources = mergeUnitsWithSources(flat, c.param.ChunkTokenSize, c.param.OverlappedPercent, "", trackSources)
 	}
@@ -564,53 +507,25 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 		flat = splitByChildrenWithSources(flat, flatSources, childrenPattern, !customChildren)
 	}
 	if customDelim {
-		// delimiter branch splits by children first, then attaches
 		flat = attachTokenMediaContext(flat, c.param.TableContextSize, imageWindow, delimPattern, true)
 	}
 
 	prepareParents(ctx, flat)
 	flat = cropPDFPreviews(ctx, db, upstream, flat, "TokenChunker")
 
-	// Fuse the keep-filter and the media-context materialisation into a single
-	// pass. The previous code built `out` (a full []ChunkDoc copy of the kept
-	// chunks) and then chunkOutputs copied it again into `materialized`. Building
-	// `materialized` directly removes one full-document-scale slice allocation
-	// from the chunker's peak (the 3266-page PDF holds millions of fine-grained
-	// ChunkDocs at this point).
 	materialized := make([]schema.ChunkDoc, 0, len(flat))
 	for _, m := range flat {
-		// Strip parser position tags from the final text:
-		// the merge paths may carry @@...## markers that must not leak into
-		// indexed/embedded chunk text. Crop above reads positions, not text,
-		// so the ordering is safe.
 		setChunkText(&m, removeTag(m.Text))
-		// Structured TableData is materialized to HTML by splitTokenTable and
-		// retained only through media-context collection; never emit it on wire.
 		m.TableData = nil
-		// Drop a chunk only when nothing about it is retrievable. A media chunk
-		// may carry no body of its own and still be indexed through its
-		// surrounding context: _finalize_json_chunks strips the merged
-		// text and applies the check to it — remove_tag(context_above + text +
-		// context_below) then .strip() — so a context that carries nothing but
-		// a position tag counts as empty. The context is folded into Text once,
-		// at chunkOutputs, so the decision is made on that merged text here
-		// without duplicating the fold. Inline bytes, an uploaded ID or a
-		// deferred reference also make the chunk retrievable; dropping it here
-		// would lose the image before the materializer can resolve or reject it.
-		// Position-only media without a crop result is dropped here; crop above
-		// already attempted the on-demand PDF handoff.
 		if strings.TrimSpace(removeTag(schema.ContextualText(m))) == "" && !hasMediaPayload(m) {
 			continue
 		}
-		// Strip chunker-internal context keys before serializing to the wire
-		// (matches chunkOutputs in common.go).
 		if m.Extra != nil {
 			delete(m.Extra, entity.DOCXCellContextKey)
 			delete(m.Extra, entity.SlideVisionContextKey)
 		}
 		materialized = append(materialized, materializeMediaContext(m))
 	}
-	// flat has been consumed; release it before we build the output map.
 	flat = nil
 	if len(materialized) == 0 {
 		return emptyOutputs()
