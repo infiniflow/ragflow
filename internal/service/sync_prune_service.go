@@ -60,19 +60,36 @@ type pruneRevision struct {
 // and keep that lock until the document deletion commits.
 func RunDocumentRemoval(ctx context.Context, prepare func() error, remove func(*gorm.DB) error) error {
 	snapshot, ok := ctx.Value(pruneRevisionKey{}).(pruneRevision)
-	if !ok {
+	prepareThenRemove := func() error {
 		if err := prepare(); err != nil {
 			return err
 		}
 		return dao.DB.WithContext(ctx).Transaction(remove)
 	}
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, snapshot.id)
+	if !ok {
+		return prepareThenRemove()
+	}
+	check := func(db *gorm.DB) error {
+		current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, db, snapshot.id)
 		if err != nil {
 			return err
 		}
 		if current.ConfigRevision != snapshot.revision {
 			return errors.New("SharePoint configuration changed during prune")
+		}
+		return nil
+	}
+	if dao.DB.Dialector.Name() == "sqlite" {
+		return dao.WithSQLiteConnectorLock(ctx, snapshot.id, func() error {
+			if err := check(dao.DB); err != nil {
+				return err
+			}
+			return prepareThenRemove()
+		})
+	}
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := check(tx); err != nil {
+			return err
 		}
 		if err := prepare(); err != nil {
 			return err

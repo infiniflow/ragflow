@@ -958,7 +958,7 @@ func (s *sharePointSyncSession) driveDocuments(ctx context.Context, scope shareP
 	}
 	var documents []SourceDocument
 	for _, file := range files {
-		if !s.fileInWindow(file) {
+		if !s.fileInWindow(scope.drive.ID, file) {
 			continue
 		}
 		doc, err := s.fileToDocument(ctx, scope.drive, file)
@@ -972,19 +972,18 @@ func (s *sharePointSyncSession) driveDocuments(ctx context.Context, scope shareP
 	return documents, nil
 }
 
-// fileInWindow reports whether a file's lastModifiedDateTime falls in the
-// exclusive-open, inclusive-closed sync window. Files without a parseable
-// modification time are always included.
-func (s *sharePointSyncSession) fileInWindow(file sharePointItem) bool {
+// A narrower prune can remove a file without changing the last successful
+// polling boundary. Restore missing files even when their timestamp is old.
+func (s *sharePointSyncSession) fileInWindow(driveID string, file sharePointItem) bool {
 	modified := parseOutlookTime(file.LastModifiedDateTime)
 	if modified.IsZero() {
 		return true
 	}
-	if s.request.WindowStart != nil && !modified.After(*s.request.WindowStart) {
-		return false
-	}
 	if !s.request.WindowEnd.IsZero() && modified.After(s.request.WindowEnd) {
 		return false
+	}
+	if s.request.WindowStart != nil && !modified.After(*s.request.WindowStart) {
+		return s.request.HasDocument != nil && !s.request.HasDocument(sharePointDocID(driveID, file.ID))
 	}
 	return true
 }

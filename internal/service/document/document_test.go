@@ -953,8 +953,13 @@ func TestDeleteDocumentFull_Basic(t *testing.T) {
 	}
 }
 
-func TestStaleSharePointPruneKeepsQueuedParse(t *testing.T) {
-	db := setupServiceTestDB(t)
+func TestSharePointPruneQueuedParseSQLiteWAL(t *testing.T) {
+	db := setupServiceTestDBWithDSN(t, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "prune.db"))+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	pushServiceDB(t, db)
 	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
 		t.Fatal(err)
@@ -989,6 +994,20 @@ func TestStaleSharePointPruneKeepsQueuedParse(t *testing.T) {
 	}
 	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil {
 		t.Fatalf("document missing after rejected prune: %v", err)
+	}
+	// A fresh scan must be able to cancel the queued parse and delete the
+	// document in one pass, even when task cleanup commits another WAL write.
+	scan.Connector.ConfigRevision = 2
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	removed, err = service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if err != nil || removed != 1 {
+		t.Fatalf("current prune removed %d documents, err = %v", removed, err)
+	}
+	if task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1"); err != nil || task != nil {
+		t.Fatalf("task after prune: %+v, err = %v", task, err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("document after prune: %v", err)
 	}
 }
 

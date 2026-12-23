@@ -888,6 +888,12 @@ func TestSharePointPollingScope(t *testing.T) {
 	if docs := drainSharePointSync(t, equivalent); len(docs) != 0 {
 		t.Fatalf("equivalent scope redownloaded %d files", len(docs))
 	}
+	restored := req
+	restored.HasDocument = func(id string) bool { return id == "drv-A:f-a1" }
+	widened := open([]string{"/Project A"}, true, restored)
+	if docs := drainSharePointSync(t, widened); len(docs) != 1 || docs[0].SourceID != "drv-A:f-sub1" {
+		t.Fatalf("missing file after narrower prune: %+v", docs)
+	}
 	for _, key := range []string{"", base.PollScope()} {
 		req.PollScope = key
 		expanded := open([]string{"/Project A", "/Specs"}, true, req)

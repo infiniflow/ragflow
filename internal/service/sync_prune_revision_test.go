@@ -18,7 +18,10 @@ package service
 
 import (
 	"context"
+	"errors"
+	"ragflow/internal/dao"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 
@@ -41,10 +44,19 @@ func TestSharePointPruneRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(t.Context(), pruneRevisionKey{}, pruneRevision{"sp", 2})
-	if err := RunDocumentRemoval(ctx, prepare, remove); err != nil {
+	protectedPrepare := func() error {
+		wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		err := dao.NewConnectorDAO().UpdateByID(wait, db, "sp", map[string]any{"config": entity.ConnectorConfig{}})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("configuration write during preparation: %v", err)
+		}
+		return prepare()
+	}
+	if err := RunDocumentRemoval(ctx, protectedPrepare, remove); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&entity.Connector{}).Where("id = ?", "sp").Update("config_revision", 3).Error; err != nil {
+	if err := dao.NewConnectorDAO().UpdateByID(ctx, db, "sp", map[string]any{"config": entity.ConnectorConfig{}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := RunDocumentRemoval(ctx, prepare, remove); err == nil {
