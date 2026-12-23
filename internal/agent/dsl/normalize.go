@@ -510,16 +510,17 @@ type categorizeCategory struct {
 // categorizeCanvasData converts both runtime Categorize forms into the canvas
 // items shape and returns each category's source-handle routes. The runtime
 // accepts an ordered item list and/or a category_description map and merges
-// the latter over the former; this projection preserves item-only categories
-// and metadata while giving every category a distinct handle UUID.
+// the latter over the former; this projection reconciles duplicate item names,
+// preserves the effective category set and the runtime's metadata/route
+// precedence, and gives every category a distinct handle UUID.
 func categorizeCanvasData(key string, params map[string]any) ([]any, []categorizeRoute, bool) {
 	rawItems, hasItems := params["items"].([]any)
 	rawDesc, hasDesc := params["category_description"].(map[string]any)
 	if !hasItems && !hasDesc {
 		return nil, nil, false
 	}
-	categories := make([]*categorizeCategory, 0, len(rawItems)+len(rawDesc))
 	byName := make(map[string]*categorizeCategory, len(rawItems)+len(rawDesc))
+	itemOrder := make([]string, 0, len(rawItems))
 	if hasItems {
 		for i, rawItem := range rawItems {
 			entry, _ := rawItem.(map[string]any)
@@ -527,15 +528,35 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 			if name == "" {
 				continue
 			}
+			targets := routeTargetsOrUUID(entry)
+			if existing, seen := byName[name]; seen {
+				if existing.uuid == "" {
+					if handle, ok := entry["uuid"].(string); ok && handle != "" {
+						existing.uuid = handle
+					}
+				}
+				if desc, ok := entry["description"].(string); ok && desc != "" {
+					existing.description = desc
+					existing.hasDescription = true
+				}
+				if examples, ok := entry["examples"]; ok {
+					existing.examples = append(existing.examples, categorizeExamples(examples)...)
+					existing.hasExamples = true
+				}
+				if len(targets) > 0 {
+					existing.targets = targets
+				}
+				continue
+			}
 			category := &categorizeCategory{
 				name:    name,
 				seed:    key + "\x00" + name + "\x00" + strconv.Itoa(i),
-				targets: routeTargets(entry["to"]),
+				targets: targets,
 			}
 			if handle, ok := entry["uuid"].(string); ok {
 				category.uuid = handle
 			}
-			if desc, ok := entry["description"].(string); ok {
+			if desc, ok := entry["description"].(string); ok && desc != "" {
 				category.description = desc
 				category.hasDescription = true
 			}
@@ -543,10 +564,8 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 				category.examples = categorizeExamples(examples)
 				category.hasExamples = true
 			}
-			categories = append(categories, category)
-			if _, seen := byName[name]; !seen {
-				byName[name] = category
-			}
+			byName[name] = category
+			itemOrder = append(itemOrder, name)
 		}
 	}
 	if hasDesc {
@@ -562,7 +581,6 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 					name: name,
 					seed: key + "\x00" + name,
 				}
-				categories = append(categories, category)
 				byName[name] = category
 			}
 			rawEntry := rawDesc[name]
@@ -584,21 +602,25 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 				category.description = desc
 				category.hasDescription = true
 			}
-			if examples, ok := entry["examples"]; ok {
-				category.examples = categorizeExamples(examples)
-				category.hasExamples = true
-			}
-			if targets := routeTargets(entry["to"]); len(targets) > 0 {
+			// A map entry overrides item examples even when it omits the key,
+			// matching categoryMetadataFrom + mergeStringSliceMap at runtime.
+			category.examples = categorizeExamples(entry["examples"])
+			category.hasExamples = true
+			if targets := routeTargetsOrUUID(entry); len(targets) > 0 {
 				category.targets = targets
 			}
 		}
 	}
-	usedHandles := make(map[string]bool, len(categories))
-	items := make([]any, 0, len(categories))
-	routes := make([]categorizeRoute, 0, len(categories))
-	for _, category := range categories {
+	effectiveNames := effectiveCategorizeNames(params, itemOrder, rawDesc)
+	usedHandles := make(map[string]bool, len(effectiveNames))
+	items := make([]any, 0, len(effectiveNames))
+	routes := make([]categorizeRoute, 0, len(effectiveNames))
+	for _, name := range effectiveNames {
+		category := byName[name]
+		if category == nil {
+			category = &categorizeCategory{name: name, seed: key + "\x00" + name}
+		}
 		handle := uniqueCategorizeHandle(category, usedHandles)
-		category.uuid = handle
 		item := map[string]any{"name": category.name, "uuid": handle}
 		if category.hasDescription {
 			item["description"] = category.description
@@ -612,6 +634,65 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 		}
 	}
 	return items, routes, true
+}
+
+// effectiveCategorizeNames mirrors the runtime's category-set selection:
+// an explicit `categories` override wins (an empty override falls through to
+// category_description names), otherwise item names win and the description
+// map only overlays them; description-map names are used only when no item
+// categories exist.
+func effectiveCategorizeNames(params map[string]any, itemOrder []string, rawDesc map[string]any) []string {
+	var names []string
+	if explicit, ok := explicitCategorizeCategories(params); ok {
+		if len(explicit) > 0 {
+			names = explicit
+		} else if len(rawDesc) > 0 {
+			names = sortedMapKeys(rawDesc)
+		}
+	} else if len(itemOrder) > 0 {
+		names = itemOrder
+	} else if len(rawDesc) > 0 {
+		names = sortedMapKeys(rawDesc)
+	}
+	seen := make(map[string]bool, len(names))
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func explicitCategorizeCategories(params map[string]any) ([]string, bool) {
+	raw, ok := params["categories"]
+	if !ok {
+		return nil, false
+	}
+	switch value := raw.(type) {
+	case []string:
+		return value, true
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func uniqueCategorizeHandle(category *categorizeCategory, used map[string]bool) string {
@@ -638,9 +719,11 @@ func categorizeExamples(v any) []any {
 	add := func(raw any) {
 		switch value := raw.(type) {
 		case string:
-			examples = append(examples, map[string]any{"value": value})
+			if value != "" {
+				examples = append(examples, map[string]any{"value": value})
+			}
 		case map[string]any:
-			if s, ok := value["value"].(string); ok {
+			if s, ok := value["value"].(string); ok && s != "" {
 				examples = append(examples, map[string]any{"value": s})
 			}
 		}
@@ -666,6 +749,16 @@ func routeTargets(v any) []string {
 		return []string{s}
 	}
 	return toStringSlice(v)
+}
+
+func routeTargetsOrUUID(entry map[string]any) []string {
+	if targets := routeTargets(entry["to"]); len(targets) > 0 {
+		return targets
+	}
+	if handle, ok := entry["uuid"].(string); ok && handle != "" {
+		return []string{handle}
+	}
+	return nil
 }
 
 // extractComponent pulls (name, params, downstream) out of a component
