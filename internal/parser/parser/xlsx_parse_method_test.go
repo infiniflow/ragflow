@@ -120,6 +120,8 @@ func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 		{"time", "", 33, 0.5, false, "12:00:00"},
 		{"last afternoon", "", 56, 2958465.5, false, "9999-12-31 12:00:00"},
 		{"last second", "", 56, 2958465.99998843, false, "9999-12-31 23:59:59"},
+		{"last second rounding", "", 56, 2958465.999999, false, "9999-12-31 23:59:59"},
+		{"1904 last second rounding", "", 56, 2957003.999999, true, "9999-12-31 23:59:59"},
 		{"past last day", "", 56, 2958466, false, "2958466"},
 		{"1904 last afternoon", "", 56, 2957003.5, true, "9999-12-31 12:00:00"},
 		{"1904 past last day", "", 56, 2957004, true, "2957004"},
@@ -203,6 +205,24 @@ func TestXLSXRegionalDatesPreserveHeaderDetection(t *testing.T) {
 	}
 }
 
+func TestXLSXRegionalDatesStrictRelationship(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Date")
+		mustSetCell(t, f, "Sheet1", "A2", 45658)
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
+	})
+	data = rewriteXLSXEntry(t, data, "_rels/.rels", func(b []byte) []byte {
+		return []byte(strings.Replace(string(b), excelize.SourceRelationshipOfficeDocument, excelize.StrictSourceRelationshipOfficeDocument, 1))
+	})
+	items, warnings, _, err := parseXLSXBytes(data, nil)
+	if err != nil || len(warnings) > 0 || len(items) != 1 {
+		t.Fatalf("parse with Strict officeDocument relationship: err %v, warnings %v, tables %d", err, warnings, len(items))
+	}
+	if html := tableItemHTML(t, items[0]); !strings.Contains(html, "<td>2025-01-01</td>") {
+		t.Fatalf("missing formatted date in %s", html)
+	}
+}
+
 func TestXLSXRegionalDatesCellTypes(t *testing.T) {
 	var style int
 	data := newTestXLSX(t, func(f *excelize.File) {
@@ -223,6 +243,9 @@ func TestXLSXRegionalDatesCellTypes(t *testing.T) {
 				<c r="F3"><v>45659</v></c>
 			</row>
 			<row r="4" s="%[1]d" customFormat="1"><c r="A4"><v>45660</v></c></row>
+			<row r="5" s="%[1]d"><c r="A5"><v>45661</v></c></row>
+			<row r="6" s="%[1]d" customFormat="false"><c r="A6"><v>45662</v></c></row>
+			<row r="7" s="%[1]d" customFormat="true"><c r="A7"><v>45663</v></c><c r="B7" s="0"><v>45664</v></c></row>
 		</sheetData>
 	</worksheet>`, style))
 
@@ -236,8 +259,11 @@ func TestXLSXRegionalDatesCellTypes(t *testing.T) {
 	html := tableItemHTML(t, items[0])
 	for _, want := range []string{
 		"<td>45658</td><td>45658</td><td>2025-01-01</td>",
-		"<td>2025-01-02</td>",
+		"<td>45659</td>",
 		"<td>2025-01-03</td>",
+		"<td>45661</td>",
+		"<td>45662</td>",
+		"<td>2025-01-06</td><td>45664</td>",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("want %s in %s", want, html)

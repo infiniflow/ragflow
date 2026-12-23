@@ -206,7 +206,7 @@ func xlsxSheetPaths(f *excelize.File) map[string]string {
 		return rels.Items
 	}
 	for _, rel := range readRels("_rels/.rels") {
-		if rel.Type != excelize.SourceRelationshipOfficeDocument {
+		if rel.Type != excelize.SourceRelationshipOfficeDocument && rel.Type != excelize.StrictSourceRelationshipOfficeDocument {
 			continue
 		}
 		dir, file := path.Split(strings.TrimPrefix(rel.Target, "/"))
@@ -253,7 +253,6 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 	dec := xlsxPartDecoder(f, d.sheets[sheet])
 	var row, col, rowStyle int
 	var cells []string
-	var hasColumnStyles bool
 	for {
 		token, err := dec.RawToken()
 		if err != nil {
@@ -267,15 +266,16 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 			continue
 		}
 		switch el.Name.Local {
-		case "col":
-			hasColumnStyles = hasColumnStyles || xlsxAttr(el, "style") != ""
 		case "row":
 			row++
 			col = 0
 			if ref := xlsxAttr(el, "r"); ref != "" {
 				row, _ = strconv.Atoi(ref)
 			}
-			rowStyle, _ = strconv.Atoi(xlsxAttr(el, "s"))
+			rowStyle = 0
+			if custom := xlsxAttr(el, "customFormat"); custom == "1" || custom == "true" {
+				rowStyle, _ = strconv.Atoi(xlsxAttr(el, "s"))
+			}
 			cells = nil
 			if row > 0 && row <= len(rows) {
 				cells = rows[row-1]
@@ -291,12 +291,11 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 			if kind := xlsxAttr(el, "t"); kind != "" && kind != "n" {
 				continue
 			}
-			style, _ := strconv.Atoi(xlsxAttr(el, "s"))
-			if style == 0 {
-				style = rowStyle
-			}
-			if style == 0 && hasColumnStyles {
-				style, _ = f.GetCellStyle(sheet, cellAxis(row, col))
+			// A column default applies to unallocated cells. An existing cell can
+			// override its row format with an explicit style, including style 0.
+			style := rowStyle
+			if raw := xlsxAttr(el, "s"); raw != "" {
+				style, _ = strconv.Atoi(raw)
 			}
 			if format, ok := d.byStyle[style]; ok {
 				cells[col-1] = d.formatSerial(cells[col-1], format)
@@ -321,7 +320,8 @@ func (d xlsxDateFormats) formatSerial(value string, format xlsxDateFormat) strin
 	}
 	dt = dt.Round(time.Second)
 	if dt.Year() > 9999 {
-		return value
+		// Excelize can round an in-range fraction up to the next midnight.
+		dt = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
 	}
 	if format != nil {
 		return format(dt)
