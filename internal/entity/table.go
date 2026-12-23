@@ -37,9 +37,11 @@ type TableData struct {
 	// no text; its content lives at the origin slot named by OriginRow/
 	// OriginCol.
 	Grid [][]TableCell `json:"grid"`
-	// HeaderRows is the number of leading header rows. The legacy rule is:
-	// rows carrying a <th> cell count as headers; when no row uses <th> at
-	// all the first row is treated as the header (HeaderRows == 1).
+	// HeaderRows is the number of leading column-header rows: the consecutive
+	// leading run of rows carrying a <th> without a row/rowgroup scope. When
+	// no column header is found, the first row is used (HeaderRows == 1),
+	// unless that row itself carries a row-scoped <th>. HeaderRows == 0 means
+	// every row is data.
 	HeaderRows int `json:"header_rows"`
 	// Caption is the table caption (pdf emits it; office uses the sheet name).
 	Caption string `json:"caption,omitempty"`

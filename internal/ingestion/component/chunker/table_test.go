@@ -307,6 +307,43 @@ func TestTableChunker_HeaderlessHTMLFirstRowIsHeader(t *testing.T) {
 	}
 }
 
+// TestTableChunker_ScopedRowHeadersKeepColumnHeader pins the user-visible
+// path for MDN-style tables: one column-header row plus four data rows whose
+// first cell is a row-scoped <th> must yield four chunks, each repeating the
+// column header and carrying its own row label.
+func TestTableChunker_ScopedRowHeadersKeepColumnHeader(t *testing.T) {
+	table := `<table>` +
+		`<tr><th scope="col">Region</th><th scope="col">Orders</th></tr>` +
+		`<tr><th scope="row">North</th><td>10</td></tr>` +
+		`<tr><th scope="row">South</th><td>20</td></tr>` +
+		`<tr><th scope="row">East</th><td>30</td></tr>` +
+		`<tr><th scope="row">West</th><td>40</td></tr>` +
+		`</table>`
+	chunks := tableChunksOf(t, map[string]any{
+		"name":          "regions.html",
+		"output_format": "json",
+		"json":          []map[string]any{tableItem(t, table)},
+	})
+	if len(chunks) != 4 {
+		t.Fatalf("got %d chunks, want 4 (one per data row)", len(chunks))
+	}
+	labels := []string{"North", "South", "East", "West"}
+	for i, label := range labels {
+		txt, _ := chunks[i]["text"].(string)
+		if !strings.Contains(txt, "<th>Region</th>") || !strings.Contains(txt, "<th>Orders</th>") {
+			t.Errorf("chunk %d missing column header: %s", i, txt)
+		}
+		if !strings.Contains(txt, label) {
+			t.Errorf("chunk %d missing row label %q: %s", i, label, txt)
+		}
+		for _, other := range labels {
+			if other != label && strings.Contains(txt, other) {
+				t.Errorf("chunk %d unexpectedly contains %q: %s", i, other, txt)
+			}
+		}
+	}
+}
+
 // TestTableChunker_HeaderOriginRowspanDoesNotLeak: a vertical merge mastered
 // on the header is a column label, not a value. The table view must leave the
 // data slot empty instead of stamping the header text into the row chunk.

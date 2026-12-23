@@ -98,6 +98,71 @@ func TestParseTableHTMLNoThTreatsFirstRowAsHeader(t *testing.T) {
 	}
 }
 
+// TestParseTableHTMLFirstRowFallbackIsScopedToFirstRow pins the fallback
+// decision to the first row's own cells: a row-scoped <th> in a later data
+// row, a <tfoot> row, or another table in the same fragment must not suppress
+// the first-row column header.
+func TestParseTableHTMLFirstRowFallbackIsScopedToFirstRow(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+		want int
+	}{
+		{
+			name: "row header in a later data row",
+			html: `<table><tr><td>Name</td><td>Value</td></tr>` +
+				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			want: 1,
+		},
+		{
+			name: "row header in tfoot",
+			html: `<table><tr><td>Name</td><td>Value</td></tr>` +
+				`<tr><td>A</td><td>1</td></tr>` +
+				`<tfoot><tr><th scope="row">Total</th><td>1</td></tr></tfoot></table>`,
+			want: 1,
+		},
+		{
+			name: "two tables, second has a row header",
+			html: `<table><tr><td>Name</td><td>Value</td></tr>` +
+				`<tr><td>A</td><td>1</td></tr></table>` +
+				`<table><tr><th scope="row">B</th><td>2</td></tr></table>`,
+			want: 1,
+		},
+		{
+			name: "first row itself is row-scoped",
+			html: `<table><tr><th scope="row">A</th><td>1</td></tr>` +
+				`<tr><th scope="row">B</th><td>2</td></tr></table>`,
+			want: 0,
+		},
+		{
+			name: "row scope with mixed case and whitespace",
+			html: `<table><tr><th scope="  RoW ">A</th><td>1</td></tr>` +
+				`<tr><td>B</td><td>2</td></tr></table>`,
+			want: 0,
+		},
+		{
+			name: "scope=col marks a column header",
+			html: `<table><tr><th scope="col">Name</th><th scope="col">Value</th></tr>` +
+				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			want: 1,
+		},
+		{
+			name: "unscoped th marks a column header",
+			html: `<table><tr><th>Name</th><th>Value</th></tr>` +
+				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			want: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			td := mustParse(t, tc.html)
+			if td.HeaderRows != tc.want {
+				t.Fatalf("HeaderRows = %d, want %d", td.HeaderRows, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseTableHTMLEmpty(t *testing.T) {
 	td := mustParse(t, `<table></table>`)
 	if len(td.CellTexts()) != 0 {

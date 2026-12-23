@@ -29,11 +29,20 @@ import (
 )
 
 // ParseTableHTML extracts a structured TableData from table markup. It mirrors
-// the legacy chunker behaviour (html_rows.go tableRowsWithHeader): each <tr>
-// becomes one row, each direct <td>/<th> one cell, a row carrying a <th> cell
-// is a header row, <br> becomes a newline, inert elements
+// the legacy chunker extraction: each <tr> becomes one row, each direct
+// <td>/<th> one cell, <br> becomes a newline, inert elements
 // (script/style/noscript/template) are skipped, and a nested table's text is
 // folded into the enclosing cell (the nested <tr> does NOT become a row).
+//
+// A <th> without a row/rowgroup scope (or with scope="col") marks a column
+// header row; <th scope="row"> and <th scope="rowgroup"> label data rows and
+// do not. When no column header was found, the first row is used as the header
+// unless that first row itself carries a row-scoped <th>.
+//
+// Limitation: a rowgroup label is kept with its own data row, but is not
+// propagated into later parts when a table is split across chunks. Detecting
+// row-group boundaries in TableData and carrying the label forward requires
+// splitter support and is tracked separately.
 //
 // Unlike the legacy extractor, ParseTableHTML now honours colspan/rowspan:
 // a merged cell keeps its text on the origin slot (ColSpan/RowSpan > 1) and
@@ -52,7 +61,10 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	}
 	var rows [][]CellInput
 	var headerFlags []bool
-	var hasRowHeader bool
+	// rowScopedFlags[i] reports whether rows[i] contains a row/rowgroup-scoped
+	// <th>. Only the first entry decides the first-row fallback; <tfoot> rows
+	// are appended as false so they cannot affect it.
+	var rowScopedFlags []bool
 	var caption string
 	// A <tfoot> shows below the body wherever the markup puts it, and HTML 4
 	// required it before <tbody>, so its rows are collected apart and placed
@@ -77,6 +89,7 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			}
 			rows = append(rows, footRows...)
 			headerFlags = append(headerFlags, footFlags...)
+			rowScopedFlags = append(rowScopedFlags, make([]bool, len(footRows))...)
 			footRows, footFlags = nil, nil
 			return
 		}
@@ -91,11 +104,12 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 		if isHTMLElement(n, "tr") {
 			var cells []CellInput
 			hasColumnHeader := false
+			rowHasScopedHeader := false
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				if isHTMLElement(c, "td") || isHTMLElement(c, "th") {
 					if isHTMLElement(c, "th") {
 						if isScopedRowHeader(c) {
-							hasRowHeader = true
+							rowHasScopedHeader = true
 						} else {
 							hasColumnHeader = true
 						}
@@ -114,6 +128,7 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			}
 			rows = append(rows, cells)
 			headerFlags = append(headerFlags, hasColumnHeader)
+			rowScopedFlags = append(rowScopedFlags, rowHasScopedHeader)
 			// Do not recurse into the row's cells: a nested <table> inside a
 			// cell is folded into that cell's text by cellText, not parsed as
 			// a separate row.
@@ -126,14 +141,19 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	walk(doc)
 	rows = append(rows, footRows...)
 	headerFlags = append(headerFlags, footFlags...)
-	// Explicit row headers provide labels without establishing a column header.
-	return buildTableData(rows, headerFlags, caption, !hasRowHeader), nil
+	rowScopedFlags = append(rowScopedFlags, make([]bool, len(footRows))...)
+	// Scope the fallback suppression to the first row itself: a row-scoped <th>
+	// in a later data row, a <tfoot> row, or another table in the same fragment
+	// must not disable the first-row fallback for a real column header.
+	fallbackToFirstRow := len(rowScopedFlags) == 0 || !rowScopedFlags[0]
+	return buildTableData(rows, headerFlags, caption, fallbackToFirstRow), nil
 }
 
 // BuildTableData assembles the canonical TableData from collected cell rows,
 // per-row header flags and a caption. It owns the header-row count (leading
 // consecutive run, defaulting to 1 when the table has any rows) and the shared
-// grid normalization (buildGrid). The deepdoc direct converter (ToTableData) uses this default.
+// grid normalization (buildGrid). ToTableData, office_table_render.go and
+// docx_ir.go use this default.
 //
 // ColSpan/RowSpan inputs are clamped to [1, max] to match ParseTableHTML's
 // attribute parser and to keep a hostile or malformed span from driving a
