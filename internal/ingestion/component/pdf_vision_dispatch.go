@@ -1706,9 +1706,15 @@ var resolvePaddleOCRModelForDispatch = defaultResolvePaddleOCRModelForDispatch
 
 func defaultResolvePaddleOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	if strings.TrimSpace(modelID) != "" && !strings.Contains(modelID, "@") {
+		if db == nil {
+			return nil, "", "", nil, fmt.Errorf("selected PaddleOCR model requires a database")
+		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
 			return nil, "", "", nil, err
+		}
+		if resolved.instance.ProviderID != resolved.model.ProviderID {
+			return nil, "", "", nil, fmt.Errorf("PaddleOCR instance does not belong to the model provider")
 		}
 		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}

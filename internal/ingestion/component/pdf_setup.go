@@ -80,6 +80,15 @@ func (b backendSelector) isUUIDProbeCandidate() bool {
 	return candidate != "" && !parser.IsPDFParseMethod(candidate)
 }
 
+// The engine is already known. Pass the ID to the authorized resolver even
+// if a provider probe would fail. Names and composites keep their own routes.
+func (b backendSelector) explicitPaddleOCRModelID() string {
+	if b.methodLower() != "paddleocr" || !b.isUUIDProbeCandidate() || strings.Contains(b.setup.Layout, "@") {
+		return ""
+	}
+	return strings.TrimSpace(b.setup.Layout)
+}
+
 // modelRef builds the model reference handed to a backend resolver. A
 // resolved UUID always wins; a composite selector is forwarded only for
 // backends that accept it (PaddleOCR deliberately accepts UUIDs only).

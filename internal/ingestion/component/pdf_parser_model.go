@@ -67,6 +67,10 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		return parser.ParseResult{}, false, nil
 	}
 	composite := strings.Contains(selector, "@")
+	if !composite && strings.EqualFold(method, "paddleocr") {
+		// Let the dedicated resolver authorize the ID before any model lookup.
+		return parser.ParseResult{}, false, nil
+	}
 	engine := ""
 	modelName, instanceName, providerName := "", "", ""
 	if composite {
