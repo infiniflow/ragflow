@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"ragflow/internal/utility"
 	"sort"
 	"strings"
 	"time"
@@ -94,7 +93,7 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 		return nil, nil
 	}
 
-	// Try flexible ISO 8601 / RFC3339 parsing first (PR #16483).
+	// Try flexible ISO 8601 / RFC3339 parsing first.
 	if strings.Contains(value, "T") {
 		parsed, err := common.ParseISO8601(value)
 		if err != nil {
@@ -312,7 +311,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		SessionID:      req.SessionID,
 		UserID:         req.UserID,
 		NoHistory:      req.NoHistory,
-		HistoryOptions: sessionHistoryOptions(dao.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
+		HistoryOptions: sessionHistoryOptions(entity.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
 		Keywords:       req.Keywords,
 		FromDate:       fromDate,
 		ToDate:         toDate,
@@ -336,7 +335,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 }
 
 // GetAgentSession fetches a single conversation belonging to agentID.
-func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...dao.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
+func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
 	if sessionID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("session_id is required")
 	}
@@ -586,7 +585,7 @@ func normalizeAgentTags(rawTags interface{}) (string, error) {
 	normalized := make([]string, 0, len(cleaned))
 	used := 0
 	for _, tag := range cleaned {
-		tag = utility.TruncateRunes(tag, agentTagMaxLen)
+		tag = common.TruncateRunes(tag, agentTagMaxLen)
 		key := strings.ToLower(tag)
 		if _, ok := seen[key]; ok {
 			continue

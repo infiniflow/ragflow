@@ -782,7 +782,6 @@ export function useFetchDatasetStructureGraph(kind: string, keywords?: string) {
             trimmedKeywords,
           )
         : DatasetStructureKeys.kind(knowledgeBaseId, kind),
-      initialData: null,
       enabled,
       gcTime: 0,
       placeholderData: keepPreviousData,

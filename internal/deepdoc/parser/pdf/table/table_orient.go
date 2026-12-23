@@ -42,8 +42,7 @@ func ocrBoxToPts(b pdf.OCRBox) [4]util.Pt {
 }
 
 // EvaluateTableOrientation tests 4 rotation angles (0/90/180/270) and picks
-// the best orientation based on OCR recognition confidence, matching Python's
-// pdf_parser.py:367 _evaluate_table_orientation().
+// the best orientation based on OCR recognition confidence.
 //
 // For each angle the table image is rotated and recognized; the combined score
 // is avg_conf * (1 + 0.1*min(regions, 50)/50). Recognition legibility is the
@@ -55,8 +54,6 @@ func ocrBoxToPts(b pdf.OCRBox) [4]util.Pt {
 //
 // Absolute threshold: non-0° wins only if its combined score exceeds 0° by
 // more than 0.2 AND the 0° score is below 0.8.
-//
-// Python: pdf_parser.py:367 _evaluate_table_orientation()
 func EvaluateTableOrientation(ctx context.Context, tableImg image.Image, doc pdf.DocAnalyzer) (bestAngle int, bestImg image.Image, scores map[int]float64) {
 	rotations := []struct {
 		angle int
@@ -83,16 +80,14 @@ func EvaluateTableOrientation(ctx context.Context, tableImg image.Image, doc pdf
 			}
 		}
 
-		// Score by recognition confidence (legibility), matching Python's
-		// _evaluate_table_orientation: avg_conf * (1 + 0.1*min(regions,50)/50).
+		// Score by recognition confidence (legibility):
+		// avg_conf * (1 + 0.1*min(regions,50)/50).
 		//
-		// Python's OCR.__call__ runs DETECTION first and then recognizes each
-		// detected text line, so regions = number of lines and avg_conf is the
-		// mean over lines. We must mirror that: call OCRDetect to find the
-		// table's text lines, warp-crop each line, and recognize it
-		// individually. Sending the whole table image to a single rec call
-		// (as the previous implementation did) treats the entire table as one
-		// line, collapsing regions to 1 and yielding a degenerate score.
+		// Call OCRDetect first to find the table's text lines, warp-crop each
+		// line, and recognize it individually so regions = number of lines and
+		// avg_conf is the mean over lines. Sending the whole table image to a
+		// single rec call treats the entire table as one line, collapsing
+		// regions to 1 and yielding a degenerate score.
 		// This helper calls the analyzer directly (not through a Parser
 		// wrapper), so it must acquire the process inference slot itself.
 		// One slot per OCR call, matching the wrapper contract; a cancelled
@@ -122,9 +117,8 @@ func EvaluateTableOrientation(ctx context.Context, tableImg image.Image, doc pdf
 			}
 			// Average the line's recognized texts first, then count the line
 			// as one region. This keeps regions == number of detected lines
-			// (matching Python's len(texts) in the normal one-text-per-line
-			// case) and avoids inflating the bonus term if a single warped
-			// line is recognized as multiple text fragments.
+			// and avoids inflating the bonus term if a single warped line is
+			// recognized as multiple text fragments.
 			var lineConf float64
 			for _, t := range texts {
 				lineConf += t.Confidence
@@ -156,9 +150,8 @@ func EvaluateTableOrientation(ctx context.Context, tableImg image.Image, doc pdf
 	}
 
 	// Absolute threshold: only accept non-0° if its combined score exceeds
-	// 0° by more than 0.2 AND the 0° score is below 0.8. Mirrors Python's
-	// `score_0 is not None` (not score_0 > 0): when 0° has no recognized text
-	// (score_0 == 0) the margin clause still gates acceptance.
+	// 0° by more than 0.2 AND the 0° score is below 0.8. When 0° has no
+	// recognized text (score0 == 0), the margin clause still gates acceptance.
 	score0 := scores[0]
 	if bestAngle != 0 {
 		if !(bestScore-score0 > 0.2 && score0 < 0.8) {

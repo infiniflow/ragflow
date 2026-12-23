@@ -996,7 +996,7 @@ func extractTagFeasMap(v interface{}) map[string]float64 {
 		return out
 	case []interface{}:
 		// The Infinity backend stores tag_feas as an array of single-key
-		// objects so its rankfeatures analyzer can invert the value (#22454);
+		// objects so its rankfeatures analyzer can invert the value;
 		// fold that shape back here for callers that read the raw column.
 		out := make(map[string]float64, len(t))
 		for _, entry := range t {

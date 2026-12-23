@@ -46,3 +46,7 @@ func (*PipelineExecutor) configurePreview() {}
 // it was before.
 func recordWikiActiveVersion(context.Context, knowledge_compile.WikiDirtyRequest, []kc.WikiMapActiveState) {
 }
+
+func (*PipelineExecutor) prepareRecordChunks(context.Context, []map[string]any) error {
+	return nil
+}

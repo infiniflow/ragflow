@@ -635,8 +635,22 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 				return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 			}
 			if len(fileIDs) > 0 {
-				if err := tx.Unscoped().Where("id IN ? AND source_type = ?", fileIDs, string(entity.FileSourceKnowledgebase)).Delete(&entity.File{}).Error; err != nil {
-					return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+				var files []entity.File
+				if err := tx.Where("id IN ?", fileIDs).Find(&files).Error; err != nil {
+					return fmt.Errorf("load dataset files for %s: %w", kb.ID, err)
+				}
+				generatedIDs := make([]string, 0, len(files))
+				for _, file := range files {
+					if file.SourceType == string(entity.FileSourceKnowledgebase) || dao.IsMirrorRow(&file) {
+						generatedIDs = append(generatedIDs, file.ID)
+					}
+				}
+				if len(generatedIDs) > 0 {
+					if err := tx.Unscoped().Where("id IN ?", generatedIDs).
+						Where("NOT EXISTS (SELECT 1 FROM file2document WHERE file2document.file_id = file.id)").
+						Delete(&entity.File{}).Error; err != nil {
+						return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+					}
 				}
 			}
 			if err := tx.Where("id IN ?", docIDs).Delete(&entity.Document{}).Error; err != nil {
@@ -644,16 +658,60 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 			}
 		}
 
-		// Delete the KB folder file record.
+		// Keep surviving children's ancestry: local blob buckets use the parent folder ID.
+		var folders []entity.File
+		if err := tx.Where("type = ? AND dataset_id = ? AND tenant_id = ?", "folder", kb.ID, kb.TenantID).Find(&folders).Error; err != nil {
+			return fmt.Errorf("load dataset folders for %s: %w", kb.ID, err)
+		}
+		if len(folders) > 0 {
+			parents := make(map[string]string, len(folders))
+			folderIDs := make([]string, 0, len(folders))
+			for _, folder := range folders {
+				parents[folder.ID] = folder.ParentID
+				folderIDs = append(folderIDs, folder.ID)
+			}
+			var survivingParents []string
+			if err := tx.Model(&entity.File{}).Where("parent_id IN ? AND id NOT IN ?", folderIDs, folderIDs).Distinct().Pluck("parent_id", &survivingParents).Error; err != nil {
+				return fmt.Errorf("load surviving dataset children for %s: %w", kb.ID, err)
+			}
+			retained := make(map[string]bool)
+			for _, parentID := range survivingParents {
+				for {
+					next, bound := parents[parentID]
+					if !bound || retained[parentID] {
+						break
+					}
+					retained[parentID] = true
+					parentID = next
+				}
+			}
+			retainedIDs := make([]string, 0, len(retained))
+			for id := range retained {
+				retainedIDs = append(retainedIDs, id)
+			}
+			if len(retainedIDs) > 0 {
+				if err := tx.Model(&entity.File{}).Where("id IN ?", retainedIDs).Updates(map[string]interface{}{
+					"dataset_id": nil, "source_type": "", "source_identity": nil, "source_locator": nil,
+				}).Error; err != nil {
+					return fmt.Errorf("retain dataset folder ancestry for %s: %w", kb.ID, err)
+				}
+			}
+		}
+
+		// Delete generated folders that no longer have surviving children.
 		if err := tx.Unscoped().
-			Where("source_type = ? AND type = ? AND name = ? AND tenant_id = ?",
-				string(entity.FileSourceKnowledgebase), "folder", kb.Name, kb.TenantID).
+			Where("type = ? AND dataset_id = ? AND tenant_id = ?",
+				"folder", kb.ID, kb.TenantID).
 			Delete(&entity.File{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
 
+		// Delete first to serialize timer writes on the dataset row before cleanup.
 		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		}
+		if err := deleteDatasetAvailabilityTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset availability: %w", err)
 		}
 		// The recorded metadata field types are scoped to this dataset: nothing can
 		// write against them once its row is gone, and a dataset recreated under the
@@ -728,8 +786,17 @@ func deleteDatasetConnectorBindingsTx(ctx context.Context, tx *gorm.DB, kbID str
 		// deleted) and that keep a task pointed at a dataset that no longer
 		// exists.
 		sourceType := "filesystem/" + connectorID
+		var linkedDocuments int64
+		if err := tx.Model(&entity.Document{}).Where("source_type = ?", sourceType).Count(&linkedDocuments).Error; err != nil {
+			return err
+		}
+		if linkedDocuments > 0 {
+			continue
+		}
 		if err := tx.WithContext(ctx).Unscoped().
-			Where("source_type = ?", sourceType).Delete(&entity.File{}).Error; err != nil {
+			Where("source_type = ?", sourceType).
+			Where("NOT EXISTS (SELECT 1 FROM file2document WHERE file2document.file_id = file.id)").
+			Delete(&entity.File{}).Error; err != nil {
 			return err
 		}
 		if err := tx.WithContext(ctx).

@@ -80,6 +80,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"go.uber.org/zap"
@@ -482,7 +484,7 @@ func (c *ParserComponent) Outputs() map[string]string {
 // backends (e.g. internal/deepdoc/parser/pdf fans out one worker
 // per page and assembles the results in page order), so this
 // component does no goroutine fan-out of its own.
-func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (out map[string]any, retErr error) {
 	// 1. Decode the binary input.
 	ctx, binary, err := readParserBinary(ctx, db, inputs)
 	if err != nil {
@@ -491,6 +493,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	docID, _ := inputs["doc_id"].(string)
 	filename := parserInputName(inputs, docID)
 	setups := c.setups
+	var parsedPages atomic.Int64
 
 	// Inject run-level metadata from Globals into inputs so media
 	// dispatch branches (audio/image/video) can resolve tenant_id.
@@ -539,7 +542,6 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if visionErr != nil {
 		return nil, visionErr
 	}
-
 	var handledMedia bool
 	if !handledVision {
 		// Video dispatch: IMAGE2TEXT vision chat.
@@ -566,16 +568,56 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			return nil, visionErr
 		}
 	}
+	parseSucceeded := false
+	var parseBilling *billing.Service
+	var parseHoldID string
 	if !handledVision && !handledMedia && !handledImage && !handledAudio {
 		if selectionErr != nil && fileTypeExt != utility.FileTypeOTHER {
 			return nil, fmt.Errorf("parser: resolve %q: %w", fileTypeExt, selectionErr)
+		}
+		var holdErr error
+		parseBilling, parseHoldID, holdErr = c.beginParseBilling(ctx, inputs, binary, fileTypeExt, docID)
+		if holdErr != nil {
+			return nil, holdErr
+		}
+		if parseHoldID != "" {
+			defer func() {
+				finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				if parseSucceeded && retErr == nil {
+					if _, finalizeErr := parseBilling.FinalizeParseHold(finalizeCtx, parseHoldID, true); finalizeErr != nil {
+						out = nil
+						retErr = finalizeErr
+					}
+					return
+				}
+				if isParseCanceled(ctx, retErr) {
+					pageCount := parsedPages.Load()
+					if metaCount := parserPageCount(dispatched.File); metaCount > pageCount {
+						pageCount = metaCount
+					}
+					if pageCount > 0 {
+						if _, finalizeErr := parseBilling.FinalizeParseHoldPages(finalizeCtx, parseHoldID, pageCount); finalizeErr != nil {
+							common.WarnCtx(ctx, "parser: settle canceled parse hold failed",
+								zap.String("hold_id", parseHoldID), zap.Int64("pages", pageCount), zap.Error(finalizeErr))
+						}
+						return
+					}
+				}
+				if _, finalizeErr := parseBilling.FinalizeParseHold(finalizeCtx, parseHoldID, false); finalizeErr != nil {
+					common.WarnCtx(ctx, "parser: release parse points hold failed",
+						zap.String("hold_id", parseHoldID), zap.Error(finalizeErr))
+				}
+			}()
 		}
 		langHint, _ := getString(inputs, "lang")
 		configureParserLanguage(fileParser, langHint)
 		tenantIDForResolver, _ := getString(inputs, "tenant_id")
 		instanceIDForResolver := deepdocInstanceRefFromSetup(setups["pdf"])
 		attachDeepDocResolverHook(ctx, fileParser, db, tenantIDForResolver, instanceIDForResolver)
-		dispatched = dispatchParse(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin)
+		dispatched = dispatchParseWithPageObserver(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin, func(done int) {
+			parsedPages.Store(int64(done))
+		})
 		if dispatched.Err == nil && ctx.Err() == nil {
 			pageWin.Report(ctx, 1.0)
 		}
@@ -604,37 +646,15 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		if enhanceErr != nil {
 			return nil, enhanceErr
 		}
-	} else {
-		// Enhancement skipped entirely (disabled or non-PDF media handled):
-		// still strip the transient backend-description marker so it never
-		// reaches the chunker.
-		dispatched = stripBackendDescribedResult(dispatched)
 	}
 	reportParserWarnings(ctx, dispatched.Warnings)
 
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("parser: %w", err)
+		wrapped := fmt.Errorf("parser: %w", err)
+		return nil, wrapped
 	}
 	lang, _ := getString(inputs, "lang")
-	out := buildParserOutputs(ctx, dispatched, filename, binary, lang)
-
-	// Parse billing: DeepDOC PDFs are metered per page after a successful
-	// parse. A shortage fails the run, matching the hold contract
-	if tenantID, _ := getString(inputs, "tenant_id"); tenantID != "" && docID != "" && fileTypeExt == utility.FileTypePDF {
-		if pdfSetup, ok := c.setups["pdf"]; ok {
-			if method, _ := pdfSetup["parse_method"].(string); strings.Contains(strings.ToUpper(method), "DEEPDOC") {
-				if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-					if runKey := parseRunKey(ctx); runKey != "" {
-						if pageCount := parserPageCount(dispatched.File); pageCount > 0 {
-							if chargeErr := billingService.ChargeParsedDocument(ctx, tenantID, docID, runKey, pageCount, true); chargeErr != nil {
-								return nil, chargeErr
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+	out = buildParserOutputs(ctx, dispatched, filename, binary, lang)
 	out["file_type"] = string(fileTypeExt)
 	// Forward the storage references so a downstream chunker can
 	// re-acquire the source PDF and crop section images on demand,
@@ -659,6 +679,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// Progress (_created_time / _elapsed_time stamping, start/done
 	// callbacks) is owned by the canvas framework (realComponentBody),
 	// not by this component, so we return the work result directly.
+	parseSucceeded = true
 	return out, nil
 }
 
@@ -783,6 +804,53 @@ func init() {
 		})
 }
 
+func isParseCanceled(ctx context.Context, err error) bool {
+	if !errors.Is(err, context.Canceled) && ctx.Err() != context.Canceled {
+		return false
+	}
+	return errors.Is(context.Cause(ctx), common.ErrTaskCanceledByUser)
+}
+
+// beginParseBilling reserves DeepDOC PDF parse points before the parser starts
+// doing work. A shortage fails the run immediately instead of after parsing.
+func (c *ParserComponent) beginParseBilling(ctx context.Context, inputs map[string]any, binary []byte, fileTypeExt utility.FileType, docID string) (*billing.Service, string, error) {
+	if fileTypeExt != utility.FileTypePDF || docID == "" {
+		return nil, "", nil
+	}
+	service := billing.Get()
+	if service == nil || !service.Enabled() {
+		return nil, "", nil
+	}
+	tenantID, _ := getString(inputs, "tenant_id")
+	if tenantID == "" {
+		return nil, "", nil
+	}
+	pdfSetup, ok := c.setups["pdf"]
+	if !ok {
+		return nil, "", nil
+	}
+	method, _ := pdfSetup["parse_method"].(string)
+	if !strings.Contains(strings.ToUpper(method), "DEEPDOC") {
+		return nil, "", nil
+	}
+	runKey := parseRunKey(ctx)
+	if runKey == "" {
+		return nil, "", nil
+	}
+	pageCount := int64(parser.PDFPageCount(ctx, binary))
+	if pageCount <= 0 {
+		return nil, "", nil
+	}
+	holdID, err := service.BeginParseHold(ctx, tenantID, docID, runKey, pageCount, true)
+	if err != nil {
+		return nil, "", err
+	}
+	if holdID == "" {
+		return nil, "", nil
+	}
+	return service, holdID, nil
+}
+
 // parserPageCount extracts page_count from parser metadata.
 func parserPageCount(file map[string]any) int64 {
 	if file == nil {
@@ -800,13 +868,20 @@ func parserPageCount(file map[string]any) int64 {
 	}
 }
 
-// parseRunKey returns the billing identity of this parse attempt. The ingestion
-// task id is stable across checkpoint resume and component replay, so a retried
-// run charges once; only runs without a task scope fall back to a fresh id.
+// parseRunKey returns the billing identity of this parse attempt. The run id
+// changes when a failed task is retried, so the retry gets a fresh hold key;
+// the task id keeps the key shared across replay within one run.
 func parseRunKey(ctx context.Context) string {
-	if taskID := globals.TaskID(ctx); taskID != "" {
+	taskID := globals.TaskID(ctx)
+	runID := globals.RunID(ctx)
+	switch {
+	case taskID != "" && runID != "":
+		return "task:" + taskID + ":run:" + runID
+	case runID != "":
+		return "run:" + runID
+	case taskID != "":
 		return "task:" + taskID
 	}
-	// Metering requires a stable ingestion-task identity.
+	// Metering requires a stable ingestion-task or run identity.
 	return ""
 }

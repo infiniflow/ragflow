@@ -79,11 +79,12 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 
 	// Prefer the structured IR, which office_oxide recovers table
 	// (and list) structure for. Emitting structured sections lets the chunker
-	// render tables as HTML (#20918) instead of losing them to plain text — the
-	// legacy path flattened the whole document (tables included) into a single
-	// text item. Fall back to the flattened text only when the IR yields no
-	// usable sections, so a document whose IR is empty/unusable still keeps its
-	// content (PlainText / ToMarkdown) rather than silently producing 0 chunks.
+	// render tables as HTML instead of losing them to plain text — the
+	// flattened path collapses the whole document (tables included) into a
+	// single text item. Fall back to the flattened text only when the IR yields
+	// no usable sections, so a document whose IR is empty/unusable still keeps
+	// its content (PlainText / ToMarkdown) rather than silently producing 0
+	// chunks.
 	if strings.TrimSpace(irJSON) != "" {
 		var sink *officeMediaSink
 		if !p.textOnly {
@@ -156,7 +157,7 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 // document. office_oxide exposes three text views (documented on the cgo
 // OpenAndExtract contract):
 //   - ToIRJSON: a structured DocumentIR, flattened to plain text via
-//     flattenDocIR. Recovers table structure (office_oxide/go v0.1.9, #116)
+//     flattenDocIR. Recovers table structure (office_oxide/go v0.1.9)
 //     and, when the reader surfaces them, list structure.
 //   - ToMarkdown: paragraphs separated by blank lines.
 //   - PlainText: the raw concatenated text.

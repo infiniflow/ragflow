@@ -152,6 +152,55 @@ func TestWikipedia_ParseResults(t *testing.T) {
 	}
 }
 
+func TestWikipedia_InvokableRunMediaWikiEnvelope(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantError string
+	}{
+		{
+			name:      "provider error",
+			body:      `{"error":{"code":"search-error","info":"Search error has occurred"}}`,
+			wantError: "search-error",
+		},
+		{
+			name: "no matches",
+			body: `{"batchcomplete":""}`,
+		},
+		{
+			name: "nonfatal warning",
+			body: `{"batchcomplete":"","warnings":{"query":{"*":"Non-fatal warning"}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+			out, err := NewWikipediaToolWith(helper).InvokableRun(t.Context(), `{"query":"red panda"}`)
+			var result wikipediaEnvelope
+			if decodeErr := json.Unmarshal([]byte(out), &result); decodeErr != nil {
+				t.Fatalf("decode output: %v (raw=%s)", decodeErr, out)
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || result.Error != err.Error() {
+					t.Fatalf("want MediaWiki %q error in return value and _ERROR, got out=%s, err=%v", tc.wantError, out, err)
+				}
+				return
+			}
+			if err != nil || result.Error != "" || result.Results == nil || len(result.Results) != 0 {
+				t.Fatalf("want empty success, got out=%s, err=%v", out, err)
+			}
+		})
+	}
+}
+
 // rewriteHostTransport returns a RoundTripper that rewrites the request
 // host to the given test server URL. Used to point the hard-coded
 // en.wikipedia.org endpoint at a httptest.Server without changing the

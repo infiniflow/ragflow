@@ -128,7 +128,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 		t.Fatal(err)
 	}
 	session := &entity.ChatSession{ID: "session", DialogID: chat.ID, Source: entity.ChatSessionSourceNormal, UserID: sptr("user"), Message: json.RawMessage(`[{"role":"assistant","content":"Hello"}]`)}
-	store := dao.NewChatSessionDAO()
+	store := NewChatSessionHistoryStore()
 	if err := store.Create(t.Context(), db, session); err != nil {
 		t.Fatal(err)
 	}

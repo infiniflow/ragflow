@@ -35,10 +35,11 @@ import (
 // navigation uses the same root-cluster count the nav view displays.
 func (s *DatasetArtifactService) CompilationPresence(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) (map[string]bool, error) {
 	presence := map[string]bool{
-		"wiki":    false,
-		"tree":    false,
-		"graph":   false,
-		"mindmap": false,
+		"wiki":     false,
+		"tree":     false,
+		"graph":    false,
+		"mindmap":  false,
+		"ontology": false,
 	}
 	for kind := range additionalDatasetStructureKinds {
 		presence[kind] = false
@@ -61,6 +62,10 @@ func (s *DatasetArtifactService) CompilationPresence(ctx context.Context, tenant
 		return nil, err
 	}
 	presence["mindmap"], err = s.hasDatasetStructureWithSourceAccess(ctx, tenantID, datasetID, "mind_map", canAccess)
+	if err != nil {
+		return nil, err
+	}
+	presence["ontology"], err = s.hasDatasetStructureWithSourceAccess(ctx, tenantID, datasetID, "ontology", canAccess)
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +107,13 @@ func (s *DatasetArtifactService) hasDatasetStructureWithSourceAccess(ctx context
 		return false, nil
 	}
 	req := types.ChunkGroupRequest{
-		IndexName: wikiIndexName(tenantID),
+		IndexName: WikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter: map[string]any{
-			"knowledge_graph_kwd": []string{"entity"},
-			"scope_kwd":           []string{"dataset"},
-			"compile_kwd":         []string{types.CanonicalCompilationKind(resolved)},
+			"type_kwd":    []string{"entity"},
+			"scope_kwd":   []string{"dataset"},
+			"compile_kwd": []string{types.CanonicalCompilationKind(resolved)},
 		},
 	}
 	return s.hasReadableSourceGroup(ctx, req, canAccess)

@@ -34,6 +34,7 @@ const TitleKeyMap: Record<EmptyStateType, string> = {
   [ViewMode.Skills]: 'knowledgeCompilation.noSkills',
   [ViewMode.Graph]: 'knowledgeCompilation.noStructureGraph',
   [ViewMode.MindMap]: 'knowledgeCompilation.noStructureMindmap',
+  [ViewMode.Ontology]: 'knowledgeCompilation.noOntologyInstances',
   ...EmptyStateTitleKeyMap,
 };
 

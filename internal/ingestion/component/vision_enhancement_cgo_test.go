@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
@@ -500,5 +501,26 @@ func TestVisionCropImage_CanceledParentDoesNotRetrySource(t *testing.T) {
 	}
 	if fetchCalls != 1 {
 		t.Fatalf("source fetch calls = %d, want one; canceled parent must prevent retries", fetchCalls)
+	}
+}
+
+type regionVisionEngine struct{ mockVisionEngine }
+
+func (e regionVisionEngine) RenderRegion(_ int, _ float64, clip image.Rectangle) (*image.RGBA, error) {
+	return image.NewRGBA(clip.Sub(clip.Min)), nil
+}
+
+func TestVisionCropImage_RegionOnOversizedPDF(t *testing.T) {
+	calls := 0
+	engine := regionVisionEngine{mockVisionEngine{pageWidth: 10148, pageHeight: 1218, renderCalls: &calls}}
+	c := &visionPDFCropper{invocationCtx: t.Context(), initialized: true, engine: engine}
+	result, err := c.Crop(t.Context(), cgoPositions())
+	if err != nil || result == nil || result.Raster == nil || result.Raster.Bounds().Dx() > 300 || calls != 0 {
+		t.Fatalf("expected a local PDF crop, calls=%d err=%v", calls, err)
+	}
+	f := pdfFigureCropper{engine: engine, pages: util.NewPageCache(1)}
+	pos, _ := pdfSourcePositions(cgoPositions())
+	if b, err := f.crop(t.Context(), nil, pos); err != nil || len(b) == 0 || calls != 0 {
+		t.Fatalf("missing figure, calls=%d err=%v", calls, err)
 	}
 }
