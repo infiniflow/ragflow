@@ -696,7 +696,14 @@ class RAGFlowPdfParser:
         column components are passed through as-is.
         """
         row_pat = re.compile(r".* (row|header)$")
+        # Column-header and projected-row-header components are structural
+        # regions the table assembly consumes separately; folding one into a
+        # data row would delete the header from the cell list.
+        structural_pat = re.compile(r".* (column header|row header)$")
         col_pat = re.compile(r"table column$")
+
+        def is_row_band(comp):
+            return bool(row_pat.match(comp["label"])) and not structural_pat.match(comp["label"])
 
         groups = {}
         for idx, c in enumerate(tb_cpns):
@@ -706,10 +713,10 @@ class RAGFlowPdfParser:
         for key in sorted(groups, key=lambda k: (k[0] is None, k[0], str(k[1]))):
             comps = [tb_cpns[i] for i in groups[key]]
             row_comps = sorted(
-                (c for c in comps if row_pat.match(c["label"])),
+                (c for c in comps if is_row_band(c)),
                 key=lambda c: (c["top"], c["x0"]),
             )
-            other_comps = [c for c in comps if not row_pat.match(c["label"])]
+            other_comps = [c for c in comps if not is_row_band(c)]
             cols = sorted(
                 (c for c in comps if col_pat.match(c["label"])),
                 key=lambda c: c["x0"],

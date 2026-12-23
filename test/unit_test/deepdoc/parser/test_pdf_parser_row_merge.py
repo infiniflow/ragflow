@@ -289,3 +289,22 @@ def test_gridline_keeps_compact_single_line_rows(pdf_parser_module):
 
 def _rows_only(comps):
     return sorted((c for c in comps if c["label"] == "table row"), key=lambda c: c["top"])
+
+
+def test_header_components_are_not_row_bands(pdf_parser_module):
+    """Column-header and projected-row-header components are structural regions
+    the assembly consumes separately, so the merge leaves them alone instead of
+    folding them into a data row and deleting the header."""
+    header = {"label": "table column header", "top": 90, "bottom": 100, "x0": 57, "x1": 555, "score": 0.9, "pn": 0, "layoutno": "table-0"}
+    projected = {"label": "table projected row header", "top": 100, "bottom": 120, "x0": 57, "x1": 118, "score": 0.8, "pn": 0, "layoutno": "table-0"}
+    rows = [_row(100, 120), _row(120, 140)]
+    boxes = [
+        _text(103, 112, 60, 110),
+        _text(103, 112, 130, 280),
+        _text(123, 132, 60, 110),
+        _text(123, 132, 130, 280),
+    ]
+    out = pdf_parser_module.RAGFlowPdfParser._merge_continuation_row_components([header, projected] + rows + COLS, boxes)
+    labels = [c["label"] for c in out]
+    assert labels.count("table column header") == 1
+    assert labels.count("table projected row header") == 1
