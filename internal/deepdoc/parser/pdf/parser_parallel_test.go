@@ -22,9 +22,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -34,7 +36,6 @@ import (
 
 	"ragflow/internal/common"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
-	"ragflow/internal/utility"
 )
 
 type recordingAnalyzer struct {
@@ -77,86 +78,41 @@ func (r *recordingAnalyzer) lastDetectSize() (int, int, bool) {
 
 // ── Page-parallel regression tests ───────────────────────────────────────
 
-// makeMultiPageEngine builds a MockEngine with 1 page worth of embedded
-// chars per page so the unified processPage path lands on the
-// ocrMergeChars strategy.
-
-// runPageWorkersForTest drives the shared page worker pool directly so the
-// concurrency regression tests can observe pageResult artifacts. It uses the
-// same parsePageViaParser worker as production.
-func (p *Parser) runPageWorkersForTest(ctx context.Context, engine pdf.PDFEngine,
-	pages []int,
-	docAnalyzer pdf.DocAnalyzer,
-) ([]*pageResult, error) {
-	if len(pages) == 0 {
-		return nil, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	resultMap := make(map[int]*pageResult, len(pages))
-	var firstErr error
-	recordErr := func(e error) {
-		if e != nil && firstErr == nil {
-			firstErr = e
-		}
-	}
-
-	type pageTaskResult = utility.WorkerPoolResult[pageTask, pageResult]
-	resultCh := make(chan pageTaskResult, len(pages))
-	progress := &pageProgress{total: len(pages), onDone: p.Config.OnPageDone}
-
-	submitted := 0
-	// Legacy helper used by concurrency tests: wrap the analyzer as a local
-	// page parser so it exercises the same worker path as production.
-	lp := NewLocalPageParser(p, func() (pdf.DocAnalyzer, bool) {
-		if docAnalyzer == nil {
-			return nil, false
-		}
-		return docAnalyzer, true
+func localTestPageParser(p *Parser) PageParser {
+	return NewLocalPageParser(p, func() (pdf.DocAnalyzer, bool) {
+		return &MockDocAnalyzer{Healthy: true}, true
 	})
-	for _, pg := range pages {
-		task := pageTask{
-			parser:     p,
-			engine:     engine,
-			pageNumber: pg,
-			zoom:       pdf.DlaScale,
-			pageParser: lp,
-			progress:   progress,
-		}
-		if err := parserPageWorkerPool().SubmitTo(ctx, task, resultCh); err != nil {
-			recordErr(err)
-			break
-		}
-		submitted++
-	}
+}
 
-	for i := 0; i < submitted; i++ {
-		taskResult := <-resultCh
-		r := taskResult.Value
-		r.PageNumber = taskResult.Input.pageNumber
-		if taskResult.Err != nil {
-			recordErr(taskResult.Err)
-			if r.Err == "" {
-				r.Err = taskResult.Err.Error()
-				r.Cancelled = errors.Is(taskResult.Err, context.Canceled)
-			}
-		}
-		resultMap[r.PageNumber] = &r
-		common.Info("deepdoc pdf parse: page finished",
-			zap.Int("page", r.PageNumber),
-			zap.Int("done", i+1),
-			zap.Int("total", submitted))
+func makeTaggedPageEngine(numPages int) *MockEngine {
+	chars := make(map[int][]pdf.TextChar, numPages)
+	for pg := range numPages {
+		chars[pg] = []pdf.TextChar{{
+			X0: 50, X1: 200, Top: 100 + float64(pg*10), Bottom: 112 + float64(pg*10),
+			Text: fmt.Sprintf("page%d", pg), PageNumber: pg,
+		}}
 	}
+	return &MockEngine{NumPages: numPages, Chars: chars, RenderW: 100, RenderH: 100}
+}
 
-	results := make([]*pageResult, 0, len(pages))
-	for _, pg := range pages {
-		if r, ok := resultMap[pg]; ok {
-			results = append(results, r)
-		}
+func assertPageOrder(t *testing.T, sections []pdf.Section, numPages int) {
+	t.Helper()
+	var joined strings.Builder
+	for _, sec := range sections {
+		joined.WriteString(sec.Text)
 	}
-	return results, firstErr
+	text := joined.String()
+	prev := -1
+	for pg := range numPages {
+		idx := strings.Index(text, fmt.Sprintf("page%d", pg))
+		if idx < 0 {
+			t.Fatalf("page%d missing from assembled text %q", pg, text)
+		}
+		if idx < prev {
+			t.Errorf("page%d at %d precedes an earlier page at %d in %q", pg, idx, prev, text)
+		}
+		prev = idx
+	}
 }
 
 func makeMultiPageEngine(numPages int) *MockEngine {
@@ -171,24 +127,13 @@ func makeMultiPageEngine(numPages int) *MockEngine {
 }
 
 func TestParser_RunPageWorkers_DeterministicOrder(t *testing.T) {
-	mock := &MockDocAnalyzer{Healthy: true}
-	eng := makeMultiPageEngine(8)
+	eng := makeTaggedPageEngine(8)
 	p := NewParser(pdf.DefaultParserConfig())
-
-	pages := []int{0, 1, 2, 3, 4, 5, 6, 7}
-	results, err := p.runPageWorkersForTest(t.Context(), eng, pages,
-		mock)
+	res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
 	if err != nil {
-		t.Fatalf("runPageWorkers: %v", err)
+		t.Fatalf("ParseWithPageClient: %v", err)
 	}
-	if len(results) != len(pages) {
-		t.Fatalf("expected %d results, got %d", len(pages), len(results))
-	}
-	for i, r := range results {
-		if r.PageNumber != pages[i] {
-			t.Errorf("results[%d].PageNumber = %d, want %d", i, r.PageNumber, pages[i])
-		}
-	}
+	assertPageOrder(t, res.Sections, 8)
 }
 
 func TestDefaultPageWorkersMatchPageConcurrency(t *testing.T) {
@@ -237,25 +182,14 @@ func TestSetPageWorkerPoolSizeHonorsRequestedSize(t *testing.T) {
 }
 
 func TestParser_RunPageWorkers_PoolSize4_DeterministicOrder(t *testing.T) {
-	mock := &MockDocAnalyzer{Healthy: true}
-	eng := makeMultiPageEngine(8)
+	eng := makeTaggedPageEngine(8)
 	setPoolSize(t, 4)
 	p := NewParser(pdf.DefaultParserConfig())
-
-	pages := []int{0, 1, 2, 3, 4, 5, 6, 7}
-	results, err := p.runPageWorkersForTest(t.Context(), eng, pages,
-		mock)
+	res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
 	if err != nil {
-		t.Fatalf("runPageWorkers: %v", err)
+		t.Fatalf("ParseWithPageClient: %v", err)
 	}
-	if len(results) != len(pages) {
-		t.Fatalf("expected %d results, got %d", len(pages), len(results))
-	}
-	for i, r := range results {
-		if r.PageNumber != pages[i] {
-			t.Errorf("results[%d].PageNumber = %d, want %d", i, r.PageNumber, pages[i])
-		}
-	}
+	assertPageOrder(t, res.Sections, 8)
 }
 
 // TestParser_RunPageWorkers_StableAcrossPoolSizes verifies that the output
@@ -264,35 +198,24 @@ func TestParser_RunPageWorkers_PoolSize4_DeterministicOrder(t *testing.T) {
 // TableItem count. Page concurrency is governed by the process-wide worker
 // pool, not a per-Parser knob.
 func TestParser_RunPageWorkers_StableAcrossPoolSizes(t *testing.T) {
-	mock := &MockDocAnalyzer{
-		Healthy: true,
-		DLARegions: []pdf.DLARegion{
-			{X0: 100, Y0: 200, X1: 800, Y1: 600, Label: "table", Confidence: 0.9},
-		},
-	}
 	eng := makeMultiPageEngine(4)
-
+	var first map[int]float64
 	for _, par := range []int{1, 2, 4} {
 		setPoolSize(t, par)
 		p := NewParser(pdf.DefaultParserConfig())
-
-		pages := []int{0, 1, 2, 3}
-		results, err := p.runPageWorkersForTest(t.Context(), eng, pages,
-			mock)
+		res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
 		if err != nil {
-			t.Fatalf("poolSize=%d: runPageWorkers: %v", par, err)
+			t.Fatalf("poolSize=%d: ParseWithPageClient: %v", par, err)
 		}
-		if len(results) != len(pages) {
-			t.Fatalf("poolSize=%d: got %d results, want %d", par, len(results), len(pages))
+		for pg := 0; pg < 4; pg++ {
+			if res.PageHeight[pg] <= 0 {
+				t.Errorf("poolSize=%d: page %d has zero PageHeight", par, pg)
+			}
 		}
-		for i, r := range results {
-			if r.PageNumber != pages[i] {
-				t.Errorf("poolSize=%d: results[%d].PageNumber = %d, want %d",
-					par, i, r.PageNumber, pages[i])
-			}
-			if r.PageHeight <= 0 {
-				t.Errorf("poolSize=%d: page %d has zero PageHeight", par, r.PageNumber)
-			}
+		if first == nil {
+			first = res.PageHeight
+		} else if !reflect.DeepEqual(first, res.PageHeight) {
+			t.Errorf("poolSize=%d: PageHeight = %v, want %v", par, res.PageHeight, first)
 		}
 	}
 }
@@ -412,18 +335,15 @@ func TestParser_ProcessPage_UnifiedPath(t *testing.T) {
 // TestParser_RunPageWorkers_CancellationHonored verifies that an already-
 // cancelled context produces empty results without panicking.
 func TestParser_RunPageWorkers_CancellationHonored(t *testing.T) {
-	mock := &MockDocAnalyzer{Healthy: true}
 	eng := makeMultiPageEngine(4)
 	setPoolSize(t, 2)
 	p := NewParser(pdf.DefaultParserConfig())
-
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := p.runPageWorkersForTest(ctx, eng, []int{0, 1, 2, 3},
-		mock)
-	if err == nil {
-		t.Error("expected non-nil error from cancelled context")
+	_, err := p.ParseWithPageClient(ctx, eng, localTestPageParser(p))
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 

@@ -27,13 +27,12 @@ import (
 	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
-// pageNumCtxKey / tableIdxCtxKey let a DocAnalyzer that replays
-// pre-computed Python intermediates (the pipeline-parity harness) recover
-// which page, and which per-page table, a DLA/TSR call refers to. The
-// production DeepDoc analyzer ignores them; they matter only for replay
-// tests, where the DocAnalyzer interface cannot otherwise carry page
-// context (pages are processed concurrently and TSR receives a cropped
-// image with no page identifier).
+// pageNumCtxKey / tableIdxCtxKey let a replay DocAnalyzer recover which page
+// and which per-page table a DLA/TSR call refers to. The production DeepDoc
+// analyzer ignores them; they matter only for replay tests, where the
+// DocAnalyzer interface cannot otherwise carry page context (pages are
+// processed concurrently and TSR receives a cropped image with no page
+// identifier).
 type replayCtxKey int
 
 const (
@@ -41,14 +40,14 @@ const (
 	tableIdxCtxKey
 	// cropOffXKey / cropOffYKey carry the crop origin (image pixels) of the
 	// table region that processOneTable hands to TSR. A replay TableBuilder
-	// reads them to map Python's page-space TSR cells into the exact crop
-	// space Go uses, so cells and boxInCrop share one coordinate frame.
+	// reads them to map page-space TSR cells into the exact crop space Go
+	// uses, so cells and boxInCrop share one coordinate frame.
 	cropOffXKey
 	cropOffYKey
 	// ocrBoxIdxCtxKey carries the index of the OCR detect box that a
 	// per-crop OCRRecognize call belongs to (stamped by ocrDetectAndRecognize
 	// before recognition). The Phase 3 replay analyzer reads it to return the
-	// Python-dumped recognized text for that box instead of running OCR.
+	// pre-dumped recognized text for that box instead of running OCR.
 	ocrBoxIdxCtxKey
 )
 
@@ -90,7 +89,7 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 		return pageBoxes, nil, nil
 	}
 	// Stamp the page number before DLA so a replay analyzer can map the call
-	// back to the correct Python DLA page. The production analyzer ignores it.
+	// back to the correct DLA page. The production analyzer ignores it.
 	ctx = context.WithValue(ctx, pageNumCtxKey, pg)
 	regions, err := p.inferDLA(ctx, docAnalyzer, pageImg)
 	if err != nil {
@@ -113,7 +112,7 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 	var items []pdf.TableItem
 	for i, tm := range tableMatches {
 		// Stamp the per-page table index so a replay analyzer can map a
-		// TSR call back to the correct Python intermediate table.
+		// TSR call back to the correct intermediate table.
 		tctx := context.WithValue(ctx, tableIdxCtxKey, i)
 		item := p.processOneTable(tctx, pageImg, annotated, pg, docAnalyzer, tm, scale)
 		if len(item.Cells) > 0 || len(item.Positions) > 0 {
@@ -144,8 +143,8 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		rot.Angle = angle
 		tsrImg = rotated
 	}
-	// Hand the crop origin to TSR so a replay TableBuilder can map Python
-	// page-space TSR cells into this exact crop frame. Production callers
+	// Hand the crop origin to TSR so a replay TableBuilder can map page-space
+	// TSR cells into this exact crop frame. Production callers
 	// (DeepDocTableBuilder) ignore the value and use the cropped image pixels.
 	cropOffX := math.Max(0, tm.Region.X0-util.TSRRegionMarginPx)
 	cropOffY := math.Max(0, tm.Region.Y0-util.TSRRegionMarginPx)

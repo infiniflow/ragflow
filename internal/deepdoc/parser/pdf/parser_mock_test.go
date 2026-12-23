@@ -293,6 +293,7 @@ func TestParse_NoFigures(t *testing.T) {
 
 	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "just text"}}}}
 	mock := &MockDocAnalyzer{
+		Healthy: true,
 		DLARegions: []pdf.DLARegion{
 			{X0: 150, Y0: 300, X1: 1500, Y1: 600, Label: "text", Confidence: 0.8},
 		},
@@ -447,7 +448,8 @@ func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 
 func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
 	// OCRDetect failure path: processPageBoxes uses ocrDetectAndRecognize which
-	// calls doc.OCRDetect.  When it fails, the page is skipped gracefully.
+	// calls doc.OCRDetect. When it fails, the page produces no usable output and
+	// the degradation is reported as an error.
 	mock := &MockDocAnalyzer{Healthy: true, OCRDetectErr: fmt.Errorf("OCR model OOM")}
 	eng := &MockEngine{
 		NumPages: 1,
@@ -455,10 +457,11 @@ func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 	_, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
-	if err != nil {
-		t.Fatalf("Parse returned error: %v", err)
+	// A single page with no usable output reports the degradation as an error;
+	// the requirement here is no panic and that the cause is surfaced.
+	if err == nil || !strings.Contains(err.Error(), "OCR model OOM") {
+		t.Fatalf("Parse error = %v, want the OCR detect failure surfaced", err)
 	}
-	// Parse should succeed — the page with OCRDetect error is just skipped.
 }
 
 // TestTSRLabels verifies Go doctype.DefaultTSRLabels() matches Python's table_structure_recognizer.py labels.

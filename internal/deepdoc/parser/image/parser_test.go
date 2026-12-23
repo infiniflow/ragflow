@@ -349,14 +349,11 @@ func TestParseNilImage(t *testing.T) {
 
 func TestParseUnhealthyAnalyzer(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 10, 10))
-	// The unified page pipeline is failure-tolerant: an unhealthy analyzer
-	// yields an empty page result (no blocks), not a hard error.
-	blocks, err := ParseViaPageService(context.Background(), img, localPageParser(&testAnalyzer{unhealthy: true}))
-	if err != nil {
-		t.Fatalf("ParseViaPageService: %v", err)
-	}
-	if len(blocks) != 0 {
-		t.Fatalf("blocks = %+v, want empty for an unhealthy analyzer", blocks)
+	// An unhealthy analyzer is a configuration/runtime fault and must fail
+	// explicitly instead of silently returning an empty page.
+	_, err := ParseViaPageService(context.Background(), img, localPageParser(&testAnalyzer{unhealthy: true}))
+	if err == nil || !strings.Contains(err.Error(), "analyzer unavailable") {
+		t.Fatalf("ParseViaPageService error = %v, want explicit analyzer unavailable", err)
 	}
 }
 

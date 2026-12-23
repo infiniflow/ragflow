@@ -44,7 +44,7 @@ func (noopDocAnalyzer) OCRDetect(context.Context, image.Image) ([]deepdoctype.OC
 func (noopDocAnalyzer) OCRRecognize(context.Context, image.Image) ([]deepdoctype.OCRText, error) {
 	return nil, nil
 }
-func (noopDocAnalyzer) Health() bool { return false }
+func (noopDocAnalyzer) Health() bool { return true }
 
 // TestPDFParser_PagesEndToEnd_FromConfigureFromSetup verifies the full path
 // from a filetype setup map (as delivered by the pipeline override_params)

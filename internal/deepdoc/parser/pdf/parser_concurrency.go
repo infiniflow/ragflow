@@ -187,9 +187,10 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 		}
 		pagePool = utility.NewWorkerPool(workers, workers*pageWorkerQueueFactor,
 			func(ctx context.Context, task pageTask) (pageResult, error) {
-				defer task.progress.finish()
-				return task.parser.parsePageViaParser(ctx, task.engine, task.pageNumber,
-					task.zoom, task.pageParser), nil
+				result := task.parser.parsePageViaParser(ctx, task.engine, task.pageNumber,
+					task.zoom, task.pageParser)
+				task.progress.finish(result.Err == "")
+				return result, nil
 			})
 	})
 	return pagePool
@@ -268,7 +269,7 @@ func reportPageInferenceFailure(ctx context.Context, msg string, page int, err e
 
 // inferOCRDetect invokes OCR detection for a healthy analyzer. ocrMergeChars and
 // ocrDetectAndRecognize callers funnel through this helper.
-func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.DocAnalyzer, pageImg image.Image) ([]pdf.OCRBox, error) {
+func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.OCRAnalyzer, pageImg image.Image) ([]pdf.OCRBox, error) {
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
@@ -283,7 +284,7 @@ func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.DocAnalyzer, pageIm
 
 // inferOCRRecognize invokes OCR recognition for a healthy analyzer.
 // Per-region OCR fallback paths (buildTextBoxes) use this wrapper.
-func (p *Parser) inferOCRRecognize(ctx context.Context, doc pdf.DocAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
+func (p *Parser) inferOCRRecognize(ctx context.Context, doc pdf.OCRAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
@@ -314,7 +315,7 @@ type batchRecognizer interface {
 // The whole batch is a single ONNX Run, so it costs the process budget one
 // inference slot rather than one per crop — a throughput win as well. An empty
 // slice returns nil without touching the analyzer.
-func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.DocAnalyzer, crops []image.Image) ([][]pdf.OCRText, error) {
+func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.OCRAnalyzer, crops []image.Image) ([][]pdf.OCRText, error) {
 	br, ok := doc.(batchRecognizer)
 	if !ok || len(crops) == 0 {
 		return nil, nil
@@ -334,7 +335,7 @@ func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.DocAnalyzer
 // docSupportsBatchOCR reports whether doc implements the optional batched OCR
 // recognition capability. Used by the OCR loop to choose between one batched
 // Run and a per-crop fallback without paying for a redundant type assertion.
-func (p *Parser) docSupportsBatchOCR(doc pdf.DocAnalyzer) bool {
+func (p *Parser) docSupportsBatchOCR(doc pdf.OCRAnalyzer) bool {
 	_, ok := doc.(batchRecognizer)
 	return ok
 }

@@ -22,10 +22,6 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
-// ParseRawViaPageClient is the test-only bridge that keeps in-process parsing
-// tests exercising the unified PageParser seam. It mirrors the removed ParseRaw
-// signature (engine + DocAnalyzer) but routes through ParseWithPageClient with
-// a LocalPageParser, so tests and production share one page pipeline.
 // testLocalParser wraps a DocAnalyzer as the LocalPageParser used by the
 // unified page pipeline (data-based ParsePageService callers).
 func testLocalParser(a pdf.DocAnalyzer) PageParser {

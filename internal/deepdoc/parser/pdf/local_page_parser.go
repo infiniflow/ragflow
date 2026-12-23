@@ -47,5 +47,10 @@ func (l *LocalPageParser) ParsePage(ctx context.Context, in doctype.PageInput) (
 	if !ok || analyzer == nil {
 		return doctype.PageParseResult{}, fmt.Errorf("deepdoc/pdf: cgo required: in-process analyzer unavailable")
 	}
-	return l.parser.ParsePageFromRender(ctx, in.Image, in.TextLayer, in.PageNumber, in.Zoom, analyzer), nil
+	if err := doctype.ValidatePageRequest(in.Features, in.Boxes != nil, in.Region != nil); err != nil {
+		return doctype.PageParseResult{}, fmt.Errorf("invalid page request: %w", err)
+	}
+	res := l.parser.ParsePageFromRender(ctx, in.Image, in.TextLayer, in.PageNumber, in.Zoom, analyzer, in.Features, in.Boxes)
+	ApplyRegion(&res, in.Region, in.Zoom)
+	return res, nil
 }

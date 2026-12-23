@@ -92,28 +92,6 @@ func (b *staticTableBuilder) TSR(_ context.Context, _ image.Image) ([]pdf.TSRCel
 
 func (b *staticTableBuilder) Table() pdf.TableBuilder { return b }
 
-func (b *staticTableBuilder) Name() string { return "static" }
-
-func (b *staticTableBuilder) DetectCells(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
-	return append([]pdf.TSRCell(nil), b.cells...), nil
-}
-
-func (b *staticTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
-	if len(cells) == 0 {
-		return nil
-	}
-	return [][]pdf.TSRCell{{cells[0]}}
-}
-
-// FinalizeGrid returns annotGrid unchanged (identity). The fake carries no
-// deferred OCR-overlay behavior, matching the production DeepDoc builder.
-func (b *staticTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return annotGrid
-}
-
-// AttachSpanInfo is a no-op for the fake builder.
-func (b *staticTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
-
 // staticTSR feeds the builder a fixed cell set so processOneTable tests can
 // exercise the real assembly (rotation, grid, annotation write-back).
 type staticTSR struct{ cells []pdf.TSRCell }
@@ -288,29 +266,6 @@ func (b *twoRowTableBuilder) TSR(_ context.Context, _ image.Image) ([]pdf.TSRCel
 }
 
 func (b *twoRowTableBuilder) Table() pdf.TableBuilder { return b }
-
-func (b *twoRowTableBuilder) Name() string { return "tworow" }
-
-func (b *twoRowTableBuilder) DetectCells(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
-	return append([]pdf.TSRCell(nil), b.cells...), nil
-}
-
-func (b *twoRowTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
-	rows := make([][]pdf.TSRCell, len(cells))
-	for i, c := range cells {
-		rows[i] = []pdf.TSRCell{c}
-	}
-	return rows
-}
-
-// FinalizeGrid returns annotGrid unchanged (identity). The fake carries no
-// deferred OCR-overlay behavior, matching the production DeepDoc builder.
-func (b *twoRowTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return annotGrid
-}
-
-// AttachSpanInfo is a no-op for the fake builder.
-func (b *twoRowTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
 
 // BuildTable satisfies the single-method TableBuilder contract by delegating
 // to the real OSS builder with this builder's cells as the TSR source.

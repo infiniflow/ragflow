@@ -43,6 +43,7 @@ type OCRBox = doctype.OCRBox
 type OCRText = doctype.OCRText
 type ParserConfig = doctype.ParserConfig
 type DocAnalyzer = doctype.DocAnalyzer
+type OCRAnalyzer = doctype.OCRAnalyzer
 type Outline = doctype.Outline
 type PDFEngine = doctype.PDFEngine
 type Tokenizer = doctype.Tokenizer

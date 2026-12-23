@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // TestParsePageFromRenderEnvelope drives the page-level entry point the parser
@@ -41,7 +42,7 @@ func TestParsePageFromRenderEnvelope(t *testing.T) {
 	pageImg := image.NewRGBA(image.Rect(0, 0, 900, 900))
 	// Empty text layer => scan page; MockDocAnalyzer has no OCR boxes, so no
 	// text boxes are produced. The page result still carries geometry + DLA.
-	res := p.ParsePageFromRender(t.Context(), pageImg, nil, 4, zoom, analyzer)
+	res := p.ParsePageFromRender(t.Context(), pageImg, nil, 4, zoom, analyzer, []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout}, nil)
 
 	if res.PageNumber != 4 {
 		t.Errorf("PageNumber = %d, want 4", res.PageNumber)
@@ -79,7 +80,7 @@ func TestParsePageFromRenderBackfillsStats(t *testing.T) {
 	p := NewParser(pdf.DefaultParserConfig())
 	pageImg := image.NewRGBA(image.Rect(0, 0, 900, 900))
 
-	res := p.ParsePageFromRender(t.Context(), pageImg, chars, 0, 3, analyzer)
+	res := p.ParsePageFromRender(t.Context(), pageImg, chars, 0, 3, analyzer, []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout}, nil)
 
 	if !res.IsEnglish {
 		t.Errorf("IsEnglish = false, want true (English text layer must be carried into the wire result)")
@@ -108,7 +109,7 @@ func TestParsePageFromRenderBackfillsSyntheticChars(t *testing.T) {
 	p := NewParser(pdf.DefaultParserConfig())
 	pageImg := image.NewRGBA(image.Rect(0, 0, 300, 300))
 
-	res := p.ParsePageFromRender(t.Context(), pageImg, nil, 0, 3, analyzer)
+	res := p.ParsePageFromRender(t.Context(), pageImg, nil, 0, 3, analyzer, []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout}, nil)
 
 	if !res.OCRUsed {
 		t.Fatalf("OCRUsed = false, want true for a scan page with OCR boxes")
@@ -122,5 +123,18 @@ func TestParsePageFromRenderBackfillsSyntheticChars(t *testing.T) {
 	}
 	if !strings.Contains(joined, "S") {
 		t.Errorf("synthetic chars = %q, want OCR-derived glyphs", joined)
+	}
+}
+
+// TestParsePageFromRenderRejectsEmptyFeatures pins that an empty features list
+// fails explicitly instead of silently running both stages. The HTTP handler
+// and local parser already reject empty features; the page core must agree.
+func TestParsePageFromRenderRejectsEmptyFeatures(t *testing.T) {
+	analyzer := &MockDocAnalyzer{Healthy: true}
+	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	res := NewParser(pdf.DefaultParserConfig()).ParsePageFromRender(
+		t.Context(), img, nil, 0, 3, analyzer, nil, nil)
+	if res.Err != "features required" {
+		t.Errorf("Err = %q, want %q", res.Err, "features required")
 	}
 }

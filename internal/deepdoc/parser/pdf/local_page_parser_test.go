@@ -41,6 +41,7 @@ func TestLocalPageParserMatchesRender(t *testing.T) {
 	chars := []pdf.TextChar{{Text: "a", X0: 1, X1: 2, Top: 1, Bottom: 2}}
 	in := doctype.PageInput{
 		Image: img, TextLayer: chars, PageNumber: 3, Zoom: doctype.DlaScale,
+		Features: []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout},
 	}
 
 	lp := NewLocalPageParser(NewParser(pdf.DefaultParserConfig()), func() (doctype.DocAnalyzer, bool) {
@@ -51,7 +52,7 @@ func TestLocalPageParserMatchesRender(t *testing.T) {
 		t.Fatalf("ParsePage: %v", err)
 	}
 	want := NewParser(pdf.DefaultParserConfig()).ParsePageFromRender(
-		context.Background(), img, chars, 3, doctype.DlaScale, analyzer)
+		context.Background(), img, chars, 3, doctype.DlaScale, analyzer, []doctype.PageFeature{doctype.PageFeatureOCR, doctype.PageFeatureLayout}, nil)
 
 	if got.PageNumber != want.PageNumber || got.PageHeight != want.PageHeight || got.PageWidth != want.PageWidth {
 		t.Fatalf("geometry got %+v want %+v", got, want)

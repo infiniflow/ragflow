@@ -397,16 +397,22 @@ var GarbageLayoutTypes = map[string]bool{
 
 // ── Interfaces ────────────────────────────────────────────────────────────
 
+// OCRAnalyzer is the OCR-only capability surface used by consumers that do not
+// perform layout or table assembly (such as engineering-drawing crop recognition).
+type OCRAnalyzer interface {
+	Health() bool
+	OCRDetect(ctx context.Context, cropped image.Image) ([]OCRBox, error)
+	OCRRecognize(ctx context.Context, cropped image.Image) ([]OCRText, error)
+}
+
 // DocAnalyzer abstracts the four pluggable DeepDoc vision capabilities.
 // Table recognition is exposed through Table() rather than a TSR method: the
 // table builder owns TSR inference and the whole per-table assembly, so the
 // separator/grid representation never leaks across this interface.
 type DocAnalyzer interface {
+	OCRAnalyzer
 	DLA(ctx context.Context, pageImage image.Image) ([]DLARegion, error)
-	OCRDetect(ctx context.Context, cropped image.Image) ([]OCRBox, error)
-	OCRRecognize(ctx context.Context, cropped image.Image) ([]OCRText, error)
 	Table() TableBuilder
-	Health() bool
 }
 
 // NativeDocAnalyzerFactory, when set, supplies the local in-process DeepDoc

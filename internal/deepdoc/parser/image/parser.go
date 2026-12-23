@@ -28,8 +28,6 @@ import (
 	"strings"
 
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
-	lyt "ragflow/internal/deepdoc/parser/pdf/layout"
-	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	util "ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
@@ -78,6 +76,7 @@ func ParseViaPageService(ctx context.Context, img image.Image, pageParser deepdo
 		PageNumber: 0,
 		Image:      img,
 		Zoom:       deepdoctype.DlaScale,
+		Features:   []deepdoctype.PageFeature{deepdoctype.PageFeatureOCR, deepdoctype.PageFeatureLayout},
 	}
 	res, err := pageParser.ParsePage(ctx, in)
 	if err != nil {
@@ -86,9 +85,15 @@ func ParseViaPageService(ctx context.Context, img image.Image, pageParser deepdo
 	if res.Err != "" {
 		return nil, errors.New(res.Err)
 	}
-	boxes := tbl.ExtractTableAndReplace(res.Boxes, res.Tables)
-	sections := lyt.BoxesToSections(boxes, map[int]float64{0: res.PageHeight})
-	sections = tbl.MergeCaptions(sections)
+	// Use the full single-page assembly (same chain PDF pages run) so dedup,
+	// merge and figure consolidation apply. Passing raw res.Boxes lets the
+	// wrapper do the single ExtractTableAndReplace.
+	sections, err := deepdocpdf.AssemblePageSections(ctx, res.Boxes, res.Tables,
+		res.PageHeight, res.MedianH, res.MedianW, res.IsEnglish,
+		deepdoctype.DefaultParserConfig())
+	if err != nil {
+		return nil, err
+	}
 	return blocksFromSections(img, sections), nil
 }
 

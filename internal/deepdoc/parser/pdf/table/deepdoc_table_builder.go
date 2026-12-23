@@ -104,6 +104,8 @@ func (b *DeepDocTableBuilder) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 	}
 
 	SortXFirstly(cols, 10)
+
+	// De-duplicate overlapping column lines.
 	cols = layoutCleanup(cols, nil, 5, 0.5)
 
 	if len(cols) == 0 {
@@ -172,7 +174,7 @@ func GridRowBands(cells []pdf.TSRCell) []pdf.TSRCell {
 }
 
 // AnnotationRowBands returns the TSR row and header lines used for R
-// annotation, matching Python's gather(r".* (row|header)").
+// annotation (labels ending in " row" or " header").
 func AnnotationRowBands(cells []pdf.TSRCell) []pdf.TSRCell {
 	return rowBands(cells, func(label string) bool {
 		label = strings.TrimSpace(strings.ToLower(label))

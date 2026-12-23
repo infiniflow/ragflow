@@ -272,9 +272,11 @@ func maybeDispatchImage(
 // runImageOCR runs local DeepDoc OCR/layout parsing or a selected remote OCR
 // model against one image. When a remote OCR model is selected, release is
 // called early so media admission does not span database lookup or network I/O.
-// errImageInstanceResolution marks a failure to resolve the selected DeepDoc
-// instance. Unlike an OCR execution failure it is a configuration error and
-// must fail the parse instead of being downgraded to a warning.
+// errImageInstanceResolution marks a failure to resolve an explicitly selected
+// DeepDoc instance. Unlike an OCR execution failure it is a configuration error
+// and must fail the parse instead of being downgraded to a warning. A failure
+// with an empty reference is treated as an OCR execution failure and degrades to
+// a warning at the dispatch boundary (maybeDispatchImage).
 var errImageInstanceResolution = errors.New("deepdoc instance resolution failed")
 
 // resolveImagePageServiceHook resolves a page-level parser for the image path.
@@ -303,10 +305,13 @@ func runImageOCR(
 	if engine != "paddleocr" {
 		ref := strings.TrimSpace(instanceRef)
 		tenantID := getStringOr(inputs, "tenant_id", "")
-		// Remote instances use the unified page-level service; in-process
-		// fallback (nil page parser) keeps the local analyzer path.
+		// Remote instances use the unified page-level service. A nil parser
+		// violates the hook contract and fails loud below.
 		if pageParser, perr := resolveImagePageServiceHook(ctx, db, tenantID, ref); perr != nil {
-			return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, perr)
+			if ref != "" {
+				return "", nil, fmt.Errorf("%w: %v", errImageInstanceResolution, perr)
+			}
+			return "", nil, perr
 		} else if pageParser != nil {
 			finish := agentruntime.TrackIO(ctx, "DeepDOC", "image page parse", "media=image")
 			blocks, err := imageparser.ParseViaPageService(ctx, img, pageParser)

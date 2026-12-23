@@ -130,3 +130,32 @@ func TestPageParseRequestHasNoPageCount(t *testing.T) {
 		t.Error("PageParseRequest still has a PageCount field; it must be removed from the wire contract")
 	}
 }
+
+// TestPageParseResultWarningsWireContract pins that page-level degradation
+// signals survive the /parse/page wire. Adversarial: the old Issue error field
+// was json:"-" so remote tile/overview warnings were silently dropped.
+func TestPageParseResultWarningsWireContract(t *testing.T) {
+	const fixture = `{"page_number":2,"warnings":["tile 1: oom","overview: timeout"]}`
+	var res PageParseResult
+	if err := json.Unmarshal([]byte(fixture), &res); err != nil {
+		t.Fatalf("decode warnings fixture: %v", err)
+	}
+	out, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("encode result: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	warnings, ok := got["warnings"].([]any)
+	if !ok || len(warnings) != 2 || warnings[0] != "tile 1: oom" || warnings[1] != "overview: timeout" {
+		t.Errorf("warnings did not survive wire round-trip: %s", out)
+	}
+	if _, exists := got["issue"]; exists {
+		t.Errorf("wire result must not expose an issue field: %s", out)
+	}
+	if _, ok := reflect.TypeOf(PageParseResult{}).FieldByName("Issue"); ok {
+		t.Error("PageParseResult.Issue must be replaced by serializable Warnings")
+	}
+}

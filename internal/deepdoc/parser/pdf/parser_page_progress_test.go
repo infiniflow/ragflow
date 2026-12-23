@@ -117,9 +117,9 @@ func TestParseRaw_OnPageDone_SkipsCanceledPage(t *testing.T) {
 	cfg.OnPageDone = func(_, _ int) { calls.Add(1) }
 	p := NewParser(cfg)
 
-	_, err := p.ParseRaw(ctx, eng, &MockDocAnalyzer{Healthy: true})
+	_, err := p.ParseRawViaPageClient(ctx, eng, &MockDocAnalyzer{Healthy: true})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("ParseRaw err = %v, want context.Canceled", err)
+		t.Fatalf("ParseRawViaPageClient err = %v, want context.Canceled", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("OnPageDone calls = %d, want 0 for a canceled page", calls.Load())
