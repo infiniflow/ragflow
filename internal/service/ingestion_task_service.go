@@ -736,7 +736,11 @@ func (s *IngestionTaskService) PruneDocumentTaskTx(ctx context.Context, tx *gorm
 			return nil, err
 		}
 	}
-	if err := s.settleImageUploads(ctx, tx, task); err != nil {
+	// Leave time in the connector transaction for the remaining metadata writes.
+	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err = s.settleImageUploads(settleCtx, tx, task)
+	cancel()
+	if err != nil {
 		return nil, err
 	}
 	deleted, err := s.ingestionTaskDAO.DeleteIfTerminal(ctx, tx, task.ID)
@@ -1645,10 +1649,18 @@ func (s *IngestionTaskService) ensureTerminalEvent(ctx context.Context, db *gorm
 		return errors.New("ingestion task: nil database")
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Pruning takes the task lock before updating its run ledger.
+		_, taskErr := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, taskID)
+		if taskErr != nil && !errors.Is(taskErr, gorm.ErrRecordNotFound) {
+			return taskErr
+		}
 		var run entity.PipelineOperationLog
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Take(&run, "id = ?", pipelineLogID).Error; err != nil {
 			return err
+		}
+		if taskErr != nil {
+			return nil
 		}
 		var count int64
 		if err := tx.Model(&entity.IngestionTaskLog{}).
@@ -1707,12 +1719,14 @@ func (s *IngestionTaskService) insertEventOnDB(ctx context.Context, db *gorm.DB,
 		component = ""
 		phase = 0
 	}
-	// Dataset deletion takes the same lock before it removes event rows.
-	if _, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, db, taskID); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+	// Terminal recording already locked the task before locking the run.
+	if kind != ingestionEventTerminal {
+		if _, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, db, taskID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
 		}
-		return err
 	}
 	message = s.truncateIngestionEventMessage(message)
 	checkpoint := entity.JSONMap{}

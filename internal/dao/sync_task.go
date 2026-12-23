@@ -741,9 +741,16 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		// The scheduled row is reused, so it must carry this run's retry set:
 		// leaving the previous value would re-select documents that already
 		// succeeded, and dropping the update would lose the new failures.
+		updates := map[string]any{"fetch_retry_set": fetchRetrySet}
+		// A prune following this completion can invalidate the older selection's
+		// lower bound, even if the user restores that selection before the next run.
+		if existing.PollScope != pollScope {
+			updates["poll_scope"] = ""
+			updates["poll_range_start"] = nil
+		}
 		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 			Where("id = ?", existing.ID).
-			Update("fetch_retry_set", fetchRetrySet).Error; updateErr != nil {
+			Updates(updates).Error; updateErr != nil {
 			return "", updateErr
 		}
 		return existing.ID, nil

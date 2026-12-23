@@ -425,6 +425,23 @@ type preparedRemoval struct {
 	images    []entity.ImageRefOwner
 }
 
+func mergeRemovalImages(initial, final []entity.ImageRefOwner) []entity.ImageRefOwner {
+	if len(final) == 0 {
+		return initial
+	}
+	seen := make(map[entity.ImageRefOwner]struct{}, len(initial)+len(final))
+	for _, owner := range initial {
+		seen[owner] = struct{}{}
+	}
+	for _, owner := range final {
+		if _, ok := seen[owner]; !ok {
+			initial = append(initial, owner)
+			seen[owner] = struct{}{}
+		}
+	}
+	return initial
+}
+
 // prepareDocumentRemoval settles everything that has to happen before the row is
 // deleted and cannot be undone by rolling the deletion back: the restorable copy,
 // the task, and an uncommitted billing hold. The caller holds the document's parse
@@ -498,6 +515,15 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	connectorID, revision, scoped := service.PruneRevision(ctx)
 	var task *entity.IngestionTask
 	remove := func(tx *gorm.DB) error {
+		// ApplyDocCounts may have committed new totals since resolveDocAndKB.
+		// Match the document -> task lock order used when a parse starts.
+		current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if current.KbID != kb.ID {
+			return fmt.Errorf("document %s changed dataset during removal", docID)
+		}
 		if scoped {
 			var taskErr error
 			task, taskErr = s.ingestionTaskSvc.PruneDocumentTaskTx(ctx, tx, docID, taskTerminalMessageDocumentDeleted)
@@ -505,7 +531,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 				return taskErr
 			}
 		}
-		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, true)
+		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, current, kb.ID, true)
 		if delErr != nil {
 			return delErr
 		}
@@ -514,7 +540,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	}
 	var txErr error
 	if scoped {
-		// Complete remote reads before taking the connector lock.
+		// Capture a fallback before committing, while scan errors are retriable.
 		if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
 			return err
 		}
@@ -538,6 +564,15 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	// of them reports an error. A dead client must not skip the cleanup either.
 	cleanupCtx := context.WithoutCancel(ctx)
 	if scoped {
+		// A parse can finish after the first scan. Its task is now settled,
+		// but its chunks still exist and can identify the remaining images.
+		collectCtx, cancel := context.WithTimeout(cleanupCtx, cleanupBatchTimeout)
+		final, collectErr := chunkversion.CollectImageRefs(collectCtx, s.docEngine, service.IndexName(kb.TenantID), kb.ID, docID)
+		cancel()
+		if collectErr != nil {
+			common.Warn("refresh pruned document images", zap.String("documentID", docID), zap.Error(collectErr))
+		}
+		removal.images = mergeRemovalImages(removal.images, final)
 		if task != nil {
 			if err := s.purgeRemovedTask(cleanupCtx, docID, task); err != nil {
 				common.Warn("purge removed task state", zap.Error(err))

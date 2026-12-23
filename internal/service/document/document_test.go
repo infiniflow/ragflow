@@ -976,6 +976,15 @@ func TestSharePointRejectsStalePublication(t *testing.T) {
 	}
 }
 
+func TestSharePointPruneMergesFinalImages(t *testing.T) {
+	first := entity.ImageRefOwner{ChunkID: "first", ImageID: "image"}
+	late := entity.ImageRefOwner{ChunkID: "late", ImageID: "image"}
+	got := mergeRemovalImages([]entity.ImageRefOwner{first}, []entity.ImageRefOwner{first, late, late})
+	if !slices.Equal(got, []entity.ImageRefOwner{first, late}) {
+		t.Fatalf("image owners = %+v", got)
+	}
+}
+
 func TestSharePointPruneQueuedParseSQLiteWAL(t *testing.T) {
 	db := setupServiceTestDBWithDSN(t, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "prune.db"))+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	sqlDB, err := db.DB()
@@ -1034,10 +1043,19 @@ func TestSharePointPruneQueuedParseSQLiteWAL(t *testing.T) {
 	if err := db.Exec("DROP TRIGGER reject_prune").Error; err != nil {
 		t.Fatal(err)
 	}
+	// Simulate counts committed between resolving the document and taking
+	// the guarded write lock. Both aggregates must return to zero.
+	if err := db.Exec("CREATE TRIGGER finish_counts AFTER UPDATE OF id ON connector BEGIN UPDATE document SET chunk_num = 7, token_num = 13 WHERE id = 'doc-1'; UPDATE knowledgebase SET chunk_num = 7, token_num = 13 WHERE id = 'kb-1'; END").Error; err != nil {
+		t.Fatal(err)
+	}
 	svc.purgeTaskState = func(context.Context, string) error { return nil }
 	removed, err = service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
 	if err != nil || removed != 1 {
 		t.Fatalf("current prune removed %d documents, err = %v", removed, err)
+	}
+	var kb entity.Knowledgebase
+	if err := db.First(&kb, "id = ?", "kb-1").Error; err != nil || kb.ChunkNum != 0 || kb.TokenNum != 0 {
+		t.Fatalf("remaining counts: chunks=%d tokens=%d err=%v", kb.ChunkNum, kb.TokenNum, err)
 	}
 	if task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1"); err != nil || task != nil {
 		t.Fatalf("task after prune: %+v, err = %v", task, err)

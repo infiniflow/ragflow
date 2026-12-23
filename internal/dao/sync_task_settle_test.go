@@ -336,3 +336,39 @@ func TestCompleteSyncTaskPreservesPendingRetriesItNeverProcessed(t *testing.T) {
 	}
 	assertRetries("completed task", completed.FetchRetrySet)
 }
+
+func TestSharePointReusedSuccessorScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+		preserve    bool
+	}{
+		{"same selection", "selection-a", true},
+		{"restored selection", "selection-b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupSyncSettleTestDB(t)
+			run := seedSyncSettleFixture(t, db, "current", TaskTypeSync, SyncStatusRunning, false)
+			run.Task.PollScope = "selection-a"
+			start := time.Now().Add(-time.Hour).Truncate(time.Second)
+			pending := entity.SyncLogs{ID: "pending", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusSchedule, PollScope: tc.scope, PollRangeStart: entity.NewFlexibleTime(&start)}
+			if err := db.Create(&pending).Error; err != nil {
+				t.Fatal(err)
+			}
+			id, err := NewSyncTaskDAO(db).CompleteSyncTask(t.Context(), run, time.Now(), "", nil, 0, 0, 0, "")
+			if err != nil || id != pending.ID {
+				t.Fatalf("reused task = %q, err = %v", id, err)
+			}
+			var next entity.SyncLogs
+			if err := db.First(&next, "id = ?", id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.preserve {
+				if next.PollScope != tc.scope || next.PollRangeStart == nil || !next.PollRangeStart.Time().Equal(start) {
+					t.Fatal("matching polling boundary lost")
+				}
+			} else if next.PollScope != "" || next.PollRangeStart != nil {
+				t.Fatal("stale polling boundary retained")
+			}
+		})
+	}
+}
