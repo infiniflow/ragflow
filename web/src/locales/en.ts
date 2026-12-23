@@ -4430,6 +4430,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       gainflowFreshnessYear: 'Past year',
       gainflowApiKeyTip:
         'Required. Create an API Key at app.gainflow.ai/api-keys.',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        'Read the public battle.training arena API: ladder, bot, recent or live matches. No API Key required.',
+      battleTrainingOperation: 'Operation',
+      battleTrainingOperationTip:
+        'Choose ladder for rankings, bot for one bot, matches for recent matches, or live for matches in progress.',
+      battleTrainingOperationLadder: 'Ladder',
+      battleTrainingOperationBot: 'Bot',
+      battleTrainingOperationMatches: 'Recent matches',
+      battleTrainingOperationLive: 'Live matches',
+      battleTrainingBotName: 'Bot name',
+      battleTrainingBotNameTip:
+        'Required for the bot operation; ignored otherwise.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
