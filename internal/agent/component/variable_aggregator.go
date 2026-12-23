@@ -27,7 +27,9 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -278,18 +280,25 @@ func isTruthy(v any) bool {
 		return false
 	case bool:
 		return x
-	case string:
-		return x != ""
-	case []any:
-		return len(x) > 0
-	case map[string]any:
-		return len(x) > 0
-	case int:
-		return x != 0
-	case int64:
-		return x != 0
-	case float64:
-		return x != 0
+	case json.Number:
+		// Canvas values decoded with UseNumber keep numeric zeroes in
+		// this form; they are still zero and must not win over a
+		// later fallback selector.
+		if ratio := runtime.ExactNumberRatio(x); ratio != nil {
+			return ratio.Sign() != 0
+		}
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.String, reflect.Slice, reflect.Array, reflect.Map:
+		return rv.Len() > 0
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int() != 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return rv.Uint() != 0
+	case reflect.Float32, reflect.Float64:
+		return rv.Float() != 0
 	}
 	return true
 }
