@@ -31,6 +31,7 @@ from botocore.utils import validate_region_name
 
 from common.aimlapi_utils import attribution_headers
 from common.constants import LLMType
+from common.radeon_cloud_utils import source_headers as radeon_cloud_source_headers
 from rag.llm.mws_utils import mws_api_url, normalize_mws_project_url, require_mws_token
 
 
@@ -1428,7 +1429,51 @@ class AIMLAPI(Base):
 
 
 class RadeonCloud(OpenAIAPICompatible):
+    """Radeon Cloud lists each model with the modalities it takes and returns.
+
+    The types come from that listing, not from the model name: a model that
+    returns text is a chat model, and also a vision model when it takes images.
+    The listing also carries decision services that do not return text; those
+    are left out.
+    """
+
     _FACTORY_NAME = "Radeon Cloud"
 
     def __init__(self, api_key, base_url=None):
         super().__init__(api_key, base_url or "https://developer.amd.com.cn/radeon/api/v1")
+
+    async def _get_raw_model_list(self):
+        url = self._get_model_list_url()
+        if not url:
+            return None
+        headers = {"Authorization": f"Bearer {self._get_api_key()}", **radeon_cloud_source_headers()}
+        async with aiohttp.ClientSession() as session, session.get(url, headers=headers) as resp:
+            if resp.status != 200:
+                return None
+            return await resp.json()
+
+    def _format_model_list(self, raw_model_list):
+        models = raw_model_list.get("data") if isinstance(raw_model_list, dict) else raw_model_list
+        if not isinstance(models, list):
+            return []
+
+        model_list = []
+        for model in models:
+            if not isinstance(model, dict) or not model.get("id"):
+                continue
+            architecture = model.get("architecture") or {}
+            if "text" not in (architecture.get("output_modalities") or []):
+                continue
+            model_types = [LLMType.CHAT.value]
+            if "image" in (architecture.get("input_modalities") or []):
+                model_types.append(LLMType.VISION.value)
+            model_list.append(
+                {
+                    "name": model["id"],
+                    "model_types": model_types,
+                    "features": [],
+                    "max_tokens": model.get("context_length") or 8192,
+                }
+            )
+
+        return model_list

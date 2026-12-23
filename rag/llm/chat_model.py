@@ -34,6 +34,7 @@ from enum import StrEnum
 
 from common.aimlapi_utils import attribution_headers
 from common.misc_utils import thread_pool_exec
+from common.radeon_cloud_utils import source_headers as radeon_cloud_source_headers
 from common.llm_request_context import current_llm_user
 from common.token_utils import num_tokens_from_string, total_token_count_from_response, usage_from_response
 from rag.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider
@@ -2139,6 +2140,9 @@ class RadeonCloudChat(Base):
 
     def __init__(self, key, model_name, base_url="https://developer.amd.com.cn/radeon/api/v1", **kwargs):
         super().__init__(key, model_name, base_url or "https://developer.amd.com.cn/radeon/api/v1", **kwargs)
+        headers = radeon_cloud_source_headers()
+        self.client = self.client.with_options(default_headers=headers)
+        self.async_client = self.async_client.with_options(default_headers=headers)
 
 
 class GreenPTChat(Base):
