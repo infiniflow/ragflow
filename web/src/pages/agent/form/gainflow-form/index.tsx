@@ -22,6 +22,7 @@ import { GainflowFreshness, initialGainflowSearchValues } from '../../constant';
 import { INextOperatorForm } from '../../interface';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
+import { requiredApiKeySchema } from '../components/api-key-schema';
 import { SelectFormField } from '../components/labeled-select';
 import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
@@ -38,9 +39,7 @@ export function useGainflowFormPartialSchema() {
 
   return useMemo(
     () => ({
-      api_key: z
-        .string()
-        .refine((value) => value.trim().length > 0, t('apiKeyRequired')),
+      api_key: requiredApiKeySchema(t('apiKeyRequired')),
       freshness: z.string().optional(),
       top_n: z.coerce.number(),
     }),
