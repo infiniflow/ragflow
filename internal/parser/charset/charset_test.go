@@ -244,6 +244,15 @@ func TestDecodeToUTF8_HTMLMetaCharset_SevenBitEscapeEncodings(t *testing.T) {
 			},
 		},
 		{
+			name:    "iso-2022-jp http-equiv content without semicolon",
+			source:  `<html><head><meta http-equiv="Content-Type" content="text/html charset=iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
 			name:    "csiso2022jp alias",
 			source:  `<html><head><meta charset="csiso2022jp"></head><body>日本語テキスト</body></html>`,
 			charset: "iso-2022-jp",
@@ -410,6 +419,16 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 			hint: "text/html",
 		},
 		{
+			name: "HZ meta with control-only closed shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~{~}",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with control-only EOF shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~{",
+			hint: "text/html",
+		},
+		{
 			name: "unknown meta skipped before UTF-8 precedence barrier",
 			src:  "<meta charset=\"bogus\"><meta charset=\"utf-8\"><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
 			hint: "text/html",
@@ -417,6 +436,11 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 		{
 			name: "quoted unrelated content parameter is not a charset",
 			src:  `<meta http-equiv="content-type" content='text/html; name="charset=hz-gb-2312; x"'><meta charset="utf-8"><p>~{VPND2bJT~}</p>`,
+			hint: "text/html",
+		},
+		{
+			name: "escaped quote in quoted content parameter is not a charset",
+			src:  `<meta http-equiv="content-type" content='text/html; name="foo\"; charset=hz-gb-2312; x"'><meta charset="utf-8"><p>~{VPND2bJT~}</p>`,
 			hint: "text/html",
 		},
 		{
@@ -461,7 +485,10 @@ func TestHasHZShiftedText(t *testing.T) {
 		{"shift open at EOF", []byte("~{VPND2bJT"), true},
 		{"closed shift", []byte("~{VPND2bJT~}"), true},
 		{"empty shift before real shift", []byte("~{~}~{VPND2bJT"), true},
-		{"many shift-ins without shift-out", []byte(strings.Repeat("~{", 10000)), true},
+		{"control-only closed shifts", []byte("literal ~{~{~}"), false},
+		{"control-only EOF shifts", []byte("literal ~{~{"), false},
+		{"nested shift before payload", []byte("~{~{VPND2bJT"), true},
+		{"many shift-ins without payload", []byte(strings.Repeat("~{", 10000)), false},
 	}
 	for _, tc := range cases {
 		if got := hasHZShiftedText(tc.data); got != tc.want {
@@ -488,6 +515,8 @@ func TestExtractCharsetHint(t *testing.T) {
 		{"text/html; charset=gbk; foo", "gbk"},
 		{"text/plain; name=charset; charset=iso-2022-jp; foo", "iso-2022-jp"},
 		{"text/plain; charset=; charset=gbk; foo", "gbk"},
+		{"text/plain; name=Ⱥ; charset", ""},
+		{"text/plain; name=Ⱥ; charset=iso-2022-jp; foo", "iso-2022-jp"},
 	}
 	for _, tc := range cases {
 		if got := extractCharsetHint(tc.hint); got != tc.want {
@@ -506,6 +535,7 @@ func TestDecodeToUTF8_SpacedNonUTf8HintStillDecodes(t *testing.T) {
 		"text/plain; charset = iso-2022-jp",
 		"text/plain; charset='iso-2022-jp'",
 		"text/plain; name=charset; charset=iso-2022-jp; foo",
+		"text/plain; name=Ⱥ; charset=iso-2022-jp; foo",
 	} {
 		out, label := DecodeToUTF8(raw, hint)
 		if string(out) != src || label != "iso2022jp" {

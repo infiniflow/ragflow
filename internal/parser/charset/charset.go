@@ -263,50 +263,52 @@ func asciiLower(s string) string {
 }
 
 func charsetFromMetaContent(content string) string {
-	for start, quote := 0, byte(0); ; {
-		end := len(content)
-		for i := start; i < len(content); i++ {
-			c := content[i]
-			if quote != 0 {
-				if c == quote {
-					quote = 0
+	for i := 0; i < len(content); i++ {
+		if c := content[i]; c == '"' || c == '\'' {
+			for i++; i < len(content); i++ {
+				if content[i] == '\\' && i+1 < len(content) {
+					i++
+					continue
 				}
-				continue
-			}
-			if c == '"' || c == '\'' {
-				quote = c
-				continue
-			}
-			if c == ';' {
-				end = i
-				break
-			}
-		}
-		param := strings.TrimSpace(content[start:end])
-		if eq := strings.IndexByte(param, '='); eq >= 0 &&
-			strings.EqualFold(strings.TrimSpace(param[:eq]), "charset") {
-			rest := strings.TrimSpace(param[eq+1:])
-			if rest == "" {
-				return ""
-			}
-			if q := rest[0]; q == '"' || q == '\'' {
-				rest = rest[1:]
-				cut := strings.IndexByte(rest, q)
-				if cut < 0 {
-					return ""
+				if content[i] == c {
+					break
 				}
-				return rest[:cut]
 			}
-			if cut := strings.IndexAny(rest, " \t\n\f\r"); cut >= 0 {
-				return rest[:cut]
-			}
-			return rest
+			continue
 		}
-		if end == len(content) {
+		if i+len("charset") > len(content) || !strings.EqualFold(content[i:i+len("charset")], "charset") {
+			continue
+		}
+		if i > 0 && !strings.ContainsRune("; \t\n\f\r", rune(content[i-1])) {
+			continue
+		}
+		rest := strings.TrimLeft(content[i+len("charset"):], " \t\n\f\r")
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		rest = strings.TrimLeft(rest[1:], " \t\n\f\r")
+		if rest == "" {
+			continue
+		}
+		if q := rest[0]; q == '"' || q == '\'' {
+			rest = rest[1:]
+			for j := 0; j < len(rest); j++ {
+				if rest[j] == '\\' && j+1 < len(rest) {
+					j++
+					continue
+				}
+				if rest[j] == q {
+					return rest[:j]
+				}
+			}
 			return ""
 		}
-		start = end + 1
+		if cut := strings.IndexAny(rest, "; \t\n\f\r"); cut >= 0 {
+			return rest[:cut]
+		}
+		return rest
 	}
+	return ""
 }
 
 // firstHTMLMetaCharset returns the charset declared by the first valid HTML
@@ -380,7 +382,7 @@ func extractCharsetHint(hint string) string {
 	}
 	// Fallback for media types Go's MIME parser rejects (for example a
 	// malformed trailing parameter): still accept charset with spaces around '='.
-	lower := strings.ToLower(hint)
+	lower := asciiLower(hint)
 	for pos := 0; ; {
 		idx := strings.Index(lower[pos:], "charset")
 		if idx < 0 {
@@ -402,26 +404,40 @@ func extractCharsetHint(hint string) string {
 	}
 }
 
-// hasHZShiftedText reports whether data contains a non-empty ~{...~} HZ-GB-2312
-// shifted run, including a run left open at EOF (the x/text encoder emits that
-// form). A lone shift-in marker is not encoded text.
+// hasHZShiftedText reports whether data contains an HZ-GB-2312 shifted run
+// with payload bytes beyond nested ~{ markers, either closed by ~} or left open
+// at EOF (the x/text encoder emits the EOF-open form). Shift markers alone are
+// not encoded text.
 func hasHZShiftedText(data []byte) bool {
-	for start := 0; ; {
-		i := bytes.Index(data[start:], []byte("~{"))
+	for pos := 0; pos < len(data); {
+		i := bytes.Index(data[pos:], []byte("~{"))
 		if i < 0 {
 			return false
 		}
-		i += start
-		rest := data[i+2:]
-		if end := bytes.Index(rest, []byte("~}")); end >= 0 {
-			if end > 0 {
-				return true
+		i += pos + 2
+		closed := false
+		for i < len(data) {
+			if data[i] == '~' && i+1 < len(data) {
+				switch data[i+1] {
+				case '{':
+					i += 2
+					continue
+				case '}':
+					i += 2
+					closed = true
+				}
 			}
-			start = i + 4 // skip an empty ~{~} run
-			continue
+			if closed {
+				break
+			}
+			return true
 		}
-		return len(rest) > 0
+		if !closed {
+			return false
+		}
+		pos = i
 	}
+	return false
 }
 
 // utf8BOM is the byte-order mark as it appears once the payload is UTF-8.
