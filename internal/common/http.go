@@ -71,6 +71,11 @@ func GetMaxDocumentUploadBytes() int64 {
 	return getMaxConfiguredBytes(EnvMaxDocumentUploadSize, "", DefaultMaxDocumentUploadBytes)
 }
 
+// GetWebDocumentFetchTimeout returns the per-request timeout for downloading a dataset document by URL.
+func GetWebDocumentFetchTimeout() time.Duration {
+	return getEnvDuration(EnvWebDocumentFetchTimeout, 10*time.Second)
+}
+
 func getMaxConfiguredBytes(envName, fallbackEnvName string, defaultBytes int64) int64 {
 	raw := strings.TrimSpace(GetEnv(envName))
 	if raw == "" && fallbackEnvName != "" {

@@ -392,3 +392,24 @@ func TestParseRequestIntPositiveRejectsNegativeWithoutFormatArtifact(t *testing.
 		}
 	}
 }
+
+func TestWebDocumentFetchTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 10 * time.Second},
+		{"90s", 90 * time.Second},
+		{"2m", 2 * time.Minute},
+		{"0s", 10 * time.Second},
+		{"-1s", 10 * time.Second},
+		{"invalid", 10 * time.Second},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv(EnvWebDocumentFetchTimeout, tc.value)
+			if got := GetWebDocumentFetchTimeout(); got != tc.want {
+				t.Errorf("GetWebDocumentFetchTimeout() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

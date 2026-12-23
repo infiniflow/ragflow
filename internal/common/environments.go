@@ -643,6 +643,8 @@ const (
 // Unset, malformed, or non-positive keeps the client default.
 const EnvLLMHTTPResponseHeaderTimeout = "LLM_HTTP_RESPONSE_HEADER_TIMEOUT"
 
+const EnvWebDocumentFetchTimeout = "WEB_DOCUMENT_FETCH_TIMEOUT"
+
 // DeepDocModelFiles is the single source of truth for the weights the
 // in-process (Go) DeepDoc backend requires to serve. The Go backend consumes
 // the FlatBuffer (.ort) serialization — the static ONNX Runtime build linked
