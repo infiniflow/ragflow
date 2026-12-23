@@ -391,7 +391,7 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	// the historical DDL emits no DEFAULT, so columns it created carry no
 	// DB-level default while the Go model declares defaults — gorm would
 	// MODIFY each on the first Go start. Where a stored default does exist
-	// (columns created by Python's migration scripts), adopting it avoids
+	// (columns created by legacy migration scripts), adopting it avoids
 	// the same ALTER in reverse. The policies are direction-agnostic: adopt
 	// the stored default state whatever it is.
 	case "knowledgebase.parser_id":
@@ -686,8 +686,8 @@ func quoteMetaDSNValue(v string) string {
 const customMySQLTLSConfig = "ragflow-mysql-custom"
 
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
-// database. `tls` is optional: managed MySQL offerings often require TLS
-// (issue #22714). The built-in modes are passed through verbatim; `custom`
+// database. `tls` is optional, as managed MySQL offerings often require TLS.
+// The built-in modes are passed through verbatim; `custom`
 // verifies the server certificate against a PEM CA bundle in `tls_ca_file`
 // in addition to the system roots. go-sql-driver has no
 // allowPublicKeyRetrieval option: it requests the RSA public key itself
@@ -848,6 +848,30 @@ func autoMigrateModels() []interface{} {
 		// from these tables at runtime, so the Go side must guarantee they exist.
 		&entity.CompilationTemplate{},
 		&entity.CompilationTemplateGroup{},
+		// Published model snapshots. Compilation reads the snapshot named by
+		// compilation_template.version, so the table has to exist before the
+		// first publish and not only when a model is restored.
+		&entity.CompilationTemplateVersion{},
+		// Which compilation models each dataset compiles against. The model
+		// library answers "what breaks if I change this" from this table, so it
+		// is created here and backfilled once from parser_config.
+		&entity.DatasetModelRef{},
+		// Action execution: the tool mapping and the audit trail. Kept out of the
+		// engine because neither is derived from the corpus — a recompile must not
+		// be able to rewrite which tool runs an action, and an audit row must
+		// outlive the row it talks about.
+		&entity.OntologyActionBinding{},
+		&entity.OntologyActionExecution{},
+		&entity.OntologyActionContractEdit{},
+		// The measured half of a model, written when a compile finishes. Kept out
+		// of the engine for the same reason as the action tables: the numbers
+		// describe a scope that may be recompiled, and a recompile must replace
+		// them rather than accumulate a second copy.
+		&entity.OntologyInsight{},
+		// A decision, unlike a measurement: dismissing a finding has to outlive
+		// the compile that produced it, or the list trains its reader to ignore
+		// it.
+		&entity.OntologyDriftDismissal{},
 		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
 		&entity.CodexThreadMap{},
 	}
@@ -1078,12 +1102,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	// Older databases may still need this column after legacy schema convergence.
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
-	}
-	// Seed built-in agent templates so the Go backend can serve the
-	// "create agent from template" catalogue without relying on Python-side
-	// initialization.
-	if err = SeedCanvasTemplates(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
 	}
 	return nil
 }

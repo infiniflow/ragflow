@@ -212,7 +212,7 @@ const TokenChunkerForm = ({
 
         {delimiterMode === 'one' && <ChunkerImageOptions />}
         {delimiterMode === 'one' && (
-          <div className="flex items-start gap-3 rounded-lg border bg-muted/50 px-4 py-3">
+          <div className="flex items-start gap-3 rounded-lg border bg-bg-canvas/50 px-4 py-3">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-foreground/70" />
             <div className="space-y-1">
               <div className="text-sm font-medium">

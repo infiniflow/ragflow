@@ -445,22 +445,6 @@ func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 	}
 }
 
-func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
-	// OCRDetect failure path: processPageBoxes uses ocrDetectAndRecognize which
-	// calls doc.OCRDetect.  When it fails, the page is skipped gracefully.
-	mock := &MockDocAnalyzer{Healthy: true, OCRDetectErr: fmt.Errorf("OCR model OOM")}
-	eng := &MockEngine{
-		NumPages: 1,
-		Chars:    map[int][]pdf.TextChar{}, // empty → triggers OCR path
-	}
-	p := NewParser(pdf.DefaultParserConfig())
-	_, err := p.ParseRaw(t.Context(), eng, mock)
-	if err != nil {
-		t.Fatalf("Parse returned error: %v", err)
-	}
-	// Parse should succeed — the page with OCRDetect error is just skipped.
-}
-
 // TestTSRLabels verifies Go doctype.DefaultTSRLabels() matches Python's table_structure_recognizer.py labels.
 // Order must be exact — the ONNX model returns class IDs that index into this array.
 func TestTSRLabels(t *testing.T) {

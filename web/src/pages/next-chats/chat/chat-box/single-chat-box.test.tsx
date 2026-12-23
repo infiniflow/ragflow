@@ -25,6 +25,9 @@ import {
 } from '@/services/chat-completion-stream';
 
 const mockHydrateFromServer = jest.fn();
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 jest.mock('../../chat-stream/turn-view', () => ({ ChatTurnView: () => null }));
 jest.mock('../../chat-stream/queue', () => ({ ChatQueue: () => null }));
 jest.mock('@/services/chat-completion-stream', () => ({
@@ -79,8 +82,11 @@ jest.mock('@/components/pdf-drawer/hooks', () => ({
     clickDocumentButton: jest.fn(),
   }),
 }));
+const mockUseFetchChat = jest.fn<{ data: Record<string, unknown> }, []>(() => ({
+  data: { icon: '' },
+}));
 jest.mock('@/hooks/use-chat-request', () => ({
-  useFetchChat: () => ({ data: { icon: '' } }),
+  useFetchChat: () => mockUseFetchChat(),
   useGetChatSearchParams: () => mockUseGetChatSearchParams(),
 }));
 jest.mock('@/hooks/use-user-setting-request', () => ({
@@ -151,6 +157,7 @@ describe('SingleChatBox conversation hydration', () => {
     useChatStreamStore.setState({ sessions: {} });
     mockHydrateFromServer.mockClear();
     mockUseGetChatSearchParams.mockReset();
+    mockUseFetchChat.mockReturnValue({ data: { icon: '' } });
     mockNextMessageInput.mockClear();
     mockMessageItem.mockClear();
   });
@@ -191,6 +198,56 @@ describe('SingleChatBox conversation hydration', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('tells the reader that an active knowledge layer runs this turn in agentic mode', () => {
+    mockUseGetChatSearchParams.mockReturnValue({
+      conversationId: 'current-conversation',
+    });
+    mockUseFetchChat.mockReturnValue({
+      data: {
+        icon: '',
+        prompt_config: {
+          ontology: {
+            enabled: true,
+            model_id: 'tpl-1',
+            knowledge_dataset_ids: ['kb-1'],
+          },
+        },
+      },
+    });
+
+    const { getByTestId } = render(
+      <SingleChatBox
+        conversation={buildConversation('current-conversation')}
+      />,
+    );
+
+    expect(getByTestId('chat-ontology-agentic-hint')).toHaveTextContent(
+      'chat.knowledgeLayerActiveHint',
+    );
+  });
+
+  it('does not claim the knowledge layer is active for a partial or disabled binding', () => {
+    mockUseGetChatSearchParams.mockReturnValue({
+      conversationId: 'current-conversation',
+    });
+    mockUseFetchChat.mockReturnValue({
+      data: {
+        icon: '',
+        prompt_config: {
+          ontology: { enabled: true, model_id: 'tpl-1' },
+        },
+      },
+    });
+
+    const { queryByTestId } = render(
+      <SingleChatBox
+        conversation={buildConversation('current-conversation')}
+      />,
+    );
+
+    expect(queryByTestId('chat-ontology-agentic-hint')).not.toBeInTheDocument();
   });
 
   it('ignores stale messages while the URL points to a new conversation', () => {

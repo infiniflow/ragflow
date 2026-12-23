@@ -513,8 +513,7 @@ const (
 	ManagedConfigKeyConfigurable = "__configurable__"
 )
 
-// Runtime provides runtime information for graph execution.
-// This corresponds to Python's Runtime class in runtime.py
+// Runtime provides task, step, checkpoint namespace, and store context for a running graph node.
 type Runtime struct {
 	// TaskID is the ID of the current task.
 	TaskID string

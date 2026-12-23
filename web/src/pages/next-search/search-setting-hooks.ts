@@ -41,7 +41,6 @@ export const SearchSettingFormSchema = z
       keywords_similarity_weight: z.number().min(0).max(1),
       web_search: z.boolean(),
       similarity_threshold: z.number(),
-      use_kg: z.boolean(),
       rerank_id: z.string(),
       use_rerank: z.boolean(),
       ...rerankCandidatesCountSchema,

@@ -18,9 +18,9 @@
 
 import {
   ColumnFiltersState,
+  type Row,
   SortingState,
   VisibilityState,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -29,17 +29,11 @@ import {
 } from '@tanstack/react-table';
 import * as React from 'react';
 
+import { DataTableContent } from '@/components/data-table';
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import { RenameDialog } from '@/components/rename-dialog';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { UseRowSelectionType } from '@/hooks/logic-hooks/use-row-selection';
 import {
@@ -74,6 +68,13 @@ function formatDatasetCreateTime(createTime?: number) {
     return '';
   }
   return dayjs(createTime).format('YYYY-MM-DD HH:mm:ss');
+}
+
+function getDocumentRowProps(row: Row<IDocumentInfo>) {
+  return {
+    'data-testid': 'document-row',
+    'data-doc-name': row.original.name,
+  };
 }
 
 export type DatasetTableProps = Pick<
@@ -260,58 +261,14 @@ export function DatasetTable({
           }
           floatingBar={bulkOperateBar}
         >
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => {
-                  return (
-                    <TableHead key={header.id}>
-                      {header.isPlaceholder
-                        ? null
-                        : flexRender(
-                            header.column.columnDef.header,
-                            header.getContext(),
-                          )}
-                    </TableHead>
-                  );
-                })}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody className="relative">
-            {table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-testid="document-row"
-                  data-doc-name={row.original.name}
-                  data-state={row.getIsSelected() && 'selected'}
-                  className="group"
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell
-                      key={cell.id}
-                      className={cell.column.columnDef.meta?.cellClassName}
-                    >
-                      {flexRender(
-                        cell.column.columnDef.cell,
-                        cell.getContext(),
-                      )}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell
-                  colSpan={columns.length}
-                  className="h-24 text-center"
-                >
-                  <Empty type={EmptyType.Data} />
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
+          <DataTableContent
+            table={table}
+            columnsLength={columns.length}
+            bodyClassName="relative"
+            emptyContent={<Empty type={EmptyType.Data} />}
+            applyColumnCellClassName
+            getRowProps={getDocumentRowProps}
+          />
         </PaginatedTableLayout>
         {infoDocument && tableContainer && (
           <DocumentInfoSheet

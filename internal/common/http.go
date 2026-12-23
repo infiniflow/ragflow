@@ -93,10 +93,10 @@ var (
 	schemeSafeLongCallHTTPClient = sync.OnceValue(newSchemeSafeLongCallHTTPClient)
 )
 
-// llmHTTPResponseHeaderTimeout lets a deployment shorten the wait for response
+// ProviderResponseHeaderTimeout lets a deployment shorten the wait for response
 // headers, which is what a hung provider endpoint spends on every retry. Each
 // client keeps its own default while the override is unset.
-func llmHTTPResponseHeaderTimeout(def time.Duration) time.Duration {
+func ProviderResponseHeaderTimeout(def time.Duration) time.Duration {
 	return getEnvDuration(EnvLLMHTTPResponseHeaderTimeout, def)
 }
 
@@ -115,7 +115,7 @@ func newSSRFHTTPClient() *http.Client {
 	t.MaxIdleConnsPerHost = 10
 	t.IdleConnTimeout = 90 * time.Second
 	t.DisableCompression = false
-	t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
+	t.ResponseHeaderTimeout = ProviderResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
 	t.TLSHandshakeTimeout = 30 * time.Second
 
 	var rt http.RoundTripper = t
@@ -129,7 +129,7 @@ func GetSchemeSafeHTTPClient() *http.Client {
 }
 
 func newSchemeSafeHTTPClient() *http.Client {
-	return buildSchemeSafeHTTPClient(llmHTTPResponseHeaderTimeout(schemeSafeResponseHeaderTimeoutDefault))
+	return buildSchemeSafeHTTPClient(ProviderResponseHeaderTimeout(schemeSafeResponseHeaderTimeoutDefault))
 }
 
 // GetSchemeSafeLongCallHTTPClient returns the scheme-safe client for endpoints
@@ -469,6 +469,22 @@ var AssertURLSafe = func(rawURL string) (hostname, resolvedIP string, err error)
 	return assertURLSafe(rawURL, LookupHost)
 }
 
+// NonPublicAddressError is the guard's refusal of a URL that resolves to an
+// address which is not publicly routable.
+//
+// It is a type rather than only a message because the caller's advice differs
+// by cause: a rejected private address means the deployment forbids dialling it
+// (nothing is wrong with the endpoint), while any other failure means the
+// endpoint itself did not answer. Matching on message text made that
+// distinction depend on wording.
+type NonPublicAddressError struct {
+	Address string
+}
+
+func (e *NonPublicAddressError) Error() string {
+	return fmt.Sprintf("URL resolves to a non-public address (%s), which is not allowed", e.Address)
+}
+
 // AssertURLSafeWithContext validates every resolved address while allowing
 // cancellation and deadlines to interrupt DNS resolution.
 var AssertURLSafeWithContext = func(ctx context.Context, rawURL string) (hostname, resolvedIP string, err error) {
@@ -510,7 +526,7 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 			return "", "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
 		}
 		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
-			return "", "", fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
+			return "", "", &NonPublicAddressError{Address: ip.String()}
 		}
 		if resolvedIP == "" {
 			resolvedIP = ip.String()
@@ -528,8 +544,7 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 // to an internal address between validation and the TCP connect.
 //
 // Used by host-based data sources (IMAP/MySQL/PostgreSQL) and by the ExeSQL /
-// test_db_connection host guards, mirroring common/ssrf_guard.py:
-// assert_host_is_safe.
+// test_db_connection host guards.
 var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 	host = strings.TrimSpace(host)
 	if host == "" {

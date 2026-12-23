@@ -34,6 +34,7 @@ type ChunkImageRef struct {
 	ImageID     string      `json:"image_id"`
 	TextOffset  int         `json:"text_offset"`
 	Caption     string      `json:"caption,omitempty"`
+	MatchRank   int         `json:"match_rank,omitempty"` // One-based retrieval rank among this passage’s matched images.
 	Page        int         `json:"page,omitempty"`
 	Positions   [][]float64 `json:"positions,omitempty"`
 	RowIndex    *int        `json:"row_index,omitempty"`
@@ -41,6 +42,20 @@ type ChunkImageRef struct {
 }
 
 const ChunkImageRefsKey = "image_refs"
+
+// SourceImageID links a description child to an image owned by its parent.
+// Unlike image_refs, this pointer never claims ownership of the object.
+func SourceImageID(row map[string]any) string {
+	id, _ := decodeChunkExtra(row["extra"])["source_image_id"].(string)
+	return id
+}
+
+// StoredChunkImages reads both sides of the image association in one decode.
+func StoredChunkImages(row map[string]any) ([]ChunkImageRef, string) {
+	extra := decodeChunkExtra(row["extra"])
+	id, _ := extra["source_image_id"].(string)
+	return decodeChunkImageRefs(extra[ChunkImageRefsKey]), id
+}
 
 // DecodeChunkImageRefs handles both indexed rows and formatted API references.
 func DecodeChunkImageRefs(row map[string]any) []ChunkImageRef {
@@ -52,7 +67,8 @@ func DecodeChunkImageRefs(row map[string]any) []ChunkImageRef {
 
 // StoredChunkImageRefs reads the persisted representation of the image list.
 func StoredChunkImageRefs(row map[string]any) []ChunkImageRef {
-	return decodeChunkImageRefs(decodeChunkExtra(row["extra"])[ChunkImageRefsKey])
+	refs, _ := StoredChunkImages(row)
+	return refs
 }
 
 // SetChunkImageRefs writes an explicit empty array on removal. Search engines

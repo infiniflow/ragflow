@@ -31,6 +31,8 @@ jest.mock('@/constants/agent', () => ({
     SearchApiSearch: 'SearchApiSearch',
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
+    ExaSearch: 'ExaSearch',
+    GainflowSearch: 'GainflowSearch',
     Begin: 'Begin',
     Agent: 'Agent',
     Retrieval: 'Retrieval',
@@ -332,6 +334,324 @@ describe('clearSensitiveFields', () => {
       expect(dsl.tools[0].params.api_key).toBe('searchapi-tool-secret');
     },
   );
+
+  it.each(['ExaSearch', 'exasearch', 'exa', 'exa_search', ' ExaSearch '])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'exa-graph-secret',
+                  include_domains: ['ragflow.io'],
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'exa-tool-secret',
+              include_domains: ['ragflow.io'],
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.include_domains).toEqual([
+        'ragflow.io',
+      ]);
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe('exa-graph-secret');
+      expect(dsl.tools[0].params.api_key).toBe('exa-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'ExaSearch' }],
+    ['name', { name: 'exa_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'ExaSearch' },
+    ],
+  ])(
+    'clears an Exa tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'exa-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('exa-tool-secret');
+    },
+  );
+
+  it('clears nested credentials when a sub-Agent is named exa', () => {
+    const agent = {
+      component_name: 'Agent',
+      function_name: 'exa',
+      params: {
+        api_key: 'model-secret',
+        tools: [
+          {
+            component_name: 'TinyFishSearch',
+            params: { api_key: 'child-secret' },
+          },
+        ],
+      },
+    };
+    const { params } = clearSensitiveFields(agent);
+    expect(params.api_key).toBe('');
+    expect(params.tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Exa keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
+      tool_params: {
+        exa: { api_key: 'secret', top_n: 3 },
+        lookup: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      exa: { api_key: '', top_n: 3 },
+      lookup: { api_key: '' },
+    });
+    expect(dsl.tool_params.exa.api_key).toBe('secret');
+  });
+
+  it('falls back to the Exa tool name for unregistered tool_params components', () => {
+    const dsl = {
+      tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
+      tool_params: {
+        exa: { component_name: 'Agent', api_key: 'secret', top_n: 3 },
+        lookup: { component_name: 'CustomSearch', api_key: 'secret' },
+        exa_search: { component_name: 'Retrieval', api_key: 'other' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      exa: { component_name: 'Agent', api_key: '', top_n: 3 },
+      lookup: { component_name: 'CustomSearch', api_key: '' },
+      exa_search: { component_name: 'Retrieval', api_key: 'other' },
+    });
+    expect(dsl.tool_params.exa.api_key).toBe('secret');
+  });
+
+  it('uses the Exa function name only when the component is unregistered', () => {
+    const tools = [
+      {
+        component_name: 'CustomSearch',
+        function_name: 'exa',
+        params: { api_key: 'secret' },
+      },
+      {
+        component_name: 'CustomSearch',
+        params: { function_name: 'exa_search', api_key: 'secret' },
+      },
+      {
+        component_name: 'Retrieval',
+        function_name: 'exa',
+        params: { api_key: 'other' },
+      },
+    ];
+
+    expect(
+      clearSensitiveFields(tools).map((tool) => tool.params.api_key),
+    ).toEqual(['', '', 'other']);
+  });
+
+  it.each([
+    'GainflowSearch',
+    'gainflowsearch',
+    'gainflow',
+    'gainflow_search',
+    ' GainflowSearch ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'gainflow-graph-secret',
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'gainflow-tool-secret',
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe(
+        'gainflow-graph-secret',
+      );
+      expect(dsl.tools[0].params.api_key).toBe('gainflow-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'GainflowSearch' }],
+    ['name', { name: 'gainflow_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'GainflowSearch' },
+    ],
+  ])(
+    'clears an Gainflow tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'gainflow-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('gainflow-tool-secret');
+    },
+  );
+
+  it('clears nested credentials when a sub-Agent is named gainflow', () => {
+    const agent = {
+      component_name: 'Agent',
+      function_name: 'gainflow',
+      params: {
+        api_key: 'model-secret',
+        tools: [
+          {
+            component_name: 'TinyFishSearch',
+            params: { api_key: 'child-secret' },
+          },
+        ],
+      },
+    };
+    const { params } = clearSensitiveFields(agent);
+    expect(params.api_key).toBe('');
+    expect(params.tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Gainflow keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: [
+        'gainflow',
+        { component_name: 'GainflowSearch', function_name: 'lookup' },
+      ],
+      tool_params: {
+        gainflow: { api_key: 'secret', top_n: 3 },
+        lookup: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      gainflow: { api_key: '', top_n: 3 },
+      lookup: { api_key: '' },
+    });
+    expect(dsl.tool_params.gainflow.api_key).toBe('secret');
+  });
+
+  it('falls back to the Gainflow tool name for unregistered tool_params components', () => {
+    const dsl = {
+      tools: [
+        'gainflow',
+        { component_name: 'GainflowSearch', function_name: 'lookup' },
+      ],
+      tool_params: {
+        gainflow: { component_name: 'Agent', api_key: 'secret', top_n: 3 },
+        lookup: { component_name: 'CustomSearch', api_key: 'secret' },
+        gainflow_search: { component_name: 'Retrieval', api_key: 'other' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      gainflow: { component_name: 'Agent', api_key: '', top_n: 3 },
+      lookup: { component_name: 'CustomSearch', api_key: '' },
+      gainflow_search: { component_name: 'Retrieval', api_key: 'other' },
+    });
+    expect(dsl.tool_params.gainflow.api_key).toBe('secret');
+  });
+
+  it('uses the Gainflow function name only when the component is unregistered', () => {
+    const tools = [
+      {
+        component_name: 'CustomSearch',
+        function_name: 'gainflow',
+        params: { api_key: 'secret' },
+      },
+      {
+        component_name: 'CustomSearch',
+        params: { function_name: 'gainflow_search', api_key: 'secret' },
+      },
+      {
+        component_name: 'Retrieval',
+        function_name: 'gainflow',
+        params: { api_key: 'other' },
+      },
+    ];
+
+    expect(
+      clearSensitiveFields(tools).map((tool) => tool.params.api_key),
+    ).toEqual(['', '', 'other']);
+  });
+
+  it('keeps the key of a tool that only mentions Exa in its domains', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'SomeOtherTool',
+          params: { api_key: 'other-secret', include_domains: ['exa.ai'] },
+        },
+      ],
+    };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe(
+      'other-secret',
+    );
+  });
 
   it.each([
     'OctenSearch',
