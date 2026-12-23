@@ -523,12 +523,23 @@ func TestCanvasState_SetRetrievalReferencesMergesImageRanks(t *testing.T) {
 	state.SetRetrievalReferences([]map[string]any{{
 		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-a", "match_rank": 2}},
 	}}, nil)
+	chunks := state.GetRetrievalChunks()
+	reference := state.GetRetrievalReference()
 	state.SetRetrievalReferences([]map[string]any{{
 		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-b", "match_rank": 1}, {"image_id": "image-a", "match_rank": 1}},
 	}}, nil)
 	refs := entity.DecodeChunkImageRefs(state.GetRetrievalChunks()[0])
 	if len(refs) != 2 || refs[0].MatchRank != 1 || refs[1].ImageID != "image-b" {
 		t.Fatalf("merged image refs = %#v", refs)
+	}
+	for name, chunk := range map[string]map[string]any{
+		"chunks":    chunks[0],
+		"reference": reference["chunks"].([]any)[0].(map[string]any),
+	} {
+		original := entity.DecodeChunkImageRefs(chunk)
+		if len(original) != 1 || original[0].ImageID != "image-a" || original[0].MatchRank != 2 {
+			t.Errorf("%s snapshot changed after merge: %#v", name, original)
+		}
 	}
 }
 
