@@ -20,23 +20,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/datasetartifact"
 
 	"gorm.io/gorm"
 )
-
-// timeStr formats a Unix-millisecond timestamp for the read-side JSON payloads.
-func timeStr(ms *int64) string {
-	if ms == nil {
-		return ""
-	}
-	return time.UnixMilli(*ms).UTC().Format("2006-01-02 15:04:05")
-}
 
 const (
 	groupScopeFile    = "file"
@@ -316,8 +308,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 			Description: derefString(c.Description),
 			Kind:        c.Kind,
 			Config:      fillConfigDefaultLLM(ctx, c.Config, tenantID),
-			CreateTime:  timeStr(c.CreateTime),
-			UpdateTime:  timeStr(c.UpdateTime),
+			CreateTime:  datasetartifact.TimeStr(c.CreateTime),
+			UpdateTime:  datasetartifact.TimeStr(c.UpdateTime),
 		})
 	}
 	return &GroupListItem{
@@ -325,8 +317,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 		Name:        group.Name,
 		Description: derefString(group.Description),
 		Scope:       group.Scope,
-		CreateTime:  timeStr(group.CreateTime),
-		UpdateTime:  timeStr(group.UpdateTime),
+		CreateTime:  datasetartifact.TimeStr(group.CreateTime),
+		UpdateTime:  datasetartifact.TimeStr(group.UpdateTime),
 		Templates:   items,
 	}, nil
 }
@@ -558,6 +550,14 @@ func (s *CompilationTemplateGroupService) reconcileChildren(ctx context.Context,
 			}
 			if desc != "" {
 				updates["description"] = desc
+			}
+			// A save on a published model is an unpublished change. The values are
+			// not compared first: a semantically identical save (reordered keys, a
+			// reformatted guideline) would then leave a modified model still
+			// labelled published, and the safe direction to be wrong in is showing
+			// "unpublished changes" on a model that happens to match.
+			if status := strings.TrimSpace(item.target.PublishStatus); status == entity.PublishStatusPublished || status == entity.PublishStatusReview {
+				updates["publish_status"] = entity.PublishStatusDraft
 			}
 			if err := s.templateDAO.UpdateFields(ctx, db, item.target.ID, updates); err != nil {
 				return err

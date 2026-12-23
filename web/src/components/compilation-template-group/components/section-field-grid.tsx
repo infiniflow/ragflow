@@ -17,6 +17,7 @@
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import { Plus } from 'lucide-react';
+import type { KeyboardEvent } from 'react';
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
@@ -50,6 +51,12 @@ export function SectionFieldGrid({
     name: fieldsPath,
   }) as Record<string, string>[] | undefined;
 
+  const handleAddFieldKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      onOpenAddField();
+    }
+  };
+
   return (
     <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
       {fields.map((field, index) => {
@@ -72,11 +79,7 @@ export function SectionFieldGrid({
         role="button"
         tabIndex={0}
         onClick={onOpenAddField}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            onOpenAddField();
-          }
-        }}
+        onKeyDown={handleAddFieldKeyDown}
         className={cn(
           'border-border-button bg-transparent border-dashed flex flex-col items-center justify-center gap-2 min-h-[140px] cursor-pointer',
           'hover:border-border-accent hover:text-text-primary text-text-secondary',

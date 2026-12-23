@@ -21,11 +21,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
 )
 
@@ -129,23 +132,116 @@ func (a *AgenticSearchTool) InvokableRun(ctx context.Context, argumentsInJSON st
 	}
 
 	// Narrow chunks to keyword-bearing sentences.
-	if args.Keywords != "" {
-		chunks = narrowByKeywords(chunks, args.Keywords)
+	chunks, originals := narrowByKeywords(chunks, args.Keywords)
+	result, err := marshalSearchResult(chunks)
+	if err != nil {
+		return jsonChunksEmpty(), nil
 	}
-	return marshalSearchResult(chunks), nil
+	// Ground only the passages that survived keyword filtering and serialization.
+	if evidence, _ := ctx.Value(searchEvidenceKey{}).(*SearchEvidence); evidence != nil {
+		evidence.add(chunks, originals)
+	}
+	return string(result), nil
+}
+
+type searchEvidenceKey struct{}
+
+// SearchEvidence collects candidates from parallel search calls in one Agent
+// invocation. Only cited passages belong in the shared canvas references.
+type SearchEvidence struct {
+	mu     sync.Mutex
+	chunks []RetrievalChunk
+	byID   map[string]*searchHit
+}
+
+type searchHit struct {
+	original string
+	excerpts []string
+}
+
+// WithSearchEvidence binds the current Agent's collector. A nil collector
+// prevents a nested Agent from contributing to its caller's candidates.
+func WithSearchEvidence(ctx context.Context, evidence *SearchEvidence) context.Context {
+	return context.WithValue(ctx, searchEvidenceKey{}, evidence)
+}
+
+func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.byID == nil {
+		e.byID = make(map[string]*searchHit)
+	}
+	for i, c := range chunks {
+		c.ID = strings.TrimSpace(c.ID)
+		c.Content += c.ImageEvidence
+		if c.ID == "" || strings.TrimSpace(c.Content) == "" {
+			continue
+		}
+		original := c.Content
+		if originals != nil {
+			original = originals[i]
+		}
+		if hit, ok := e.byID[c.ID]; ok {
+			// Compare before highlighting. Image descriptions can differ
+			// between queries even when the chunk ID is identical.
+			if hit.original == c.Content {
+				hit.excerpts = []string{c.Content}
+			} else if !slices.Contains(hit.excerpts, original) && !slices.Contains(hit.excerpts, c.Content) {
+				hit.excerpts = append(hit.excerpts, c.Content)
+				if hit.original != original {
+					hit.original = ""
+				}
+			}
+			continue
+		}
+		e.byID[c.ID] = &searchHit{original: original, excerpts: []string{c.Content}}
+		e.chunks = append(e.chunks, c)
+	}
+}
+
+// Chunks returns the passages in first-hit order.
+func (e *SearchEvidence) Chunks() []RetrievalChunk {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	chunks := slices.Clone(e.chunks)
+	for i, c := range chunks {
+		chunks[i].Content = strings.Join(e.byID[c.ID].excerpts, "\n")
+	}
+	return chunks
+}
+
+// Publish records just the selected chunks and derives document counts from them.
+func (e *SearchEvidence) Publish(state *runtime.CanvasState, cited map[string]bool) {
+	var selected []RetrievalChunk
+	excerpts := make(map[string][]string)
+	e.mu.Lock()
+	for _, c := range e.chunks {
+		if cited[c.ID] {
+			excerpts[c.ID] = slices.Clone(e.byID[c.ID].excerpts)
+			c.Content = strings.Join(excerpts[c.ID], "\n")
+			selected = append(selected, c)
+		}
+	}
+	e.mu.Unlock()
+	if len(selected) > 0 {
+		state.SetAgenticSearchReferences(referenceChunksFromRetrieval(selected), referenceDocAggsFromRetrieval(selected), excerpts)
+	}
 }
 
 // narrowByKeywords narrows each chunk to keyword-bearing sentences (+/-1
-// neighbour) and drops keyword-less chunks.
-func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk {
+// neighbour) and drops keyword-less chunks. When narrowing, keep the matching
+// original text for deduplication only. It is never added to the tool output.
+func narrowByKeywords(chunks []RetrievalChunk, keywords string) ([]RetrievalChunk, []string) {
 	kwds := splitKeywords(keywords)
 	if len(kwds) == 0 {
-		return chunks
+		return chunks, nil
 	}
 	seen := map[string]struct{}{}
 	out := make([]RetrievalChunk, 0, len(chunks))
+	var originals []string
 	for _, c := range chunks {
-		nc, ok := narrowContent(c.Content+c.ImageEvidence, kwds)
+		original := c.Content + c.ImageEvidence
+		nc, ok := narrowContent(original, kwds)
 		if !ok {
 			continue
 		}
@@ -154,11 +250,12 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk
 			continue
 		}
 		seen[hash] = struct{}{}
+		originals = append(originals, original)
 		c.Content = nc
 		c.ImageEvidence = ""
 		out = append(out, c)
 	}
-	return out
+	return out, originals
 }
 
 // splitKeywords normalizes a keyword string into a list of terms. When fewer
@@ -301,7 +398,7 @@ func jsonChunksEmpty() string {
 	return `{"chunks":[]}`
 }
 
-func marshalSearchResult(chunks []RetrievalChunk) string {
+func marshalSearchResult(chunks []RetrievalChunk) ([]byte, error) {
 	type outChunk struct {
 		ID         string  `json:"id"`
 		Content    string  `json:"content"`
@@ -316,9 +413,5 @@ func marshalSearchResult(chunks []RetrievalChunk) string {
 			DocName: c.DocumentName, Score: c.Score,
 		})
 	}
-	b, err := json.Marshal(map[string]interface{}{"chunks": out})
-	if err != nil {
-		return jsonChunksEmpty()
-	}
-	return string(b)
+	return json.Marshal(map[string]interface{}{"chunks": out})
 }
