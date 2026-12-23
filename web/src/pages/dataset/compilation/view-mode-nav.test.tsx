@@ -59,7 +59,7 @@ describe('ViewModeNav', () => {
     render(
       <ViewModeNav
         {...defaultProps}
-        presence={{ wiki: true, mindmap: true }}
+        presence={{ wiki: true, mindmap: true, ontology: true }}
       />,
     );
 
@@ -68,6 +68,9 @@ describe('ViewModeNav', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByTestId(`view-mode-presence-${ViewMode.MindMap}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`view-mode-presence-${ViewMode.Ontology}`),
     ).toBeInTheDocument();
     expect(
       screen.queryByTestId(`view-mode-presence-${ViewMode.Tree}`),

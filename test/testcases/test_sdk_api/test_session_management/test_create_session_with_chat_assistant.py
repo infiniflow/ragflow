@@ -24,10 +24,12 @@ class _DummyStreamResponse:
     def __init__(self, lines):
         self._lines = lines
 
-    def iter_lines(self, decode_unicode=True):
-        del decode_unicode
+    def iter_lines(self, decode_unicode=False, chunk_size=512, delimiter=None):
+        del chunk_size, delimiter
         for line in self._lines:
-            yield line
+            # Mirror requests.Response.iter_lines: bytes by default, decoded
+            # text only when the caller asks for it.
+            yield line if decode_unicode else line.encode("utf-8")
 
 
 class _DummyJsonResponse:

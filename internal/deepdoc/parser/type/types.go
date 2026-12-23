@@ -23,7 +23,8 @@ package doctype
 import (
 	"context"
 	"image"
-	"unicode"
+
+	"ragflow/internal/utility/cjk"
 )
 
 // ── Pipeline types ────────────────────────────────────────────────────────
@@ -45,6 +46,7 @@ type PipelineMetrics struct {
 
 // ParseResult encapsulates all outputs from a single Parse() call.
 type ParseResult struct {
+	Warnings []string
 	Sections []Section
 	Tables   []TableItem
 	// PageHeight and PageWidth record the PDF-point dimensions of
@@ -246,8 +248,8 @@ type TableItem struct {
 	// table, records each source page's slice of the flat Cells and the crop
 	// transform for that page. The EE renderer uses it to overlay each page's
 	// boxes onto only that page's cells and to start a fresh <tr> per page,
-	// mirroring Python's per-(img, cells) construct_table. Empty for single
-	// page tables (which use the existing flat path).
+	// constructing each table per (img, cells) slice. Empty for single-page
+	// tables (which use the existing flat path).
 	VHPageSpans []VHPageSpan
 }
 
@@ -267,14 +269,13 @@ type TSRCell struct {
 	X0, Y0, X1, Y1 float64
 	Text           string
 	Label          string
-	// Score is the TSR detection confidence. Python's layouts_cleanup keeps
-	// the higher-score line when two structure lines overlap (recognizer.py:141),
-	// so the production table assembly needs it to de-duplicate rows/columns
-	// the same way Python does.
+	// Score is the TSR detection confidence. layouts_cleanup keeps the
+	// higher-score line when two structure lines overlap, so table assembly
+	// needs it to de-duplicate rows and columns consistently.
 	Score float64
 	// ColSpan / RowSpan record grid span from the v/h edge-clustering
-	// assembler (deepdoc/vision/tsr.py port). 0 means no span. They are set
-	// only by the EE V/H builder; the OSS pipeline leaves them at zero.
+	// assembler. 0 means no span. They are set only by the EE V/H builder;
+	// the OSS pipeline leaves them at zero.
 	ColSpan int
 	RowSpan int
 }
@@ -379,13 +380,11 @@ const (
 )
 
 // GarbageLayoutScoreThreshold is the minimum confidence a garbage-layout
-// region must reach to survive; below it the region is dropped. Mirrors
-// Python's garbage gate in LayoutRecognizer (deepdoc/vision/layout_recognizer.py:97).
+// region must reach to survive; below it the region is dropped.
 const GarbageLayoutScoreThreshold = 0.4
 
 // GarbageLayoutTypes are layout types dropped when their confidence is below
-// GarbageLayoutScoreThreshold. Mirrors Python's self.garbage_layouts
-// = ["footer", "header", "reference"].
+// GarbageLayoutScoreThreshold: footer, header, and reference.
 var GarbageLayoutTypes = map[string]bool{
 	LayoutTypeFooter:    true,
 	LayoutTypeHeader:    true,
@@ -422,11 +421,10 @@ func SetNativeDocAnalyzerFactory(f func() (DocAnalyzer, bool)) {
 // ── Outline ────────────────────────────────────────────────────────────
 
 // Outline represents one entry in a PDF's document outline (table of contents).
-// Python: extract_pdf_outlines() in deepdoc/parser/utils.py
 type Outline struct {
 	Title      string
 	Level      int
-	PageNumber int // 1-indexed, matching Python
+	PageNumber int // 1-indexed
 }
 
 // PDFEngine abstracts page extraction capabilities.
@@ -479,10 +477,9 @@ type Rectangular interface {
 	Bounds() (x0, y0, x1, y1 float64)
 }
 
-// IsCJK reports whether r is a CJK character.
-func IsCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		unicode.Is(unicode.Hiragana, r) ||
-		unicode.Is(unicode.Katakana, r) ||
-		unicode.Is(unicode.Hangul, r)
-}
+// IsCJK reports whether r is a CJK character (Han, Hiragana, Katakana or
+// Hangul). It is cjk.IsCJK, shared with the code outside deepdoc.
+var IsCJK = cjk.IsCJK
+
+// HasCJK reports whether s contains a CJK character.
+var HasCJK = cjk.HasCJK

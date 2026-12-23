@@ -34,8 +34,7 @@ import (
 // ErrPipelineVersionMissing is the single multi-version Missing sentinel. It is
 // defined once in the dao package (dao.ErrPipelineVersionMissing) and re-exported
 // here so existing callers (e.g. dataset CRUD) keep a stable symbol while the
-// error identity matches across the service and task layers (review: merge the
-// duplicate service/task sentinels into one implementation).
+// error identity matches across the service and task layers.
 var ErrPipelineVersionMissing = dao.ErrPipelineVersionMissing
 
 // ErrPipelineVersionEmpty is re-exported from dao so callers (dataset/document
@@ -76,7 +75,7 @@ func loadCanvasDSLJSON(ctx context.Context, canvasID string, versionID *string) 
 	// missing, mis-owned, or empty-DSL version surfaces
 	// ErrPipelineVersionMissing -- there is no legacy-draft fallback for dataflow.
 	// The resolution is delegated to dao.LoadCanvasVersionDSL so the service and
-	// task layers share one implementation (review: merge duplicate resolvers).
+	// task layers share one implementation.
 	pin := ""
 	if versionID != nil {
 		pin = strings.TrimSpace(*versionID)

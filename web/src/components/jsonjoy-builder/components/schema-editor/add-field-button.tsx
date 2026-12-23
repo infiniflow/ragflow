@@ -170,7 +170,7 @@ const AddFieldButton: FC<AddFieldButtonProps & KeyInputProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center gap-3 p-3 rounded-lg border bg-muted/50">
+                <div className="flex items-center gap-3 p-3 rounded-lg border bg-bg-canvas/50">
                   <input
                     type="checkbox"
                     id={fieldRequiredId}
@@ -222,7 +222,7 @@ const AddFieldButton: FC<AddFieldButtonProps & KeyInputProps> = ({
                   />
                 </div>
 
-                <div className="rounded-lg border bg-muted/50 p-3 hidden md:block">
+                <div className="rounded-lg border bg-bg-canvas/50 p-3 hidden md:block">
                   <p className="text-xs font-medium mb-2">
                     {t.fieldTypeExample}
                   </p>

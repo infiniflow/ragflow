@@ -14,18 +14,16 @@
  *  limitations under the License.
  */
 
+import { createSelectionColumn } from '@/components/data-table-selection-column';
 import { FileIcon } from '@/components/icon-font';
 import { Button } from '@/components/ui/button';
-import {
-  SelectAllCheckbox,
-  SelectRowCheckbox,
-} from '@/components/ui/selection-checkbox';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { useDatasetEditButtonDisabled } from '@/ee/hooks/logic-hooks/use-permission';
 import {
   hasDocumentManagementPermission,
@@ -74,45 +72,7 @@ export function useDatasetTableColumns({
 
   const columns: ColumnDef<IDocumentInfo>[] = useMemo(
     () => [
-      {
-        id: 'select',
-        header: ({ table }) => {
-          const canSelectAnyRow = table
-            .getRowModel()
-            .rows.some((row) => row.getCanSelect());
-          const isAllSelected = table.getIsAllPageRowsSelected();
-          const isSomeSelected = table.getIsSomePageRowsSelected();
-          return (
-            <SelectAllCheckbox
-              visible={isAllSelected || isSomeSelected}
-              checked={isAllSelected || (isSomeSelected && 'indeterminate')}
-              onCheckedChange={() =>
-                table.toggleAllPageRowsSelected(
-                  !isAllSelected && !isSomeSelected,
-                )
-              }
-              aria-label="Select all"
-              disabled={!canSelectAnyRow}
-            />
-          );
-        },
-        cell: ({ row, table }) => {
-          const isSelectionActive =
-            table.getIsAllPageRowsSelected() ||
-            table.getIsSomePageRowsSelected();
-          return (
-            <SelectRowCheckbox
-              selectionActive={isSelectionActive}
-              checked={row.getIsSelected()}
-              onCheckedChange={(value) => row.toggleSelected(!!value)}
-              aria-label="Select row"
-              disabled={!row.getCanSelect()}
-            />
-          );
-        },
-        enableSorting: false,
-        enableHiding: false,
-      },
+      createSelectionColumn<IDocumentInfo>(),
       {
         accessorKey: 'name',
         header: ({ column }) => {
@@ -181,34 +141,38 @@ export function useDatasetTableColumns({
           );
         },
       },
-      {
-        accessorKey: 'source_locator',
-        header: t('sourceDirectory'),
-        enableSorting: false,
-        meta: { cellClassName: 'max-w-[16vw]' },
-        cell: ({ row }) => {
-          const locator: string | undefined = row.original.source_locator;
-          const directory =
-            locator && locator.includes('/')
-              ? locator.slice(0, locator.lastIndexOf('/'))
-              : '';
-          if (!directory) {
-            return <span className="text-text-secondary">—</span>;
-          }
-          return (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="truncate text-text-secondary">
-                  {directory}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>{directory}</p>
-              </TooltipContent>
-            </Tooltip>
-          );
-        },
-      },
+      ...(IS_DESKTOP_BUILD
+        ? ([
+            {
+              accessorKey: 'source_locator',
+              header: t('sourceDirectory'),
+              enableSorting: false,
+              meta: { cellClassName: 'max-w-[16vw]' },
+              cell: ({ row }) => {
+                const locator: string | undefined = row.original.source_locator;
+                const directory =
+                  locator && locator.includes('/')
+                    ? locator.slice(0, locator.lastIndexOf('/'))
+                    : '';
+                if (!directory) {
+                  return <span className="text-text-secondary">—</span>;
+                }
+                return (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="truncate text-text-secondary">
+                        {directory}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      <p>{directory}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              },
+            },
+          ] satisfies ColumnDef<IDocumentInfo>[])
+        : []),
       {
         accessorKey: 'create_time',
         header: ({ column }) => {

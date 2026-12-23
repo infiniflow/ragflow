@@ -154,6 +154,7 @@ deepdoc:
   name: 'deepdoc'
   host: 'localhost'
   port: 9388
+  model_dir: '/models'
 user_default_llm:
   default_models:
     embedding_model:

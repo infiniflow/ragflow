@@ -103,6 +103,12 @@ export function AddFieldModal({
     [existingFields, initialField],
   );
 
+  const handleTypeFieldChange =
+    (field: { onChange: (value: string) => void }) => (value: string) => {
+      field.onChange(value);
+      handleTypeChange(value);
+    };
+
   const handleNoMatchEnter = useCallback(
     (searchValue: string) => {
       if (isDuplicateType(searchValue)) {
@@ -150,10 +156,7 @@ export function AddFieldModal({
                   {...field}
                   options={typeOptions}
                   allowClear
-                  onChange={(value) => {
-                    field.onChange(value);
-                    handleTypeChange(value);
-                  }}
+                  onChange={handleTypeFieldChange(field)}
                   onNoMatchEnter={handleNoMatchEnter}
                   placeholder={t('knowledgeCompilation.selectFieldType')}
                   allowCustomValue

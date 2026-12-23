@@ -49,7 +49,7 @@ func TestAdminLoginReturnsCredentialInHeader(t *testing.T) {
 	if err := server.Init(""); err != nil {
 		t.Fatal(err)
 	}
-	db := testutil.SetupTestDB(t, &entity.User{})
+	db := testutil.SetupTestDB(t, append([]any{&entity.User{}}, adminUserLoginTestModels()...)...)
 	t.Cleanup(testutil.ReplaceDBForTest(t, db))
 	hash, err := common.GenerateWerkzeugPasswordHash("test-password!")
 	if err != nil {

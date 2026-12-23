@@ -441,10 +441,10 @@ type structureCleanupEngine struct {
 }
 
 func (e *structureCleanupEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	if marker, ok := req.Filter["knowledge_graph_kwd"].(string); ok && marker == "kg_build_meta" {
+	if marker, ok := req.Filter["type_kwd"].(string); ok && marker == "kg_build_meta" {
 		return &types.SearchResult{Chunks: []map[string]interface{}{{"id": "marker-1"}}}, nil
 	}
-	if _, ok := req.Filter["knowledge_graph_kwd"].([]string); ok {
+	if _, ok := req.Filter["type_kwd"].([]string); ok {
 		e.kgScans++
 		if e.kgScans == 1 {
 			return &types.SearchResult{Chunks: []map[string]interface{}{{
