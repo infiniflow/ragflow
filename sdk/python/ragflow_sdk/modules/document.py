@@ -42,6 +42,7 @@ class Document(Base):
         self.chunk_count = 0
         self.progress = 0.0
         self.progress_msg = ""
+        self.latest_ingestion_event = None
         self.process_begin_at = None
         self.process_duration = 0.0
         self.ingestion_status = ""
@@ -62,6 +63,9 @@ class Document(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
+        # The server omits missing or unavailable events. A cached event may
+        # belong to a previous run even when ingestion_status is unchanged.
+        self.latest_ingestion_event = None
         self._update_from_dict(self.rag, res.get("data", {}))
         return self
 
