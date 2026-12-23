@@ -139,6 +139,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.ExaSearch]: {
     component: ExaForm,
   },
+  [Operator.BattleTraining]: {
+    component: BattleTrainingForm,
+  },
   [Operator.GainflowSearch]: {
     component: GainflowForm,
   },
