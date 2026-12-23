@@ -29,13 +29,19 @@ import (
 // because the context is passed down unchanged.
 //
 // The middleware is inert unless the deployment configures at least one header.
-// The public agent webhook is excluded: it authenticates a trigger capability
-// and takes its inputs from the payload, so a header sent there is not part of
-// that contract and must not reach the run's MCP traffic.
+// Both webhook ingress routes are excluded: production authenticates a trigger
+// capability, the test route exercises the same handler, and both take their
+// inputs from the payload. A header sent there is outside that contract and
+// must not reach the run's MCP traffic.
 func forwardHeadersMiddleware(names []string) gin.HandlerFunc {
 	allowlist := forwardheaders.NewAllowlist(names)
 	return func(c *gin.Context) {
-		if allowlist.Empty() || c.FullPath() == agentWebhookRoute {
+		switch c.FullPath() {
+		case agentWebhookRoute, agentWebhookTestRoute:
+			c.Next()
+			return
+		}
+		if allowlist.Empty() {
 			c.Next()
 			return
 		}
@@ -45,3 +51,7 @@ func forwardHeadersMiddleware(names []string) gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// agentWebhookTestRoute is the authenticated route that drives the same webhook
+// handler as the public trigger.
+const agentWebhookTestRoute = "/api/v1/agents/:canvas_id/webhook/test"

@@ -79,9 +79,10 @@ func TestForwardHeadersMiddlewareDisabled(t *testing.T) {
 	}
 }
 
-// TestForwardHeadersMiddlewareSkipsWebhookIngress checks that the public agent
-// webhook cannot influence the run's MCP traffic with a header. Its contract is
-// the authenticated payload, so a header there is outside the contract.
+// TestForwardHeadersMiddlewareSkipsWebhookIngress checks that neither webhook
+// route can influence the run's MCP traffic with a header. Production
+// authenticates a trigger capability and the test route drives the same handler,
+// so both take their inputs from the payload.
 func TestForwardHeadersMiddlewareSkipsWebhookIngress(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -92,19 +93,25 @@ func TestForwardHeadersMiddlewareSkipsWebhookIngress(t *testing.T) {
 		forwarded = forwardheaders.From(c.Request.Context())
 		c.Status(http.StatusOK)
 	})
+	engine.POST("/api/v1/agents/:canvas_id/webhook/test", func(c *gin.Context) {
+		forwarded = forwardheaders.From(c.Request.Context())
+		c.Status(http.StatusOK)
+	})
 	engine.POST("/api/v1/agents/:canvas_id/run", func(c *gin.Context) {
 		forwarded = forwardheaders.From(c.Request.Context())
 		c.Status(http.StatusOK)
 	})
 
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/webhook", nil)
-	request.Header.Set("X-Request-Id", "req-42")
-	engine.ServeHTTP(httptest.NewRecorder(), request)
-	if forwarded != nil {
-		t.Fatalf("webhook stored forwarded=%v, want nothing", forwarded)
+	for _, route := range []string{"/api/v1/agents/a1/webhook", "/api/v1/agents/a1/webhook/test"} {
+		request := httptest.NewRequest(http.MethodPost, route, nil)
+		request.Header.Set("X-Request-Id", "req-42")
+		engine.ServeHTTP(httptest.NewRecorder(), request)
+		if forwarded != nil {
+			t.Fatalf("%s stored forwarded=%v, want nothing", route, forwarded)
+		}
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/run", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/run", nil)
 	request.Header.Set("X-Request-Id", "req-42")
 	engine.ServeHTTP(httptest.NewRecorder(), request)
 	if forwarded["X-Request-Id"] != "req-42" {
