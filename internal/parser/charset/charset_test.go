@@ -429,6 +429,21 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 			hint: "text/html",
 		},
 		{
+			name: "HZ meta with escaped tilde before brace leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~~{x",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with continuation-only closed shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~\n~}",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with continuation-only EOF shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~\n",
+			hint: "text/html",
+		},
+		{
 			name: "unknown meta skipped before UTF-8 precedence barrier",
 			src:  "<meta charset=\"bogus\"><meta charset=\"utf-8\"><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
 			hint: "text/html",
@@ -488,6 +503,12 @@ func TestHasHZShiftedText(t *testing.T) {
 		{"control-only closed shifts", []byte("literal ~{~{~}"), false},
 		{"control-only EOF shifts", []byte("literal ~{~{"), false},
 		{"nested shift before payload", []byte("~{~{VPND2bJT"), true},
+		{"escaped tilde before brace", []byte("literal ~~{x"), false},
+		{"escaped tilde before real shift", []byte("literal ~~~{VPND2bJT"), true},
+		{"closed continuation-only shift", []byte("literal ~{~\n~}"), false},
+		{"EOF continuation-only shift", []byte("literal ~{~\n"), false},
+		{"continuation before payload", []byte("literal ~{~\nVPND2bJT"), true},
+		{"escaped tilde inside shift", []byte("literal ~{~~~}"), false},
 		{"many shift-ins without payload", []byte(strings.Repeat("~{", 10000)), false},
 	}
 	for _, tc := range cases {
@@ -515,6 +536,10 @@ func TestExtractCharsetHint(t *testing.T) {
 		{"text/html; charset=gbk; foo", "gbk"},
 		{"text/plain; name=charset; charset=iso-2022-jp; foo", "iso-2022-jp"},
 		{"text/plain; charset=; charset=gbk; foo", "gbk"},
+		{`text/plain; charset=""; charset=gbk; foo`, "gbk"},
+		{`text/html; title="x; charset=utf-8"; charset=iso-2022-jp; bad`, "iso-2022-jp"},
+		{`text/html; title="x; charset=utf-8"; bad`, ""},
+		{`text/html; title="x\"; charset=utf-8"; bad`, ""},
 		{"text/plain; name=Ⱥ; charset", ""},
 		{"text/plain; name=Ⱥ; charset=iso-2022-jp; foo", "iso-2022-jp"},
 	}
@@ -536,11 +561,41 @@ func TestDecodeToUTF8_SpacedNonUTf8HintStillDecodes(t *testing.T) {
 		"text/plain; charset='iso-2022-jp'",
 		"text/plain; name=charset; charset=iso-2022-jp; foo",
 		"text/plain; name=Ⱥ; charset=iso-2022-jp; foo",
+		`text/html; title="x; charset=utf-8"; charset=iso-2022-jp; bad`,
 	} {
 		out, label := DecodeToUTF8(raw, hint)
 		if string(out) != src || label != "iso2022jp" {
 			t.Errorf("hint %q: got (%q, %q), want source decoded as iso2022jp", hint, out, label)
 		}
+	}
+}
+
+func TestDecodeToUTF8_MalformedHintWithQuotedCharsetDoesNotBlockMeta(t *testing.T) {
+	isoSrc := `<meta charset="iso-2022-jp">日本語テキスト`
+	isoRaw, err := japanese.ISO2022JP.NewEncoder().Bytes([]byte(isoSrc))
+	if err != nil {
+		t.Fatalf("encode ISO-2022-JP: %v", err)
+	}
+	hzSrc := `<meta charset="hz-gb-2312">中文测试`
+	hzRaw, err := simplifiedchinese.HZGB2312.NewEncoder().Bytes([]byte(hzSrc))
+	if err != nil {
+		t.Fatalf("encode HZ-GB-2312: %v", err)
+	}
+	hint := `text/html; title="x; charset=utf-8"; bad`
+	if out, label := DecodeToUTF8(isoRaw, hint); string(out) != isoSrc || label != "iso2022jp" {
+		t.Errorf("ISO with malformed quoted hint: got (%q, %q), want (%q, iso2022jp)", out, label, isoSrc)
+	}
+	if out, label := DecodeToUTF8(hzRaw, hint); string(out) != hzSrc || label != "hzgb2312" {
+		t.Errorf("HZ with malformed quoted hint: got (%q, %q), want (%q, hzgb2312)", out, label, hzSrc)
+	}
+}
+
+func TestDecodeToUTF8_HZContinuationBeforePayload(t *testing.T) {
+	raw := []byte("<meta charset=\"hz-gb-2312\">~{~\nVPND2bJT")
+	want := "<meta charset=\"hz-gb-2312\">中文测试"
+	out, label := DecodeToUTF8(raw, "text/html")
+	if string(out) != want || label != "hzgb2312" {
+		t.Errorf("got (%q, %q), want (%q, hzgb2312)", out, label, want)
 	}
 }
 

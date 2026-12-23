@@ -292,18 +292,29 @@ func charsetFromMetaContent(content string) string {
 		}
 		if q := rest[0]; q == '"' || q == '\'' {
 			rest = rest[1:]
+			end := -1
 			for j := 0; j < len(rest); j++ {
 				if rest[j] == '\\' && j+1 < len(rest) {
 					j++
 					continue
 				}
 				if rest[j] == q {
-					return rest[:j]
+					end = j
+					break
 				}
 			}
-			return ""
+			if end < 0 {
+				return ""
+			}
+			if end == 0 {
+				continue
+			}
+			return rest[:end]
 		}
 		if cut := strings.IndexAny(rest, "; \t\n\f\r"); cut >= 0 {
+			if cut == 0 {
+				continue
+			}
 			return rest[:cut]
 		}
 		return rest
@@ -381,61 +392,41 @@ func extractCharsetHint(hint string) string {
 		return strings.TrimSpace(strings.Trim(strings.TrimSpace(params["charset"]), `"'`))
 	}
 	// Fallback for media types Go's MIME parser rejects (for example a
-	// malformed trailing parameter): still accept charset with spaces around '='.
-	lower := asciiLower(hint)
-	for pos := 0; ; {
-		idx := strings.Index(lower[pos:], "charset")
-		if idx < 0 {
-			return ""
-		}
-		idx += pos
-		rest := strings.TrimLeft(hint[idx+len("charset"):], " \t")
-		if strings.HasPrefix(rest, "=") {
-			cs := strings.TrimLeft(rest[1:], " \t")
-			cs = strings.Trim(cs, `"' `)
-			if end := strings.IndexAny(cs, "; \t\r\n"); end != -1 {
-				cs = cs[:end]
-			}
-			if cs != "" {
-				return cs
-			}
-		}
-		pos = idx + len("charset")
-	}
+	// malformed trailing parameter): scan parameters while skipping quoted spans.
+	return charsetFromMetaContent(hint)
 }
 
 // hasHZShiftedText reports whether data contains an HZ-GB-2312 shifted run
-// with payload bytes beyond nested ~{ markers, either closed by ~} or left open
-// at EOF (the x/text encoder emits the EOF-open form). Shift markers alone are
-// not encoded text.
+// with payload bytes beyond HZ controls, either closed by ~} or left open at
+// EOF (the x/text encoder emits the EOF-open form). Escaped tildes (~~), line
+// continuations (~\n), and shift controls alone are not encoded text.
 func hasHZShiftedText(data []byte) bool {
-	for pos := 0; pos < len(data); {
-		i := bytes.Index(data[pos:], []byte("~{"))
-		if i < 0 {
-			return false
+	inShift := false
+	for i := 0; i < len(data); {
+		if data[i] == '~' {
+			if i+1 >= len(data) {
+				return false
+			}
+			switch data[i+1] {
+			case '~', '\n':
+				i += 2
+				continue
+			case '{':
+				inShift = true
+				i += 2
+				continue
+			case '}':
+				inShift = false
+				i += 2
+				continue
+			default:
+				return false
+			}
 		}
-		i += pos + 2
-		closed := false
-		for i < len(data) {
-			if data[i] == '~' && i+1 < len(data) {
-				switch data[i+1] {
-				case '{':
-					i += 2
-					continue
-				case '}':
-					i += 2
-					closed = true
-				}
-			}
-			if closed {
-				break
-			}
+		if inShift {
 			return true
 		}
-		if !closed {
-			return false
-		}
-		pos = i
+		i++
 	}
 	return false
 }
