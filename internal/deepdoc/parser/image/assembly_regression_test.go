@@ -24,10 +24,12 @@ import (
 	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
-// TestParseViaPageServiceDedups pins that the production image path runs the
-// full layout assembly (dedup), not just 3 steps. Two identical boxes must
-// collapse into one text block.
-func TestParseViaPageServiceDedups(t *testing.T) {
+// TestParseViaPageServiceMergesNonOCRBoxes pins that the production image path runs the
+// full layout assembly, not just 3 steps.
+// Non-OCR boxes are not passed to DedupIdenticalText/DedupSubstringOverlaps;
+// TextMerge concatenates their text instead. Assert the observable behavior so
+// this test does not claim a dedup that never happens.
+func TestParseViaPageServiceMergesNonOCRBoxes(t *testing.T) {
 	fp := &fakeImagePageParser{res: doctype.PageParseResult{
 		PageNumber: 0, PageHeight: 100, PageWidth: 100,
 		Boxes: []doctype.TextBox{
@@ -41,6 +43,8 @@ func TestParseViaPageServiceDedups(t *testing.T) {
 		t.Fatalf("ParseViaPageService: %v", err)
 	}
 	if len(blocks) != 1 {
-		t.Errorf("blocks = %d, want 1 after dedup; blocks=%+v", len(blocks), blocks)
+		t.Errorf("blocks = %d, want 1 merged block; blocks=%+v", len(blocks), blocks)
+	} else if blocks[0].Text != "same text same text" {
+		t.Errorf("block text = %q, want merged \"same text same text\"", blocks[0].Text)
 	}
 }

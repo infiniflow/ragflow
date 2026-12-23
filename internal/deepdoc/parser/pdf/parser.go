@@ -679,11 +679,15 @@ func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngi
 				res.Warnings = append(res.Warnings, "overview: "+pr.Err)
 			}
 			res.Warnings = append(res.Warnings, pr.Warnings...)
-			// Only boxes/tables/dla are owned by the overview; chars/median/
-			// English stay as computed from the whole page at entry.
-			res.Boxes = pr.Boxes
-			res.Tables = pr.Tables
-			res.DLARegions = pr.DLARegions
+			// Only a successful overview owns boxes/tables/dla; an overview
+			// failure must not erase text already collected from tiles or the
+			// embedded text layer. Chars/median/English always stay as computed
+			// from the whole page at entry.
+			if pr.Err == "" {
+				res.Boxes = pr.Boxes
+				res.Tables = pr.Tables
+				res.DLARegions = pr.DLARegions
+			}
 		}
 	}
 	if issue.err != nil {

@@ -58,18 +58,21 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 		reportAssembleFailure(ctx, "TSR failed", pageNum, err)
 		return pdf.TableItem{}
 	}
+	defer doctype.ReleaseInference()
 	// Open the TSR model-call span inside the inference permit, immediately
-	// before detectCells, and close it right after — matching the former
-	// inferTSR ordering (finish ran before ReleaseInference via defer).
+	// before detectCells, and close it right after. Deferred LIFO ordering
+	// matches the former inferTSR: finish runs before ReleaseInference, and
+	// both still run when detectCells panics.
 	var finishModelCall func()
+	defer func() {
+		if finishModelCall != nil {
+			finishModelCall()
+		}
+	}()
 	if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
 		finishModelCall = tracker("TSR")
 	}
 	cells, tsrErr := a.detectCells(ctx, croppedImg)
-	if finishModelCall != nil {
-		finishModelCall()
-	}
-	doctype.ReleaseInference()
 	if tsrErr != nil {
 		reportAssembleFailure(ctx, "TSR failed", pageNum, tsrErr)
 	}
