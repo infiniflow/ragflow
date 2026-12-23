@@ -115,11 +115,9 @@ func RegisterAgentCancelRoutes(g *gin.RouterGroup, h *handler.AgentHandler) {
 	g.POST("/:session_id/cancel", h.CancelSessionRun)
 }
 
-// registerAnyMethod mirrors the Python
-// `@manager.route(path, methods=["POST","GET","PUT","PATCH","DELETE","HEAD"])`
-// pattern. Gin has no Match() helper, so we register each verb
-// explicitly. The handler is identical for all six — semantics differ
-// only by c.Request.Method.
+// registerAnyMethod registers POST, GET, PUT, PATCH, DELETE, and HEAD for
+// path because Gin has no Match() helper for that fixed method subset. The
+// handler is identical for all six — semantics differ only by c.Request.Method.
 //
 // Centralising the registration here keeps RegisterAgentRoutes readable
 // when both the production trigger and the test trigger share the same

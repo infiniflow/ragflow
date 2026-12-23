@@ -27,6 +27,16 @@ For XLSX files, choose the built-in **Table** template. In **Parser**, select **
 
 Image references work without a vision model. The **Image context window** is hidden in this mode. Its value is retained for switching back to Standard. The **Table context window** still applies where available. Reparse existing documents after changing the strategy.
 
+When the parser provides a vision model description for an inline figure, **Image references** indexes it as a separate child of the original passage. For example, a passage with three described figures produces four searchable chunks. If you configured text children, the descriptions share their existing parent. Each description can add a vector when the indexer embeds text. If the indexer embeds only summaries, descriptions get no vector because they skip the Extractor.
+
+A description match returns the original passage and all its figures. Chat shows matching figures first in the citation gallery and uses any prompt space left after the passages for their matching descriptions.
+
+Deleting a description keeps its image. Disabling a passage also hides matches from its descriptions. Deleting the passage removes its descriptions. With configured text children, include any remaining descriptions when deleting the last text child.
+
+**Rolling upgrades and rollback.** Upgrade all retrieval services before ingesting documents with description children. An older reader can return a disabled passage through a still-searchable description. Before downgrading readers, pause ingestion and keep the upgraded readers serving queries while you reparse affected documents with vision enhancement and any parser-provided descriptions disabled, or restore an index from before the upgrade. Verify that no description children remain (check for `extra.source_image_id`) before switching readers.
+
+MinerU may provide `vlm_caption` even when RAGFlow vision enhancement is disabled. To stop creating description children during a reparse, temporarily switch the chunker to **Standard**, or use a parser that does not provide figure descriptions. If neither option is available, restore an index from before the feature was enabled. Verify that no `extra.source_image_id` rows remain before serving traffic with the downgraded reader.
+
 In a custom pipeline, connect the parser directly to the chunker. In a pipeline with an intermediate Page Chunker that groups slides, set the strategy only on the final chunker. In `parser_config`, use the actual component ID as the key.
 
 ```json

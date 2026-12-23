@@ -63,6 +63,7 @@ type ChatService struct {
 	kbDAO             *dao.KnowledgebaseDAO
 	tenantDAO         *dao.TenantDAO
 	permissionChecker *permission.Checker
+	userTenantDAO     *dao.UserTenantDAO
 }
 
 // NewChatService create chat service
@@ -72,6 +73,7 @@ func NewChatService() *ChatService {
 		kbDAO:             dao.NewKnowledgebaseDAO(),
 		tenantDAO:         dao.NewTenantDAO(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
+		userTenantDAO:     dao.NewUserTenantDAO(),
 	}
 }
 
@@ -285,7 +287,7 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	if _, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID); err != nil {
 		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
-	membership, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+	membership, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
 	if err != nil {
 		return nil, common.CodeForbidden, err
 	}

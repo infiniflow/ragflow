@@ -37,8 +37,6 @@
 //                                       as 1-keyword weight
 //   resolved knowledge-base model    → nlp.RetrievalRequest.EmbeddingModel
 //   tool.RetrievalRequest.RerankID   → nlp.RetrievalRequest.RerankModel
-//   tool.RetrievalRequest.UseKG      → ErrGraphRAGNotSupported (out of
-//                                       scope for the Go Agent tool)
 //
 // Chunk shape translation: nlp's Chunks are []map[string]any with
 // keys chunk_id, doc_id, docnm_kwd, content_with_weight,
@@ -178,10 +176,6 @@ func NewNLPRetrievalAdapterFromDeps(
 func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
 	if a == nil || a.svc == nil {
 		return nil, ErrRetrievalServiceMissing
-	}
-	if req.UseKG {
-		// Keep direct adapter callers consistent with RetrievalTool.
-		return nil, ErrGraphRAGNotSupported
 	}
 	if req.Query == "" {
 		return nil, nil
@@ -402,10 +396,9 @@ func nlpRequestFromRetrieval(
 		VectorOnly:         req.KeywordsSimilarityWeight != nil && *req.KeywordsSimilarityWeight < 0.01,
 	}
 	if excludeCompiled {
-		// Python hybrid_search excludes compiled products from plain retrieval
-		// via must_not={"exists":"compile_kwd"} (search.py:171). Compiled rows
-		// carry the compile_kwd field; the nlp backend merges req.Filter into
-		// the doc-store term filter, so a must_not.exists excludes them.
+		// Exclude compiled products from plain retrieval: compiled rows carry
+		// the compile_kwd field, and the nlp backend merges req.Filter into
+		// the doc-store term filter, so must_not.exists filters them out.
 		nlpReq.Filter = map[string]interface{}{
 			"must_not": map[string]interface{}{"exists": "compile_kwd"},
 		}
@@ -609,6 +602,8 @@ func translateChunk(raw map[string]any) RetrievalChunk {
 	return RetrievalChunk{
 		ID:               StringFromMap(raw, "chunk_id"),
 		Content:          contentFromMap(raw),
+		ImageRefs:        entity.DecodeChunkImageRefs(raw),
+		ImageEvidence:    nlp.ImageEvidence(raw),
 		DocumentID:       StringFromMap(raw, "doc_id"),
 		DocumentName:     StringFromMap(raw, "docnm_kwd"),
 		DatasetID:        StringFromMap(raw, "kb_id"),

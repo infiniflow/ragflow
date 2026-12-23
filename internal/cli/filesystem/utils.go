@@ -23,7 +23,6 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/common"
-	"ragflow/internal/utility"
 	"time"
 )
 
@@ -186,7 +185,7 @@ func truncateString(s string, maxLen int) string {
 	if utf8.RuneCountInString(s) <= maxLen {
 		return s
 	}
-	return utility.TruncateRunes(s, maxLen-3) + "..."
+	return common.TruncateRunes(s, maxLen-3) + "..."
 }
 
 // IsValidPath checks if a path is valid

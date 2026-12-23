@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/agent/component"
 	"ragflow/internal/agent/runtime"
 	agentsandbox "ragflow/internal/agent/sandbox"
+	"ragflow/internal/agent/templates"
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
@@ -51,7 +52,6 @@ import (
 	"ragflow/internal/ingestion/pipeline"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 
 	dslpkg "ragflow/internal/agent/dsl"
 )
@@ -389,11 +389,10 @@ var ErrAgentStorageError = errors.New("agent storage error")
 // AgentService agent service
 type AgentService struct {
 	canvasDAO                   *dao.UserCanvasDAO
-	canvasTemplateDAO           *dao.CanvasTemplateDAO
 	userDAO                     *dao.UserDAO
 	userTenantDAO               *dao.UserTenantDAO
 	versionDAO                  *dao.UserCanvasVersionDAO
-	api4ConversationDAO         *dao.API4ConversationDAO
+	api4ConversationDAO         *APIConversationHistoryStore
 	compilationTemplateGroupDAO *dao.CompilationTemplateGroupDAO
 	compilationTemplateDAO      *dao.CompilationTemplateDAO
 
@@ -520,11 +519,10 @@ func NewAgentServiceWithOptions(
 	}
 	return &AgentService{
 		canvasDAO:                   dao.NewUserCanvasDAO(),
-		canvasTemplateDAO:           dao.NewCanvasTemplateDAO(),
 		userDAO:                     dao.NewUserDAO(),
 		userTenantDAO:               dao.NewUserTenantDAO(),
 		versionDAO:                  dao.NewUserCanvasVersionDAO(),
-		api4ConversationDAO:         dao.NewAPI4ConversationDAO(),
+		api4ConversationDAO:         NewAPIConversationHistoryStore(),
 		compilationTemplateGroupDAO: dao.NewCompilationTemplateGroupDAO(),
 		compilationTemplateDAO:      dao.NewCompilationTemplateDAO(),
 		runner:                      canvas.NewRunner(),
@@ -536,9 +534,9 @@ func NewAgentServiceWithOptions(
 	}
 }
 
-// ListTemplates returns every canvas template from the template store.
+// ListTemplates returns the embedded agent template catalogue.
 func (s *AgentService) ListTemplates(ctx context.Context) ([]*entity.CanvasTemplate, error) {
-	return s.canvasTemplateDAO.GetAll(ctx, dao.DB)
+	return templates.List()
 }
 
 // AgentItem is one entry in the list response.
@@ -824,7 +822,7 @@ func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pa
 	// Groups-only mode: canvas_category is exactly ["compilation_template_group"].
 	// Template groups are always the caller's own, so they are only visible when
 	// the caller is an effective owner; otherwise (e.g. owner_ids names another
-	// user) return an empty list (review Major).
+	// user) return an empty list.
 	if len(categories) == 1 && wantsGroups {
 		if len(ownerIDs) > 0 && !sliceContains(effectiveOwnerIDs, userID) {
 			return &ListAgentsResponse{Canvas: []json.RawMessage{}, Total: 0}, common.CodeSuccess, nil
@@ -1697,7 +1695,7 @@ func buildVersionTitle(agentTitle string, ts time.Time) string {
 	}
 	// user_canvas_version.title is VARCHAR(255); reserve room for the timestamp
 	// suffix so a maximum-length canvas title cannot overflow the version row.
-	title = utility.TruncateRunes(title, common.VersionBaseTitleLimit)
+	title = common.TruncateRunes(title, common.VersionBaseTitleLimit)
 	return fmt.Sprintf("%s_%s", title, ts.Format(common.VersionTitleTimeLayout))
 }
 
@@ -2945,7 +2943,7 @@ func deriveAgentSessionName(userInput any) string {
 	} else {
 		text = stringifyAgentUserInput(userInput)
 	}
-	return utility.TruncateRunes(text, 250)
+	return common.TruncateRunes(text, 250)
 }
 
 // alone for first-touch runs, canvasID + sessionID for resumed runs

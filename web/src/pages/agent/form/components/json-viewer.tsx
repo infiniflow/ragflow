@@ -30,7 +30,7 @@ export function JsonViewer({
         src={data}
         displaySize
         collapseStringsAfterLength={100000000000}
-        className="w-full h-[200px] break-words overflow-auto scrollbar-auto p-2 bg-muted"
+        className="w-full h-[200px] break-words overflow-auto scrollbar-auto p-2 bg-bg-card"
       />
     </section>
   );

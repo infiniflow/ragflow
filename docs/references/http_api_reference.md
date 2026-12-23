@@ -2567,9 +2567,11 @@ Retrieves chunks from specified datasets.
   - `"highlight"`: `boolean`
   - `"cross_languages"`: `list[string]`
   - `"metadata_condition"`: `object`
-  - `"use_kg"`: `boolean`
   - `"include_knowledge_compilation"`: `boolean`
   - `"knowledge_compilation_scope"`: `string`
+  - `"include_metadata"`: `boolean`
+  - `"metadata_fields"`: `list[string]`
+  - `"reference_metadata"`: `object`
 
 ##### Request example
 
@@ -2636,8 +2638,6 @@ curl --request POST \
 - `"knowledge_compilation_scope"`: `string`
   Selects which searchable knowledge-compilation chunks to include: `"dataset"` for dataset artifacts, `"document"` for document artifacts, or `"all"` for both. Defaults to `"dataset"` when omitted, `null`, or an empty string. Ordinary source chunks remain eligible. When `"include_knowledge_compilation"` is `false`, all compiled chunks are excluded regardless of scope. Unsupported scope values and non-string values return an argument error. Intermediate wiki rows and disabled chunks remain excluded.
   With `"document_ids"` or metadata filtering, document artifacts and source chunks are limited to the selected documents; dataset artifacts must reference a selected document in their `source_doc_ids`. This parameter is also supported by `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`.
-- `"use_kg"`: `boolean`
-  Defaults to `false`. For this endpoint (`POST /api/v1/retrieval`), setting this to `true` does not enable multi-hop graph retrieval; the request continues through ordinary hybrid retrieval. The same limitation applies to `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`. To control whether searchable knowledge-compilation chunks are included in ordinary retrieval, use `"include_knowledge_compilation"` and `"knowledge_compilation_scope"`. Knowledge graph generation and viewing through Knowledge Compilation are separate capabilities.
 - `"rerank_id"`: `string`
   The ID of the rerank model.
 - `"keyword"`: `boolean`
@@ -2671,8 +2671,18 @@ curl --request POST \
       - `"≥"`
       - `"≤"`
     - `"value"`: `string` - The value to compare.
+- `"include_metadata"`: `boolean`
+  Whether to attach a `document_metadata` object to each returned chunk. Defaults to `false`, and a `search_id` does not change it: the selection is read from the request alone. Takes precedence over `"reference_metadata.include"`.
+- `"metadata_fields"`: `list[string]`
+  The metadata keys to keep in `document_metadata`. Omit it or use an empty list to keep every key. Takes precedence over `"reference_metadata.fields"`.
+- `"reference_metadata"`: `object`
+  The nested form of the two parameters above:
+  - `"include"`: `boolean` - Whether to attach `document_metadata`.
+  - `"fields"`: `list[string]` - The metadata keys to keep. Omit it or use an empty list to keep every key.
 
 #### Response
+
+When document metadata is requested, each chunk whose document has metadata, restricted to the requested keys, carries a `document_metadata` object, for example `"document_metadata": {"author": "Jane Doe", "year": 2024}`. Other chunks have no `document_metadata` key.
 
 Success:
 
@@ -7949,7 +7959,7 @@ or
 
 **POST** `/api/v1/files/link-to-datasets`
 
-Converts files to documents and links them to specified datasets.
+Converts files to documents and links them to specified datasets. The request waits for conversion to finish; cancellation or a later failure can leave earlier document removals committed. Retrying a partially completed request is supported.
 
 :::caution REMOVED ALIAS
 `POST /api/v1/file/convert` is not available in 1.0. Use this endpoint instead.
@@ -7985,6 +7995,9 @@ curl --request POST \
   The IDs of the files to convert. If a folder ID is provided, all files within that folder will be converted.
 - `"kb_ids"`: `list[string]`, *Required*
   The IDs of the target datasets.
+  With the default `mode=replace`, omitted `remove_kb_ids` replaces the existing links with this set; an empty list unlinks all datasets. Use `?mode=add` to keep existing links.
+- `"remove_kb_ids"`: `list[string]`, *Optional*
+  In replace mode, explicitly lists datasets to unlink instead of deriving removals from `kb_ids`. An explicit empty list removes nothing. Datasets cannot appear in both lists; add mode rejects nonempty removals. The caller must have permission to delete content from every affected existing document before any conversion begins.
 
 #### Response
 

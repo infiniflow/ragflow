@@ -29,8 +29,6 @@
 //   - filter       : keep items whose _norm(v) matches a filter rule
 //   - sort         : stable sort; reverse for desc
 //   - drop_duplicates : keep first occurrence by hashable key
-//
-// Mirrors agent/component/list_operations.py.
 package component
 
 import (
@@ -54,9 +52,6 @@ const componentNameListOperations = "ListOperations"
 // in strict-mode range errors. Invoke()'s defer/recover converts these
 // into a typed error; any other panic is re-raised unchanged so a real
 // bug in operator code is not masked as a "ListOperations: ..." error.
-//
-// Mirrors agent/component/list_operations.py:_raise_strict_range_error
-// (raises ValueError, caught by the canvas framework).
 type listOpPanic struct{ msg string }
 
 func (p *listOpPanic) Error() string { return p.msg }
@@ -70,9 +65,8 @@ func strictRangePanic(op string, n int) *listOpPanic {
 	}
 }
 
-// coerceBool mirrors Python's _is_strict accept-list. Bools pass through;
-// the strings "1", "true", "yes", "on" (any case) are accepted; everything
-// else is false. Mirrors agent/component/list_operations.py:79-82.
+// coerceBool parses the strict-mode flag: bools pass through, the strings
+// "1", "true", "yes", "on" (any case) are true, and everything else is false.
 func coerceBool(v any) bool {
 	if b, ok := v.(bool); ok {
 		return b
@@ -171,12 +165,10 @@ func (p *listOperationsParam) AsDict() map[string]any {
 	}
 }
 
-// parseSortByFieldList normalises the DSL `sort_by` field. The DSL
-// takes a comma-separated string ("score" or "score,title") and the
-// Python param layer accepts the same shape (see
-// agent/component/list_operations.py:_sort). A nil/empty/whitespace
-// input collapses to nil so opSort can fall back to the legacy
-// hashableKey behaviour (sort by the lexicographically first field).
+// parseSortByFieldList normalises the DSL `sort_by` field (a
+// comma-separated string such as "score" or "score,title", or a JSON
+// array of field names). A nil/empty/whitespace input collapses to nil
+// so opSort falls back to sorting by the lexicographically first field.
 func parseSortByFieldList(v any) []string {
 	if v == nil {
 		return nil
@@ -546,10 +538,9 @@ func dedupKey(v any) string {
 	return string(b)
 }
 
-// normValue is the Python _norm helper: "" for nil, else str(v).
-// Bools are rendered as "True" / "False" (Python's str() output) so
-// filter `=` comparisons match the Python DSL  Mirrors
-// agent/component/list_operations.py:151-153.
+// normValue formats a value for filter comparisons: "" for nil,
+// "True" / "False" for bools (matching the DSL's canonical string form),
+// and fmt.Sprintf("%v", v) otherwise.
 func normValue(v any) string {
 	if v == nil {
 		return ""

@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/mcp"
-	"ragflow/internal/utility"
 )
 
 // limitRetrieval measures the actual JSON text, including escaped passages,
@@ -44,7 +44,7 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 		cut := shortened
 		for i := used; i < end; i++ {
 			if texts[i] != "" {
-				s := utility.TruncateRunes(texts[i], capRunes)
+				s := common.TruncateRunes(texts[i], capRunes)
 				chunks[i]["content"] = s
 				cut = cut || s != texts[i]
 			}

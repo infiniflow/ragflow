@@ -99,9 +99,8 @@ func buildUserFillUpInterruptInfo(ctx context.Context, params map[string]any) ma
 //     `waiting_for_user` SSE event).
 //   - Resumed execution: compose.GetResumeContext returns
 //     (true, true, userInput). We emit two output keys: `user_input`
-//     (the canonical v1 form-fill output name, mirroring the Python
-//     fillup.py:66 contract) and the cpnID key (so downstream nodes can
-//     reference `{{user_fill_up_1}}`).
+//     (the canonical v1 form-fill output name) and the cpnID key (so
+//     downstream nodes can reference `{{user_fill_up_1}}`).
 //
 // Idempotency: the resume branch runs before any side effects, so re-executing
 // the node from the start on resume cannot duplicate LLM calls or writes.

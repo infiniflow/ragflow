@@ -850,7 +850,7 @@ func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := normalizeExtractorOverrides(tc.input)
+			out := normalizeExtractorOverrides(tc.input, nil)
 			tc.validate(t, out)
 		})
 	}

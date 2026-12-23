@@ -1264,9 +1264,6 @@ Bu avtomatik etiketləmə funksiyası mövcud verilənlər dəstinə sahəyə ai
       howUseId: 'Söhbət ID-sindən necə istifadə etməli?',
       description: 'Köməkçinin təsviri',
       descriptionPlaceholder: 'Mən söhbət köməkçisiyəm.',
-      useKnowledgeGraph: 'Bilik qrafından istifadə et',
-      useKnowledgeGraphTip:
-        'Bir neçə mərhələli sualları cavablandırmaq üçün məlumat axtarışı zamanı göstərilən verilənlər dəstlərindəki bilik qraflarından istifadə edilib-edilməməsi. Aktivləşdirildikdə obyekt, əlaqə və icma hesabatı fraqmentləri üzrə təkrarlanan axtarışlar aparılır və bu, məlumat axtarışı müddətini xeyli artırır.',
       keyword: 'Açar sözlərin təhlili',
       keywordTip:
         'İstifadəçinin suallarını təhlil etmək və uyğunluğun hesablanması zamanı vurğulanacaq açar sözləri çıxarmaq üçün LLM-dən istifadə edin. Uzun sorğularla yaxşı işləyir, lakin cavab müddətini artırır.',

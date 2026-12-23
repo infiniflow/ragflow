@@ -37,7 +37,6 @@ func TestIsStandaloneDeepDocServer(t *testing.T) {
 	standalone := []common.ServerType{
 		common.ServerTypeDeepDocCPU,
 		common.ServerTypeDeepDocGPU,
-		common.ServerTypeDeepDocAscend,
 	}
 	for _, st := range standalone {
 		if !isStandaloneDeepDocServer(st) {

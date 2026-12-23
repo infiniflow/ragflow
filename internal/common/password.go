@@ -146,8 +146,8 @@ func IsWerkzeugHash(hashStr string) bool {
 	return strings.HasPrefix(hashStr, "scrypt:") || strings.HasPrefix(hashStr, "pbkdf2:")
 }
 
-// GenerateWerkzeugPasswordHash generates a werkzeug-compatible password hash using scrypt
-// This matches Python werkzeug's default behavior
+// GenerateWerkzeugPasswordHash generates a werkzeug-compatible password hash
+// using werkzeug's default scrypt parameters (N=32768, r=8, p=1, keyLen=64).
 func GenerateWerkzeugPasswordHash(password string) (string, error) {
 	// Generate random bytes (12 bytes will produce 16-char base64 string)
 	randomBytes := make([]byte, 12)

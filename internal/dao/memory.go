@@ -16,7 +16,6 @@
 
 // Package dao implements the data access layer
 // This file implements Memory-related database operations
-// Consistent with Python memory_service.py
 package dao
 
 import (

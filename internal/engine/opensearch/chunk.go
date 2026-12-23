@@ -93,11 +93,10 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	} else {
 		// Default mapping for dataset: the full OpenSearch mapping
 		// (settings.index.knn=true, knn_vector dynamic templates, scripted_sim).
-		// Loading the whole file mirrors Python's opensearch_conn.create_idx and
-		// is required because an explicit index-create body replaces the
-		// ragflow_* index template's mappings — the tag_feas-only mapping would
-		// otherwise drop the knn_vector dynamic templates and every q_*_vec
-		// field would be unmapped.
+		// Loading the whole file is required because an explicit index-create
+		// body replaces the ragflow_* index template's mappings — the
+		// tag_feas-only mapping would otherwise drop the knn_vector dynamic
+		// templates and every q_*_vec field would be unmapped.
 		osMapping, err := loadOSMapping()
 		if err != nil {
 			return fmt.Errorf("failed to load os mapping: %w", err)
@@ -1106,9 +1105,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	hasVectorMatch := matchDense != nil && len(matchDense.EmbeddingData) > 0
 
-	// keywordQuery is the text/structural bool query (Python's bqry). The
-	// structural filters (kb_id, available_int, id, ...) live in
-	// boolQuery["bool"]["filter"]; the text leg is appended to "must".
+	// keywordQuery is the text/structural bool query. The structural filters
+	// (kb_id, available_int, id, ...) live in boolQuery["bool"]["filter"];
+	// the text leg is appended to "must".
 	keywordQuery := boolQuery
 	if matchText != nil {
 		textQuery := esoscommon.BuildQueryStringQuery(matchText, isSkillIndex, isMemoryIndex)
@@ -1126,10 +1125,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	// rank_feature joins the text/structural bool as optional should clauses
-	// (mirrors Python: bqry.should.append(rank_feature)). With must/filter
-	// present the should is a pure scoring boost; OpenSearch defaults
-	// minimum_should_match to 0 when must or filter exists.
+	// rank_feature joins the text/structural bool as optional should clauses.
+	// With must/filter present the should is a pure scoring boost; OpenSearch
+	// defaults minimum_should_match to 0 when must or filter exists.
 	if req.RankFeature != nil && len(req.RankFeature) > 0 && !isSkillIndex && !isMemoryIndex {
 		rankFeatureQuery := esoscommon.BuildRankFeatureQuery(req.RankFeature, false)
 		if len(rankFeatureQuery) > 0 {
@@ -1154,12 +1152,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	}
 
 	// Build the KNN query as an OpenSearch query sub-clause — not ES's
-	// top-level "knn" parameter (the OpenSearch Python SDK has no KNN
-	// encapsulation, and its DSL for KNN differs from Elasticsearch's).
-	// The knn filter holds only the structural filters (kb_id,
-	// available_int, ...). The text query is deliberately kept out of it:
-	// it's scored as its own leg in the hybrid query below, not used to
-	// pre-filter knn candidates (mirrors Python opensearch_conn.py).
+	// top-level "knn" parameter (OpenSearch's DSL for KNN differs from
+	// Elasticsearch's). The knn filter holds only the structural filters
+	// (kb_id, available_int, ...). The text query is deliberately kept out of
+	// it: it's scored as its own leg in the hybrid query below, not used to
+	// pre-filter knn candidates.
 	var knnQuery map[string]interface{}
 	if hasVectorMatch {
 		if isMemoryIndex {
@@ -1302,12 +1299,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// OpenSearch rejects from + size combinations where from + size > index.max_result_window
 	// (default 10,000) — see https://docs.opensearch.org/latest/search-plugins/searching-data/paginate/.
 	// For those requests we must drop `from` and walk the result set with
-	// `search_after` instead. The preconditions mirror the Python reference
-	// (rag/utils/es_conn.py):
+	// `search_after` instead, subject to these preconditions:
 	//   - explicit OrderBy is preferred; if absent, a fallback sort is synthesized
 	//     (search_after needs a stable cursor, and _score / KNN-similarity sorts are not unique enough)
 	//   - no dense/KNN match (knn queries do not honour `search_after` in the
-	//     same way and the Python path explicitly disallows them here)
+	//     same way and are disallowed here)
 	hasTextMatch := matchText != nil
 	hasDense := hasVectorMatch
 	hasRelevance := hasTextMatch || (len(req.RankFeature) > 0 && !isSkillIndex && !isMemoryIndex)
@@ -1604,8 +1600,6 @@ type searchAfterFetcher func(
 // result set. Used when offset+limit exceeds common.MAX_RESULT_WINDOW
 // and ES would otherwise reject the from/size combination.
 //
-// Mirrors rag/utils/es_conn.py:ESConnection._search_with_search_after:
-//
 //  1. Drop from/size from the base query (the caller has already omitted
 //     them on this path; this is a defensive no-op).
 //  2. Skip phase: discard hits until we have skipped `offset` of them.
@@ -1728,7 +1722,7 @@ func searchAfterPaginate(
 			}
 			chunk["_score"] = hit.Score
 			chunk["_id"] = hit.ID
-			chunk["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+			chunk["id"] = hit.ID // shim id to _id
 			chunk["_index"] = hit.Index
 			collected = append(collected, chunk)
 			collectedTake++
@@ -1811,8 +1805,7 @@ func (e *Engine) executeSearchRequest(
 // iterations means the index is exhausted.
 
 // mapMemoryMessageToESDoc converts a logical memory message into the
-// OpenSearch storage document, mirroring Python
-// memory/utils/es_conn.py:map_message_to_es_fields. OpenSearch has no
+// OpenSearch storage document. OpenSearch has no
 // server-side rag tokenizer, so tokenized_content_ltks is computed here
 // before write; on Infinity the equivalent insert path stores content
 // verbatim and lets Infinity tokenize on save.
@@ -1978,10 +1971,10 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 				continue
 			}
 			// OpenSearch cannot run term/terms queries against the _id
-			// meta-field; mirror Python's opensearch_conn.py and match the
-			// ordinary "id" field with terms/term plus an "ids" query against
-			// the _id meta-field. The nested bool keeps minimum_should_match
-			// scoped so the top-level should stays free for rank_feature.
+			// meta-field; match the ordinary "id" field with terms/term plus
+			// an "ids" query against the _id meta-field. The nested bool keeps
+			// minimum_should_match scoped so the top-level should stays free for
+			// rank_feature.
 			var idClauses []interface{}
 			switch val := v.(type) {
 			case []interface{}:
@@ -2089,11 +2082,9 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 // The MatchingText is lowercased: the *_tks/*_ltks fields it targets are
 // tokenized with the whitespace analyzer and RAGFlow's ingest pipeline stores
 // pre-lowercased tokens there, but the whitespace search analyzer does NOT
-// lowercase the query. Capitalized terms (any proper noun: "Ross Feldner",
-// "New Age Graphics") therefore silently match nothing, and a keyword query
-// consisting only of proper nouns returns zero hits — observed live when a
-// perfect pivot query ("Isabel Wood co-lead Ross Feldner ...") dead-ended a
-// benchmark question that was answerable from the corpus (q156).
+// lowercase the query. Capitalized terms (such as proper nouns) would
+// otherwise silently match nothing, causing a keyword query consisting only
+// of proper nouns to return zero hits.
 
 // buildRankFeatureQuery builds rank_feature queries for learning to rank
 
@@ -2877,7 +2868,7 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		}
 		chunks[i]["_score"] = hit.Score
 		chunks[i]["_id"] = hit.ID
-		chunks[i]["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+		chunks[i]["id"] = hit.ID // shim id to _id
 		chunks[i]["_index"] = hit.Index
 		if len(hit.Highlight) > 0 {
 			chunks[i]["highlight"] = hit.Highlight

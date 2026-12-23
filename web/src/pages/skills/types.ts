@@ -154,9 +154,6 @@ export interface FieldConfig {
   content: FieldWeight;
 }
 
-// Re-export SkillSearchConfig from service to ensure consistency
-export type { SkillSearchConfig };
-
 export interface SkillSearchResult {
   skill_id: string;
   name: string;

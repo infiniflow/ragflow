@@ -101,8 +101,7 @@ type AzureBlobStorageConnector struct {
 	validateContainer func(ctx context.Context) error
 }
 
-// NewAzureBlobStorageConnector creates an Azure Blob connector from
-// Python-compatible config.
+// NewAzureBlobStorageConnector creates an Azure Blob connector from connector config.
 func NewAzureBlobStorageConnector(config map[string]any) (*AzureBlobStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), azureBlobDefaultBatchSize)
@@ -634,5 +633,5 @@ func azureBlobETag(rawETag string) string {
 // truncateAzureBlobMessage caps msg by runes: a byte cut can split a
 // multi-byte character.
 func truncateAzureBlobMessage(msg string) string {
-	return truncateRunes(msg, azureBlobErrorMessageLimit)
+	return common.TruncateRunes(msg, azureBlobErrorMessageLimit)
 }

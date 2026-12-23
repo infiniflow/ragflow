@@ -139,7 +139,9 @@ func loadDict(fnm string) map[string]int {
 	res := make(map[string]int)
 	data, err := os.ReadFile(fnm)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if os.IsNotExist(err) {
+			common.Warn("Dictionary file not found; falling back to default term frequencies", zap.String("file", fnm))
+		} else {
 			common.Warn("Failed to load dictionary", zap.String("file", fnm), zap.Error(err))
 		}
 		return res

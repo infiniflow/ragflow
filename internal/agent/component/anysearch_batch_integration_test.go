@@ -32,9 +32,9 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
 )
 
 // This exercises the production Agent/registry/ReAct path against real AnySearch.
@@ -195,7 +195,7 @@ func TestAnySearchAgentBatchItemIsolationLive(t *testing.T) {
 	// The recorder normalizes/redacts JSON and can retain only a bounded prefix.
 	normalized := redactToolLogText(seen.raw)
 	if utf8.RuneCountInString(normalized) > maxToolLogResultRunes {
-		if recorded != utility.TruncateRunes(normalized, maxToolLogResultRunes) {
+		if recorded != common.TruncateRunes(normalized, maxToolLogResultRunes) {
 			t.Fatal("invocation receipt differs from the bounded original tool result")
 		}
 		t.Log("invocation receipt reached the log limit; full source association checked in the model message and run state")

@@ -140,7 +140,7 @@ export const TransferList = memo(function ({
             )
             .map((item) => (
               <li
-                className="flex items-center gap-1.5 text-sm hover:bg-muted rounded-xl"
+                className="flex items-center gap-1.5 text-sm hover:bg-bg-card rounded-xl"
                 key={item.key}
               >
                 <button
@@ -186,7 +186,7 @@ export const TransferList = memo(function ({
             )
             .map((item) => (
               <li
-                className="flex items-center gap-1.5 text-sm hover:bg-muted rounded-xl group"
+                className="flex items-center gap-1.5 text-sm hover:bg-bg-card rounded-xl group"
                 key={item.key}
               >
                 <button

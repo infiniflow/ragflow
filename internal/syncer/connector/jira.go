@@ -73,7 +73,7 @@ type JiraConnector struct {
 	download              func(ctx context.Context, rawURL string) ([]byte, error)
 }
 
-// NewJiraConnector creates a Jira connector from Python-compatible config.
+// NewJiraConnector creates a Jira connector from connector config.
 func NewJiraConnector(config map[string]any) (*JiraConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	baseURL := strings.TrimRight(strings.TrimSpace(stringConfig(config["base_url"])), "/")

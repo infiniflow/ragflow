@@ -33,8 +33,8 @@ import (
 	"github.com/cloudwego/eino/schema"
 	xhtml "golang.org/x/net/html"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const duckduckgoToolName = "duckduckgo_search"
@@ -264,7 +264,7 @@ func buildDuckDuckGoReferences(envelope map[string]any) ([]map[string]any, []map
 			continue
 		}
 		content := duckduckgoDataImagePattern.ReplaceAllString(duckduckgoText(item["body"]), "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

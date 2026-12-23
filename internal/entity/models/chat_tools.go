@@ -122,10 +122,9 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 }
 
 func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int) (string, int, error) {
-	// Aggregate prompt/completion/total across all tool-calling rounds.
-	// Mirrors Python PR #16420 fix: previously the total was overwritten
-	// each round; now we accumulate so multi-round tool conversations
-	// report the correct grand total.
+	// Aggregate prompt/completion/total across all tool-calling rounds so
+	// multi-round tool conversations report the cumulative grand total instead
+	// of overwriting earlier rounds.
 	var totalTokens int
 	aggUsage := &TokenUsage{}
 
@@ -180,11 +179,10 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		}
 
 		// Execute the round's tool calls and fold their results into history.
-		// If one of them is a terminal tool and succeeded, its result is already
-		// the final answer — return it directly instead of re-invoking the model
-		// (Python chat_model.py:619-627). Non-streaming matches Python's
-		// all-empty fallthrough: no qualifying terminal result and the loop
-		// runs another round (chat_model.py:692-704).
+		// If one of them is a terminal tool and produces a non-empty result, its
+		// result is already the final answer — return it directly instead of
+		// re-invoking the model. Non-streaming passes emptyTerminalIsHit=false so
+		// an all-empty outcome falls through and runs another model round.
 		var hit bool
 		var toolAnswer string
 		history, toolAnswer, hit = appendToolResults(ctx, history, resp.ToolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), false)
@@ -292,9 +290,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 
 	commitRound := func(cfg *ChatConfig, roundTokens int) {
 		// Prefer the authoritative usage from the API (extracted via
-		// stream_options.include_usage=true) over text-based token
-		// counting. Mirrors Python's usage_from_response accumulation
-		// in chat_model.py streaming handlers.
+		// stream_options.include_usage=true) over text-based token counting.
 		// Track per-round delta so RecordRunTokenUsage records each
 		// round's contribution exactly once (the sink does Add, not Set).
 		var deltaPrompt, deltaCompletion, deltaTotal int
@@ -395,13 +391,12 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		}
 
 		// A terminal tool's successful result is already the final answer:
-		// stream it to the caller and stop instead of asking the model again
-		// (Python chat_model.py:2574-2582). sendTerminal streams the result.
-		// Streaming passes emptyTerminalIsHit=true: a Go streaming tool returns
-		// "" to say "already delivered through the sink", and the loop must
-		// stop even when the folded content is empty — unlike Python, whose rag
-		// tool returns the full text and whose all-empty fallthrough would only
-		// buy an extra model round whose output the mux drops.
+		// stream it to the caller and stop instead of asking the model again.
+		// sendTerminal streams the result. Streaming passes
+		// emptyTerminalIsHit=true: a streaming tool returns "" to say "already
+		// delivered through the sink", and the loop must stop even when the
+		// folded content is empty rather than running an extra model round
+		// whose output the mux would drop.
 		var termAnswer string
 		var termHit bool
 		history, termAnswer, termHit = appendToolResults(ctx, history, toolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), true)
@@ -474,17 +469,15 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 //
 // When terminal is non-empty, a successful call to one of those tools
 // short-circuits: the loop returns (history, that result, true) so the caller
-// treats it as the final answer instead of re-invoking the model (mirrors
-// Python chat_model.py:619-627 / :2574-2582). An EMPTY terminal result does
-// not win on its own: Python's fold only returns on a non-empty string
-// (`if out:`, chat_model.py:696), so an empty result is skipped in favour of
-// a later non-empty sibling. When NO terminal result is non-empty,
-// emptyTerminalIsHit decides:
-//   - false (non-streaming, Python :692-704 fallthrough): no hit — the tool
-//     responses are in history and the loop runs another model round, which
-//     then answers from them or re-calls the tool;
+// treats it as the final answer instead of re-invoking the model. An EMPTY
+// terminal result does not win on its own: the fold only returns on a non-empty
+// string, so an empty result is skipped in favour of a later non-empty
+// sibling. When NO terminal result is non-empty, emptyTerminalIsHit decides:
+//   - false (non-streaming fallthrough): no hit — the tool responses are in
+//     history and the loop runs another model round, which then answers from
+//     them or re-calls the tool;
 //   - true (streaming): hit with the first successful call's (empty) content.
-//     The Go streaming tool returns "" to say "already delivered through the
+//     The streaming tool returns "" to say "already delivered through the
 //     sink", and the loop must stop (sendTerminal stays silent) instead of
 //     paying another model round whose output the mux would only drop.
 //
@@ -584,10 +577,9 @@ func appendToolResults(ctx context.Context, history []Message, toolCalls []map[s
 	// Every tool_call the assistant declared gets its matching tool message,
 	// well-formed history whichever path the caller takes. Then two passes over
 	// the (tiny) results slice pick the fold: the FIRST non-empty successful
-	// terminal result wins (Python chat_model.py:696 `if out:` — an empty
-	// terminal result never ships while a non-empty sibling exists, trimmed
-	// whitespace counts as empty), then the empty fallthrough per
-	// emptyTerminalIsHit (see the doc comment above).
+	// terminal result wins (an empty terminal result never ships while a
+	// non-empty sibling exists; trimmed whitespace counts as empty), then the
+	// empty fallthrough per emptyTerminalIsHit (see the doc comment above).
 	for _, r := range results {
 		history = append(history, Message{
 			Role:       "tool",
@@ -619,8 +611,7 @@ func appendToolResults(ctx context.Context, history []Message, toolCalls []map[s
 	// A terminal tool short-circuits on success regardless of what it returned.
 	// Tools that stream their own answer through the caller's sender return an
 	// empty string to say "nothing more to emit", and sendTerminal's empty guard
-	// then keeps the loop from re-streaming it (mirrors Python, where the
-	// terminal result is ignored once the inner answer_sink has streamed).
+	// then keeps the loop from re-streaming it once the inner sink has streamed.
 	if terminalHit {
 		return history, terminalAnswer, true
 	}
@@ -632,8 +623,7 @@ func boolPtr(b bool) *bool {
 }
 
 // sendTerminal streams a terminal tool's already-final answer to the sender as
-// plain text deltas (no reasoning), mirroring how Python yields the terminal
-// result and stops.
+// plain text deltas (no reasoning) and stops.
 func sendTerminal(sender func(*string, *string) error, answer *string) error {
 	if answer == nil || *answer == "" {
 		return nil

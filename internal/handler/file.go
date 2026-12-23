@@ -517,7 +517,8 @@ func (h *FileHandler) Download(c *gin.Context) {
 // @Summary Link files to datasets
 // @Description Associate files with target knowledge-base datasets, re-indexing
 // as needed. Folder inputs are expanded to their innermost files.
-// The heavy DB work runs in a goroutine; the endpoint returns immediately.
+// Conversion completes before responding and stops on request cancellation.
+// Completed document removals remain committed if a later step fails.
 // @Tags file
 // @Param request body document.LinkToDatasetsRequest true "file_ids and kb_ids"
 // @Success 200 {object} map[string]interface{}
@@ -539,10 +540,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 
 	common.SetOperationResource(c, "file_ids", req.FileIDs)
 	common.SetOperationResource(c, "dataset_ids", req.KbIDs)
-	// Require both "file_ids" and "kb_ids" keys to be present: an absent key
-	// returns ARGUMENT_ERROR (101) without data and with the aggregated message.
-	// Because validation is key-presence based, an explicit empty list is valid —
-	// e.g. kb_ids: [] in replace mode unlinks all datasets.
+	// Require both keys; empty kb_ids unlinks all datasets in default replace mode.
 	var missing []string
 	if req.FileIDs == nil {
 		missing = append(missing, "file_ids")
@@ -576,6 +574,10 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 // response codes. File/dataset-not-found uses DATA_ERROR (102), permission
 // failures normalize via permissionresponse, and other errors return a server error.
 func linkToDatasetsErrorCode(err error) common.ErrorCode {
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
 	switch {
 	case errors.Is(err, permission.ErrUnauthenticated), errors.Is(err, permission.ErrMembershipNotFound),
 		errors.Is(err, permission.ErrPermissionDenied), errors.Is(err, permission.ErrResourceNotFound):

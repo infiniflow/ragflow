@@ -25,12 +25,17 @@ import doctype "ragflow/internal/deepdoc/parser/type"
 
 type PipelineMetrics = doctype.PipelineMetrics
 type ParseResult = doctype.ParseResult
+type PageParseRequest = doctype.PageParseRequest
+type PageParseResult = doctype.PageParseResult
 type DLAPageRegions = doctype.DLAPageRegions
 type TextChar = doctype.TextChar
 type TextBox = doctype.TextBox
 type Position = doctype.Position
 type Section = doctype.Section
 type TableItem = doctype.TableItem
+type TableMatch = doctype.TableMatch
+type TableBuilder = doctype.TableBuilder
+type NoopTableBuilder = doctype.NoopTableBuilder
 type TSRCell = doctype.TSRCell
 type VHPageSpan = doctype.VHPageSpan
 type DLARegion = doctype.DLARegion
@@ -38,11 +43,11 @@ type OCRBox = doctype.OCRBox
 type OCRText = doctype.OCRText
 type ParserConfig = doctype.ParserConfig
 type DocAnalyzer = doctype.DocAnalyzer
+type OCRAnalyzer = doctype.OCRAnalyzer
 type Outline = doctype.Outline
 type PDFEngine = doctype.PDFEngine
 type Tokenizer = doctype.Tokenizer
 type SampleFunc = doctype.SampleFunc
-type TableBuilder = doctype.TableBuilder
 type Rectangular = doctype.Rectangular
 
 // ── Re-export constants ────────────────────────────────────────────────────
@@ -71,5 +76,6 @@ var (
 	CollectFigures      = doctype.CollectFigures
 	DefaultParserConfig = doctype.DefaultParserConfig
 	IsCJK               = doctype.IsCJK
+	HasCJK              = doctype.HasCJK
 	GarbageLayoutTypes  = doctype.GarbageLayoutTypes
 )

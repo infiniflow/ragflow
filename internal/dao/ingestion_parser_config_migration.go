@@ -608,8 +608,8 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 	case string:
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" {
-			// Python's ParserConfig declares layout_recognize str with
-			// min_length 1, so an empty string is malformed rather than unset.
+			// layout_recognize requires a non-empty string when provided, so an
+			// empty string is malformed rather than unset.
 			return fmt.Errorf("layout_recognize must not be empty")
 		}
 		if ingestionLayoutModelReference(trimmed) {
@@ -811,8 +811,7 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 			text, _ := role.(string)
 			switch text {
 			case "vectorize":
-				// Python normalizes the retired role name at validation time
-				// (api/utils/validation_utils.py:legacy_vectorize_table_column_role).
+				// Normalize the retired "vectorize" role name to "indexing".
 				normalized[column] = "indexing"
 			case "indexing", "metadata", "both":
 				normalized[column] = text
@@ -846,8 +845,8 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 }
 
 // ingestionLayoutModelReference reports whether a layout_recognize value names a
-// VLM model rather than a parse engine: Python's "<llm>@<instance>@<provider>"
-// composite (normalize_layout_recognizer) or a bare tenant model id.
+// VLM model rather than a parse engine: either a "<llm>@<instance>@<provider>"
+// composite reference or a bare tenant model id.
 func ingestionLayoutModelReference(raw string) bool {
 	if strings.Contains(raw, "@") {
 		return true
@@ -928,10 +927,10 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 		}
 		writes.set(target.chunkerNode, "chunk_token_size", size)
 	case "TitleChunker":
-		// Python's chunk_token_num was a naive_merge target; Go's
-		// chunk_token_cap is a hard ceiling. Values outside the accepted range,
-		// including 0, are not valid caps in Go, so drop the setting and keep
-		// the template default (512).
+		// Legacy chunk_token_num was a naive_merge target, whereas
+		// chunk_token_cap is a hard ceiling. Values outside the accepted
+		// 128..8000 range, including 0, are not valid caps, so drop the setting
+		// and keep the template default (512).
 		if size < 128 || size > 8000 {
 			row.retire("chunk_token_num", fmt.Sprintf("%d is outside the title chunker's accepted 128..8000 range", size))
 			return
@@ -1124,17 +1123,17 @@ func decodePythonChildDelimiter(text string) string {
 }
 
 // convertIngestionTokenizer moves the filename weight onto the row's tokenizer.
-// A null weight is left alone: Go's default (0.1) is Python's default too, and
+// A null weight is left alone so the tokenizer default (0.1) applies, and
 // the flat key is deleted either way.
 func convertIngestionTokenizer(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
 	raw, ok := config["filename_embd_weight"]
 	if !ok {
 		return nil
 	}
-	// search_method and fields belong to the flow Tokenizer component in Python
-	// too; the flat config never carried them, so they are neither migrated nor
-	// deleted here (the extractor migration leaves topn_tags/tag_kb_ids alone for
-	// the same reason).
+	// search_method and fields belong to the flow Tokenizer component; the flat
+	// config never carried them, so they are neither migrated nor deleted here
+	// (the extractor migration leaves topn_tags/tag_kb_ids alone for the same
+	// reason).
 	if raw == nil {
 		return nil
 	}
@@ -1193,10 +1192,11 @@ func BuiltinIngestionExtractorNode(parserID string) string {
 	return ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))].extractorNode
 }
 
-// migrateExtractorConfig rewrites Python's top-level extraction settings.
-// Existing node fields win over flat Python values. A modular metadata transport
-// object replaces node metadata, matching ApplyComponentScopedParserConfig.
-// Unsupported inputs return an error before the config is mutated.
+// migrateExtractorConfig rewrites legacy top-level extraction settings.
+// Existing node fields win over flat top-level values. A modular metadata
+// transport object replaces node metadata, matching
+// ApplyComponentScopedParserConfig. Unsupported inputs return an error before
+// the config is mutated.
 func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *string) (bool, error) {
 	if !hasExtractorFlatKey(config) {
 		return false, nil

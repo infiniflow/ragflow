@@ -72,15 +72,14 @@ type LLMParam struct {
 	JSONOutput               bool
 	OutputStructure          map[string]any // when set, LLM is asked for JSON matching this schema (best-effort keys); outputs["structured"] populated
 
-	// PresencePenalty mirrors Python's `presence_penalty` (range -2.0 to 2.0).
-	// Positive values penalize new tokens based on whether they appear in the
-	// text so far, increasing the model's likelihood to talk about new topics.
+	// PresencePenalty (range -2.0 to 2.0): positive values penalize new tokens
+	// based on whether they appear in the text so far, increasing the model's
+	// likelihood to talk about new topics.
 	PresencePenalty *float64
 
-	// FrequencyPenalty mirrors Python's `frequency_penalty` (range -2.0 to 2.0).
-	// Positive values penalize new tokens based on their existing frequency
-	// in the text so far, decreasing the model's likelihood to repeat the
-	// same line verbatim.
+	// FrequencyPenalty (range -2.0 to 2.0): positive values penalize new
+	// tokens based on their existing frequency in the text so far, decreasing
+	// the model's likelihood to repeat the same line verbatim.
 	FrequencyPenalty *float64
 
 	// TemperatureDisabled, TopPDisabled, MaxTokensDisabled,
@@ -115,7 +114,7 @@ type LLMParam struct {
 
 	// DelayAfterError is the initial backoff between retry attempts.
 	// Doubles on each retry, capped at 1 minute. Zero = default
-	// (2 seconds). Matches Python's `delay_after_error` param.
+	// (2 seconds).
 	DelayAfterError time.Duration
 
 	// Thinking enables reasoning only when explicitly set to "enabled".
@@ -415,9 +414,8 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 //
 // Streaming native tool calls arrive as incremental deltas, each carrying an
 // Index (parallel calls) and a slice of Function.Arguments. Merge them by
-// index the same way Python's async_chat_streamly aggregates tool_calls
-// (chat_model.py:711-719): first delta seeds the entry, later deltas append to
-// the arguments string. The full list is committed once the stream ends.
+// index: the first delta seeds the entry, and later deltas append to the
+// arguments string. The full list is committed once the stream ends.
 func streamEinoChat(ctx context.Context, wrapper *models.EinoChatModel, msgs []*schema.Message, cm *models.ChatModel, modelName string, onDelta func(delta string, isThink bool) error) (*ChatInvokeResponse, error) {
 	sr, err := wrapper.Stream(ctx, msgs)
 	if err != nil {
@@ -497,8 +495,7 @@ func streamEinoChat(ctx context.Context, wrapper *models.EinoChatModel, msgs []*
 		Usage:    usageFromEinoUsage(streamUsage),
 	}
 	if len(pendingCalls) > 0 {
-		// Preserve provider-given index order (Python's final_tool_calls.values()
-		// is insertion-ordered by index) rather than relying on map iteration.
+		// Preserve provider-given index order rather than relying on map iteration.
 		idxs := make([]int, 0, len(pendingCalls))
 		for k := range pendingCalls {
 			idxs = append(idxs, k)
@@ -801,9 +798,8 @@ func (c *LLMComponent) prepareChatRequest(
 	}
 	// Resolve the model's context window (content_length) for message
 	// fitting. 0 means the model is unknown → chat.FitMessages falls back to
-	// 8192, matching Python's chat_mdl.max_length = model_config.get("max_tokens") or 8192.
-	// tenantID scopes composite-reference resolution to the tenant's own rows
-	// so a per-model "max_tokens" override in tenant_model.extra is honored.
+	// 8192. tenantID scopes composite-reference resolution to the tenant's own
+	// rows so a per-model "max_tokens" override in tenant_model.extra is honored.
 	tenantID := ""
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		if tid, ok := state.GetSysString("tenant_id"); ok {
@@ -834,11 +830,9 @@ func (c *LLMComponent) prepareChatRequest(
 	// unchanged — backward compatible.
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		// ResolveTemplate returns the partial output (with "" in place
-		// of unresolved refs) even on error — we accept the partial
-		// output and log the error for diagnostics. This matches
-		// Python's silent-soft-fail behavior (canvas.py returns "" for
-		// missing refs) but adds a log line so misconfigured canvases
-		// are still surfaced.
+		// of unresolved refs) even on error — accept the partial output
+		// (soft-fail) and log the error so misconfigured canvases are
+		// still surfaced.
 		if resolved, rerr := runtime.ResolveTemplate(p.SystemPrompt, state); resolved != p.SystemPrompt || rerr == nil {
 			p.SystemPrompt = resolved
 			if rerr != nil {
@@ -864,9 +858,7 @@ func (c *LLMComponent) prepareChatRequest(
 		p.UserPrompt = p.SystemPrompt
 	}
 	// Collect sys.files from canvas globals and inject their
-	// content into prompts and the image list. Mirrors Python's
-	// _collect_sys_files and the injection path in
-	// _prepare_prompt_variables (llm.py:225-281).
+	// content into prompts and the image list.
 	var sysFileTexts []string
 	var sysFileImgs []string
 	hasSysFilesPlaceholder := strings.Contains(p.SystemPrompt, "{sys.files}") || strings.Contains(p.UserPrompt, "{sys.files}")
@@ -924,9 +916,7 @@ func (c *LLMComponent) prepareChatRequest(
 		}
 	}
 	// Prepend the last N turns of conversation history from the
-	// canvas state. Mirrors Python's `_get_chat_template_kwargs` /
-	// `_fit_messages` path. When window size is 0 or history is
-	// empty,
+	// canvas state. When window size is 0 or history is empty,
 	// this is a no-op.
 	if p.MessageHistoryWindowSize > 0 {
 		if state, sErr := runtime.GetStateFromContext(ctx); sErr == nil && state != nil {
@@ -935,10 +925,9 @@ func (c *LLMComponent) prepareChatRequest(
 	}
 	// Apply message fitting (trim to context window) after all
 	// prompt/history/sys.files augmentation and before invoking the
-	// LLM. Mirrors Python's message_fit_in in PR #16413. The budget is
-	// the model's context window (content_length), resolved from the
-	// model config above — NOT the canvas max_tokens, which caps
-	// generation length only.
+	// LLM. The budget is the model's context window (content_length),
+	// resolved from the model config above — NOT the canvas max_tokens,
+	// which caps generation length only.
 	{
 		// The system prompt is already embedded as the first message
 		// in msgs by buildMessagesWithImages; pass "" so chat.FitMessages
@@ -989,11 +978,9 @@ func (c *LLMComponent) postProcessResponse(
 	p LLMParam,
 	resp *ChatInvokeResponse,
 ) (map[string]any, error) {
-	// Strip think blocks + JSON fences from the response.
-	// Mirrors Python's clean_formated_answer() exactly
-	// (re.sub(r"^.*</think>", "", ...) + ^.*```json + trailing ```).
-	// Python only cleans for structured output — keep raw content for
-	// regular responses (llm.py:483: self.set_output("content", ans)).
+	// Strip think blocks + JSON fences (`</think>`, leading ```json, and
+	// trailing ```) only for structured output; keep raw content for regular
+	// responses.
 	cleaned := resp.Content
 	if p.OutputStructure != nil || p.JSONOutput {
 		cleaned = cleanFormattedAnswer(resp.Content)
@@ -1281,8 +1268,7 @@ var dataImageRe = regexp.MustCompile(`data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0
 // base64 URIs and returns the deduplicated set in first-seen
 // order. The current implementation only walks top-level string
 // values; recursive walk over nested structs/lists is a future
-// enhancement (Python's _extract_data_images covers the recursive
-// case).
+// enhancement.
 func extractDataImages(values []string) []string {
 	var matches []string
 	for _, v := range values {
@@ -1360,11 +1346,8 @@ func prependHistory(current []schema.Message, history []map[string]any, window i
 // present. Without images the function is identical to buildMessages.
 //
 // When cite is true, the citation-instruction prompt is appended to the
-// system message (creating one if it was empty). This mirrors the
-// Python LLM._prepare_prompt_variables path where cite=True
-// triggers `citation_prompt()` injection. The post-stream
-// grounding call (Python's _gen_citations_async) is the
-// RetrievalService-driven citation enhancement.
+// system message (creating one if it was empty). The post-stream
+// grounding call is the RetrievalService-driven citation enhancement.
 //
 // Each image is wrapped in a MessageInputPart{Type: "image_url",
 // Image: &MessageInputImage{MessagePartCommon{URL: dataURI}}}. The
@@ -1554,8 +1537,8 @@ func boolFrom(inputs map[string]any, name string) (bool, bool) {
 
 // gateSampler applies the sampler switch inputs[flag] to value. The switch
 // state is kept in disabled, so a later merge whose inputs carry the value
-// without the switch still drops it. Mirrors Python's LLMParam.gen_conf, which
-// only sends a sampler value when its switch is on.
+// without the switch still drops it (a sampler value is only sent when its
+// switch is on).
 func gateSampler[T any](inputs map[string]any, flag string, value **T, disabled *bool) {
 	if enabled, ok := boolFrom(inputs, flag); ok {
 		*disabled = !enabled
@@ -1642,8 +1625,7 @@ func init() {
 			p.FrequencyPenalty = &f
 		}
 		gateSampler(params, "frequencyPenaltyEnabled", &p.FrequencyPenalty, &p.FrequencyPenaltyDisabled)
-		// cite defaults to true (matches Python) when neither LLMParam
-		// nor inputs set it.
+		// cite defaults to true when neither LLMParam nor inputs set it.
 		p.Cite = true
 		if v, ok := boolFrom(params, "cite"); ok {
 			p.Cite = v
@@ -1667,14 +1649,12 @@ func init() {
 	})
 }
 
-// cleanFormattedAnswer mirrors Python's clean_formated_answer():
+// cleanFormattedAnswer removes DeepSeek-R1-style thinking blocks and
+// JSON-fence prefixes/suffixes from the raw model response:
 //
 //  1. Strip everything up to and including </think> (dotall).
 //  2. Strip everything up to and including ```json (dotall).
 //  3. Strip trailing ``` and optional newlines.
-//
-// This removes DeepSeek-R1-style thinking blocks and JSON-fence
-// prefixes/suffixes from the raw model response.
 var (
 	reJSONFencePrefix = regexp.MustCompile(`(?s)^.*` + "```json")
 	reJSONFenceSuffix = regexp.MustCompile("```\n*$")
