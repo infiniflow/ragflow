@@ -101,10 +101,9 @@ type Param struct {
 	// SimilarityThreshold defaults to 0.99 when not provided (see Defaults).
 	SimilarityThreshold   float64
 	EnableHistoricalDedup bool
-	// Plan selects the wiki compilation mode: true is topic mode (LLM planner),
-	// false is entity mode (no planner). The template config's `mode`
-	// (entity/topic) maps onto this boolean in overlayTemplateConfig.
-	Plan *bool
+	// Plan is the wiki mode flag derived from the template's `mode` setting:
+	// entity mode means no plan (false), topic mode means plan (true).
+	Plan bool
 	// Extra carries arbitrary caller-provided overrides merged into the
 	// resolved template config.
 	Extra map[string]any
@@ -268,9 +267,6 @@ func ParseParam(m map[string]any) (Param, error) {
 	if v, ok := m["enable_historical_dedup"].(bool); ok {
 		p.EnableHistoricalDedup = v
 	}
-	if v, ok := m["plan"].(bool); ok {
-		p.Plan = &v
-	}
 	if raw, ok := m["extra"].(map[string]any); ok {
 		p.Extra = raw
 	}
@@ -376,12 +372,6 @@ func numericValue(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// PlanEnabled reports whether wiki topic mode (the LLM planner) is selected.
-// An unset value defaults to entity mode (no plan).
-func (p Param) PlanEnabled() bool {
-	return p.Plan != nil && *p.Plan
 }
 
 // KindOntology is the compilation-template kind that declares a domain

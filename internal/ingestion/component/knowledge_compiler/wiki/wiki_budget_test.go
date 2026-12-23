@@ -646,8 +646,7 @@ func TestRunPlan_CancelledCtxAborts(t *testing.T) {
 }
 
 func topicModeParam() common.Param {
-	enabled := true
-	return common.Param{Plan: &enabled}
+	return common.Param{Plan: true}
 }
 
 func TestEnsureWikiPlanCoversIdentitiesBackfillsAliasesAndMissing(t *testing.T) {

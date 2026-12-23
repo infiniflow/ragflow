@@ -642,7 +642,7 @@ func (p *wikiPipeline) runBatches(jobs []func() error) error {
 }
 
 func (p *wikiPipeline) wikiMode() string {
-	if p.param.PlanEnabled() {
+	if p.param.Plan {
 		return "topic"
 	}
 	return "entity"

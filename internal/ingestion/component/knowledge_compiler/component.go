@@ -421,10 +421,7 @@ func narrowSpecs(specs []common.TemplateInfo, param common.Param) ([]common.Temp
 // left them empty.
 //
 // Wiki mode is a single boolean: entity mode = no plan (false), topic mode =
-// plan (true). The template's canonical `mode` field maps onto Plan. It wins
-// over an old canvas snapshot that baked plan=false, while legacy template
-// configs that only carry plan/no_plan keep the original precedence against the
-// DSL plan override.
+// plan (true). The template's `mode` field maps onto Plan.
 func overlayTemplateConfig(param *common.Param, cfg map[string]any) error {
 	if cfg == nil {
 		return nil
@@ -438,20 +435,11 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) error {
 	if v, ok := cfg["enable_historical_dedup"].(bool); ok {
 		param.EnableHistoricalDedup = v
 	}
-	modePlan, modeSet, err := wikiPlanFromTemplateMode(cfg)
+	modePlan, err := templateModePlan(cfg)
 	if err != nil {
 		return err
 	}
-	if modeSet {
-		param.Plan = &modePlan
-	} else if param.Plan == nil {
-		if v, ok := cfg["no_plan"].(bool); ok && v {
-			disabled := false
-			param.Plan = &disabled
-		} else if v, ok := cfg["plan"].(bool); ok {
-			param.Plan = &v
-		}
-	}
+	param.Plan = modePlan
 	// llm_id / embedding_model are optional per-call overrides documented on
 	// Invoke. The template config supplies defaults, so only apply them when
 	// the caller has not already provided an explicit value (the caller wins).
@@ -464,26 +452,24 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) error {
 	return nil
 }
 
-// wikiPlanFromTemplateMode maps the template's canonical `mode` (entity/topic)
-// onto the plan boolean. An empty mode means the template did not choose one.
-func wikiPlanFromTemplateMode(cfg map[string]any) (plan bool, set bool, err error) {
+// templateModePlan maps the template's `mode` (entity/topic) onto the plan
+// boolean. Absent or empty mode means no plan (entity).
+func templateModePlan(cfg map[string]any) (bool, error) {
 	raw, ok := cfg["mode"]
 	if !ok || raw == nil {
-		return false, false, nil
+		return false, nil
 	}
 	value, isString := raw.(string)
 	if !isString {
-		return false, false, fmt.Errorf("knowledge_compiler: template mode must be a string")
+		return false, fmt.Errorf("knowledge_compiler: template mode must be a string")
 	}
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "":
-		return false, false, nil
-	case "entity":
-		return false, true, nil
+	case "", "entity":
+		return false, nil
 	case "topic":
-		return true, true, nil
+		return true, nil
 	default:
-		return false, false, fmt.Errorf("knowledge_compiler: unsupported wiki mode %q (expected entity or topic)", value)
+		return false, fmt.Errorf("knowledge_compiler: unsupported wiki mode %q (expected entity or topic)", value)
 	}
 }
 
