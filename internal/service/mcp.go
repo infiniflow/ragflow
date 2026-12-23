@@ -466,10 +466,13 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, mcpID string, req Upda
 		"id":        mcpID,
 		"tenant_id": server.TenantID,
 	}
-	// Write only what the request supplied, plus the catalogue a refresh
-	// produced. Writing a field the caller omitted would overwrite a concurrent
-	// update to it with the value read before that update committed.
-	if _, ok := req["headers"]; ok {
+	// Write only what the request supplied, plus the configuration a refresh
+	// actually validated. Writing a field the caller omitted would overwrite a
+	// concurrent update to it with the value read before that update committed.
+	// A refresh writes headers too: the record must end up describing exactly
+	// the configuration that discovery validated, never a stored credential that
+	// was never tried against the new endpoint.
+	if _, ok := req["headers"]; ok || needsRefresh {
 		updates["headers"] = headers
 	}
 	if _, ok := req["variables"]; ok || needsRefresh {
