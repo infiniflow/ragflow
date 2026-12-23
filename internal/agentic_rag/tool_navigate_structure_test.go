@@ -414,6 +414,81 @@ func TestRenderTocDrilldownUnicodeEdges(t *testing.T) {
 	t.Run("native analyzer", checkQueries)
 }
 
+func TestRenderTocDrilldownParentTraversal(t *testing.T) {
+	nodes := []structureNode{
+		{name: "证书管理", nodeType: "section", desc: "certificate management", sourceChunkIDs: []string{"management"}},
+		{name: "证书颁发", nodeType: "section", desc: "certificate issuance", sourceChunkIDs: []string{"issuance"}},
+		{name: "证书续签", nodeType: "section", desc: "certificate renewal", sourceChunkIDs: []string{"renewal"}},
+	}
+	parentToChild := structureRel{from: "证书管理", to: "证书颁发", relType: "include"}
+	childToGrandchild := structureRel{from: "证书颁发", to: "证书续签", relType: "include"}
+	for _, tt := range []struct {
+		name      string
+		nodes     []structureNode
+		rels      []structureRel
+		wantDepth []int
+		wantIDs   []string
+	}{
+		{
+			name:      "acyclic",
+			nodes:     nodes,
+			rels:      []structureRel{parentToChild, childToGrandchild},
+			wantDepth: []int{0, 1, 2},
+			wantIDs:   []string{"issuance", "management", "renewal"},
+		},
+		{
+			name:      "two_node_cycle",
+			nodes:     nodes[:2],
+			rels:      []structureRel{parentToChild, {from: "证书颁发", to: "证书管理", relType: "include"}},
+			wantDepth: []int{1, 1},
+			wantIDs:   []string{"issuance", "management"},
+		},
+		{
+			name:      "three_node_cycle",
+			nodes:     nodes,
+			rels:      []structureRel{parentToChild, childToGrandchild, {from: "证书续签", to: "证书管理", relType: "include"}},
+			wantDepth: []int{2, 2, 2},
+			wantIDs:   []string{"issuance", "management", "renewal"},
+		},
+		{
+			name:      "descendant_of_cycle",
+			nodes:     nodes,
+			rels:      []structureRel{parentToChild, childToGrandchild, {from: "证书颁发", to: "证书管理", relType: "include"}},
+			wantDepth: []int{1, 1, 2},
+			wantIDs:   []string{"issuance", "management", "renewal"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, language := range []struct{ name, query string }{{"English", "certificate"}, {"Chinese", "证书"}} {
+				t.Run(language.name, func(t *testing.T) {
+					terms := queryTerms(language.query)
+					t.Logf("query=%q terms=%q", language.query, terms)
+					var loaded []string
+					out := renderTocDrilldown(terms, tt.nodes, tt.rels, func(ids []string) []chunkWithText {
+						loaded = append(loaded, ids...)
+						return nil
+					})
+					slices.Sort(loaded)
+					t.Logf("loaded chunk IDs: %v", loaded)
+					if !slices.Equal(loaded, tt.wantIDs) {
+						t.Fatalf("loaded chunk IDs = %v, want %v; outline:\n%s", loaded, tt.wantIDs, out)
+					}
+					lines := strings.Split(out, "\n")
+					if len(lines) != len(tt.nodes) {
+						t.Fatalf("expected one outline line per node, got:\n%s", out)
+					}
+					for i, node := range tt.nodes {
+						want := navOutlineLine(strings.Repeat("  ", tt.wantDepth[i]), node.name, node.nodeType, node.desc, node.sourceChunkIDs)
+						if !slices.Contains(lines, want) {
+							t.Errorf("outline missing %q:\n%s", want, out)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestExtractJSONObjectToleratesProse(t *testing.T) {
 	v := firstJSONValue("here is the blob: {\"a\": 1, \"b\": [2,3]} trailing text")
 	m, ok := v.(map[string]any)
