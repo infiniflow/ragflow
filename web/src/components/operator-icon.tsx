@@ -18,6 +18,7 @@ import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
+import scrapedoLogo from '@/assets/scrapedo.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import exaLogo from '@/assets/exa.png';
 import gainflowLogo from '@/assets/svg/gainflow.svg';
@@ -97,6 +98,7 @@ export const SVGIconMap = {
   [Operator.GainflowSearch]: 'gainflow',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
+  [Operator.ScrapeDoExtract]: 'scrapedo',
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
   [Operator.OneCLIRequest]: 'onecli',
@@ -251,6 +253,19 @@ const OperatorIcon = ({ name, className }: IProps) => {
         src={specstreamLogo}
         alt=""
         className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.ScrapeDoExtract) {
+    return (
+      <img
+        src={scrapedoLogo}
+        alt=""
+        className={cn(
+          'size-5 object-contain dark:rounded-sm dark:bg-white dark:p-0.5',
+          className,
+        )}
       />
     );
   }

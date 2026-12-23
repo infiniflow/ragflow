@@ -161,6 +161,7 @@ var toolComponentRegistrations = []struct {
 	{componentName: "PubMed", toolName: "pubmed"},
 	{componentName: "QueritContents", toolName: "querit_contents"},
 	{componentName: "QueritSearch", toolName: "querit_search"},
+	{componentName: "ScrapeDoExtract", toolName: "scrapedo_extract"},
 	{componentName: "Search1APICrawl", toolName: "search1api_crawl"},
 	{componentName: "Search1APISearch", toolName: "search1api"},
 	{componentName: "SearchApiSearch", toolName: "searchapi"},

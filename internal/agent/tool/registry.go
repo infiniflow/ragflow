@@ -74,6 +74,7 @@ var registry = map[string]Factory{
 	"retrieval":                  buildRetrievalTool,
 	"search_my_dataset":          buildRetrievalTool,
 	"search_my_dateset":          buildRetrievalTool,
+	"scrapedo_extract":           buildScrapeDoExtractTool,
 	"search1api":                 buildSearch1APITool,
 	"search1api_crawl":           buildSearch1APICrawlTool,
 	"searchapi":                  buildSearchAPITool,
@@ -115,6 +116,7 @@ var canvasToolNames = map[string]string{
 	"perplexitysearch":  "perplexity",
 	"queritcontents":    "querit_contents",
 	"queritsearch":      "querit_search",
+	"scrapedoextract":   "scrapedo_extract",
 	"search1apicrawl":   "search1api_crawl",
 	"search1apisearch":  "search1api",
 	"searchapisearch":   "searchapi",
@@ -1427,6 +1429,31 @@ func buildAnySearchExtractTool(params map[string]any) (einotool.BaseTool, error)
 		}
 	}
 	return newAnySearchExtractTool(nil, apiKey, defaultURL), nil
+}
+
+// buildScrapeDoExtractTool reads the node settings. A missing or null setting
+// keeps its default; a missing api_key is reported when the tool runs.
+func buildScrapeDoExtractTool(params map[string]any) (einotool.BaseTool, error) {
+	var config scrapeDoExtractConfig
+	for name, target := range map[string]*string{"api_key": &config.APIKey, "url": &config.DefaultURL} {
+		if value, ok := params[name]; ok && value != nil {
+			text, valid := value.(string)
+			if !valid {
+				return nil, fmt.Errorf("agent tool: tool %q requires string node-level param %s", scrapeDoExtractToolName, name)
+			}
+			*target = text
+		}
+	}
+	for name, target := range map[string]*bool{"render": &config.Render, "super": &config.Super} {
+		if value, ok := params[name]; ok && value != nil {
+			flag, valid := value.(bool)
+			if !valid {
+				return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param %s", scrapeDoExtractToolName, name)
+			}
+			*target = flag
+		}
+	}
+	return newScrapeDoExtractTool(nil, config), nil
 }
 
 // buildDeepLTool and buildQWeatherTool take the node-level api_key without

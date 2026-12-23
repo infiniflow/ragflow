@@ -483,6 +483,76 @@ describe('clearSensitiveFields', () => {
   });
 
   it.each([
+    'ScrapeDoExtract',
+    'scrapedoextract',
+    'scrapedo_extract',
+    ' ScrapeDoExtract ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: { api_key: 'scrapedo-graph-secret', render: true },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: { api_key: 'scrapedo-tool-secret', super: true },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form).toEqual({
+        api_key: '',
+        render: true,
+      });
+      expect(sanitized.tools[0].params).toEqual({ api_key: '', super: true });
+      expect(JSON.stringify(sanitized)).not.toContain('secret');
+      expect(dsl.tools[0].params.api_key).toBe('scrapedo-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'ScrapeDoExtract' }],
+    ['name', { name: 'scrapedo_extract' }],
+    [
+      'function_name of an unregistered component',
+      { component_name: 'CustomReader', function_name: 'scrapedo_extract' },
+    ],
+  ])('clears a Scrape.do tool record named through %s', (_label, record) => {
+    const dsl = { tools: [{ ...record, params: { api_key: 'secret' } }] };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Scrape.do keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: [
+        'scrapedo_extract',
+        { component_name: 'ScrapeDoExtract', function_name: 'read_page' },
+      ],
+      tool_params: {
+        scrapedo_extract: { api_key: 'secret', render: true },
+        read_page: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      scrapedo_extract: { api_key: '', render: true },
+      read_page: { api_key: '' },
+    });
+  });
+
+  it.each([
     'GainflowSearch',
     'gainflowsearch',
     'gainflow',

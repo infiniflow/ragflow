@@ -17,6 +17,7 @@
 import { Operator } from '@/constants/agent';
 import { isExaOperator } from './exa-tool-name';
 import { isGainflowOperator } from './gainflow-tool-name';
+import { isScrapeDoOperator } from './scrapedo-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
 
 // The backend registers the Octen tool as `octen` with the canvas alias
@@ -42,6 +43,9 @@ export function toolFormComponentName(name: string | undefined) {
   }
   if (isOctenOperator(name)) {
     return Operator.OctenSearch;
+  }
+  if (isScrapeDoOperator(name)) {
+    return Operator.ScrapeDoExtract;
   }
   return isTinyFishOperator(name) ? Operator.TinyFishSearch : name;
 }

@@ -61,6 +61,7 @@ type IToolIcon =
   | Operator.GainflowSearch
   | Operator.SpecStreamSearch
   | Operator.SpecStreamExtract
+  | Operator.ScrapeDoExtract
   | Operator.AnySearchSearch
   | Operator.AnySearchDiscover
   | Operator.AnySearchExtract

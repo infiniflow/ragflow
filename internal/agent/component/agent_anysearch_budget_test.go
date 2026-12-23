@@ -52,6 +52,8 @@ func TestAnySearchAgentFitsActualModelRequest(t *testing.T) {
 		{"search stream", "anysearch_search", true},
 		{"extract", "anysearch_extract", false},
 		{"extract stream", "anysearch_extract", true},
+		{"Scrape.do extract", "scrapedo_extract", false},
+		{"Scrape.do extract stream", "scrapedo_extract", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const window = 1024

@@ -70,7 +70,7 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 		if name == "" {
 			name = names[msg.ToolCallID]
 		}
-		if name == "anysearch_search" || name == "anysearch_discover" || name == "anysearch_extract" {
+		if name == "anysearch_search" || name == "anysearch_discover" || name == "anysearch_extract" || name == "scrapedo_extract" {
 			candidates = append(candidates, i)
 		}
 	}
@@ -112,11 +112,11 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 		index := candidates[largest]
 		candidates = append(candidates[:largest], candidates[largest+1:]...)
 		copied := *fitted[index]
-		copied.Content = `{"_ERROR":"AnySearch output omitted because the selected model has insufficient remaining context. Request fewer results or split the batch."}`
+		copied.Content = `{"_ERROR":"Web tool output omitted because the selected model has insufficient remaining context. Request fewer results or less content, or split the batch."}`
 		fitted[index] = &copied
 		if fits(fitted) {
 			return fitted, nil
 		}
 	}
-	return nil, fmt.Errorf("agent: messages and tool definitions exceed the selected model context after omitting AnySearch output; shorten the conversation or select a larger context window")
+	return nil, fmt.Errorf("agent: messages and tool definitions exceed the selected model context after omitting web tool output; shorten the conversation or select a larger context window")
 }
