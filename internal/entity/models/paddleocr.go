@@ -33,7 +33,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// ErrPaddleOCRNoReplay marks an accepted job or a failed document result.
+// ErrPaddleOCRNoReplay marks a possibly accepted job or a failed document result.
 // Switching members would submit the document again.
 var ErrPaddleOCRNoReplay = errors.New("PaddleOCR request must not be replayed")
 
@@ -207,7 +207,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		zap.Int("content_bytes", len(content)),
 		zap.Bool("by_url", fileURL != nil && strings.HasPrefix(*fileURL, "http")))
 
-	resp, err := p.baseModel.httpClient.Do(req)
+	respBody, err := submitPaddleOCR(p.baseModel.httpClient, req)
 	if err != nil {
 		common.Error("paddleocr submit: request failed",
 			err,
@@ -215,19 +215,6 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 			zap.String("url", url))
 		return nil, fmt.Errorf("failed to submit job: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		errBody := readErrorBody(resp.Body)
-		common.Error("paddleocr submit: non-200",
-			fmt.Errorf("status %d", resp.StatusCode),
-			zap.String("driver", p.Name()),
-			zap.String("url", url),
-			zap.Int("status", resp.StatusCode),
-			zap.String("body", errBody))
-		return nil, fmt.Errorf("submit job failed: %w", &APIStatusError{Status: resp.StatusCode, Body: errBody})
-	}
-	respBody, _ := io.ReadAll(resp.Body)
 
 	var submitResp paddleSubmitResponse
 	if err := json.Unmarshal(respBody, &submitResp); err != nil {
@@ -235,12 +222,12 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 			err,
 			zap.String("driver", p.Name()),
 			zap.String("url", url))
-		return nil, fmt.Errorf("failed to parse submit response: %w", err)
+		return nil, fmt.Errorf("%w: failed to parse submit response: %w", ErrPaddleOCRNoReplay, err)
 	}
 
 	jobId := submitResp.Data.JobId
-	if jobId == "" {
-		return nil, fmt.Errorf("failed to get jobId from response")
+	if strings.TrimSpace(jobId) == "" {
+		return nil, fmt.Errorf("%w: failed to get jobId from response", ErrPaddleOCRNoReplay)
 	}
 
 	common.Info("paddleocr submit: ok",

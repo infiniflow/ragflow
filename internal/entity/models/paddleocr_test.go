@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -316,6 +317,28 @@ func TestPaddleOCRResolvedAPIConfig(t *testing.T) {
 			t.Errorf("BaseURL = %q, want http://instance.test", got)
 		}
 	})
+}
+
+func TestPaddleOCRSubmissionTransportErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"data":`)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialErr := errors.New("dial failed")
+	client := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, dialErr
+	})}
+	if _, err := submitPaddleOCR(client, req); !errors.Is(err, dialErr) || errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("expected retryable connection failure, got %v", err)
+	}
+	if _, err := submitPaddleOCR(server.Client(), req); !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("expected a truncated response to stop replay, got %v", err)
+	}
 }
 
 func TestPaddleOCRModelOCRFileRejectsInvalidEndpoint(t *testing.T) {
@@ -857,6 +880,9 @@ func TestPaddleOCRPartialFailuresPreservePageIdentity(t *testing.T) {
 	first := `{"result":{"layoutParsingResults":[{"markdown":{"text":"first"}}]}}`
 	failed := `{"logId":"bad-page","errorCode":1001,"errorMsg":"page failed"}`
 	third := `{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":2},"markdown":{"text":"third"}}]}}`
+	if _, err := parsePaddleOCRResultBody([]byte("{}\n" + first)); err == nil || errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("missing pages alone should not mark an explicit document failure: %v", err)
+	}
 	for _, tc := range []struct {
 		name, body string
 		indexes    []int
@@ -872,8 +898,8 @@ func TestPaddleOCRPartialFailuresPreservePageIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := parsePaddleOCRResultBody([]byte(tc.body))
 			if tc.wantErr {
-				if err == nil {
-					t.Fatal("accepted result without trustworthy page identity or content")
+				if !errors.Is(err, ErrPaddleOCRNoReplay) {
+					t.Fatalf("expected failed entry to prevent replay, got %v", err)
 				}
 				return
 			}
@@ -935,6 +961,9 @@ func TestPaddleOCRRejectsRepeatedOrDecreasingSourcePages(t *testing.T) {
 			_, err := parsePaddleOCRResultBody([]byte(tc.body))
 			if err == nil || !strings.Contains(err.Error(), "source page index") || !strings.Contains(err.Error(), "entry") {
 				t.Fatalf("expected identifiable source-page error, got %v", err)
+			}
+			if errors.Is(err, ErrPaddleOCRNoReplay) {
+				t.Fatalf("page ordering alone should not mark an explicit document failure: %v", err)
 			}
 		})
 	}

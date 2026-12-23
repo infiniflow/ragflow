@@ -407,7 +407,15 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 	}{
 		{"cloud oversized", "PaddleOCR", false, 413, "file too large", "file too large"},
 		{"local oversized", "PaddleOCR.local", false, 413, "file too large", "file too large"},
+		{"cloud lost response", "PaddleOCR", false, 0, "", "failed to submit job"},
+		{"local lost response", "PaddleOCR.local", false, 0, "", "failed to send request"},
+		{"cloud invalid response", "PaddleOCR", false, 200, "{", "failed to parse submit response"},
+		{"cloud missing job ID", "PaddleOCR", false, 200, `{"data":{}}`, "failed to get jobId"},
+		{"cloud accepted without job ID", "PaddleOCR", false, 202, "", "status 202"},
+		{"local invalid response", "PaddleOCR.local", false, 200, "{", "invalid JSON"},
 		{"local failed entry", "PaddleOCR.local", false, 200, `[{},{"errorCode":1001,"errorMsg":"page failed"}]`, "page failed"},
+		{"local unknown page after failure", "PaddleOCR.local", false, 200, `[{"errorCode":1001},{"result":{"layoutParsingResults":[{"markdown":{"text":"next"}}]}}]`, "source page identity unknown"},
+		{"local repeated page after failure", "PaddleOCR.local", false, 200, `[{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}}]}},{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}}]}}]`, "source page index 0"},
 		{"poll unavailable", "PaddleOCR", true, 503, "unavailable", "unavailable"},
 		{"poll interrupted", "PaddleOCR", true, 0, "", "failed to poll job status"},
 		{"poll timeout", "PaddleOCR", true, 200, `{"data":{"state":"running"}}`, "deadline exceeded"},
@@ -419,6 +427,9 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 			var uploads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost {
+					if _, err := io.Copy(io.Discard, r.Body); err != nil {
+						t.Errorf("reading upload: %v", err)
+					}
 					uploads.Add(1)
 					if tc.accepted {
 						_, _ = io.WriteString(w, `{"data":{"jobId":"accepted"}}`)

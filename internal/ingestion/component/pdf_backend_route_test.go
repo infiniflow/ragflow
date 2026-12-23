@@ -170,7 +170,6 @@ func TestPaddleOCRExplicitMethodNoFallback(t *testing.T) {
 		{"disabled instance", "tenant_model_instance", "instance-b", "status", "inactive"},
 		{"wrong instance provider", "tenant_model_instance", "instance-b", "provider_id", "other"},
 		{"different OCR engine", "tenant_model_provider", "provider", "provider_name", "MinerU"},
-		{"different tenant parser", "tenant_model_provider", "provider", "provider_name", "SoMark"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, requests := imageOCRFixture(t, "PaddleOCR.local", false)
@@ -181,6 +180,19 @@ func TestPaddleOCRExplicitMethodNoFallback(t *testing.T) {
 			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)
 			if !handled || err == nil || !strings.Contains(err.Error(), "PaddleOCR") || len(requests.list()) != 0 {
 				t.Fatalf("expected PaddleOCR rejection without a request, handled=%v err=%v", handled, err)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRMethodRejectsConflictingParserID(t *testing.T) {
+	for _, provider := range []string{"SoMark", "OpenDataLoader"} {
+		t.Run(provider, func(t *testing.T) {
+			db, _, requests := tenantPDFParserFixture(t, provider)
+			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: "model-b"}
+			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)
+			if !handled || err == nil || !strings.Contains(err.Error(), "PaddleOCR") || len(requests) != 0 {
+				t.Fatalf("expected rejection before upload, handled=%v err=%v requests=%d", handled, err, len(requests))
 			}
 		})
 	}

@@ -76,25 +76,34 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 		if err := decoder.Decode(&raw); err == io.EOF {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("paddleocr result: invalid JSON after byte %d: %w", decoder.InputOffset(), err)
+			return nil, fmt.Errorf("%w: paddleocr result: invalid JSON after byte %d: %w", ErrPaddleOCRNoReplay, decoder.InputOffset(), err)
 		}
 		if len(raw) > 0 && raw[0] == '[' {
 			var group []paddleOCREntry
 			if err := json.Unmarshal(raw, &group); err != nil {
-				return nil, fmt.Errorf("paddleocr result: invalid entries: %w", err)
+				return nil, fmt.Errorf("%w: paddleocr result: invalid entries: %w", ErrPaddleOCRNoReplay, err)
 			}
 			entries = append(entries, group...)
 		} else {
 			var entry paddleOCREntry
 			if err := json.Unmarshal(raw, &entry); err != nil {
-				return nil, fmt.Errorf("paddleocr result: invalid entry: %w", err)
+				return nil, fmt.Errorf("%w: paddleocr result: invalid entry: %w", ErrPaddleOCRNoReplay, err)
 			}
 			entries = append(entries, entry)
 		}
 	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%w: paddleocr result: no entries", ErrPaddleOCRNoReplay)
+	}
 	response := &OCRFileResponse{}
 	var text strings.Builder
 	var firstFailedEntry string
+	identityError := func(err error) error {
+		if firstFailedEntry != "" {
+			return fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
+		}
+		return err
+	}
 	nextPage := 0
 	pageIdentityKnown := true
 	for i, entry := range entries {
@@ -111,7 +120,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 		if pageIdentityKnown {
 			for _, page := range pages {
 				if page.Index < nextPage {
-					return nil, fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page index %d repeats or precedes an earlier page (next index %d)", i+1, entry.LogID, page.Index, nextPage)
+					return nil, identityError(fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page index %d repeats or precedes an earlier page (next index %d)", i+1, entry.LogID, page.Index, nextPage))
 				}
 				nextPage = page.Index + 1
 			}
@@ -136,7 +145,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 			continue
 		}
 		if !pageIdentityKnown {
-			return nil, fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page identity unknown after failed entry", i+1, entry.LogID)
+			return nil, identityError(fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page identity unknown after failed entry", i+1, entry.LogID))
 		}
 		response.Pages = append(response.Pages, pages...)
 		text.WriteString(paddleOCRText(entry.Result))
