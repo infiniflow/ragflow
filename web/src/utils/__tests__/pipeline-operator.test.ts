@@ -602,6 +602,7 @@ it('checks spreadsheet image support after merging parser and chunker overrides'
   const dsl = {
     graph: {
       nodes: [
+        { id: 'File', data: { label: 'File' } },
         {
           id: parser,
           data: {
