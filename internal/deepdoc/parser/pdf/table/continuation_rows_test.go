@@ -126,14 +126,28 @@ func TestMergeContinuationRowComponents_KeepsHeaderComponents(t *testing.T) {
 	}
 
 	out := MergeContinuationRowComponents(cells, boxes, nil)
-	seen := map[string]int{}
-	for _, c := range out {
-		seen[c.Label]++
+	var gotHeader, gotProjected *pdf.TSRCell
+	for i := range out {
+		switch out[i].Label {
+		case "table column header":
+			gotHeader = &out[i]
+		case "table projected row header":
+			gotProjected = &out[i]
+		}
 	}
-	if seen["table column header"] != 1 {
-		t.Fatalf("column header component lost: %v", seen)
+	if gotHeader == nil {
+		t.Fatal("column header component lost")
 	}
-	if seen["table projected row header"] != 1 {
-		t.Fatalf("projected row header component lost: %v", seen)
+	if gotProjected == nil {
+		t.Fatal("projected row header component lost")
+	}
+	// The components must come back unchanged, not merely present: a merge
+	// that absorbed a header into a data row would leave its label behind but
+	// stretch its box.
+	if *gotHeader != header {
+		t.Fatalf("column header changed: got %+v, want %+v", *gotHeader, header)
+	}
+	if *gotProjected != projected {
+		t.Fatalf("projected row header changed: got %+v, want %+v", *gotProjected, projected)
 	}
 }

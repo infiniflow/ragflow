@@ -227,7 +227,9 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 			}
 			above := -infFloat
 			for _, b := range cbs {
-				if b.Bottom > boundary-4*gapLimit && b.Bottom <= boundary {
+				// Text that starts above the boundary counts as preceding evidence
+			// even when it runs past it; a box that starts below cannot.
+			if b.Bottom > boundary-4*gapLimit && b.Top < boundary {
 					above = maxFloat(above, b.Bottom)
 				}
 			}
