@@ -77,9 +77,6 @@ type ParserOutputs struct {
 	// FileType is the canonical extension used for parser dispatch.
 	FileType string `json:"file_type"`
 
-	// OutputFormat is always "json". Downstream components consume structured JSON items.
-	OutputFormat string `json:"output_format,omitempty"`
-
 	// JSON holds the list of structured sections (primary payload).
 	JSON []map[string]any `json:"json"`
 

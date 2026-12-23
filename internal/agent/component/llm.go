@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package component — LLM (T1).
 //
 // One-shot LLM call. Reads system_prompt + user_prompt, dispatches to a
@@ -7,7 +23,7 @@
 // Model invocation is abstracted behind a small ChatInvoker interface so
 // tests can inject a stub without touching the network. The default
 // ChatInvoker is built around models.NewEinoChatModel so production paths
-// flow through the eino bridge (plan §2.11.6 D1).
+// flow through the eino bridge.
 package component
 
 import (
@@ -31,7 +47,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )
@@ -56,15 +72,14 @@ type LLMParam struct {
 	JSONOutput               bool
 	OutputStructure          map[string]any // when set, LLM is asked for JSON matching this schema (best-effort keys); outputs["structured"] populated
 
-	// PresencePenalty mirrors Python's `presence_penalty` (range -2.0 to 2.0).
-	// Positive values penalize new tokens based on whether they appear in the
-	// text so far, increasing the model's likelihood to talk about new topics.
+	// PresencePenalty (range -2.0 to 2.0): positive values penalize new tokens
+	// based on whether they appear in the text so far, increasing the model's
+	// likelihood to talk about new topics.
 	PresencePenalty *float64
 
-	// FrequencyPenalty mirrors Python's `frequency_penalty` (range -2.0 to 2.0).
-	// Positive values penalize new tokens based on their existing frequency
-	// in the text so far, decreasing the model's likelihood to repeat the
-	// same line verbatim.
+	// FrequencyPenalty (range -2.0 to 2.0): positive values penalize new
+	// tokens based on their existing frequency in the text so far, decreasing
+	// the model's likelihood to repeat the same line verbatim.
 	FrequencyPenalty *float64
 
 	// TemperatureDisabled, TopPDisabled, MaxTokensDisabled,
@@ -99,11 +114,15 @@ type LLMParam struct {
 
 	// DelayAfterError is the initial backoff between retry attempts.
 	// Doubles on each retry, capped at 1 minute. Zero = default
-	// (2 seconds). Matches Python's `delay_after_error` param.
+	// (2 seconds).
 	DelayAfterError time.Duration
 
 	// Thinking enables reasoning only when explicitly set to "enabled".
 	Thinking string
+
+	// memberModelID is the tenant-model ID resolution picked for this
+	// invocation (gp- group member); the failover flip retires exactly it.
+	memberModelID string
 }
 
 // LLMInput is the resolved input map the factory / Invoke expects.
@@ -124,7 +143,7 @@ type LLMInput struct {
 	Thinking                 string // "enabled" | "disabled"
 }
 
-// LLMOutput mirrors the outputs map (per plan §2.11.3 row 5):
+// LLMOutput mirrors the outputs map:
 //
 //	"content" string, "model" string, "stopped" bool, "tokens" int
 //
@@ -151,7 +170,7 @@ type ChatInvokeResponse = chat.Response
 
 // SetDefaultChatInvoker delegates to the shared chat package singleton (test
 // helper). Pass nil to restore the "not configured" state. The production
-// einoChatInvoker is registered at boot in cmd/server_main.go.
+// einoChatInvoker is registered at boot in cmd/ragflow_server.go.
 func SetDefaultChatInvoker(inv ChatInvoker) {
 	if inv == nil {
 		chat.SetDefaultInvoker(nil)
@@ -395,9 +414,8 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 //
 // Streaming native tool calls arrive as incremental deltas, each carrying an
 // Index (parallel calls) and a slice of Function.Arguments. Merge them by
-// index the same way Python's async_chat_streamly aggregates tool_calls
-// (chat_model.py:711-719): first delta seeds the entry, later deltas append to
-// the arguments string. The full list is committed once the stream ends.
+// index: the first delta seeds the entry, and later deltas append to the
+// arguments string. The full list is committed once the stream ends.
 func streamEinoChat(ctx context.Context, wrapper *models.EinoChatModel, msgs []*schema.Message, cm *models.ChatModel, modelName string, onDelta func(delta string, isThink bool) error) (*ChatInvokeResponse, error) {
 	sr, err := wrapper.Stream(ctx, msgs)
 	if err != nil {
@@ -477,8 +495,7 @@ func streamEinoChat(ctx context.Context, wrapper *models.EinoChatModel, msgs []*
 		Usage:    usageFromEinoUsage(streamUsage),
 	}
 	if len(pendingCalls) > 0 {
-		// Preserve provider-given index order (Python's final_tool_calls.values()
-		// is insertion-ordered by index) rather than relying on map iteration.
+		// Preserve provider-given index order rather than relying on map iteration.
 		idxs := make([]int, 0, len(pendingCalls))
 		for k := range pendingCalls {
 			idxs = append(idxs, k)
@@ -516,7 +533,7 @@ func NewResolvedInvoker(model *models.ChatModel) ChatInvoker {
 func (c *resolvedModelInvoker) resolvedChatWrapper(modelName string, req ChatInvokeRequest) (*models.EinoChatModel, *models.ChatModel, error) {
 	cm := c.model
 	if cm.ModelName == nil || *cm.ModelName != modelName {
-		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info())
+		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info(), cm.ModelID)
 	}
 	chatCfg := &models.ChatConfig{
 		Temperature: req.Temperature,
@@ -629,6 +646,7 @@ func toEinoMessages(msgs []schema.Message) []*schema.Message {
 			Role:                  role,
 			Content:               m.Content,
 			UserInputMultiContent: cloned,
+			ReasoningContent:      m.ReasoningContent,
 			ToolCalls:             m.ToolCalls,
 			ToolCallID:            m.ToolCallID,
 		})
@@ -698,22 +716,22 @@ func (c *LLMComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[strin
 }
 
 func (c *LLMComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	inv, req, p, earlyOut, err := c.prepareChatRequest(ctx, db, inputs)
+	inv, req, p, fo, earlyOut, err := c.prepareChatRequest(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
 	if earlyOut != nil {
 		return earlyOut, nil
 	}
-	resp, err := inv.Invoke(ctx, db, req)
+	resp, usedReq, err := invokeChatWithGroupFailover(ctx, db, fo, inv, req, nil)
 	if err != nil {
 		return nil, fmt.Errorf("component: LLM.Invoke: %w", err)
 	}
-	return c.postProcessResponse(ctx, db, inv, req, p, resp)
+	return c.postProcessResponse(ctx, db, inv, usedReq, p, resp)
 }
 
 func (c *LLMComponent) invokeStreamNow(ctx context.Context, db *gorm.DB, inputs map[string]any, sink runtime.AgentDeltaSink) (map[string]any, error) {
-	inv, req, p, earlyOut, err := c.prepareChatRequest(ctx, db, inputs)
+	inv, req, p, fo, earlyOut, err := c.prepareChatRequest(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -724,43 +742,44 @@ func (c *LLMComponent) invokeStreamNow(ctx context.Context, db *gorm.DB, inputs 
 		return earlyOut, nil
 	}
 
-	var resp *ChatInvokeResponse
-	if streamer, ok := inv.(chat.StreamingInvoker); ok {
-		resp, err = streamer.Stream(ctx, db, req, func(delta string, isThink bool) error {
+	resp, usedReq, err := streamChatWithGroupFailover(ctx, db, fo, inv, req,
+		func(delta string, isThink bool) (bool, error) {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
-			if sink != nil {
-				if isThink {
-					sink("", delta)
-				} else {
-					sink(delta, "")
-				}
+			if sink == nil || delta == "" {
+				return false, nil
 			}
-			return nil
-		})
-	} else {
-		resp, err = inv.Invoke(ctx, db, req)
-		if err == nil && resp != nil && sink != nil {
-			if resp.Thinking != "" {
-				sink("", resp.Thinking)
+			if isThink {
+				sink("", delta)
+			} else {
+				sink(delta, "")
 			}
-			if resp.Content != "" {
-				sink(resp.Content, "")
+			return true, nil
+		},
+		func(thinking, content string) (bool, error) {
+			if sink == nil {
+				return false, nil
 			}
-		}
-	}
+			if thinking != "" {
+				sink("", thinking)
+			}
+			if content != "" {
+				sink(content, "")
+			}
+			return thinking != "" || content != "", nil
+		}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("component: LLM.Invoke: %w", err)
 	}
-	return c.postProcessResponse(ctx, db, inv, req, p, resp)
+	return c.postProcessResponse(ctx, db, inv, usedReq, p, resp)
 }
 
 func (c *LLMComponent) prepareChatRequest(
 	ctx context.Context,
 	db *gorm.DB,
 	inputs map[string]any,
-) (ChatInvoker, ChatInvokeRequest, LLMParam, map[string]any, error) {
+) (ChatInvoker, ChatInvokeRequest, LLMParam, chatGroupFailover, map[string]any, error) {
 	p := mergeLLMParam(c.param, inputs)
 
 	// Resolve tenant-scoped custom models (and fill missing driver/credentials)
@@ -769,21 +788,25 @@ func (c *LLMComponent) prepareChatRequest(
 	// driver, causing 400s for custom-added models.
 	var err error
 	originalModelID := p.ModelID
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	// Pre-resolution values so a gp- group flip can re-run resolution exactly
+	// as this attempt did. Non-group references make the failover helpers
+	// collapse to a single attempt.
+	fo := chatGroupFailover{modelRef: originalModelID, driver: p.Driver, apiKey: p.APIKey, baseURL: p.BaseURL}
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
-		return nil, ChatInvokeRequest{}, p, nil, fmt.Errorf("component: LLM.Invoke: resolve model: %w", err)
+		return nil, ChatInvokeRequest{}, p, fo, nil, fmt.Errorf("component: LLM.Invoke: resolve model: %w", err)
 	}
 	// Resolve the model's context window (content_length) for message
 	// fitting. 0 means the model is unknown → chat.FitMessages falls back to
-	// 8192, matching Python's chat_mdl.max_length = model_config.get("max_tokens") or 8192.
-	// tenantID scopes composite-reference resolution to the tenant's own rows
-	// so a per-model "max_tokens" override in tenant_model.extra is honored.
+	// 8192. tenantID scopes composite-reference resolution to the tenant's own
+	// rows so a per-model "max_tokens" override in tenant_model.extra is honored.
 	tenantID := ""
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		if tid, ok := state.GetSysString("tenant_id"); ok {
 			tenantID = tid
 		}
 	}
+	fo.tenantID = tenantID
 	contentLength := modelcontext.ResolveModelContentLength(ctx, db, tenantID, originalModelID, p.Driver, p.ModelID)
 	if contentLength <= 0 {
 		// A 0 makes chat.FitMessages fall back to the 8192 default budget, which
@@ -795,10 +818,10 @@ func (c *LLMComponent) prepareChatRequest(
 			zap.String("model_name", p.ModelID))
 	}
 	if p.ModelID == "" {
-		return nil, ChatInvokeRequest{}, p, nil, &ParamError{Field: "model_id", Reason: "required"}
+		return nil, ChatInvokeRequest{}, p, fo, nil, &ParamError{Field: "model_id", Reason: "required"}
 	}
 	if p.UserPrompt == "" && p.SystemPrompt == "" {
-		return nil, ChatInvokeRequest{}, p, nil, &ParamError{Field: "user_prompt", Reason: "at least one of user_prompt or system_prompt must be set"}
+		return nil, ChatInvokeRequest{}, p, fo, nil, &ParamError{Field: "user_prompt", Reason: "at least one of user_prompt or system_prompt must be set"}
 	}
 	// Resolve {{cpn_id@var}} references in the system and user
 	// prompts against the canvas state attached to ctx. When the
@@ -807,11 +830,9 @@ func (c *LLMComponent) prepareChatRequest(
 	// unchanged — backward compatible.
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		// ResolveTemplate returns the partial output (with "" in place
-		// of unresolved refs) even on error — we accept the partial
-		// output and log the error for diagnostics. This matches
-		// Python's silent-soft-fail behavior (canvas.py returns "" for
-		// missing refs) but adds a log line so misconfigured canvases
-		// are still surfaced.
+		// of unresolved refs) even on error — accept the partial output
+		// (soft-fail) and log the error so misconfigured canvases are
+		// still surfaced.
 		if resolved, rerr := runtime.ResolveTemplate(p.SystemPrompt, state); resolved != p.SystemPrompt || rerr == nil {
 			p.SystemPrompt = resolved
 			if rerr != nil {
@@ -837,15 +858,13 @@ func (c *LLMComponent) prepareChatRequest(
 		p.UserPrompt = p.SystemPrompt
 	}
 	// Collect sys.files from canvas globals and inject their
-	// content into prompts and the image list. Mirrors Python's
-	// _collect_sys_files and the injection path in
-	// _prepare_prompt_variables (llm.py:225-281).
+	// content into prompts and the image list.
 	var sysFileTexts []string
 	var sysFileImgs []string
 	hasSysFilesPlaceholder := strings.Contains(p.SystemPrompt, "{sys.files}") || strings.Contains(p.UserPrompt, "{sys.files}")
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
 		if err := rejectUnsupportedImages(ctx, db, state, originalModelID, p.ModelID); err != nil {
-			return nil, ChatInvokeRequest{}, p, nil, err
+			return nil, ChatInvokeRequest{}, p, fo, nil, err
 		}
 		sysFileTexts, sysFileImgs = collectSysFiles(state)
 		if len(sysFileImgs) > 0 {
@@ -897,9 +916,7 @@ func (c *LLMComponent) prepareChatRequest(
 		}
 	}
 	// Prepend the last N turns of conversation history from the
-	// canvas state. Mirrors Python's `_get_chat_template_kwargs` /
-	// `_fit_messages` path. When window size is 0 or history is
-	// empty,
+	// canvas state. When window size is 0 or history is empty,
 	// this is a no-op.
 	if p.MessageHistoryWindowSize > 0 {
 		if state, sErr := runtime.GetStateFromContext(ctx); sErr == nil && state != nil {
@@ -908,17 +925,16 @@ func (c *LLMComponent) prepareChatRequest(
 	}
 	// Apply message fitting (trim to context window) after all
 	// prompt/history/sys.files augmentation and before invoking the
-	// LLM. Mirrors Python's message_fit_in in PR #16413. The budget is
-	// the model's context window (content_length), resolved from the
-	// model config above — NOT the canvas max_tokens, which caps
-	// generation length only.
+	// LLM. The budget is the model's context window (content_length),
+	// resolved from the model config above — NOT the canvas max_tokens,
+	// which caps generation length only.
 	{
 		// The system prompt is already embedded as the first message
 		// in msgs by buildMessagesWithImages; pass "" so chat.FitMessages
 		// does not duplicate it.
 		fitted, fitErr := chat.FitMessages("", msgs, contentLength)
 		if fitErr != "" {
-			return nil, ChatInvokeRequest{}, p, map[string]any{"content": fitErr}, nil
+			return nil, ChatInvokeRequest{}, p, fo, map[string]any{"content": fitErr}, nil
 		}
 		msgs = fitted
 	}
@@ -942,6 +958,7 @@ func (c *LLMComponent) prepareChatRequest(
 		ModelName:        p.ModelID,
 		APIKey:           p.APIKey,
 		BaseURL:          p.BaseURL,
+		ModelID:          p.memberModelID,
 		Messages:         msgs,
 		Temperature:      p.Temperature,
 		TopP:             p.TopP,
@@ -950,7 +967,7 @@ func (c *LLMComponent) prepareChatRequest(
 		MaxTokens:        p.MaxTokens,
 		Thinking:         p.Thinking,
 	}
-	return inv, req, p, nil, nil
+	return inv, req, p, fo, nil, nil
 }
 
 func (c *LLMComponent) postProcessResponse(
@@ -961,11 +978,9 @@ func (c *LLMComponent) postProcessResponse(
 	p LLMParam,
 	resp *ChatInvokeResponse,
 ) (map[string]any, error) {
-	// Strip think blocks + JSON fences from the response.
-	// Mirrors Python's clean_formated_answer() exactly
-	// (re.sub(r"^.*</think>", "", ...) + ^.*```json + trailing ```).
-	// Python only cleans for structured output — keep raw content for
-	// regular responses (llm.py:483: self.set_output("content", ans)).
+	// Strip think blocks + JSON fences (`</think>`, leading ```json, and
+	// trailing ```) only for structured output; keep raw content for regular
+	// responses.
 	cleaned := resp.Content
 	if p.OutputStructure != nil || p.JSONOutput {
 		cleaned = cleanFormattedAnswer(resp.Content)
@@ -1000,6 +1015,7 @@ func (c *LLMComponent) postProcessResponse(
 				ModelName:        p.ModelID,
 				APIKey:           p.APIKey,
 				BaseURL:          p.BaseURL,
+				ModelID:          p.memberModelID,
 				Messages:         buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content),
 				Temperature:      p.Temperature,
 				TopP:             p.TopP,
@@ -1054,7 +1070,7 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 			return
 		}
 
-		inv, req, _, earlyOut, err := c.prepareChatRequest(ctx, db, inputs)
+		inv, req, _, fo, earlyOut, err := c.prepareChatRequest(ctx, db, inputs)
 		if err != nil {
 			select {
 			case out <- map[string]any{"error": err.Error()}:
@@ -1077,14 +1093,13 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 			return
 		}
 
-		var resp *ChatInvokeResponse
-		if streamer, ok := inv.(chat.StreamingInvoker); ok {
-			resp, err = streamer.Stream(ctx, db, req, func(delta string, isThink bool) error {
+		resp, _, err := streamChatWithGroupFailover(ctx, db, fo, inv, req,
+			func(delta string, isThink bool) (bool, error) {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return false, ctx.Err()
 				}
 				if delta == "" {
-					return nil
+					return false, nil
 				}
 				chunk := map[string]any{}
 				if isThink {
@@ -1094,25 +1109,23 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 				}
 				select {
 				case out <- chunk:
-					return nil
+					return true, nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return false, ctx.Err()
 				}
-			})
-		} else {
-			resp, err = inv.Invoke(ctx, db, req)
-			if err == nil && resp != nil {
+			},
+			func(thinking, content string) (bool, error) {
 				chunk := map[string]any{
-					"thinking": resp.Thinking,
-					"content":  resp.Content,
+					"thinking": thinking,
+					"content":  content,
 				}
 				select {
 				case out <- chunk:
+					return thinking != "" || content != "", nil
 				case <-ctx.Done():
-					return
+					return false, ctx.Err()
 				}
-			}
-		}
+			}, nil)
 
 		if err != nil {
 			select {
@@ -1255,21 +1268,13 @@ var dataImageRe = regexp.MustCompile(`data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0
 // base64 URIs and returns the deduplicated set in first-seen
 // order. The current implementation only walks top-level string
 // values; recursive walk over nested structs/lists is a future
-// enhancement (Python's _extract_data_images covers the recursive
-// case).
+// enhancement.
 func extractDataImages(values []string) []string {
-	seen := make(map[string]struct{})
-	var out []string
+	var matches []string
 	for _, v := range values {
-		for _, m := range dataImageRe.FindAllString(v, -1) {
-			if _, dup := seen[m]; dup {
-				continue
-			}
-			seen[m] = struct{}{}
-			out = append(out, m)
-		}
+		matches = append(matches, dataImageRe.FindAllString(v, -1)...)
 	}
-	return out
+	return common.Deduplicate(matches)
 }
 
 // collectSysFiles splits sys.files from canvas state into text parts
@@ -1304,16 +1309,10 @@ func collectSysFiles(state *runtime.CanvasState) (textParts, imageURIs []string)
 
 // dedupStrings returns the deduplicated slice in first-seen order.
 func dedupStrings(vals []string) []string {
-	seen := make(map[string]struct{}, len(vals))
-	out := make([]string, 0, len(vals))
-	for _, v := range vals {
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
+	if vals == nil {
+		return []string{}
 	}
-	return out
+	return common.Deduplicate(vals)
 }
 
 // prependHistory inserts up to `window` prior turns from the canvas
@@ -1347,11 +1346,8 @@ func prependHistory(current []schema.Message, history []map[string]any, window i
 // present. Without images the function is identical to buildMessages.
 //
 // When cite is true, the citation-instruction prompt is appended to the
-// system message (creating one if it was empty). This mirrors the
-// Python LLM._prepare_prompt_variables path where cite=True
-// triggers `citation_prompt()` injection. The post-stream
-// grounding call (Python's _gen_citations_async) is the
-// RetrievalService-driven citation enhancement.
+// system message (creating one if it was empty). The post-stream
+// grounding call is the RetrievalService-driven citation enhancement.
 //
 // Each image is wrapped in a MessageInputPart{Type: "image_url",
 // Image: &MessageInputImage{MessagePartCommon{URL: dataURI}}}. The
@@ -1416,7 +1412,7 @@ func userMessageWithImages(user string, images []string) schema.Message {
 //	"base_url"    → "BaseURL"
 //
 // The v1 fixtures in internal/agent/dsl/testdata use the
-// short forms; without these aliases the v1→v2 conversion (plan §2.5)
+// short forms; without these aliases the v1→v2 conversion
 // would have to be run before the factory builds the component, which
 // the e2e compile+invoke path doesn't do.
 func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
@@ -1541,8 +1537,8 @@ func boolFrom(inputs map[string]any, name string) (bool, bool) {
 
 // gateSampler applies the sampler switch inputs[flag] to value. The switch
 // state is kept in disabled, so a later merge whose inputs carry the value
-// without the switch still drops it. Mirrors Python's LLMParam.gen_conf, which
-// only sends a sampler value when its switch is on.
+// without the switch still drops it (a sampler value is only sent when its
+// switch is on).
 func gateSampler[T any](inputs map[string]any, flag string, value **T, disabled *bool) {
 	if enabled, ok := boolFrom(inputs, flag); ok {
 		*disabled = !enabled
@@ -1552,38 +1548,31 @@ func gateSampler[T any](inputs map[string]any, flag string, value **T, disabled 
 	}
 }
 
-// floatFrom extracts a float64 from inputs[name], also accepting int.
+// floatFrom extracts a float64 from inputs[name]. Only the native numeric
+// kinds count; common.ToFloat would also parse strings, so delegate only for
+// the types this helper accepted before the convergence.
 func floatFrom(inputs map[string]any, name string) (float64, bool) {
 	v, ok := inputs[name]
 	if !ok {
 		return 0, false
 	}
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case float32:
-		return float64(x), true
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
+	switch v.(type) {
+	case float64, float32, int, int64:
+		return common.ToFloat(v)
 	}
 	return 0, false
 }
 
-// intFrom extracts an int from inputs[name], also accepting float64.
+// intFrom extracts an int from inputs[name]. Only int, int64 and float64
+// count; common.ToIntNum also accepts int32/float32, which this helper did not.
 func intFrom(inputs map[string]any, name string) (int, bool) {
 	v, ok := inputs[name]
 	if !ok {
 		return 0, false
 	}
-	switch x := v.(type) {
-	case int:
-		return x, true
-	case int64:
-		return int(x), true
-	case float64:
-		return int(x), true
+	switch v.(type) {
+	case int, int64, float64:
+		return common.ToIntNum(v)
 	}
 	return 0, false
 }
@@ -1636,8 +1625,7 @@ func init() {
 			p.FrequencyPenalty = &f
 		}
 		gateSampler(params, "frequencyPenaltyEnabled", &p.FrequencyPenalty, &p.FrequencyPenaltyDisabled)
-		// cite defaults to true (matches Python) when neither LLMParam
-		// nor inputs set it.
+		// cite defaults to true when neither LLMParam nor inputs set it.
 		p.Cite = true
 		if v, ok := boolFrom(params, "cite"); ok {
 			p.Cite = v
@@ -1661,14 +1649,12 @@ func init() {
 	})
 }
 
-// cleanFormattedAnswer mirrors Python's clean_formated_answer():
+// cleanFormattedAnswer removes DeepSeek-R1-style thinking blocks and
+// JSON-fence prefixes/suffixes from the raw model response:
 //
 //  1. Strip everything up to and including </think> (dotall).
 //  2. Strip everything up to and including ```json (dotall).
 //  3. Strip trailing ``` and optional newlines.
-//
-// This removes DeepSeek-R1-style thinking blocks and JSON-fence
-// prefixes/suffixes from the raw model response.
 var (
 	reJSONFencePrefix = regexp.MustCompile(`(?s)^.*` + "```json")
 	reJSONFenceSuffix = regexp.MustCompile("```\n*$")

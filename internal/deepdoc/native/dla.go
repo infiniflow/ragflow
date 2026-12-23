@@ -1,12 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package native
 
 // dla.go — DLA (layout detection) recognizer.
 //
-// Ports deepdoc/vision/layout_recognizer.py LayoutRecognizer4YOLOv10 and
-// deepdoc/server/adapters/dla_adapter.py. Self-contained: owns its
-// preprocessing, inference, postprocessing, and wire encoding.
+// Implements YOLOv10 layout detection. Self-contained: owns its preprocessing,
+// inference, postprocessing, and wire encoding.
 
 import (
 	"context"
@@ -28,8 +43,8 @@ type DLABox struct {
 }
 
 // DLAResult is the full DLA output.
-// W/H are the source image dimensions, used to clamp boxes into bounds (mirrors
-// dla_adapter.py, which clamps every coordinate to [0, width]/[0, height]).
+// W/H are the source image dimensions, used by ClampBoxes to clamp every
+// coordinate to [0, width] x [0, height].
 type DLAResult struct {
 	Boxes []DLABox
 	W, H  int
@@ -67,14 +82,15 @@ var dlaPostprocessFn = dlaPostprocess
 // RunDLA runs layout detection on a page image.
 func RunDLA(ctx context.Context, modelDir string, img *Image) (DLAResult, error) {
 	blob, sf := dlaPreprocess(img)
-	sess, release, err := getModelSession(ctx, filepath.Join(modelDir, modelFileLayout), "images",
-		[]int64{1, 3, dlaInputSize, dlaInputSize}, "output0")
+	shape := []int64{1, 3, dlaInputSize, dlaInputSize}
+	sess, release, err := getModelSession(ctx, dlaSessions, filepath.Join(modelDir, modelFileLayout), "images",
+		shape, "output0")
 	if err != nil {
 		return DLAResult{}, err
 	}
 	defer release()
 
-	out, err := sess.Run(ctx, blob)
+	out, err := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if err != nil {
 		return DLAResult{}, err
 	}
@@ -86,9 +102,9 @@ func RunDLA(ctx context.Context, modelDir string, img *Image) (DLAResult, error)
 	return res, nil
 }
 
-// dlaGeom computes the letterbox geometry (mirrors ref_dla.py): the resize
-// target (newW,newH) and the symmetric padding (dw,dh) that centers the
-// resized image in the dlaInputSize canvas.
+// dlaGeom computes the letterbox geometry: the resize target (newW,newH) and
+// the symmetric padding (dw,dh) that centers the resized image in the
+// dlaInputSize canvas.
 func dlaGeom(img *Image) (newW, newH int, dw, dh float64) {
 	r := math.Min(float64(dlaInputSize)/float64(img.H), float64(dlaInputSize)/float64(img.W))
 	newW = int(math.Round(float64(img.W) * r))
@@ -103,13 +119,11 @@ func dlaGeom(img *Image) (newW, newH int, dw, dh float64) {
 // float blob (/255) the YOLOv10 layout model consumes.
 //
 // Channel order MUST be RGB (channel 0 = red). The Go decoder yields a BGR
-// raster (img.ToBGR), but the Python reference deepdoc pipeline applies
-// cv2.cvtColor(BGR2RGB) inside its letterbox before the HWC->CHW transpose, so
-// the layout model is trained and inferred on RGB input. Swapping the channels
-// here keeps Go aligned with that reference. Feeding BGR instead (channel 0 =
-// blue) silently flips the colour channels and collapses the confidence of any
-// box over a coloured region, while leaving grayscale pages byte-identical
-// (hence the bug went unnoticed on text-heavy scans).
+// raster (img.ToBGR), so we swap BGR->RGB before the HWC->CHW transpose because
+// the layout model is trained and inferred on RGB input. Feeding BGR instead
+// (channel 0 = blue) silently flips the colour channels and collapses the
+// confidence of any box over a coloured region, while leaving grayscale pages
+// byte-identical.
 func dlaLetterbox(resized []byte, newW, newH int, dw, dh float64) []float32 {
 	top := int(math.Round(dh - 0.1))
 	left := int(math.Round(dw - 0.1))
@@ -121,7 +135,7 @@ func dlaLetterbox(resized []byte, newW, newH int, dw, dh float64) []float32 {
 			inY, inX := y-top, x-left
 			if inY >= 0 && inY < newH && inX >= 0 && inX < newW {
 				o := (inY*newW + inX) * 3
-				// resized is BGR; the model wants RGB (Python ref does BGR2RGB).
+				// resized is BGR; convert BGR->RGB for the model.
 				cr = float32(resized[o+2])
 				cg = float32(resized[o+1])
 				cb = float32(resized[o])
@@ -135,9 +149,8 @@ func dlaLetterbox(resized []byte, newW, newH int, dw, dh float64) []float32 {
 	return blob
 }
 
-// dlaScaleFactor builds the [W/newW, H/newH, dw, dh] mapping (mirrors
-// ref_dla.py scale_factor) used by dlaPostprocess to map model coords back to
-// source pixels.
+// dlaScaleFactor builds the [W/newW, H/newH, dw, dh] mapping used by
+// dlaPostprocess to map model coords back to source pixels.
 func dlaScaleFactor(img *Image, newW, newH int, dw, dh float64) [4]float32 {
 	return [4]float32{
 		float32(float64(img.W) / float64(newW)),
@@ -178,18 +191,13 @@ func dlaPostprocess(out []float32, sf [4]float32) DLAResult {
 	// The layout model (layout.onnx and layout.ort are the SAME graph — the .ort
 	// is just the FlatBuffer-serialized form, with no NMS op baked in) does NOT
 	// run NMS in its graph: output0 is a set of raw top-k candidate boxes
-	// (xyxy, score, class). The OSS reference pipeline (deepdoc's
-	// LayoutRecognizer4YOLOv10.postprocess / ref_dla.py) applies a per-class
-	// NMS(iou=0.45) on top of these candidates before handing boxes to the
-	// caller — that post-NMS output is the wire contract the caller consumes.
-	// The golden files are generated from that same Python serving post-process,
-	// so to match the caller's view this code re-runs the identical per-class
-	// nms(0.45) (the operators.py +1 convention). This is the single NMS the
-	// serving applies — there is no second NMS downstream (native_analyzer maps
-	// the boxes through as-is), so it is NOT a double-NMS.
+	// (xyxy, score, class). Apply per-class NMS(iou=0.45, plusOne=true) on top
+	// of these candidates before handing boxes to the caller — that post-NMS
+	// output is the wire contract the caller consumes. This is the single NMS
+	// applied — there is no second NMS downstream (native_analyzer maps the
+	// boxes through as-is).
 	res := DLAResult{}
-	// Per-class NMS(0.45, +1) — mirrors OSS Python serving's postprocess; the
-	// golden is generated from that post-NMS output.
+	// Per-class NMS(0.45, plusOne=true).
 	byCls := map[int][]int{}
 	for i, c := range cands {
 		byCls[c.cls] = append(byCls[c.cls], i)
@@ -261,22 +269,33 @@ func dlaPostprocess(out []float32, sf [4]float32) DLAResult {
 }
 
 // ClampBoxes returns a copy of the boxes with every coordinate clamped into
-// the source image bounds [0, W] x [0, H] (mirrors dla_adapter.py). The
-// in-process DocAnalyzer backend consumes these boxes directly instead of
-// serialising through Wire(), so the clamp must live on the result itself.
-// The receiver's boxes are never mutated: Wire() and the analyzer share one
-// result and both need the raw postprocess values intact.
+// the source image bounds [0, W] x [0, H]. The in-process DocAnalyzer backend
+// consumes these boxes directly instead of serialising through Wire(), so the
+// clamp must live on the result itself. The receiver's boxes are never
+// mutated: Wire() and the analyzer share one result and both need the raw
+// postprocess values intact.
 func (r DLAResult) ClampBoxes() []DLABox {
 	w, h := float32(r.W), float32(r.H)
 	out := make([]DLABox, len(r.Boxes))
 	for i, b := range r.Boxes {
-		b.X0 = minf(maxf(b.X0, 0), w)
-		b.Y0 = minf(maxf(b.Y0, 0), h)
-		b.X1 = minf(maxf(b.X1, 0), w)
-		b.Y1 = minf(maxf(b.Y1, 0), h)
+		b.X0 = clampCoord(b.X0, w)
+		b.Y0 = clampCoord(b.Y0, h)
+		b.X1 = clampCoord(b.X1, w)
+		b.Y1 = clampCoord(b.Y1, h)
 		out[i] = b
 	}
 	return out
+}
+
+// clampCoord clamps v into [0, hi]. A NaN coordinate maps to 0, preserving the
+// behavior of the former minf/maxf pair (maxf(NaN, 0) returned 0); Go's builtin
+// min/max propagate NaN, which would otherwise leak through ClampBoxes and make
+// Wire() drop the marshal error and emit an empty string.
+func clampCoord(v, hi float32) float32 {
+	if math.IsNaN(float64(v)) {
+		v = 0
+	}
+	return min(max(v, 0), hi)
 }
 
 // Wire encodes the result in the exact format the Go DocAnalyzer consumes:

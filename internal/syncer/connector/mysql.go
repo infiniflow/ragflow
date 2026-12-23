@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -26,24 +26,26 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"regexp"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"ragflow/internal/utility/sqllex"
 )
 
 const defaultMySQLBatchSize = 32
 
 // MySQLConnector imports MySQL rows as documents.
 //
-// It mirrors the Python RDBMSConnector's MySQL dialect: a custom SQL query
-// runs verbatim, otherwise every table is loaded. Rows become documents whose
-// content is built from the configured content columns (or every column), the
-// id column (or an MD5 of the content) forms the stable document id, and the
-// timestamp column drives incremental sync and the document update time.
+// A custom SQL query runs verbatim; otherwise every table is loaded. Rows
+// become documents whose content is built from the configured content columns
+// (or every column), the id column (or an MD5 of the content) forms the stable
+// document id, and the timestamp column drives incremental sync and the
+// document update time.
 type MySQLConnector struct {
 	host            string
 	port            int
@@ -61,7 +63,7 @@ type MySQLConnector struct {
 	openDB func(dsn string) (*sql.DB, error)
 }
 
-// NewMySQLConnector creates a MySQL connector from Python-compatible config.
+// NewMySQLConnector creates a MySQL connector from connector config.
 func NewMySQLConnector(config map[string]any) (*MySQLConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	connector := &MySQLConnector{
@@ -123,16 +125,12 @@ func (c *MySQLConnector) ValidateConnectorSetting(ctx context.Context, request m
 
 // OpenSync opens one MySQL sync session.
 func (c *MySQLConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	db, err := c.open()
+	mode := request.rdbmsMode(c.idColumn, c.timestampColumn)
+	db, bases, err := c.openQueries(ctx, mode != rdbmsVerbatim)
 	if err != nil {
 		return nil, err
 	}
-	bases, err := c.baseQueries(ctx, db)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	queries := c.buildSyncQueries(bases, request)
+	queries := c.buildSyncQueries(bases, request, mode)
 	orderColumn := c.syncOrderColumn(request)
 	session := &mysqlSyncSession{
 		connector:         c,
@@ -157,13 +155,8 @@ func (c *MySQLConnector) OpenSync(ctx context.Context, request SyncRequest) (Syn
 
 // OpenPrune opens one complete MySQL prune snapshot session.
 func (c *MySQLConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	db, err := c.open()
+	db, bases, err := c.openQueries(ctx, true)
 	if err != nil {
-		return nil, err
-	}
-	bases, err := c.baseQueries(ctx, db)
-	if err != nil {
-		db.Close()
 		return nil, err
 	}
 	queries := make([]string, 0, len(bases))
@@ -173,7 +166,7 @@ func (c *MySQLConnector) OpenPrune(ctx context.Context, request PruneRequest) (P
 	return &mysqlPruneSession{connector: c, db: db, queries: queries, batchSize: c.batchSize}, nil
 }
 
-// open builds a MySQL connection with Python-compatible settings. The default
+// open builds a MySQL connection with utf8mb4 charset and UTC timestamps. The default
 // openDB (wired in NewMySQLConnector) validates the host against the shared
 // SSRF guard and pins the dial; tests inject an openDB that bypasses the real
 // network.
@@ -233,13 +226,14 @@ func mysqlPinnedDial(pinIP net.IP, port int) mysql.DialContextFunc {
 	}
 }
 
-// baseQueries returns the configured query or a SELECT per table. Table names
+func (c *MySQLConnector) openQueries(ctx context.Context, wrapped bool) (rdbmsSessionDB, []rdbmsQuery, error) {
+	return openRDBMSQueries(ctx, c.open, c.tableQueries, c.query, sqllex.MySQL, wrapped)
+}
+
+// tableQueries returns a SELECT per table. Table names
 // are sorted so the sync stream order is stable across runs and a resume
 // cursor can reliably skip already-processed tables.
-func (c *MySQLConnector) baseQueries(ctx context.Context, db *sql.DB) ([]rdbmsQuery, error) {
-	if c.query != "" {
-		return []rdbmsQuery{{name: "", sql: c.query}}, nil
-	}
+func (c *MySQLConnector) tableQueries(ctx context.Context, db *sql.DB) ([]rdbmsQuery, error) {
 	rows, err := db.QueryContext(ctx, "SHOW TABLES")
 	if err != nil {
 		return nil, err
@@ -259,7 +253,7 @@ func (c *MySQLConnector) baseQueries(ctx context.Context, db *sql.DB) ([]rdbmsQu
 	sort.Strings(tables)
 	queries := make([]rdbmsQuery, 0, len(tables))
 	for _, table := range tables {
-		queries = append(queries, rdbmsQuery{name: table, sql: fmt.Sprintf("SELECT * FROM %s", table)})
+		queries = append(queries, rdbmsQuery{name: table, sql: fmt.Sprintf("SELECT * FROM `%s`", strings.ReplaceAll(table, "`", "``"))})
 	}
 	return queries, nil
 }
@@ -268,10 +262,10 @@ func (c *MySQLConnector) baseQueries(ctx context.Context, db *sql.DB) ([]rdbmsQu
 // one is available, so a checkpoint can resume the stream from an anchor.
 // Each query carries an unordered fallback used when a custom SQL query does
 // not expose the configured ordering column.
-func (c *MySQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncRequest) []rdbmsSyncQuery {
+func (c *MySQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncRequest, mode rdbmsSyncMode) []rdbmsSyncQuery {
 	queries := make([]rdbmsSyncQuery, 0, len(bases))
-	switch {
-	case !request.FromBeginning && c.timestampColumn != "":
+	switch mode {
+	case rdbmsTimeWindow:
 		start := request.WindowStart
 		end := &request.WindowEnd
 		for _, base := range bases {
@@ -282,13 +276,13 @@ func (c *MySQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncReques
 				fallback: c.buildTimeFilteredQuery(base.sql, start, end),
 			})
 		}
-	case request.FromBeginning && c.idColumn != "":
+	case rdbmsOrderByID:
 		for _, base := range bases {
 			queries = append(queries, rdbmsSyncQuery{
 				name:     base.name,
 				sql:      c.buildOrderedQuery(base.sql, c.idColumn),
 				ordered:  true,
-				fallback: c.wrapQuery(base.sql),
+				fallback: wrapRDBMSQuery(base.sql, "*"),
 			})
 		}
 	default:
@@ -316,7 +310,7 @@ func (c *MySQLConnector) syncOrderColumn(request SyncRequest) string {
 // buildOrderedQuery wraps the base query and orders it by a stable column so
 // connector sync can resume from a checkpoint.
 func (c *MySQLConnector) buildOrderedQuery(base, orderColumn string) string {
-	return c.wrapQuery(base) + " ORDER BY ragflow_src." + orderColumn + " ASC"
+	return wrapRDBMSQuery(base, "*") + " ORDER BY ragflow_src." + orderColumn + " ASC"
 }
 
 // buildTimeFilteredQuery wraps the base query and appends timestamp bounds.
@@ -328,7 +322,7 @@ func (c *MySQLConnector) buildTimeFilteredQuery(base string, start, end *time.Ti
 	if end != nil {
 		conditions = append(conditions, fmt.Sprintf("ragflow_src.%s <= %s", c.timestampColumn, c.formatDatetime(*end)))
 	}
-	query := c.wrapQuery(base)
+	query := wrapRDBMSQuery(base, "*")
 	if len(conditions) > 0 {
 		query = query + " WHERE " + strings.Join(conditions, " AND ")
 	}
@@ -356,32 +350,13 @@ func (c *MySQLConnector) buildSlimQuery(base string) string {
 		columns = c.contentColumns
 	}
 	if len(columns) == 0 {
-		return c.wrapQuery(base)
+		return wrapRDBMSQuery(base, "*")
 	}
 	selects := make([]string, 0, len(columns))
 	for _, column := range columns {
 		selects = append(selects, fmt.Sprintf("ragflow_src.%s", column))
 	}
-	return fmt.Sprintf("SELECT %s FROM (%s) AS ragflow_src", strings.Join(selects, ", "), c.stripOrderBy(base))
-}
-
-// wrapQuery wraps the base query as a derived table named ragflow_src.
-func (c *MySQLConnector) wrapQuery(base string) string {
-	return fmt.Sprintf("SELECT * FROM (%s) AS ragflow_src", c.stripOrderBy(base))
-}
-
-// stripOrderBy removes a trailing top-level ORDER BY clause.
-func (c *MySQLConnector) stripOrderBy(query string) string {
-	pattern := regexp.MustCompile(`(?i)\border\s+by\b`)
-	cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
-	matches := pattern.FindAllStringIndex(cleaned, -1)
-	for i := len(matches) - 1; i >= 0; i-- {
-		prefix := cleaned[:matches[i][0]]
-		if strings.Count(prefix, "(") == strings.Count(prefix, ")") {
-			return strings.TrimSpace(prefix)
-		}
-	}
-	return cleaned
+	return wrapRDBMSQuery(base, strings.Join(selects, ", "))
 }
 
 // formatDatetime renders a UTC time as a MySQL datetime literal.
@@ -461,8 +436,8 @@ func (c *MySQLConnector) buildContent(row map[string]any, columns []string) stri
 	return strings.Join(parts, "\n\n")
 }
 
-// buildDocumentID derives the stable document id, matching the Python format
-// "mysql:<database>:<id value>" with an MD5 content fallback.
+// buildDocumentID derives the stable document id in the format
+// "mysql:<database>:<id value>", falling back to an MD5 hash of the content.
 func (c *MySQLConnector) buildDocumentID(row map[string]any, orderedColumns []string) string {
 	if c.idColumn != "" {
 		if value, ok := row[c.idColumn]; ok && value != nil {
@@ -501,8 +476,10 @@ func (c *MySQLConnector) rowToSourceDocument(row map[string]any, orderedColumns 
 			semanticID = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(value), "\n", " "), "\r", " "))
 			if semanticID == "" {
 				semanticID = "database_record"
-			} else if len(semanticID) > 100 {
-				semanticID = semanticID[:100]
+			} else {
+				// Cap by runes: a byte cut can split a multi-byte character
+				// and leave an invalid UTF-8 document name.
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}
@@ -533,8 +510,8 @@ func (c *MySQLConnector) renderValue(value any) string {
 	return fmt.Sprint(value)
 }
 
-// formatMetadataValue formats a row value for metadata, mirroring Python's
-// isoformat for datetimes and string rendering otherwise.
+// formatMetadataValue formats a row value for metadata as RFC3339 for
+// timestamps and string rendering otherwise.
 func (c *MySQLConnector) formatMetadataValue(value any) string {
 	if typed, ok := value.(time.Time); ok {
 		return typed.Format(time.RFC3339)
@@ -590,7 +567,7 @@ func (c *MySQLConnector) splitColumns(value any) []string {
 
 type mysqlSyncSession struct {
 	connector  *MySQLConnector
-	db         *sql.DB
+	db         rdbmsSessionDB
 	queries    []string
 	queryNames []string
 	// orderedFlags[i] reports whether queries[i] carries a stable ORDER BY.
@@ -638,7 +615,7 @@ func (s *mysqlSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 		}
 		row, columns, err := s.connector.scanRow(s.rows)
 		if err != nil {
-			// Skip rows that fail to convert (mirrors Python).
+			// Skip rows that fail to scan/convert rather than aborting the batch.
 			continue
 		}
 		if doc, ok := s.connector.rowToSourceDocument(row, columns); ok {
@@ -784,7 +761,7 @@ func isMySQLUnknownColumn(err error) bool {
 
 type mysqlPruneSession struct {
 	connector  *MySQLConnector
-	db         *sql.DB
+	db         rdbmsSessionDB
 	queries    []string
 	queryIndex int
 	rows       *sql.Rows

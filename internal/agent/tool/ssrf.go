@@ -147,11 +147,7 @@ func ResolveAndValidate(rawURL string) (originalHost string, pinnedIP net.IP, er
 // isNonGlobalIP applies the same special-use address policy as the shared
 // host guard without repeating its range list or performing another DNS lookup.
 func isNonGlobalIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	_, err := common.AssertHostSafe(ip.String())
-	return err != nil
+	return !common.IsGlobalIP(ip)
 }
 
 // allowAnyHost reads the shared environment opt-in for private addresses.
@@ -164,9 +160,7 @@ func allowAnyHost() bool {
 // the validated address as a string. The returned value is safe to pass to a
 // SQL driver instead of the original hostname so the connection is pinned
 // at the transport layer — closing the DNS-rebinding window between
-// validation and the actual TCP connect. Mirrors the SSRF guard
-// applied to `test_db_connection` (PR #15609, Python
-// agent/tools/exesql.py).
+// validation and the actual TCP connect.
 //
 // The function lives here (next to ResolveAndValidate) rather than in
 // the utility package because the DB-host guard is a tool concern, not

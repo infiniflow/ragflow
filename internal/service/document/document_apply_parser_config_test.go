@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -40,7 +56,7 @@ func TestApplyDatasetParserConfigReplacesSettingsAndPreservesContent(t *testing.
 		t.Fatal(err)
 	}
 	svc := testDocumentService(t)
-	result, code, err := svc.ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1")
+	result, code, err := svc.ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1", nil)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("apply: code=%d err=%v", code, err)
 	}
@@ -64,11 +80,14 @@ func TestApplyDatasetParserConfigReplacesSettingsAndPreservesContent(t *testing.
 			t.Fatalf("parsed content changed: %+v", doc)
 		}
 	}
+	// The version the change records is covered by
+	// document_apply_parser_config_ee_test.go: the shared build has no history
+	// to write.
 	other, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "other")
 	if err != nil || other.ParserID != "naive" || len(other.ParserConfig) != 0 {
 		t.Fatalf("other dataset changed: doc=%+v err=%v", other, err)
 	}
-	result, code, err = svc.ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1")
+	result, code, err = svc.ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1", nil)
 	if err != nil || code != common.CodeSuccess || result.UpdatedDocuments != 0 || result.UnchangedDocuments != 205 {
 		t.Fatalf("repeat: result=%+v code=%d err=%v", result, code, err)
 	}
@@ -102,7 +121,7 @@ func TestApplyDatasetParserConfigRollsBackAllBatches(t *testing.T) {
 			} else {
 				insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-200", "kb-1", failure)
 			}
-			result, code, err := testDocumentService(t).ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1")
+			result, code, err := testDocumentService(t).ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1", nil)
 			if err == nil || code != wantCode || result != nil {
 				t.Fatalf("result=%+v code=%d err=%v", result, code, err)
 			}
@@ -136,7 +155,7 @@ func TestApplyDatasetParserConfigResolvesMixedFileTypes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, code, err := testDocumentService(t).ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1")
+	_, code, err := testDocumentService(t).ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1", nil)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("apply: code=%d err=%v", code, err)
 	}
@@ -159,21 +178,21 @@ func TestApplyDatasetParserConfigAuthorizationAndEmptyDataset(t *testing.T) {
 	}
 	svc := testDocumentService(t)
 	for _, id := range []string{"kb-1", "missing"} {
-		result, code, err := svc.ApplyDatasetParserConfig(documentTestActorContext(t.Context(), "outsider", "tenant-other"), id)
+		result, code, err := svc.ApplyDatasetParserConfig(documentTestActorContext(t.Context(), "outsider", "tenant-other"), id, nil)
 		if err == nil || code == common.CodeSuccess || result != nil {
 			t.Fatalf("unauthorized apply: result=%+v code=%d err=%v", result, code, err)
 		}
 	}
-	result, code, err := svc.ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1")
+	result, code, err := svc.ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1", nil)
 	if err != nil || code != common.CodeSuccess || result.TotalDocuments != 0 {
 		t.Fatalf("empty dataset: result=%+v code=%d err=%v", result, code, err)
 	}
 	ctx, cancel := context.WithCancel(documentTestContext(t.Context()))
 	cancel()
-	if _, _, err := svc.ApplyDatasetParserConfig(ctx, "kb-1"); err == nil {
+	if _, _, err := svc.ApplyDatasetParserConfig(ctx, "kb-1", nil); err == nil {
 		t.Fatal("canceled request succeeded")
 	}
-	if _, _, err := svc.ApplyDatasetParserConfig(t.Context(), " "); err == nil || !strings.Contains(err.Error(), "dataset_id") {
+	if _, _, err := svc.ApplyDatasetParserConfig(t.Context(), " ", nil); err == nil || !strings.Contains(err.Error(), "dataset_id") {
 		t.Fatalf("empty dataset ID: %v", err)
 	}
 }
@@ -211,7 +230,7 @@ func TestApplyDatasetParserConfigCopiesPipelineVersion(t *testing.T) {
 			}).Error; err != nil {
 				t.Fatal(err)
 			}
-			_, code, err := testDocumentService(t).ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1")
+			_, code, err := testDocumentService(t).ApplyDatasetParserConfig(documentTestContext(t.Context()), "kb-1", nil)
 			doc, readErr := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
 			if readErr != nil {
 				t.Fatal(readErr)

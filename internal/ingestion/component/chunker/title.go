@@ -62,7 +62,7 @@
 //	  `{0,n}` (the shipped templates use it, and RE2 reads the braces
 //	  literally), and a matched line that is too long to be a heading
 //	  stays body text so include_heading_content cannot copy a body
-//	  paragraph into every chunk below it (#21585).
+//	  paragraph into every chunk below it.
 //
 //	- GROUP-TITLE and HIERARCHY-TITLE are separate Go files
 //	  (`group.go`, `hierarchy.go`); they share the resolve_levels
@@ -79,6 +79,7 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
@@ -87,11 +88,14 @@ import (
 )
 
 type titleChunkerParam struct {
+	chunkerImageParam
 	schema.TitleChunkerParam
 }
 
 // Update applies title/manual heading settings and independent media windows.
 func (p *titleChunkerParam) Update(conf map[string]any) error {
+	p.updateImageOptions(conf)
+
 	if conf == nil {
 		return nil
 	}
@@ -165,30 +169,17 @@ func defaultsTitle() titleChunkerParam {
 }
 
 // selectLevelGroup returns the regex-list family (rawLevels) with the
-// highest heading hit count across the input lines.
-func selectLevelGroup(lines []string, rawLevels [][]string) []string {
+// highest heading hit count across the input lines. When allowInlineClauses is
+// true, a long Chinese "一、" clause still counts as a heading hit.
+func selectLevelGroup(lines []string, rawLevels [][]string, allowInlineClauses bool) []string {
 	if len(rawLevels) == 0 {
 		return nil
 	}
 	hits := make([]int, len(rawLevels))
 	for i, group := range rawLevels {
 		for _, line := range lines {
-			text := trim(line)
-			if text == "" {
-				continue
-			}
-			// A bullet-looking line cannot count as a heading hit for any
-			// family, and a long body paragraph does not count either.
-			if notHeadingCandidate(text) {
-				continue
-			}
-			for _, pattern := range group {
-				if re := compileLevelPattern(pattern); re != nil {
-					if re.MatchString(text) {
-						hits[i]++
-						break
-					}
-				}
+			if matchRegexLevel(line, group, allowInlineClauses) != 0 {
+				hits[i]++
 			}
 		}
 	}
@@ -213,15 +204,19 @@ func selectLevelGroup(lines []string, rawLevels [][]string) []string {
 }
 
 // matchRegexLevel returns the 1-indexed heading level matched by the regex
-// family; "" or no-match returns 0 (BODY).
-func matchRegexLevel(text string, group []string) int {
+// family; "" or no-match returns 0 (BODY). When allowInlineClauses is true, a
+// long Chinese clause stays a heading: its body is inline and heading content
+// is not prepended to descendant chunks.
+func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	stripped := trim(text)
-	if stripped == "" {
+	if stripped == "" || notBullet(stripped) {
 		return 0
 	}
-	// A bullet-looking line is not a heading regardless of the regex
-	// family.
-	if notHeadingCandidate(stripped) {
+	// A numbered body paragraph that is too long to be a heading stays body
+	// text. The exception is an inline Chinese clause when heading content is
+	// disabled, so long paragraphs are not repeated in every chunk.
+	// De Morgan form avoids staticcheck QF1001.
+	if headingTooLong(stripped) && (!allowInlineClauses || !inlineChineseClause.MatchString(stripped)) {
 		return 0
 	}
 	for lvl, pattern := range group {
@@ -232,6 +227,10 @@ func matchRegexLevel(text string, group []string) int {
 	}
 	return 0
 }
+
+// inlineChineseClause matches a Chinese enumeration marker that introduces a
+// clause whose body starts on the same line.
+var inlineChineseClause = regexp.MustCompile(`^[零一二三四五六七八九十百]+、`)
 
 // notBulletPatterns flags a line that looks like a numbered/bulleted list
 // item rather than a section heading, so it must not be promoted to a title
@@ -268,8 +267,8 @@ var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六�
 // headingTooLong reports whether a line is too long to be a heading. A numbered
 // body paragraph that happens to start like a heading — "(1)社区口腔健康教育：
 // 是在社区范围内…" of ~300 runes — is not a heading: with
-// include_heading_content its text would be prepended to every chunk below it
-// (#21585). Only notTitle's length test applies here. Its punctuation test is
+// include_heading_content its text would be prepended to every chunk below it.
+// Only notTitle's length test applies here. Its punctuation test is
 // skipped because numbering families legitimately match headings carrying a
 // comma or colon ("Chapter 3: Methods, Results and Evaluation"), and an
 // explicit Markdown ATX marker is structural at any length.
@@ -378,7 +377,8 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 	for i, r := range records {
 		lines[i] = r.text
 	}
-	group := selectLevelGroup(lines, p.Levels)
+	allowInlineClauses := !p.IncludeHeadingContent
+	group := selectLevelGroup(lines, p.Levels, allowInlineClauses)
 	fallbackLevel := len(group) + 1
 	out := make([]int, len(records))
 	for i, rec := range records {
@@ -393,7 +393,7 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 			out[i] = bodyLevel
 			continue
 		}
-		if lvl := matchRegexLevel(rec.text, group); lvl != 0 {
+		if lvl := matchRegexLevel(rec.text, group, allowInlineClauses); lvl != 0 {
 			out[i] = lvl
 			continue
 		}
@@ -648,18 +648,8 @@ func outlineFromUpstream(upstream schema.ChunkerFromUpstream) []outlineEntry {
 }
 
 func anyToInt(v any) int {
-	switch t := v.(type) {
-	case int:
-		return t
-	case int64:
-		return int(t)
-	case float64:
-		return int(t)
-	case float32:
-		return int(t)
-	default:
-		return 0
-	}
+	n, _ := common.ToIntNum(v)
+	return n
 }
 
 // bodyLevel is the sentinel uses for non-heading lines. We use
@@ -667,29 +657,6 @@ func anyToInt(v any) int {
 // just needs to be "larger than any realistic heading level"; tests
 // only check relative ordering.
 const bodyLevel = 1<<31 - 1
-
-// lineRecords mirrors extract_line_records' markdown/text/html
-// branch. Returns one record per non-empty input line.
-func lineRecordsFromText(text string) []lineRecord {
-	if text == "" {
-		return nil
-	}
-	out := make([]lineRecord, 0)
-	for _, ln := range strings.Split(text, "\n") {
-		if trim(ln) == "" {
-			continue
-		}
-		out = append(out, lineRecord{
-			text:         ln,
-			docType:      "text",
-			imgID:        nil,
-			layout:       "",
-			pdfPositions: nil,
-			positions:    nil,
-		})
-	}
-	return out
-}
 
 // lineRecord is the internal common shape — same fields as
 // extract_line_records yields. Used by Group/Hierarchy
@@ -700,13 +667,14 @@ type lineRecord struct {
 	imgID         *string
 	image         string
 	mediaRef      *entity.MediaRef
+	extra         map[string]json.RawMessage
 	layout        string
 	pdfPositions  json.RawMessage
 	positions     json.RawMessage
 	preserveOrder bool
 	sheet         string
 	sheetIndex    *int
-	parentMeta    map[string]any
+	figures       []schema.ChunkFigure
 	contextAbove  string
 	contextBelow  string
 }
@@ -840,9 +808,8 @@ func (c *TitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name == "" {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        "TitleChunker: missing required upstream field \"name\"",
+			"chunks": []map[string]any{},
+			"_ERROR": "TitleChunker: missing required upstream field \"name\"",
 		}, nil
 	}
 	switch c.param.Method {
@@ -852,9 +819,8 @@ func (c *TitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 		return invokeGroup(ctx, db, withName(inputs, name), &c.param)
 	default:
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        fmt.Sprintf("TitleChunker: unsupported method %q", c.param.Method),
+			"chunks": []map[string]any{},
+			"_ERROR": fmt.Sprintf("TitleChunker: unsupported method %q", c.param.Method),
 		}, nil
 	}
 }

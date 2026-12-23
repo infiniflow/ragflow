@@ -11,17 +11,17 @@ sidebar_custom_props: {
 
 The Go Admin Service provides the administration API used by the Web UI and the Go CLI. It manages users and configuration, checks infrastructure dependencies, and tracks Go API servers, ingestors, and file syncers that report heartbeats. The target Admin Service port is `9381`; the target Go API server port is `9380`.
 
-Start the Admin Service before the API server, ingestors, and syncers so those processes can report their heartbeats as soon as they start. MySQL, the configured document engine and storage service, the cache, and the message queue must be available to the Admin Service. For the default host-run configuration, see [Start supporting services](../../develop/launch_ragflow_from_source.md#2-start-supporting-services) for the dependency list, port settings, and readiness checks.
+The OSS server starts Admin first, then API, Ingestor, Syncer and Chatter in the same process. MySQL, the configured document engine and storage service, the cache, and the message queue must be available to the Admin Service. For the default host-run configuration, see [Start supporting services](../../develop/launch_ragflow_from_source.md#2-start-supporting-services) for the dependency list, port settings, and readiness checks.
 
 ## Start from source
 
-For a fresh checkout, prepare the native dependencies and build the C++ bindings and Go binaries as described in [Get the source and build dependencies](../../develop/launch_ragflow_from_source.md#1-get-the-source-and-build-dependencies):
+For a fresh checkout, prepare the native dependencies and build the Go binaries as described in [Get the source and build dependencies](../../develop/launch_ragflow_from_source.md#1-get-the-source-and-build-dependencies):
 
 ```bash
 bash build.sh --all
 ```
 
-Use `bash build.sh --go` for subsequent Go-only rebuilds after the C++ bindings have already been built.
+Use `bash build.sh --go` to rebuild the Go binaries with the cached native dependencies.
 
 Run `./bin/ragflow_server --help` to verify the binary starts and lists its options.
 
@@ -41,7 +41,23 @@ Changing either variable after a superuser exists does not reset its password.
 
 To change the Admin listening port, set `admin.http_port` in the server configuration.
 
-For processes on another host, set `admin.host` and `admin.http_port` in their server configuration to the reachable Admin address and port. When changing the Admin port, also update the CLI connection address and the health check URLs below.
+The services share the server configuration. When changing the Admin port, also update the CLI connection address and the health check URLs below.
+
+## User management API
+
+`POST /api/v1/admin/login` returns the administrator profile in the JSON body and the session credential in the `Authorization` response header. Pass that credential in the `Authorization` header of subsequent admin requests.
+
+The `{user_id}` path parameter accepts the user's email address or the `id` returned by `GET /api/v1/admin/users`. A value containing `@` is looked up by email. All other values are looked up by user ID.
+
+| Method and path | Operation | JSON body |
+|---|---|---|
+| `PUT /api/v1/admin/users/{user_id}/status` | Enable or disable the account | `{"enabled": false}` |
+| `PUT /api/v1/admin/users/{user_id}/password` | Reset the password | `{"new_password": "<RSA-encrypted, base64-encoded password>"}` |
+| `PUT /api/v1/admin/users/{user_id}/admin` | Grant superuser privileges | |
+| `DELETE /api/v1/admin/users/{user_id}/admin` | Revoke superuser privileges | |
+| `DELETE /api/v1/admin/users/{user_id}` | Delete an inactive, non-superuser account | |
+
+The `enabled` field is required. Send the JSON boolean `true` to enable the user or `false` to disable them. Disable the account before deleting it.
 
 ## Start with Docker Compose
 
@@ -80,7 +96,7 @@ Use `/healthz` to check the Admin Service and its required dependencies. It retu
 curl -f http://127.0.0.1:9381/healthz
 ```
 
-The API server, ingestor, and syncer periodically send heartbeat reports to Admin. Admin keeps their latest reports in its runtime service registry; it does not register itself there. After those processes start, launch the Go CLI and log in as an administrator. If you changed the Admin port or are connecting from another host, add `--host <host:port>` to the CLI command:
+The API server, ingestor, and syncer periodically send heartbeat reports to Admin. Admin keeps their latest reports in its runtime service registry; it does not register itself there. After the server starts, launch the Go CLI and log in as an administrator. If you changed the Admin port or are connecting from another host, add `--host <host:port>` to the CLI command:
 
 ```bash
 ragflow-cli --admin
@@ -104,4 +120,4 @@ Then inspect the registered services:
 RAGFlow(admin)> LIST SERVICES;
 ```
 
-Look for `api_server`, `ingestor`, and, when enabled, `file_syncer` entries with `status=alive`. A previously registered process can remain listed with `status=timeout` after its heartbeats stop. `LIST SERVICES;` also includes health checks for infrastructure dependencies. The CLI commands `LIST API SERVER;` and `SHOW API SERVER '<name>';` inspect locally saved API connection settings, not this heartbeat registry.
+Look for `api`, `ingestor`, and, when enabled, `syncer` entries with `status=alive`. A previously registered process can remain listed with `status=timeout` after its heartbeats stop. `LIST SERVICES;` also includes health checks for infrastructure dependencies. The CLI commands `LIST API SERVER;` and `SHOW API SERVER '<name>';` inspect locally saved API connection settings, not this heartbeat registry.

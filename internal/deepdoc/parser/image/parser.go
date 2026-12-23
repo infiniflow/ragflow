@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Package imageparser runs a standalone image through the DeepDoc page
@@ -166,22 +166,12 @@ func cropSection(img image.Image, positions []deepdoctype.Position) image.Image 
 
 func cropImage(img image.Image, x0, y0, x1, y1 float64) image.Image {
 	bounds := img.Bounds()
-	left := clampInt(int(math.Floor(x0)), bounds.Min.X, bounds.Max.X)
-	top := clampInt(int(math.Floor(y0)), bounds.Min.Y, bounds.Max.Y)
-	right := clampInt(int(math.Ceil(x1)), bounds.Min.X, bounds.Max.X)
-	bottom := clampInt(int(math.Ceil(y1)), bounds.Min.Y, bounds.Max.Y)
+	left := min(max(int(math.Floor(x0)), bounds.Min.X), bounds.Max.X)
+	top := min(max(int(math.Floor(y0)), bounds.Min.Y), bounds.Max.Y)
+	right := min(max(int(math.Ceil(x1)), bounds.Min.X), bounds.Max.X)
+	bottom := min(max(int(math.Ceil(y1)), bounds.Min.Y), bounds.Max.Y)
 	if left >= right || top >= bottom {
 		return nil
 	}
 	return util.FastCrop(img, left, top, right, bottom)
-}
-
-func clampInt(value, low, high int) int {
-	if value < low {
-		return low
-	}
-	if value > high {
-		return high
-	}
-	return value
 }

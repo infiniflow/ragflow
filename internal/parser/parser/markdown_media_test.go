@@ -1,23 +1,25 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package parser
 
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -629,5 +631,97 @@ func TestMarkdownTextParserSkipsImages(t *testing.T) {
 	}
 	if len(res.Warnings) != 0 {
 		t.Fatalf("warnings = %v, want none for a text-only parse", res.Warnings)
+	}
+}
+
+func TestMarkdownParserIngestionTranscodesInlineAndRemoteSVG(t *testing.T) {
+	allowLoopbackImages(t)
+	var transcodeCalls atomic.Int32
+	const pngPayload = "\x89PNG\r\n\x1a\ntranscoded"
+	prev := media.RegisterImageTranscoder("image/svg+xml", func(_ context.Context, _ []byte) (string, []byte, error) {
+		transcodeCalls.Add(1)
+		return "image/png", []byte(pngPayload), nil
+	})
+	t.Cleanup(func() { media.RegisterImageTranscoder("image/svg+xml", prev) })
+
+	const inlineSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>`
+	const remoteSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>`
+	inlineURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(inlineSVG))
+
+	var hits atomic.Int32
+	server := imageTestServer(t, remoteSVG, &hits)
+	ctx, cache := recordingMediaContext()
+
+	md := "![inline](" + inlineURI + ")\n\n![remote](" + server.URL + "/diagram.svg)\n"
+	res := markdownIngestionParser(t).ParseWithResult(ctx, "diagrams.md", []byte(md))
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if hits.Load() != 1 || transcodeCalls.Load() != 2 {
+		t.Fatalf("hits=%d transcodeCalls=%d, want 1 and 2", hits.Load(), transcodeCalls.Load())
+	}
+	if len(cache.puts) != 2 {
+		t.Fatalf("cache puts = %d, want 2: %+v", len(cache.puts), cache.puts)
+	}
+	for i, put := range cache.puts {
+		if put.format != "markdown" || put.mime != "image/png" || string(put.data) != pngPayload {
+			t.Fatalf("cache.puts[%d] = %+v, want markdown/image/png", i, put)
+		}
+	}
+	images := markdownImageItems(t, res)
+	if len(images) != 2 {
+		t.Fatalf("image items = %d, want 2", len(images))
+	}
+	for i, item := range images {
+		ref := entity.MediaRefFromAny(item["media_ref"])
+		if ref == nil || ref.MIME != "image/png" {
+			t.Fatalf("images[%d] media_ref = %+v, want image/png", i, ref)
+		}
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", res.Warnings)
+	}
+}
+
+func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
+	ctx, cache := recordingMediaContext()
+	source := "A🙂 ![first](" + markdownMediaDataURI + ") **B** ![second](" + markdownMediaDataURI + ") C"
+	result := markdownIngestionParser(t).ParseWithResult(WithInlineImages(ctx), "ordered.md", []byte(source))
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	items := ItemsToMaps(result.JSON)
+	if len(items) != 3 || len(cache.puts) != 1 || items[0]["text"] != "A🙂  B  C" {
+		t.Fatalf("paragraph=%v, cache writes=%d", items, len(cache.puts))
+	}
+	for i, offset := range []int{3, 6} {
+		item := items[i+1]
+		got, ok := numericItemInt(item["text_offset"])
+		if item["alt"] != []string{"first", "second"}[i] || !ok || got != offset || entity.MediaRefFromAny(item["media_ref"]) == nil {
+			t.Errorf("item %d: %#v", i, item)
+		}
+	}
+}
+
+func TestMarkdownInlineImageContainers(t *testing.T) {
+	const img = "![D](" + markdownMediaDataURI + ")"
+	for _, tc := range []struct {
+		source, body string
+		first        int
+	}{
+		{"- Alpha " + img + " Beta " + img + " Gamma", "- Alpha  Beta  Gamma", 8},
+		{"> Alpha " + img + " Beta " + img + " Gamma", "Alpha  Beta  Gamma", 6},
+		{"Before [" + img + "](manual.pdf) after " + img, "Before [D](manual.pdf) after", 8},
+	} {
+		ctx, _ := recordingMediaContext()
+		res := markdownIngestionParser(t).ParseWithResult(WithInlineImages(ctx), "a.md", []byte(tc.source))
+		items := ItemsToMaps(res.JSON)
+		if res.Err != nil || len(items) != 3 || items[0]["text"] != tc.body {
+			t.Errorf("items=%v err=%v", items, res.Err)
+			continue
+		}
+		if got, ok := numericItemInt(items[1]["text_offset"]); !ok || got != tc.first {
+			t.Errorf("offset=%v in %v", got, tc.body)
+		}
 	}
 }

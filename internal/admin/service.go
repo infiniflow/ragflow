@@ -19,6 +19,7 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -30,18 +31,17 @@ import (
 	"path/filepath"
 	"ragflow/internal/agent/sandbox"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/clickhouse"
-	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/server"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
-	"regexp"
+	"ragflow/internal/transaction"
 	"strings"
 	"time"
 
@@ -66,7 +66,6 @@ type Service struct {
 	chatSessionDAO       *dao.ChatSessionDAO
 	apiTokenDAO          *dao.APITokenDAO
 	api4ConvDAO          *dao.API4ConversationDAO
-	llmDAO               *dao.LLMDAO
 	ingestionTaskDAO     *dao.IngestionTaskDAO
 	ingestionTaskLogDao  *dao.IngestionTaskLogDAO
 	ingestionTaskSvc     *servicepkg.IngestionTaskService
@@ -96,7 +95,6 @@ func NewService() *Service {
 		chatSessionDAO:       dao.NewChatSessionDAO(),
 		apiTokenDAO:          dao.NewAPITokenDAO(),
 		api4ConvDAO:          dao.NewAPI4ConversationDAO(),
-		llmDAO:               dao.NewLLMDAO(),
 		ingestionTaskDAO:     dao.NewIngestionTaskDAO(),
 		ingestionTaskLogDao:  dao.NewIngestionTaskLogDAO(),
 		ingestionTaskSvc:     servicepkg.NewIngestionTaskService(),
@@ -149,13 +147,13 @@ func generateRandomHex(n int) string {
 //   - username: email address of the user
 //   - password: encrypted password (base64 encoded RSA encrypted)
 //   - role: user role ("user" or "admin")
+//   - nickname: display name of the user (optional)
 //
 // Returns:
 //   - map[string]interface{}: user information without password
 //   - error: error message
-func (s *Service) CreateUser(ctx context.Context, username, password, role string) (map[string]interface{}, error) {
-	emailRegex := regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
-	if !emailRegex.MatchString(username) {
+func (s *Service) CreateUser(ctx context.Context, username, password, role, nickname string) (map[string]interface{}, error) {
+	if !common.IsValidEmail(username) {
 		return nil, fmt.Errorf("invalid email address: %s", username)
 	}
 
@@ -184,7 +182,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 		ID:              userID,
 		AccessToken:     &accessToken,
 		Email:           username,
-		Nickname:        "",
+		Nickname:        nickname,
 		Password:        &hashedPassword,
 		Status:          &status,
 		IsActive:        "1",
@@ -194,30 +192,8 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 		IsSuperuser:     &isSuperuser,
 	}
 
-	// Start transaction for creating user and related data
-	tx := dao.DB.Begin()
-	if tx.Error != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", tx.Error)
-	}
-
-	// Rollback helper function
-	rollbackTx := func() {
-		if rbErr := tx.Rollback(); rbErr.Error != nil {
-			common.Error("failed to rollback transaction", rbErr.Error)
-		}
-	}
-
-	// 1. Create user
-	if err = tx.Create(user).Error; err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create user: %w", err)
-	}
-
-	// 2. Create tenant (tenant_id = user_id)
-	// tenant name = nickname + "'s Kingdom" (same as Python)
-	tenantName := utility.TruncateRunes(user.Nickname+"'s Kingdom", common.TenantNameLimit)
-
-	// Get default model IDs from config
+	// Tenant (tenant_id = user_id). Get default model IDs from config.
+	tenantName := user.Nickname
 	cfg := server.GetConfig()
 	chatModel := ""
 	embeddingModel := ""
@@ -227,7 +203,6 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 	var ttsModel *string = nil
 	var ocrModel *string = nil
 	parserIDs := "naive:General,qa:Q&A,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email"
-
 	if cfg != nil {
 		chatModel = cfg.GetDefaultChatModel().Name
 		embeddingModel = cfg.GetDefaultEmbeddingModel().Name
@@ -248,12 +223,8 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 		Credit:    512,
 		Status:    &tenantStatus,
 	}
-	if err = dao.NewTenantDAO().Create(ctx, tx, tenant); err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create tenant: %w", err)
-	}
 
-	// 3. Create user-tenant relation
+	// User-tenant relation.
 	userTenantStatus := "1"
 	userTenant := &entity.UserTenant{
 		ID:        common.GenerateToken(),
@@ -270,12 +241,8 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 		TTSID:     ttsModel,
 		OCRID:     ocrModel,
 	}
-	if err = tx.Create(userTenant).Error; err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create user-tenant relation: %w", err)
-	}
 
-	// 4. Create root file folder
+	// Root file folder.
 	fileID := common.GenerateToken()
 	fileLocation := ""
 	file := &entity.File{
@@ -289,14 +256,9 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 		Size:      0,
 		Location:  &fileLocation,
 	}
-	if err = tx.Create(file).Error; err != nil {
-		rollbackTx()
-		return nil, fmt.Errorf("failed to create root file folder: %w", err)
-	}
 
-	// Commit transaction
-	if err = tx.Commit().Error; err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	if _, err = transaction.CreateUser(ctx, dao.DB, user, tenant, userTenant, file, s.tenantDAO, nil); err != nil {
+		return nil, err
 	}
 
 	common.Info("Create user success with tenant and related data", zap.String("username", username))
@@ -322,6 +284,7 @@ func (s *Service) GetUserDetails(ctx context.Context, username string) (map[stri
 	}
 
 	return map[string]interface{}{
+		"id":              user.ID,
 		"avatar":          user.Avatar,
 		"email":           user.Email,
 		"language":        user.Language,
@@ -336,59 +299,96 @@ func (s *Service) GetUserDetails(ctx context.Context, username string) (map[stri
 	}, nil
 }
 
+func (s *Service) getUserForMutation(ctx context.Context, identifier string) (*entity.User, error) {
+	if strings.Contains(identifier, "@") {
+		users, err := s.userDAO.ListByEmail(ctx, dao.DB, identifier)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get user: %w", err)
+		}
+		if len(users) == 0 {
+			return nil, common.ErrUserNotFound
+		}
+		if len(users) > 1 {
+			return nil, common.NewCodedError(common.CodeConflict, "Email matches more than one user")
+		}
+		return users[0], nil
+	}
+	user, err := s.userDAO.GetByID(ctx, dao.DB, identifier)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+	return user, nil
+}
+
 // DeleteUser delete user with cascade delete of all related data
 // Parameters:
-//   - username: email address of the user to delete
+//   - identifier: user ID or email address to delete
 //
 // Returns:
 //   - *servicepkg.DeleteUserResult
 //   - error: error message
-func (s *Service) DeleteUser(ctx context.Context, username string) (*servicepkg.DeleteUserResult, error) {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
+func (s *Service) DeleteUser(ctx context.Context, identifier string) (*servicepkg.DeleteUserResult, error) {
+	user, err := s.getUserForMutation(ctx, identifier)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
+		return nil, err
 	}
-	if len(userList) == 0 {
-		return nil, fmt.Errorf("user '%s' not found", username)
-	}
-
-	if len(userList) > 1 {
-		return nil, fmt.Errorf("exist more than 1 user: %s", username)
-	}
-
-	user := userList[0]
 
 	// Check if user is active - cannot delete active users
 	if user.IsActive == "1" {
-		return nil, fmt.Errorf("user '%s' is active and can't be deleted. Please deactivate the user first", username)
+		return nil, fmt.Errorf("user '%s' is active and can't be deleted. Please deactivate the user first", user.Email)
 	}
 
 	// Check if user is superuser - cannot delete admin accounts
 	if user.IsSuperuser != nil && *user.IsSuperuser {
-		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", username)
+		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", user.Email)
 	}
 
-	return (servicepkg.UserDeletionService{}).Delete(ctx, user)
+	deletion := servicepkg.UserDeletionService{}
+	snapshot, result, err := deletion.DeleteTx(ctx, dao.DB, user)
+	if err != nil {
+		return nil, err
+	}
+	// dao.DB is a standalone handle: DeleteTx committed on return, so it is safe
+	// to clean up the external resources captured in the snapshot now.
+	warnings := deletion.CleanupUserExternal(ctx, snapshot)
+	if len(warnings) > 0 {
+		details := result.DeletedDetails
+		doneIndex := len(details)
+		for i, detail := range details {
+			if detail == "Delete done!" {
+				doneIndex = i
+				break
+			}
+		}
+		merged := make([]string, 0, len(details)+len(warnings))
+		merged = append(merged, details[:doneIndex]...)
+		merged = append(merged, warnings...)
+		merged = append(merged, details[doneIndex:]...)
+		result.DeletedDetails = merged
+	}
+	return result, nil
 }
 
 // ChangePassword change user password
 // Parameters:
-//   - username: email address of the user
+//   - actorID: ID of the administrator making the change
+//   - identifier: user ID or email address
 //   - newPassword: new encrypted password (base64 encoded RSA encrypted)
 //
 // Returns:
 //   - error: error message
-func (s *Service) ChangePassword(ctx context.Context, username, newPassword string) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) ChangePassword(ctx context.Context, actorID, identifier, newPassword string) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
 
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
+	if err := checkAdminPasswordChangeTarget(actorID, user.ID); err != nil {
+		return err
 	}
-
-	user := userList[0]
 
 	decryptedPassword, err := common.DecryptPassword(newPassword)
 	if err != nil {
@@ -415,22 +415,16 @@ func (s *Service) ChangePassword(ctx context.Context, username, newPassword stri
 
 // UpdateUserActivateStatus update user activate status
 // Parameters:
-//   - username: email address of the user
+//   - identifier: user ID or email address
 //   - isActive: true to activate, false to deactivate
 //
 // Returns:
 //   - error: error message
-func (s *Service) UpdateUserActivateStatus(ctx context.Context, username string, isActive bool) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) UpdateUserActivateStatus(ctx context.Context, identifier string, isActive bool) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
-
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
-	}
-
-	user := userList[0]
 
 	targetStatus := "0"
 	if isActive {
@@ -456,21 +450,20 @@ func (s *Service) UpdateUserActivateStatus(ctx context.Context, username string,
 
 // GrantAdmin grant admin privileges
 // Parameters:
-//   - username: email address of the user
+//   - actorID: ID of the administrator making the change
+//   - identifier: user ID or email address
 //
 // Returns:
 //   - error: error message
-func (s *Service) GrantAdmin(ctx context.Context, username string) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) GrantAdmin(ctx context.Context, actorID, identifier string) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
 
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
+	if actorID == user.ID {
+		return common.NewCodedError(common.CodeConflict, "can't grant current user: "+identifier)
 	}
-
-	user := userList[0]
 
 	if user.IsSuperuser != nil && *user.IsSuperuser {
 		return nil
@@ -488,21 +481,20 @@ func (s *Service) GrantAdmin(ctx context.Context, username string) error {
 
 // RevokeAdmin revoke admin privileges
 // Parameters:
-//   - username: email address of the user
+//   - actorID: ID of the administrator making the change
+//   - identifier: user ID or email address
 //
 // Returns:
 //   - error: error message
-func (s *Service) RevokeAdmin(ctx context.Context, username string) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) RevokeAdmin(ctx context.Context, actorID, identifier string) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
 
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
+	if actorID == user.ID {
+		return common.NewCodedError(common.CodeConflict, "can't revoke current user: "+identifier)
 	}
-
-	user := userList[0]
 
 	if user.IsSuperuser == nil || !*user.IsSuperuser {
 		return nil
@@ -780,8 +772,9 @@ func (s *Service) getMySQLStatus(ctx context.Context) ServiceStatus {
 		return newServiceStatus(serviceType, name, mysqlConfig.Host, mysqlConfig.Port, "not connected", startTime, err.Error())
 	}
 
-	// Execute SELECT 1 to check connectivity
-	err = sqlDB.PingContext(ctx)
+	// Execute SELECT 1 to check connectivity, with the same 3s cap as the
+	// non-MySQL database probe so an unreachable host cannot hold ListServices.
+	err = pingWithTimeout(ctx, sqlDB)
 	if err != nil {
 		mysqlConfig := server.GetConfig().GetMySQLConfig()
 		return newServiceStatus(serviceType, name, mysqlConfig.Host, mysqlConfig.Port, "timeout", startTime, err.Error())
@@ -789,6 +782,15 @@ func (s *Service) getMySQLStatus(ctx context.Context) ServiceStatus {
 
 	mysqlConfig := server.GetConfig().GetMySQLConfig()
 	return newServiceStatus(serviceType, name, mysqlConfig.Host, mysqlConfig.Port, "alive", startTime, "")
+}
+
+// pingWithTimeout caps a connectivity probe at 3s. The DSN allows a 30s
+// connect_timeout, so an unreachable host would otherwise stall the request.
+// A caller deadline shorter than 3s is preserved by context.WithTimeout.
+func pingWithTimeout(ctx context.Context, sqlDB *sql.DB) error {
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return sqlDB.PingContext(pingCtx)
 }
 
 // pingDatabaseStatus reports the SQL metadata database status for the
@@ -805,9 +807,7 @@ func (s *Service) pingDatabaseStatus(ctx context.Context, name, host string, por
 
 	// The DSN allows a 30s connect_timeout, so an unreachable host would
 	// otherwise hold ListServices for the full dial timeout.
-	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err = sqlDB.PingContext(pingCtx); err != nil {
+	if err = pingWithTimeout(ctx, sqlDB); err != nil {
 		return newServiceStatus(serviceType, name, host, port, "timeout", startTime, err.Error())
 	}
 
@@ -836,31 +836,11 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 	name := "elasticsearch"
 	startTime := time.Now()
 
-	cfg := server.GetConfig()
-	if cfg == nil || !cfg.IsElasticConfigured() {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": "error: Elasticsearch configuration not found",
-		}
-	}
-
-	// Create ES engine and get cluster stats
-	esEngine, err := elasticsearch.NewEngine(ctx, cfg.GetElasticsearchConfig())
-	if err != nil {
-		return map[string]interface{}{
-			"type":    serviceType,
-			"name":    name,
-			"status":  "timeout",
-			"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-			"message": fmt.Sprintf("error: %s", err.Error()),
-		}
-	}
-	defer esEngine.Close()
-
-	clusterStats, err := esEngine.GetClusterStats(ctx)
+	// The backend registers its own probe; this package never imports one. A
+	// build that does not link Elasticsearch — the desktop edition — has no
+	// probe for it and reports the backend as absent, which is the truth: the
+	// process has nowhere to dial.
+	clusterStats, err := engine.ProbeService(ctx, name, server.GetConfig())
 	if err != nil {
 		return map[string]interface{}{
 			"type":    serviceType,
@@ -877,20 +857,6 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 		"status":  "alive",
 		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
 		"message": clusterStats,
-	}
-}
-
-// getInfinityStatus gets Infinity service status
-func (s *Service) getInfinityStatus(serviceType string) map[string]interface{} {
-	name := "infinity"
-	startTime := time.Now()
-	// TODO: Implement actual Infinity health check
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "unknown",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": "Infinity health check not implemented",
 	}
 }
 
@@ -1045,6 +1011,9 @@ func (s *Service) SetVariable(ctx context.Context, varName, varValue string) err
 }
 
 func (s *Service) setVariable(ctx context.Context, db *gorm.DB, varName, varValue string) error {
+	if err := compliance.ValidateSetting(varName, varValue); err != nil {
+		return err
+	}
 	if strings.EqualFold(varName, "api_key.max_count") {
 		if _, err := entity.ParseAPITokenLimit(varValue); err != nil {
 			return err
@@ -1298,8 +1267,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 const adminBootstrapPasswordFile = "logs/admin_bootstrap_password.txt"
 
 // configuredSuperuserNickname returns DEFAULT_SUPERUSER_NICKNAME when it is
-// non-empty after trim, and "admin" otherwise. The unset default matches
-// Python's init_default_admin.
+// non-empty after trim, and "admin" otherwise.
 func configuredSuperuserNickname() string {
 	if nickname := strings.TrimSpace(common.GetEnv(common.EnvDefaultSuperuserNickname)); nickname != "" {
 		return nickname
@@ -1308,8 +1276,7 @@ func configuredSuperuserNickname() string {
 }
 
 // configuredSuperuserEmail returns DEFAULT_SUPERUSER_EMAIL when it is
-// non-empty after trim, and "admin@ragflow.io" otherwise. The unset default
-// matches Python's init_default_admin.
+// non-empty after trim, and "admin@ragflow.io" otherwise.
 func configuredSuperuserEmail() string {
 	if email := strings.TrimSpace(common.GetEnv(common.EnvDefaultSuperuserEmail)); email != "" {
 		return email
@@ -1412,10 +1379,9 @@ func writeBootstrapPassword(path, password string) error {
 
 // InitDefaultAdmin creates the first superuser when none is active.
 // When DEFAULT_SUPERUSER_NICKNAME and DEFAULT_SUPERUSER_EMAIL are unset,
-// the nickname and email still match Python's init_default_admin
-// ("admin" and "admin@ragflow.io"). The password path does not: it uses
+// it defaults to "admin" and "admin@ragflow.io". For the password, it uses
 // DEFAULT_SUPERUSER_PASSWORD or ADMIN_DEFAULT_PASSWORD, or a generated
-// secret, and it does not use Python's literal "admin".
+// secret written to adminBootstrapPasswordFile rather than a hardcoded default.
 func (s *Service) InitDefaultAdmin() error {
 	defaultNickname := configuredSuperuserNickname()
 	defaultEmail := configuredSuperuserEmail()
@@ -1439,8 +1405,8 @@ func (s *Service) InitDefaultAdmin() error {
 		loginChannel := "password"
 		isSuperuser := true
 
-		// Python: password = encode_to_base64(password) = base64.b64encode(password)
-		// Then: generate_password_hash(base64_password) creates werkzeug hash
+		// Base64-encode the password before creating the werkzeug hash to match the
+		// server's login password verification format.
 		password := base64.StdEncoding.EncodeToString([]byte(defaultPassword))
 		hashedPassword, err := common.GenerateWerkzeugPasswordHash(password)
 		if err != nil {
@@ -1505,7 +1471,7 @@ func (s *Service) InitDefaultAdmin() error {
 func (s *Service) addTenantForAdmin(userID, nickname string) error {
 	status := "1"
 	role := "owner"
-	tenantName := utility.TruncateRunes(nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := nickname
 
 	tenant := &entity.Tenant{
 		ID:   userID,

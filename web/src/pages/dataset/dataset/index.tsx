@@ -1,10 +1,25 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   BulkOperateBar,
   BulkOperateItemType,
 } from '@/components/bulk-operate-bar';
 import { FileUploadDialog } from '@/components/file-upload-dialog';
 import ListFilterBar from '@/components/list-filter-bar';
-import { TruncatedText } from '@/components/truncated-text';
 import { PrivilegeManagementDialog } from '@/ee/components/privilege-management/privilege-management-dialog';
 import { RenameDialog } from '@/components/rename-dialog';
 import { Button } from '@/components/ui/button';
@@ -22,16 +37,20 @@ import {
   useRowSelection,
   useSelectedIds,
 } from '@/hooks/logic-hooks/use-row-selection';
-import { useFetchDocumentList } from '@/hooks/use-document-request';
+import {
+  useFetchDocumentDirectories,
+  useFetchDocumentList,
+} from '@/hooks/use-document-request';
 import { LucidePlus } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PageFrame } from '@/components/page-frame';
 import { MetadataType } from '../components/metedata/constant';
-import { DatasetPageFrame } from '../components/dataset-page-frame';
 import { useManageMetadata } from '../components/metedata/hooks/use-manage-modal';
 import { ManageMetadataModal } from '../components/metedata/manage-modal';
 import { useKnowledgeBaseContext } from '../contexts/knowledge-base-context';
 import { CancelParsingDropdown } from './cancel-parsing-dropdown';
+import { DatasetDirectoryBar } from './dataset-directory-bar';
 import { DatasetTable } from './dataset-table';
 import { useBulkOperateDataset } from './use-bulk-operate-dataset';
 import { useCreateEmptyDocument } from './use-create-empty-document';
@@ -42,6 +61,7 @@ import {
 } from '@/ee/pages/dataset/dataset/use-show-privilege-dialog';
 import { useHandleUploadDocument } from './use-upload-document';
 
+/** Wait for catalog success before pruning restored choices, so loading cannot discard them. */
 export default function Dataset() {
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
 
@@ -54,6 +74,10 @@ export default function Dataset() {
     onDocumentUploadOk,
     documentUploadLoading,
   } = useHandleUploadDocument(knowledgeBase?.pipeline_id);
+  // Folder the user has navigated into, relative to the source root. Uploaded
+  // documents live at the root, so the default view is unchanged.
+  const [parentPath, setParentPath] = useState('');
+
   const {
     searchString,
     documents,
@@ -64,11 +88,22 @@ export default function Dataset() {
     handleFilterSubmit,
     loading,
     checkValue,
-  } = useFetchDocumentList();
+  } = useFetchDocumentList(true, parentPath);
+  const { folders } = useFetchDocumentDirectories(
+    knowledgeBase?.id,
+    parentPath,
+  );
+  // Switching datasets must start at that dataset's root: a folder from the
+  // previous one does not exist here and would render an empty list.
+  const datasetId = knowledgeBase?.id;
+  useEffect(() => {
+    setParentPath('');
+  }, [datasetId]);
 
   useGoToPreviousPageOnEmpty(documents?.length, loading);
 
-  const { filters, onOpenChange, filterGroup } = useSelectDatasetFilters();
+  const { filters, filterLoaded, onOpenChange, filterGroup } =
+    useSelectDatasetFilters();
 
   const {
     createLoading,
@@ -87,8 +122,8 @@ export default function Dataset() {
   } = useManageMetadata();
 
   useEffect(() => {
-    checkValue(filters);
-  }, [filters]);
+    checkValue(filters, filterLoaded);
+  }, [checkValue, filterLoaded, filters]);
 
   const {
     rowSelection,
@@ -154,10 +189,8 @@ export default function Dataset() {
     return item;
   });
 
-  const datasetDescription = t('knowledgeDetails.datasetDescription');
-
   return (
-    <DatasetPageFrame>
+    <PageFrame>
       <CardHeader as="header" className="p-5 space-y-0 shrink-0">
         <ListFilterBar
           onSearchChange={handleInputChange}
@@ -173,13 +206,6 @@ export default function Dataset() {
               <h1 className="leading-normal font-medium truncate">
                 {t('knowledgeDetails.subbarFiles')}
               </h1>
-              <TruncatedText
-                as="p"
-                className="text-text-secondary text-sm font-normal truncate"
-                tooltip={datasetDescription}
-              >
-                {datasetDescription}
-              </TruncatedText>
             </div>
           }
         >
@@ -187,9 +213,12 @@ export default function Dataset() {
             <CancelParsingDropdown />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="default" disabled={datasetEditButtonDisabled}>
+                <Button
+                  size="icon"
+                  disabled={datasetEditButtonDisabled}
+                  aria-label={t('knowledgeDetails.addFile')}
+                >
                   <LucidePlus />
-                  {t('knowledgeDetails.addFile')}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-auto min-w-40" align="end">
@@ -203,19 +232,25 @@ export default function Dataset() {
             </DropdownMenu>
           </div>
         </ListFilterBar>
-
-        {rowSelectionIsEmpty || (
-          <BulkOperateBar
-            className="!mt-2.5 !-mb-2.5"
-            list={updatedList as BulkOperateItemType[]}
-            count={selectedCount}
-          />
-        )}
       </CardHeader>
 
       <CardContent className="px-5 py-0 flex-1 min-h-0 flex flex-col">
         <ShowPrivilegeModalContext.Provider value={{ handShowPrivilegeModal }}>
+          <DatasetDirectoryBar
+            parentPath={parentPath}
+            onChange={(path) => {
+              clearRowSelection();
+              setParentPath(path);
+              setPagination({ page: 1 });
+            }}
+          />
           <DatasetTable
+            folders={folders}
+            onEnterFolder={(path) => {
+              clearRowSelection();
+              setParentPath(path);
+              setPagination({ page: 1 });
+            }}
             documents={documents}
             pagination={pagination}
             setPagination={setPagination}
@@ -223,6 +258,15 @@ export default function Dataset() {
             setRowSelection={setRowSelection}
             showManageMetadataModal={showManageMetadataModal}
             loading={loading}
+            bulkOperateBar={
+              rowSelectionIsEmpty ? undefined : (
+                <BulkOperateBar
+                  className="bottom-[calc(100%+0.75rem)]"
+                  list={updatedList as BulkOperateItemType[]}
+                  count={selectedCount}
+                />
+              )
+            }
           ></DatasetTable>
         </ShowPrivilegeModalContext.Provider>
 
@@ -265,6 +309,7 @@ export default function Dataset() {
             // selectedRowKeys={selectedRowKeys}
             tableData={tableData}
             isCanAdd={metadataConfig.isCanAdd}
+            readOnly={metadataConfig.readOnly}
             isAddValue={metadataConfig.isAddValue}
             isVerticalShowValue={metadataConfig.isVerticalShowValue}
             isEditField={metadataConfig.isEditField}
@@ -284,6 +329,6 @@ export default function Dataset() {
         ></PrivilegeManagementDialog>
       )}
       {/* </> */}
-    </DatasetPageFrame>
+    </PageFrame>
   );
 }

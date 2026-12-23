@@ -1,16 +1,40 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { AgentQuery } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
-  LucideBoxes,
+  CirclePile,
+  DatabaseZap,
+  LucideBotMessageSquare,
   LucideHome,
-  LucideLibrary,
-  LucideMessagesSquare,
+  LucideLayoutGrid,
+  LucideLibraryBig,
   LucidePlug,
+  LucideServer,
   LucideSparkles,
-  LucideUsers,
-  type LucideIcon,
+  LucideUserGroup,
+  MessagesSquare,
+  PackageSearch,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, type ComponentType } from 'react';
 import { useLocation } from 'react-router';
+import { ContextIcon, McpIcon, ModelIcon } from './nav-icons';
 
 // Match on path-segment boundaries, not a loose substring, so e.g.
 // "/user-setting/chat-channel" does not match the "/chat" prefix.
@@ -28,11 +52,14 @@ export enum NavItemKey {
   Team = 'team',
 }
 
+export type NavIcon = ComponentType<{ className?: string }>;
+
 export interface NavItem {
   key: NavItemKey;
   path: string;
+  search?: string;
   labelKey: string;
-  icon: LucideIcon;
+  icon: NavIcon;
   // Path prefixes (besides the destination itself) that keep this item
   // highlighted, e.g. detail pages living outside the list route.
   activeAliases: string[];
@@ -50,49 +77,60 @@ export const NavItems: NavItem[] = [
     key: NavItemKey.Context,
     path: Routes.Datasets,
     labelKey: 'sidebar.context',
-    icon: LucideBoxes,
+    icon: ContextIcon,
     activeAliases: [Routes.DatasetBase, Routes.Memories, Routes.Memory],
   },
   {
     key: NavItemKey.Application,
     path: Routes.Chats,
     labelKey: 'sidebar.application',
-    icon: LucideMessagesSquare,
+    icon: LucideLayoutGrid,
     activeAliases: [Routes.Chat, Routes.Searches, Routes.Search],
   },
-  {
-    key: NavItemKey.Studio,
-    path: Routes.Agents,
-    labelKey: 'sidebar.studio',
-    icon: LucideSparkles,
-    activeAliases: [
-      Routes.AgentTemplates,
-      Routes.Agent,
-      Routes.Pipeline,
-      Routes.AgentLogPage,
-      Routes.CompilationTemplatesEditNext,
-    ],
-  },
-  {
-    key: NavItemKey.Library,
-    path: Routes.Files,
-    labelKey: 'sidebar.library',
-    icon: LucideLibrary,
-    activeAliases: [],
-  },
-  {
-    key: NavItemKey.Team,
-    path: Routes.Team,
-    labelKey: 'sidebar.team',
-    icon: LucideUsers,
-    activeAliases: [],
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Studio,
+          path: Routes.Agents,
+          search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
+          labelKey: 'sidebar.studio',
+          icon: LucideSparkles,
+          activeAliases: [
+            Routes.AgentTemplates,
+            Routes.Agent,
+            Routes.Pipeline,
+            Routes.AgentLogPage,
+            Routes.CompilationTemplatesEditNext,
+          ],
+        },
+      ]),
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Library,
+          path: Routes.Files,
+          labelKey: 'sidebar.library',
+          icon: LucideLibraryBig,
+          activeAliases: [],
+        },
+        {
+          key: NavItemKey.Team,
+          path: Routes.Team,
+          labelKey: 'sidebar.team',
+          icon: LucideUserGroup,
+          activeAliases: [],
+        },
+      ]),
 ];
 
 export interface IntegrationChild {
   key: string;
   path: string;
   labelKey: string;
+  icon: NavIcon;
+  children?: Omit<IntegrationChild, 'children'>[];
 }
 
 export const IntegrationChildren: IntegrationChild[] = [
@@ -100,21 +138,29 @@ export const IntegrationChildren: IntegrationChild[] = [
     key: 'model',
     path: `${Routes.Integrations}${Routes.Model}`,
     labelKey: 'setting.model',
+    icon: ModelIcon,
   },
-  {
-    key: 'data-source',
-    path: `${Routes.Integrations}${Routes.DataSource}`,
-    labelKey: 'setting.dataSources',
-  },
-  {
-    key: 'chat-channel',
-    path: `${Routes.Integrations}${Routes.ChatChannel}`,
-    labelKey: 'setting.chatChannels',
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: 'data-source',
+          path: `${Routes.Integrations}${Routes.DataSource}`,
+          labelKey: 'setting.dataSources',
+          icon: LucideServer,
+        },
+        {
+          key: 'chat-channel',
+          path: `${Routes.Integrations}${Routes.ChatChannel}`,
+          labelKey: 'setting.chatChannels',
+          icon: LucideBotMessageSquare,
+        },
+      ]),
   {
     key: 'mcp',
     path: `${Routes.Integrations}${Routes.Mcp}`,
     labelKey: 'sidebar.mcp',
+    icon: McpIcon,
   },
 ];
 
@@ -127,22 +173,38 @@ export const IntegrationsNavItem = {
 // Page-level pill tabs rendered above the list pages of a sidebar group.
 export interface PageTabGroup {
   key: NavItemKey.Context | NavItemKey.Application;
-  tabs: { path: string; labelKey: string }[];
+  tabs: { path: string; labelKey: string; icon?: NavIcon }[];
 }
 
 export const PageTabGroups: PageTabGroup[] = [
   {
     key: NavItemKey.Context,
     tabs: [
-      { path: Routes.Datasets, labelKey: 'header.dataset' },
-      { path: Routes.Memories, labelKey: 'header.memories' },
+      {
+        path: Routes.Datasets,
+        labelKey: 'header.dataset',
+        icon: DatabaseZap,
+      },
+      {
+        path: Routes.Memories,
+        labelKey: 'header.memories',
+        icon: CirclePile,
+      },
     ],
   },
   {
     key: NavItemKey.Application,
     tabs: [
-      { path: Routes.Chats, labelKey: 'header.chat' },
-      { path: Routes.Searches, labelKey: 'header.search' },
+      {
+        path: Routes.Chats,
+        labelKey: 'header.chat',
+        icon: MessagesSquare,
+      },
+      {
+        path: Routes.Searches,
+        labelKey: 'header.search',
+        icon: PackageSearch,
+      },
     ],
   },
 ];

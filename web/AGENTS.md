@@ -73,7 +73,13 @@ Any element rendering **user-generated or server-returned text** (names, titles,
 
 ### Color Tokens
 
-When writing or modifying styles, **use the project-defined color tokens from `src/tailwind.css`** (e.g., `bg-bg-base`, `text-text-primary`, `text-text-secondary`, `text-text-disabled`, `border-border-button`, `bg-bg-card`). Do not use arbitrary hex/RGB values or Tailwind's default palette colors (e.g., `emerald-500`, `blue-400`) directly in component class names. These tokens are defined for both light and dark modes and keep the UI consistent with the design system.
+When writing or modifying styles, **use the existing design colors defined under the `/* design colors */` marker in `tailwind.css`** (e.g., `bg-bg-base`, `text-text-primary`, `text-text-secondary`, `text-text-disabled`, `border-border-button`, `bg-bg-card`). Do not use arbitrary hex/RGB values or Tailwind's default palette colors (e.g., `emerald-500`, `blue-400`) directly in component class names. These tokens are defined for both light and dark modes and keep the UI consistent with the design system.
+
+**Do not add new colors to `tailwind.css` (or anywhere else) when a design color already exists.** Reuse the tokens under `/* design colors */` (and their dark-mode counterparts in `.dark`) — `--bg-base`, `--bg-card`, `--bg-component`, `--bg-input`, `--bg-canvas`, `--bg-list`, `--text-primary`, `--text-secondary`, `--text-disabled`, `--border-default`, `--border-accent`, `--border-button`, `--accent-primary`, `--graph-node-*`, `--bg-accent`, `--state-*`, `--team-*`, `--bg-member`, `--text-primary-inverse`, `--text-secondary-inverse`. Pick the closest existing token instead of introducing a new variable for a one-off shade. Adding a color token is only acceptable when no existing design color can represent it, and requires explicit user approval.
+
+### Tailwind Theme Config
+
+Do not assume Tailwind's default theme values. `tailwind.config.js` customizes the theme: `borderRadius` is fully redefined with non-default values (`rounded-xl` = 8px, `rounded-3xl` = 12px, `rounded-4xl` = 16px, plus `rounded-dialog`), while `screens`, `colors`, `borderWidth`, `fontFamily`, `backgroundImage`, `keyframes`, and `animation` extend the defaults with project tokens (`3xl`/`4xl` screens, `border-0.5`, semantic colors that must come from `src/tailwind.css` — see Color Tokens above). Before using a named scale class whose pixel value matters, check the matching key in `tailwind.config.js`. When a design gives an explicit pixel value, prefer the named scale that already matches it (e.g. 12px → `rounded-3xl`), and match sibling elements in the same component; use an arbitrary value such as `rounded-[12px]` only when no named scale matches, or a semantic token (e.g. `rounded-dialog`).
 
 ### Scope and Boundaries
 
@@ -164,14 +170,20 @@ The folder `src/components/ui/` is the project's **shared UI library** — it co
 
 ### Prefer Shared Building Blocks
 
-**Do not hand-roll ad-hoc elements when a shared component, hook, util, or constant already covers the need.** Before writing a raw styled element or a local helper, check the shared layers first:
+**Do not hand-roll ad-hoc elements when a shared component, hook, util, or constant already covers the need.** Before writing a raw styled element or a local helper, check the shared layers first and prefer the highest-level abstraction that covers the use case:
 
-- Interactive elements (buttons, inputs, tooltips, dialogs, pagination, …) → compose `src/components/ui/` primitives via `variant`/`size`/`className` (e.g. an icon-only action is `<Button variant="ghost" size="icon">` or `variant="static" size="auto"`, not a raw `<button className="...">`).
+- **Feature-level components before primitives**: when a shared component already provides the interaction, use it instead of importing its underlying shadcn/Radix primitives or recreating equivalent JSX. Common examples:
+  - Selects, including searchable selects → `SelectWithSearch` from `src/components/originui/select-with-search.tsx`.
+  - Tooltips → `RAGFlowTooltip`; form-field help → `FormTooltip` from `src/components/ui/tooltip.tsx`.
+  - Destructive-action confirmations → `ConfirmDeleteDialog` from `src/components/confirm-delete-dialog.tsx`.
+- Basic primitives without a higher-level wrapper may be composed directly via `variant`/`size`/`className` (e.g. an icon-only action is `<Button variant="ghost" size="icon">` or `variant="static" size="auto"`, not a raw `<button className="...">`).
 - Reusable logic → existing hooks in `src/hooks/` (or `ahooks`).
 - Pure helpers → existing utils in `src/utils/` (or `lodash`/`dayjs`).
 - Domain constant lists → the page's `constant/` directory.
 
 Writing your own one-off version of something the shared layer already provides is a defect, not a style choice. Beyond the `ui/` primitives, `src/components/` already covers most recurring needs — empty states, truncation tooltips, confirm/rename dialogs, list-page scaffolding (filter bar, pagination, skeletons), icons, avatars, and layout wrappers — so skim `src/components/`, `src/hooks/`, and `src/utils/` before writing anything new.
+
+If an existing wrapper lacks a required capability, prefer extending its API or composing it in a component outside `src/components/ui/` rather than bypassing it. A missing prop or a small styling difference alone is not a reason to drop to the underlying primitive; any exception needs a written justification and reviewer approval.
 
 ### React Patterns and Conventions
 
@@ -185,6 +197,7 @@ Writing your own one-off version of something the shared layer already provides 
 - Avoid camelCase or SCREAMING_SNAKE_CASE for components and top-level constants.
 - **Place domain constant lists in the page's `constant/` directory** (e.g. `pages/agent/constant/pipeline.tsx`) when they belong to an existing family of constants there (like `ChunkerOperators`, `SingleOperators`), instead of declaring them locally next to their consumer. Keeping related lists in one file makes their overlaps and differences visible and gives new entries a single obvious home.
 - **Name things semantically, not generically.** A name should say what the value holds or what the callback does, so call sites read naturally. Don't leak a generic underlying-primitive API into your own component's public props — rename at the wrapper boundary (e.g., a tabs wrapper exposes `activeTab` / `onTabChange`, mapped internally to Radix's `value` / `onValueChange`), and align with what callers already name the state. Same for variables and functions: `hiddenNodeIds` over `nodeIdSet`, `pickByBackend` over `resolveVariant`.
+- **Remove source-domain naming when copying pages or components.** Immediately rename copied components and other domain-specific identifiers for the destination domain and responsibility (for example, `MemoryLayout`, not `DatasetWrapper`). Before finishing, search the changed files for source-domain terms and review the final diff for copy-over residue; type-checking and lint do not catch semantically incorrect names.
 - **Use enums for repeated finite string values.** When the same string value is referenced in multiple places (state initialization, comparisons, JSX values, or similar logic), define a string enum and use its members instead of repeating raw string literals.
 - Avoid duplicating component structures in JSX; favor render props or reusable components.
 

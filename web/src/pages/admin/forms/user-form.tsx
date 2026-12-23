@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useCallback, useId, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
@@ -16,6 +32,7 @@ import { Input } from '@/components/ui/input';
 
 interface CreateUserFormData {
   email: string;
+  nickname: string;
   password: string;
   confirmPassword: string;
 }
@@ -53,6 +70,27 @@ export const CreateUserForm = ({
                 <Input
                   placeholder={t('admin.email')}
                   autoComplete="username"
+                  className="mt-2 px-3 h-10 bg-bg-input border-border-button"
+                  {...field}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+
+        <FormField
+          control={form.control}
+          name="nickname"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel className="text-sm font-medium">
+                {t('admin.nickname')}
+              </FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={t('admin.nickname')}
+                  autoComplete="nickname"
                   className="mt-2 px-3 h-10 bg-bg-input border-border-button"
                   {...field}
                 />
@@ -123,6 +161,12 @@ function useCreateUserForm(props?: {
     return z
       .object({
         email: z.string().email({ message: t('admin.invalidEmail') }),
+        nickname: z
+          .string()
+          .trim()
+          .refine((value) => Array.from(value).length <= 100, {
+            message: t('admin.nicknameMaxLength'),
+          }),
         password: z.string().min(6, { message: t('admin.passwordMinLength') }),
         confirmPassword: z
           .string()
@@ -137,6 +181,7 @@ function useCreateUserForm(props?: {
   const form = useForm<CreateUserFormData>({
     defaultValues: {
       email: '',
+      nickname: '',
       password: '',
       confirmPassword: '',
       ...(props?.defaultValues ?? {}),

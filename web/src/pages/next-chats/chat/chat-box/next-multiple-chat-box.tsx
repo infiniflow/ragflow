@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { LargeModelFormFieldWithoutFilter } from '@/components/large-model-form-field';
 import { LlmSettingSchema } from '@/components/llm-setting-items/next';
 import {
@@ -139,10 +155,10 @@ const ChatCard = forwardRef(function ChatCard(
   const llmId = useWatch({ control: form.control, name: 'llm_id' });
 
   const { data: userInfo } = useFetchUserInfo();
-  const { data: currentDialog } = useFetchChat();
+  const { data: currentDialog, loading: chatLoading } = useFetchChat();
   const findLlmByUuid = useFindLlmByUuid(
     currentDialog?.tenant_id,
-    currentDialog?.user_id,
+    chatLoading ? null : (currentDialog?.user_id ?? null),
   );
 
   // Each card must keep its own independently selected config after the initial
@@ -221,7 +237,9 @@ const ChatCard = forwardRef(function ChatCard(
                   value={currentDialog?.tenant_id}
                 >
                   <ModelResourceAccessUserIdContext.Provider
-                    value={currentDialog?.user_id}
+                    value={
+                      chatLoading ? null : (currentDialog?.user_id ?? null)
+                    }
                   >
                     <LargeModelFormFieldWithoutFilter
                       triggerTestId="chat-detail-multimodel-card-model-select"
@@ -253,7 +271,7 @@ const ChatCard = forwardRef(function ChatCard(
             </Tooltip>
             {chatBoxIds.length > 1 && (
               <Button
-                variant="ghost"
+                variant="delete"
                 size="icon-sm"
                 disabled={isAnyBoxLoading}
                 onClick={handleRemoveChatBox}
@@ -322,8 +340,9 @@ export function MultipleChatBox({
     useCreateConversationBeforeUploadDocument();
   const { conversationId } = useGetChatSearchParams();
   const disabled = useGetSendButtonDisabled();
-  const isChannelConversation =
-    conversation.source === ChatSessionSource.ChatChannel;
+  const isReadOnlyConversation =
+    conversation.source === ChatSessionSource.ChatChannel ||
+    conversation.source === ChatSessionSource.EmbedWeb;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
 
@@ -401,8 +420,8 @@ export function MultipleChatBox({
       </div>
       <div className="px-[20%]">
         <NextMessageInput
-          disabled={disabled || isChannelConversation}
-          sendDisabled={sendDisabled || isChannelConversation}
+          disabled={disabled || isReadOnlyConversation}
+          sendDisabled={sendDisabled || isReadOnlyConversation}
           sendLoading={isAnyBoxLoading}
           value={value}
           resize="vertical"

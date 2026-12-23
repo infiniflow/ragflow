@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -27,7 +29,7 @@ import (
 // @Tags agents
 // @Produce json
 // @Param category query string true "Canvas category" Enums(dataflow,agent)
-// @Param access_user_id query string false "Resource owner user ID"
+// @Param access_user_id query string false "User ID whose accessible canvases are intersected with the current user's; defaults to the current user"
 // @Success 200 {array} service.AgentVersionCatalogItem
 // @Router /api/v1/agents/versions [get]
 func (h *AgentHandler) ListVersionCatalog(c *gin.Context) {

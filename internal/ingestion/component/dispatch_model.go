@@ -32,11 +32,20 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/permission"
+	"ragflow/internal/utility/modelcontext"
 
 	"gorm.io/gorm"
 )
+
+// groupModelFailoverCanRetry reports whether a failed model invocation should
+// flip a gp- reference's current member inactive and replay on the next
+// member. A rejected request (payload too large, unsupported parameter, HTTP
+// 4xx other than the transient 408/429 and the member-health 401/402/403)
+// would fail identically on any member, so it must not flip one.
+func groupModelFailoverCanRetry(err error) bool {
+	return err != nil && !modelModule.IsRequestRejected(err)
+}
 
 type tenantModelExtra struct {
 	MaxTokens json.RawMessage `json:"max_tokens"`
@@ -67,11 +76,13 @@ func configuredAudioModelID(setup schema.ParserSetup) string {
 	return getStringOr(setup, "llm_id", "")
 }
 
-// defaultResolveTenantModelByType resolves the current member's configured default.
-func defaultResolveTenantModelByType(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+// defaultResolveTenantModelByType resolves the user's or Tenant's configured
+// default (the authoritative *_id columns), then falls back to the system role
+// default. The legacy tenant_*_id columns are no longer read.
+func defaultResolveTenantModelByType(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 	membership, err := resolveDefaultModelMembership(ctx, db, tenantID)
 	if err != nil {
-		return nil, "", nil, 0, fmt.Errorf("load default model settings for tenant %s: %w", tenantID, err)
+		return nil, "", "", nil, 0, fmt.Errorf("load default model settings for tenant %s: %w", tenantID, err)
 	}
 	var modelID string
 	switch modelType {
@@ -90,16 +101,16 @@ func defaultResolveTenantModelByType(ctx context.Context, db *gorm.DB, tenantID 
 	case entity.ModelTypeOCR:
 		modelID = stringValue(membership.OCRID)
 	default:
-		return nil, "", nil, 0, fmt.Errorf("invalid model type: %s", modelType)
+		return nil, "", "", nil, 0, fmt.Errorf("invalid model type: %s", modelType)
 	}
 	if modelID == "" {
-		return nil, "", nil, 0, fmt.Errorf("no default %s model is set", modelType)
-	}
-	if tenantModelID := tenantModelIDByType(membership, modelType); tenantModelID != "" {
-		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, modelType, tenantModelID)
-		if err == nil {
-			return resolved.driver, resolved.model.ModelName, resolved.apiConfig, resolved.contextLength, nil
+		modelID, err = roleDefaultModelReference(ctx, db, tenantID, membership, modelType)
+		if err != nil {
+			return nil, "", "", nil, 0, fmt.Errorf("load role default %s model: %w", modelType, err)
 		}
+	}
+	if modelID == "" {
+		return nil, "", "", nil, 0, fmt.Errorf("no default %s model is set", modelType)
 	}
 	return resolveModelConfig(ctx, db, tenantID, modelType, modelID)
 }
@@ -115,7 +126,7 @@ var resolveTenantOCRModelByProvider = defaultResolveTenantOCRModelByProvider
 // trying its aliases only if the provider lookup fails. The first active OCR
 // model is resolved by ID; its resolution error is returned rather than trying
 // another model.
-func defaultResolveTenantOCRModelByProvider(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+func defaultResolveTenantOCRModelByProvider(ctx context.Context, db *gorm.DB, tenantID string, providerName string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 	provider, err := getTenantModelProviderByName(ctx, db, tenantID, providerName)
 	if err != nil {
 		// Some OCR capabilities are registered under sibling provider names
@@ -131,19 +142,19 @@ func defaultResolveTenantOCRModelByProvider(ctx context.Context, db *gorm.DB, te
 			}
 		}
 		if err != nil {
-			return nil, "", nil, 0, fmt.Errorf("tenant %s has no %s provider: %w", tenantID, providerName, err)
+			return nil, "", "", nil, 0, fmt.Errorf("tenant %s has no %s provider: %w", tenantID, providerName, err)
 		}
 	}
 	instanceDAO := dao.NewTenantModelInstanceDAO()
 	instances, err := instanceDAO.GetAllInstancesByProviderID(ctx, db, provider.ID)
 	if err != nil {
-		return nil, "", nil, 0, err
+		return nil, "", "", nil, 0, err
 	}
 	modelDAO := dao.NewTenantModelDAO()
 	for _, instance := range instances {
 		models, err := modelDAO.GetModelsByInstanceID(ctx, db, instance.ID)
 		if err != nil {
-			return nil, "", nil, 0, err
+			return nil, "", "", nil, 0, err
 		}
 		for _, model := range models {
 			if model.Status != "active" || !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) {
@@ -151,12 +162,12 @@ func defaultResolveTenantOCRModelByProvider(ctx context.Context, db *gorm.DB, te
 			}
 			resolved, err := resolveModelConfigByID(ctx, db, tenantID, entity.ModelTypeOCR, model.ID)
 			if err != nil {
-				return nil, "", nil, 0, err
+				return nil, "", "", nil, 0, err
 			}
-			return resolved.driver, resolved.model.ModelName, resolved.apiConfig, resolved.contextLength, nil
+			return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, resolved.contextLength, nil
 		}
 	}
-	return nil, "", nil, 0, fmt.Errorf("tenant %s has no active %s OCR model", tenantID, providerName)
+	return nil, "", "", nil, 0, fmt.Errorf("tenant %s has no active %s OCR model", tenantID, providerName)
 }
 
 // ocrProviderAliases returns the registered provider names that expose the
@@ -188,30 +199,6 @@ func resolveDefaultModelMembership(ctx context.Context, db *gorm.DB, tenantID st
 	return membershipDAO.GetOwnerByTenantID(ctx, db, tenantID)
 }
 
-func tenantModelIDByType(membership *entity.UserTenant, modelType entity.ModelType) string {
-	if membership == nil {
-		return ""
-	}
-	switch modelType {
-	case entity.ModelTypeChat:
-		return stringValue(membership.TenantLLMID)
-	case entity.ModelTypeEmbedding:
-		return stringValue(membership.TenantEmbdID)
-	case entity.ModelTypeRerank:
-		return stringValue(membership.TenantRerankID)
-	case entity.ModelTypeSpeech2Text:
-		return stringValue(membership.TenantASRID)
-	case entity.ModelTypeImage2Text:
-		return stringValue(membership.TenantImg2TxtID)
-	case entity.ModelTypeTTS:
-		return stringValue(membership.TenantTTSID)
-	case entity.ModelTypeOCR:
-		return stringValue(membership.TenantOCRID)
-	default:
-		return ""
-	}
-}
-
 func stringValue(value *string) string {
 	if value == nil {
 		return ""
@@ -223,71 +210,59 @@ func stringValue(value *string) string {
 // model ID or a gp- model group reference, and a reference containing "@" as
 // a provider-instance composite. Failed ID lookups never fall through to
 // composite or catalog resolution.
-func defaultResolveModelConfig(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+func defaultResolveModelConfig(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 	if !strings.Contains(modelRef, "@") {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, modelType, modelRef)
 		if err != nil {
-			return nil, "", nil, 0, err
+			return nil, "", "", nil, 0, err
 		}
-		return resolved.driver, resolved.model.ModelName, resolved.apiConfig, resolved.contextLength, nil
+		// modelID is the resolved member's tenant-model ID — the identity the
+		// failover flip retires. Group references resolve through
+		// resolveModelConfigByID, so a group member's ID is always exact.
+		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, resolved.contextLength, nil
 	}
-	return resolveModelConfigFromProviderInstance(ctx, db, tenantID, modelType, modelRef)
+	// Composite (name@instance@provider) references never resolve through a
+	// group, so there is no member identity to carry.
+	driver, modelName, apiConfig, contextLength, err := resolveModelConfigFromProviderInstance(ctx, db, tenantID, modelType, modelRef)
+	return driver, modelName, "", apiConfig, contextLength, err
 }
 
-// resolveModelConfigByRef resolves a non-composite model reference — an exact
-// tenant-model ID or a gp- model group reference — to a driver config. A group
-// reference picks the group's current active member of the requested type and
-// resolves that member by ID, so failover stays a runtime decision and a
-// member marked inactive is skipped exactly like the model factory does.
+// resolveModelConfigByRef resolves an exact tenant-model ID or a gp- group
+// reference. For a group, it tries active members in position order and returns
+// the first member the current user can use.
 func resolveModelConfigByRef(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (*resolvedModelConfig, error) {
 	if groupID, ok := common.ParseGroupModelRef(modelRef); ok {
-		member, err := transaction.PickModelFromGroup(ctx, db, groupID, modelType)
+		if err := authorizeDispatchModelGroup(ctx, db, tenantID, groupID, modelType); err != nil {
+			return nil, fmt.Errorf("authorize model group %s: %w", groupID, err)
+		}
+		members, err := transaction.ListActiveGroupMembers(ctx, db, groupID, modelType)
 		if err != nil {
-			return nil, fmt.Errorf("pick model from group %s: %w", groupID, err)
+			return nil, fmt.Errorf("list models from group %s: %w", groupID, err)
 		}
-		if member == nil {
-			return nil, fmt.Errorf("model group %s has no available model", groupID)
+		for _, member := range members {
+			if member == nil {
+				continue
+			}
+			resolved, err := resolveModelConfigByID(ctx, db, tenantID, modelType, member.ID)
+			if err == nil {
+				return resolved, nil
+			}
 		}
-		modelRef = member.ID
+		return nil, fmt.Errorf("model group %s has no usable %s model", groupID, modelType)
 	}
 	return resolveModelConfigByID(ctx, db, tenantID, modelType, modelRef)
 }
 
-// resolveModelConfigByID resolves an enrolled model within tenantID before
-// checking status or type or reading instance credentials. Missing and foreign
-// models share one public error; other database failures remain errors.
-// Query sessions preserve caller scopes without mutating the caller's Statement.
-// Instance/provider consistency and instance status are caller responsibilities.
-func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelID string) (*resolvedModelConfig, error) {
-	modelDAO := dao.NewTenantModelDAO()
-	instanceDAO := dao.NewTenantModelInstanceDAO()
-	providerDAO := dao.NewTenantModelProviderDAO()
+func lookupTenantModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (*entity.TenantModel, *entity.TenantModelProvider, error) {
+	return lookupTenantModelForDispatchEdition(ctx, db, tenantID, modelID)
+}
 
-	// Scope the lookup itself so missing and foreign models are indistinguishable
-	// before exposing status, type, instance configuration, or driver details.
-	owner, err := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
+// resolveModelConfigByID checks model access before reading instance
+// credentials; EE may resolve an authorized system-role model as well.
+func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelID string) (*resolvedModelConfig, error) {
+	modelObj, provider, err := lookupTenantModelForDispatch(ctx, db, tenantID, modelID)
 	if err != nil {
-		return nil, fmt.Errorf("resolve tenant owner for model lookup: %w", err)
-	}
-	providers := db.Session(&gorm.Session{}).Model(&entity.TenantModelProvider{}).
-		Select("id").Where("tenant_id = ? AND user_id = ?", tenantID, owner.UserID)
-	scopedDB := db.Session(&gorm.Session{}).Where("provider_id IN (?)", providers)
-	modelObj, err := modelDAO.GetByID(ctx, scopedDB, modelID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("model not found or inaccessible")
-		}
 		return nil, err
-	}
-	provider, err := providerDAO.GetByID(ctx, db, modelObj.ProviderID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("model not found or inaccessible")
-		}
-		return nil, err
-	}
-	if provider.TenantID != tenantID {
-		return nil, errors.New("model not found or inaccessible")
 	}
 	if modelObj.Status != "active" {
 		return nil, fmt.Errorf("model %q is disabled", modelID)
@@ -295,7 +270,7 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	if !entity.ModelType(modelObj.ModelType).Has(modelType) {
 		return nil, fmt.Errorf("model %q cannot be used as %s model", modelID, modelType.String())
 	}
-	instance, err := instanceDAO.GetByID(ctx, db, modelObj.InstanceID)
+	instance, err := dao.NewTenantModelInstanceDAO().GetByID(ctx, db, modelObj.InstanceID)
 	if err != nil {
 		return nil, err
 	}

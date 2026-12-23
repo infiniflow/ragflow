@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package mindmap
 
 import (
@@ -9,6 +25,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/utility"
 )
 
@@ -205,6 +222,39 @@ func TestRunRetriesInvalidJSON(t *testing.T) {
 	}
 	if len(outputs.Products) != 3 {
 		t.Fatalf("products = %d, want root, child, and relation", len(outputs.Products))
+	}
+}
+
+func TestRunReportsBatchGenerateUnit(t *testing.T) {
+	// The generation counter advances once per batch (including a batch whose
+	// JSON retries were exhausted), so it must be reported as a batch unit,
+	// not as a number of generated entities.
+	var details []runtime.ProgressDetail
+	base := runtime.WithProgressDetailCallback(t.Context(), func(_ string, d runtime.ProgressDetail) {
+		details = append(details, d)
+	})
+	ctx := runtime.BindComponentDetail(base, "mindmap")
+	_, err := Run(ctx, common.Deps{
+		Chat:     &retryChat{},
+		TenantID: "t1",
+		Progress: progress.Window{Span: 1},
+	}, common.Param{}, common.Inputs{
+		Chunks: []common.Chunk{{ID: "c1", Text: "source text"}},
+		DocID:  "d1",
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if len(details) == 0 {
+		t.Fatal("no progress detail reported")
+	}
+	for _, d := range details {
+		if d.Unit != "batch:generate" {
+			t.Fatalf("unit = %q, want batch:generate (counter tracks batches, not entities)", d.Unit)
+		}
+		if d.Total != 1 || d.Current == 0 {
+			t.Fatalf("position = %d/%d, want a batch position", d.Current, d.Total)
+		}
 	}
 }
 

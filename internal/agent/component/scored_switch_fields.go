@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -50,12 +66,9 @@ func (c *ScoredSwitchComponent) invokeFields(ctx context.Context, p scoredSwitch
 	if err != nil {
 		return nil, err
 	}
-	body, status, err := c.posterOrDefault().Post(ctx, call)
+	body, err := c.postScoringCall(ctx, call, p.APIKey)
 	if err != nil {
-		return nil, fmt.Errorf("component: ScoredSwitch: model request failed: %w", err)
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("component: ScoredSwitch: %w", statusError(status, body, p.APIKey))
+		return nil, err
 	}
 	answers, err := parseFieldsAnswers(body)
 	if err != nil {

@@ -149,7 +149,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 
 	// One generous deadline bounds the whole OCR operation (submit + poll +
 	// result download), so the poll loop below can no longer spin forever.
-	ctx, cancel := context.WithTimeout(ctx, longOpCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, paddleOCRCallTimeout(ocrConfig))
 	defer cancel()
 
 	var req *http.Request
@@ -457,4 +457,14 @@ func (p *PaddleOCRModel) ShowTask(ctx context.Context, taskID string, apiConfig 
 
 func (p *PaddleOCRModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	return nil, fmt.Errorf("%s: no such method: Decide", p.Name())
+}
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. PaddleOCR
+// keeps its compatibility credential keys; the catalog URL map is the default.
+func (p *PaddleOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	if resolved := ProviderJSONConfigValueFromAPIConfig(apiConfig,
+		"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL"); resolved != "" {
+		return resolved, nil
+	}
+	return p.baseModel.GetBaseURL(apiConfig)
 }

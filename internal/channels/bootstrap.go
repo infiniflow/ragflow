@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -33,11 +35,11 @@ import (
 )
 
 const (
-	reconcileInterval       = 10 * time.Second
-	initialStartRetryDelay  = 10 * time.Second
-	maxStartRetryDelay      = 5 * time.Minute
-	channelFinalSendTimeout = 30 * time.Second
-	channelShutdownTimeout  = 30 * time.Second
+	reconcileInterval          = 10 * time.Second
+	channelFinalSendTimeout    = 30 * time.Second
+	channelShutdownTimeout     = 30 * time.Second
+	weComFinalSendAttempts     = 3
+	weComFinalSendRetryInitial = 100 * time.Millisecond
 )
 
 type runningChannel struct {
@@ -51,16 +53,21 @@ type failedChannel struct {
 	nextRetryAt time.Time
 }
 
+type admittedChannelMessageKey struct{}
+
 type Runtime struct {
-	agentService *service.AgentService
-	mu           sync.Mutex
-	running      map[string]runningChannel
-	failed       map[string]failedChannel
-	cancel       context.CancelFunc
-	done         chan struct{}
-	stopping     bool
-	messages     sync.WaitGroup
-	statusCache  *service.ChatChannelRuntimeCache
+	completionClient *service.ChatChannelRESTClient
+	mu               sync.Mutex
+	running          map[string]runningChannel
+	failed           map[string]failedChannel
+	cancel           context.CancelFunc
+	done             chan struct{}
+	stopping         bool
+	messages         sync.WaitGroup
+	statusCache      *service.ChatChannelRuntimeCache
+
+	gatewayAttempts    int
+	gatewayNextRetryAt time.Time
 }
 
 // NewRuntime creates an empty chat-channel runtime reconciler.
@@ -72,10 +79,10 @@ func NewRuntime() *Runtime {
 	}
 }
 
-// Start launches the chat-channel runtime reconciler in the background.
-func Start(ctx context.Context, agentService *service.AgentService) (*Runtime, error) {
+// Start launches reconciliation using the API for channel execution.
+func Start(ctx context.Context, apiURL string) (*Runtime, error) {
 	channelRuntime := NewRuntime()
-	channelRuntime.agentService = agentService
+	channelRuntime.completionClient = service.NewChatChannelRESTClient(apiURL)
 	if kvrocks.IsEnabled() {
 		channelRuntime.statusCache = service.NewChatChannelRuntimeCache(kvrocks.Get().GetClient())
 	}
@@ -100,8 +107,6 @@ func (r *Runtime) Stop() {
 
 // Run reconciles configured chat channels until the context is cancelled.
 func (r *Runtime) Run(ctx context.Context) {
-	ticker := time.NewTicker(reconcileInterval)
-	defer ticker.Stop()
 	defer close(r.done)
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelShutdownTimeout)
@@ -118,10 +123,19 @@ func (r *Runtime) Run(ctx context.Context) {
 			common.Error("chat channel reconcile failed", err)
 		}
 		r.publishRuntimeSnapshots(ctx)
-		select {
-		case <-ctx.Done():
+		delay := reconcileInterval
+		r.mu.Lock()
+		if remaining := time.Until(r.gatewayNextRetryAt); remaining > 0 && remaining < delay {
+			delay = remaining
+		}
+		for _, failure := range r.failed {
+			if remaining := time.Until(failure.nextRetryAt); remaining > 0 && remaining < delay {
+				delay = remaining
+			}
+		}
+		r.mu.Unlock()
+		if !waitForContext(ctx, delay) {
 			return
-		case <-ticker.C:
 		}
 	}
 }
@@ -168,9 +182,24 @@ func (r *Runtime) Reconcile(ctx context.Context) error {
 			break
 		}
 	}
-	if err := syncWhatsAppGateway(ctx, activeWhatsApp); err != nil && activeWhatsApp {
-		common.Error("failed to sync WhatsApp gateway", err)
-		reconcileErr = fmt.Errorf("sync WhatsApp gateway: %w", err)
+	r.mu.Lock()
+	gatewayRetryPending := time.Now().Before(r.gatewayNextRetryAt)
+	r.mu.Unlock()
+	if !activeWhatsApp || !gatewayRetryPending {
+		err := syncWhatsAppGateway(ctx, activeWhatsApp)
+		r.mu.Lock()
+		if err != nil && activeWhatsApp {
+			r.gatewayAttempts++
+			r.gatewayNextRetryAt = time.Now().Add(channelRetryDelay(r.gatewayAttempts))
+		} else {
+			r.gatewayAttempts = 0
+			r.gatewayNextRetryAt = time.Time{}
+		}
+		r.mu.Unlock()
+		if err != nil && activeWhatsApp {
+			common.Error("failed to sync WhatsApp gateway", err)
+			reconcileErr = fmt.Errorf("sync WhatsApp gateway: %w", err)
+		}
 	}
 
 	now := time.Now()
@@ -185,7 +214,7 @@ func (r *Runtime) Reconcile(ctx context.Context) error {
 		}
 		if err := r.startChannel(ctx, accountID, wanted); err != nil {
 			common.Error("failed to start chat channel", err, zap.String("account_id", accountID), zap.String("channel", wanted.channel))
-			r.recordStartFailure(accountID, wanted.fingerprint, now)
+			r.recordStartFailure(accountID, wanted.fingerprint, time.Now())
 			if reconcileErr == nil {
 				reconcileErr = fmt.Errorf("failed to start chat channel %s: %w", accountID, err)
 			}
@@ -208,7 +237,7 @@ func (r *Runtime) recordStartFailure(accountID string, fingerprint string, now t
 	r.failed[accountID] = failedChannel{
 		fingerprint: fingerprint,
 		attempts:    attempts,
-		nextRetryAt: now.Add(startRetryDelay(attempts)),
+		nextRetryAt: now.Add(channelRetryDelay(attempts)),
 	}
 }
 
@@ -219,19 +248,22 @@ func (r *Runtime) clearStartFailure(accountID string) {
 	delete(r.failed, accountID)
 }
 
-// startRetryDelay returns the bounded exponential backoff for a start attempt.
-func startRetryDelay(attempts int) time.Duration {
-	if attempts < 1 {
-		attempts = 1
+// admitChannelMessage registers work before a webhook acknowledges the
+// callback, so shutdown cannot close admission after WeCom receives 200.
+func (r *Runtime) admitChannelMessage(ctx context.Context) (context.Context, func(), error) {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return ctx, nil, context.Canceled
 	}
-	delay := initialStartRetryDelay
-	for i := 1; i < attempts; i++ {
-		delay *= 2
-		if delay >= maxStartRetryDelay {
-			return maxStartRetryDelay
-		}
-	}
-	return delay
+	r.messages.Add(1)
+	r.mu.Unlock()
+	return context.WithValue(ctx, admittedChannelMessageKey{}, true), r.messages.Done, nil
+}
+
+func isChannelMessageAdmitted(ctx context.Context) bool {
+	admitted, _ := ctx.Value(admittedChannelMessageKey{}).(bool)
+	return admitted
 }
 
 type desiredChannel struct {
@@ -242,7 +274,7 @@ type desiredChannel struct {
 
 // desiredChannels loads enabled chat-channel rows and reduces them to runtime configuration.
 func desiredChannels(ctx context.Context) (map[string]desiredChannel, error) {
-	rows, err := dao.NewChatChannel().ListActive(ctx, dao.DB)
+	rows, err := dao.NewChatChannelDAO().ListActive(ctx, dao.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -281,20 +313,22 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 	if ch == nil {
 		return nil
 	}
-
-	channelService := service.NewChatChannelService()
-	if r.agentService != nil {
-		channelService = service.NewChatChannelServiceWithAgentService(r.agentService)
+	if wecom, ok := ch.(*wecomChannel); ok {
+		wecom.setMessageAdmission(r.admitChannelMessage)
 	}
+
 	ch.SetMessageHandler(func(ctx context.Context, msg core.IncomingMessage) error {
-		r.mu.Lock()
-		if r.stopping {
-			r.mu.Unlock()
-			return context.Canceled
+		if !isChannelMessageAdmitted(ctx) {
+			admittedCtx, release, err := r.admitChannelMessage(ctx)
+			if err != nil {
+				return err
+			}
+			ctx = admittedCtx
+			defer release()
 		}
-		r.messages.Add(1)
-		r.mu.Unlock()
-		defer r.messages.Done()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		outgoing := core.OutgoingMessage{ChatID: msg.ChatID, ReplyToMessageID: msg.MessageID}
 
 		// A streaming channel owns its own message lifecycle: cumulative text goes
@@ -326,7 +360,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 			}
 		}
 
-		answer, err := channelService.HandleIncomingMessage(ctx, service.ChatChannelIncomingMessage{
+		answer, err := r.completionClient.HandleIncomingMessage(ctx, service.ChatChannelIncomingMessage{
 			Channel:   msg.Channel,
 			AccountID: msg.AccountID,
 			ChatID:    msg.ChatID,
@@ -334,7 +368,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 			MessageID: msg.MessageID,
 			SenderID:  msg.SenderID,
 			Text:      msg.Text,
-		}, onDelta)
+		}, onDelta, thinkingNotifier(ctx, ch, msg))
 
 		if text != nil {
 			// Streaming updates may have been coalesced. Make the final snapshot
@@ -361,7 +395,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelFinalSendTimeout)
 		defer cancel()
 		outgoing.Text = answer
-		return ch.Send(sendCtx, outgoing)
+		return sendChannelAnswer(sendCtx, ch, outgoing)
 	})
 	if err = ch.Start(ctx); err != nil {
 		return err
@@ -372,6 +406,65 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 	common.Info("started chat channel", zap.String("channel", ch.ChannelID()), zap.String("account_id", accountID))
 	return nil
 }
+
+// thinkingPlaceholder is the interim WeCom reply posted while a completion runs.
+const thinkingPlaceholder = "🤔 开始思考..."
+
+// thinkingNotifier posts the interim "thinking" reply while the bound Chat or
+// Agent is still working. Only WeCom sends it; other channels return nil so the
+// bridge keeps a single code path.
+func thinkingNotifier(ctx context.Context, ch core.Channel, msg core.IncomingMessage) func() error {
+	if ch.ChannelID() != "wecom" {
+		return nil
+	}
+	return func() error {
+		return ch.Send(ctx, core.OutgoingMessage{
+			ChatID:           msg.ChatID,
+			Text:             thinkingPlaceholder,
+			ReplyToMessageID: msg.MessageID,
+		})
+	}
+}
+
+// sendChannelAnswer retries WeCom's final delivery without rerunning the
+// completed Chat or Agent turn. Other channels keep their existing one-shot
+// delivery behavior.
+func sendChannelAnswer(ctx context.Context, ch core.Channel, msg core.OutgoingMessage) error {
+	if ch.ChannelID() != "wecom" {
+		return ch.Send(ctx, msg)
+	}
+	delay := weComFinalSendRetryInitial
+	var err error
+	attempts := 0
+	for attempt := 1; attempt <= weComFinalSendAttempts; attempt++ {
+		attempts = attempt
+		if err = ch.Send(ctx, msg); err == nil {
+			return nil
+		}
+		if attempt == weComFinalSendAttempts || !isRetryableChannelMessageError(err) {
+			break
+		}
+		if !waitForContext(ctx, delay) {
+			break
+		}
+		delay *= 2
+	}
+	return &weComFinalSendError{attempts: attempts, err: err}
+}
+
+// weComFinalSendError marks an exhausted final-delivery retry. The turn has
+// already run, so callback redelivery must not execute it again.
+type weComFinalSendError struct {
+	attempts int
+	err      error
+}
+
+func (e *weComFinalSendError) Error() string {
+	return fmt.Sprintf("deliver WeCom answer after %d attempts: %v", e.attempts, e.err)
+}
+
+func (e *weComFinalSendError) Unwrap() error   { return e.err }
+func (e *weComFinalSendError) Retryable() bool { return false }
 
 // buildChannel constructs the platform-specific channel implementation for one chat_channel row.
 func buildChannel(accountID string, wanted desiredChannel) (core.Channel, error) {

@@ -41,8 +41,13 @@ func (dao *TenantModelDAO) DeleteByModelIDAndProviderIDAndInstanceID(ctx context
 	return result.RowsAffected, result.Error
 }
 
-func (dao *TenantModelDAO) UpdateStatusByIDAndScope(ctx context.Context, db *gorm.DB, modelID, providerID, instanceID, status string) (int64, error) {
-	result := db.WithContext(ctx).Model(&entity.TenantModel{}).Where("id = ? AND provider_id = ? AND instance_id = ?", modelID, providerID, instanceID).Update("status", status)
+func (dao *TenantModelDAO) UpdateStatusByIDsAndScope(ctx context.Context, db *gorm.DB, modelIDs []string, providerID, instanceID, status string) (int64, error) {
+	if len(modelIDs) == 0 {
+		return 0, nil
+	}
+	result := db.WithContext(ctx).Model(&entity.TenantModel{}).
+		Where("id IN ? AND provider_id = ? AND instance_id = ?", modelIDs, providerID, instanceID).
+		Update("status", status)
 	return result.RowsAffected, result.Error
 }
 
@@ -80,7 +85,8 @@ func (dao *TenantModelDAO) ListByTenantIDAndModelType(ctx context.Context, db *g
 	var models []*entity.TenantModel
 	query := db.WithContext(ctx).Model(&entity.TenantModel{}).
 		Joins("JOIN tenant_model_provider ON tenant_model_provider.id = tenant_model.provider_id").
-		Where("tenant_model_provider.tenant_id = ?", tenantID)
+		Where("tenant_model_provider.tenant_id = ?", tenantID).
+		Where("tenant_model.status = ?", "active")
 	if modelType != 0 {
 		query = query.Where("(tenant_model.model_type = 0 OR (tenant_model.model_type & ?) > 0)", modelType)
 	}
@@ -108,7 +114,7 @@ func (dao *TenantModelDAO) GetModelsByProviderIDAndInstanceIDAndModelName(ctx co
 
 func (dao *TenantModelDAO) GetByProviderIDAndInstanceIDAndModelTypeAndModelName(ctx context.Context, db *gorm.DB, providerID, instanceID string, modelType int, modelName string) (*entity.TenantModel, error) {
 	var model entity.TenantModel
-	// Use bitwise AND to match Python's bin_and(model_type) > 0 pattern.
+	// Match via bitwise AND so composite model_type bitmasks match.
 	// A model_type value of 0 (unknown type) matches no row.
 	err := db.WithContext(ctx).Where("provider_id = ? AND instance_id = ? AND model_type & ? > 0 AND model_name = ?", providerID, instanceID, modelType, modelName).First(&model).Error
 	if err != nil {
@@ -128,7 +134,6 @@ func (dao *TenantModelDAO) GetModelsByInstanceID(ctx context.Context, db *gorm.D
 }
 
 // DeleteByIDs deletes all models whose id is in the given list.
-// Mirrors Python's TenantModelService.delete_by_ids.
 func (dao *TenantModelDAO) DeleteByIDs(ctx context.Context, db *gorm.DB, ids []string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -138,7 +143,6 @@ func (dao *TenantModelDAO) DeleteByIDs(ctx context.Context, db *gorm.DB, ids []s
 }
 
 // UpdateByID updates a tenant model's model_type and extra by primary key.
-// Mirrors Python's TenantModelService.update_model.
 func (dao *TenantModelDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.TenantModel{}).Where("id = ?", id).Updates(updates).Error
 }
@@ -153,13 +157,11 @@ func (dao *TenantModelDAO) DeleteByInstanceIDs(ctx context.Context, db *gorm.DB,
 }
 
 // GetModelsByProviderIDsAndInstanceIDs returns TenantModel rows whose
-// provider_id is in providerIDs and instance_id is in instanceIDs.
-// Mirrors Python's
-// TenantModelService.get_models_by_provider_ids_and_instance_ids and is
-// used to fetch per-tenant enable/disable overrides in bulk during
-// /api/v1/models response assembly. The Go port never WRITES to
-// tenant_model, so callers must treat an empty result as "use factory
-// defaults" - see ModelProviderService.ListModelsForUserInTenant.
+// provider_id is in providerIDs and instance_id is in instanceIDs. Used
+// to fetch per-tenant enable/disable overrides in bulk during
+// /api/v1/models response assembly. This path never writes to tenant_model,
+// so callers must treat an empty result as "use factory defaults" - see
+// ModelProviderService.ListModelsForUserInTenant.
 func (dao *TenantModelDAO) GetModelsByProviderIDsAndInstanceIDs(ctx context.Context, db *gorm.DB, providerIDs, instanceIDs []string) ([]*entity.TenantModel, error) {
 	models := make([]*entity.TenantModel, 0)
 	if len(providerIDs) == 0 || len(instanceIDs) == 0 {

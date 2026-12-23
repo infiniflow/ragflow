@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -21,6 +37,7 @@ export default {
       next: 'Далее',
       create: 'Создать',
       edit: 'Редактировать',
+      configuration: 'Конфигурация',
       upload: 'Загрузить',
       english: 'Английский',
       portugueseBr: 'Португальский (Бразилия)',
@@ -195,7 +212,6 @@ export default {
       },
       sideBar: {
         messages: 'Сообщения',
-        configuration: 'Конфигурация',
       },
     },
     knowledgeList: {
@@ -310,14 +326,13 @@ export default {
       chunkMethodTab: 'Метод чанкинга',
       testResults: 'Результаты теста',
       testSetting: 'Настройки теста',
-      retrievalTesting: 'Тестирование извлечения',
+      retrievalTesting: 'Извлечение',
       retrievalTestingDescription:
-        'Проведите тест извлечения, чтобы проверить, может ли RAGFlow восстановить целевой контент для LLM.',
+        'Выполните извлечение, чтобы проверить, может ли RAGFlow восстановить целевой контент для LLM.',
       Parse: 'Парсинг',
       dataset: 'Датасет',
-      testing: 'Тестирование извлечения',
+      testing: 'Извлечение',
       files: 'файлы',
-      configuration: 'Конфигурация',
       knowledgeGraph: 'Граф знаний',
       name: 'Название',
       namePlaceholder: 'Пожалуйста, введите название!',
@@ -346,7 +361,7 @@ export default {
       noTestResultsForNotRuned:
         'Тест еще не проводился. Результаты появятся здесь.',
       testingDescription:
-        'Проведите тест извлечения, чтобы проверить, может ли RAGFlow восстановить целевой контент для LLM. Если вы изменили настройки по умолчанию, такие как вес ключевого слова или порог схожести, для достижения оптимальных результатов, имейте в виду, что эти изменения не будут сохранены автоматически. Вы должны применить их в настройках вашего чат-ассистента или в настройках компонента Retrieval агента.',
+        'Выполните извлечение, чтобы проверить, может ли RAGFlow восстановить целевой контент для LLM. Если вы изменили настройки по умолчанию, такие как вес ключевого слова или порог схожести, для достижения оптимальных результатов, имейте в виду, что эти изменения не будут сохранены автоматически. Вы должны применить их в настройках вашего чат-ассистента или в настройках компонента Retrieval агента.',
       similarityThreshold: 'Порог схожести',
       similarityThresholdTip:
         'При извлечении RAGFlow использует либо комбинацию взвешенного сходства по ключевым словам и взвешенного косинусного сходства векторов, либо, если выбрана модель реранжирования, комбинацию взвешенного сходства по ключевым словам и взвешенной оценки реранжирования. Этот параметр задает порог сходства между пользовательским запросом и чанками. Любой чанк с оценкой сходства ниже этого порога будет исключен из результатов. По умолчанию порог установлен на 20. Это означает, что будут извлекаться только чанки с оценкой гибридного сходства 20 или выше. Если вес векторного сходства установлен на 0, этот порог не применяется.',
@@ -928,9 +943,6 @@ export default {
       howUseId: 'Как использовать ID чата?',
       description: 'Описание ассистента',
       descriptionPlaceholder: 'Я чат-ассистент.',
-      useKnowledgeGraph: 'Использовать граф знаний',
-      useKnowledgeGraphTip:
-        'Использовать ли граф(ы) знаний в указанных базах знаний во время извлечения для многошагового вопросно-ответа. Когда включено, это будет включать итеративные поиски по сущностям, отношениям и чанкам отчетов сообществ, значительно увеличивая время извлечения.',
       keyword: 'Анализ ключевых слов',
       keywordTip: `LLM анализирует вопросы пользователя и извлекает ключевые слова для релевантности. Хорошо для длинных запросов, увеличивает время ответа.`,
       languageTip:
@@ -1082,8 +1094,6 @@ export default {
         'Подключите GitHub для синхронизации содержимого Pull Request и Issue для поиска.',
       airtableDescription:
         'Подключите Airtable и синхронизируйте файлы из указанной таблицы в заданном рабочем пространстве.',
-      dingtalkAITableDescription:
-        'Подключите Dingtalk AI Table и синхронизируйте записи из указанной таблицы.',
       gitlabDescription:
         'Подключите GitLab для синхронизации репозиториев, задач, merge requests и связанной документации.',
       asanaDescription:
@@ -1466,7 +1476,7 @@ export default {
         rerank: 'Rerank',
         sequence2text: 'ASR',
         tts: 'TTS',
-        image2text: 'OCR',
+        image2text: 'VLM',
         speech2text: 'ASR',
         decision: 'Decision',
       },
@@ -2125,7 +2135,7 @@ export default {
       }`,
       datatype: 'MIME тип HTTP запроса',
       insertVariableTip: `Введите / Вставьте переменные`,
-      historyVersion: 'История версий',
+      historyVersion: 'Версии',
       version: {
         created: 'Создано',
         details: 'Детали версии',
@@ -2276,7 +2286,6 @@ export default {
       parserDescription:
         'Извлекает сырой текст и структуру из файлов для последующей обработки.',
       tokenizer: 'Индексатор',
-      tokenizerRequired: 'Сначала добавьте узел индексатора',
       tokenizerDescription:
         'Преобразует текст в нужную структуру данных (например, векторные эмбеддинги для embedding-поиска) в зависимости от выбранного метода поиска.',
       splitter: 'Токен',
@@ -2285,7 +2294,7 @@ export default {
       hierarchicalMergerDescription:
         'Разбивает документы на секции по иерархии заголовков с regex для точного контроля.',
       hierarchicalMerger: 'Заголовок',
-      extractor: 'Трансформер',
+      extractor: 'Экстрактор',
       extractorDescription:
         'Использует LLM для извлечения структурированных данных из чанков — резюме, классификаций и т.д.',
       outputFormat: 'Формат вывода',
@@ -2316,8 +2325,6 @@ export default {
       // systemPrompt: 'System Prompt',
       systemPromptPlaceholder:
         'Системный промпт для анализа изображений; если пусто — используется значение по умолчанию',
-      exportJson: 'Экспорт JSON',
-      viewResult: 'Результат',
       running: 'Выполняется',
       summary: 'Сводка',
       keywords: 'Ключевые слова',

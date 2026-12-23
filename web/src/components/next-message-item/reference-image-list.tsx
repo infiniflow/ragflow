@@ -16,6 +16,7 @@
 
 import Image, { useDocumentImageUrl } from '@/components/image';
 import FileIcon from '@/components/file-icon';
+import PdfSheet from '@/components/pdf-drawer';
 import {
   Carousel,
   CarouselContent,
@@ -23,14 +24,15 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from '@/components/ui/carousel';
+import { ChunkReferenceImages } from '@/components/chunk-images';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { IReferenceChunk } from '@/interfaces/database/chat';
-import PdfDrawer from '@/pages/next-search/document-preview-modal';
 import { buildCitationDisplayMap, resolveCitationChunk } from '@/utils/chat';
 import { middleEllipsis } from '@/utils/common-util';
 import { RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, type MouseEvent } from 'react';
 import { PhotoProvider, PhotoView } from 'react-photo-view';
+import { Button } from '../ui/button';
 type IProps = {
   referenceChunks?: IReferenceChunk[] | Record<string, IReferenceChunk>;
   messageContent: string;
@@ -41,6 +43,7 @@ type ImageItem = {
   documentId: string;
   documentName: string;
   index: number;
+  chunk: IReferenceChunk;
 };
 
 const getButtonVisibilityClass = (imageCount: number) => {
@@ -63,57 +66,61 @@ const getButtonVisibilityClass = (imageCount: number) => {
  * @param documentId - The document identifier for the image
  * @param index - The display index of the image in the list
  */
-function ImagePhotoView({ id, documentId, documentName, index }: ImageItem) {
+function ImagePhotoView({
+  id,
+  documentId,
+  documentName,
+  index,
+  chunk,
+}: ImageItem) {
   const src = useDocumentImageUrl(id, documentId);
   const { visible, showModal, hideModal } = useSetModalState();
-  const previewButton = (
-    <button
-      type="button"
-      title={documentName}
-      onClick={(e) => {
-        // Prevent triggering the image fullscreen preview
-        e.stopPropagation();
-        showModal();
-      }}
-      className="absolute bottom-2 left-2 flex max-w-[calc(100%-2.5rem)] items-end gap-1 rounded-md text-[11px] leading-tight "
-    >
-      <span className="[&>img]:h-4 [&>img]:w-4 [&>svg]:h-4 [&>svg]:w-4">
-        <FileIcon id={documentId} name={documentName} width={14}></FileIcon>
-      </span>
-      <span className="truncate">{middleEllipsis(documentName, 10, 6)}</span>
-    </button>
-  );
-  const imageElement = (
-    <Image
-      id={id}
-      documentId={documentId}
-      className="h-40 w-full"
-      label={`[${index + 1}]`}
-      previewButton={previewButton}
-    />
-  );
+  const handlePreviewClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    showModal();
+  };
 
-  const wrapped = (
+  const card = (
     <div className="relative">
-      {imageElement}
-      {visible && (
-        <PdfDrawer
-          visible={visible}
-          hideModal={hideModal}
+      <div className="relative">
+        <Image
+          id={id}
           documentId={documentId}
-          chunk={{ document_name: documentName }}
-        ></PdfDrawer>
-      )}
+          className="h-40 w-full"
+          label={`[${index + 1}]`}
+        />
+      </div>
+      <Button
+        variant="secondary"
+        title={documentName}
+        onClick={handlePreviewClick}
+        className="mt-2 h-auto w-full min-w-0 justify-start whitespace-normal text-left leading-tight"
+      >
+        <span className="shrink-0 [&>img]:h-4 [&>img]:w-4 [&>svg]:h-4 [&>svg]:w-4">
+          <FileIcon id={documentId} name={documentName} width={14}></FileIcon>
+        </span>
+        <span className="min-w-0 flex-1 break-all">
+          {middleEllipsis(documentName, 10, 6)}
+        </span>
+      </Button>
     </div>
   );
 
-  // When src is not yet available, render image without PhotoView
-  // to avoid PhotoView caching an empty src that would show blank preview
-  if (!src) {
-    return wrapped;
-  }
-
-  return <PhotoView src={src}>{wrapped}</PhotoView>;
+  return (
+    <div className="relative">
+      {/* Keep the sheet outside PhotoView: portal events still bubble through
+          the React tree, so a close click inside the sheet would open preview. */}
+      {src ? <PhotoView src={src}>{card}</PhotoView> : card}
+      {visible && (
+        <PdfSheet
+          visible={visible}
+          hideModal={hideModal}
+          documentId={documentId}
+          chunk={chunk}
+        ></PdfSheet>
+      )}
+    </div>
+  );
 }
 
 function ImageCarousel({ images }: { images: ImageItem[] }) {
@@ -149,7 +156,7 @@ function ImageCarousel({ images }: { images: ImageItem[] }) {
         }}
       >
         <CarouselContent>
-          {images.map(({ id, documentId, documentName, index }) => (
+          {images.map(({ id, documentId, documentName, index, chunk }) => (
             <CarouselItem
               key={index}
               className="
@@ -165,6 +172,7 @@ function ImageCarousel({ images }: { images: ImageItem[] }) {
                 documentId={documentId}
                 documentName={documentName}
                 index={index}
+                chunk={chunk}
               ></ImagePhotoView>
             </CarouselItem>
           ))}
@@ -180,38 +188,47 @@ export function ReferenceImageList({
   referenceChunks,
   messageContent,
 }: IProps) {
-  const images = useMemo(() => {
+  const { images, cited } = useMemo(() => {
     // The marker itself selects the chunk: plain-chat numeric markers index
     // the retrieved chunks array (chip renders n + 1); agent [ID:<chunkId>]
     // markers match the chunk's own id. Either way a citation lands on its
     // own chunk regardless of the payload's retrieval order.
     const keyToPosition = buildCitationDisplayMap(messageContent);
 
-    return [...keyToPosition.entries()]
-      .map(([key, position]) => {
-        const chunk = resolveCitationChunk(referenceChunks, key);
-        if (!chunk?.image_id || !chunk?.document_id) {
-          return null;
-        }
-        return {
-          id: chunk.image_id,
-          documentId: chunk.document_id,
-          documentName: chunk.document_name,
-          index: typeof key === 'number' ? key : position,
-        } as ImageItem;
-      })
-      .filter((item): item is ImageItem => item !== null);
+    const cited: IReferenceChunk[] = [];
+    const images: ImageItem[] = [];
+    for (const [key, position] of keyToPosition) {
+      const chunk = resolveCitationChunk(referenceChunks, key);
+      if (!chunk) continue;
+      if (chunk.image_refs?.length) cited.push(chunk);
+      if (
+        !chunk.image_id ||
+        !chunk.document_id ||
+        chunk.image_refs?.some((ref) => ref.image_id === chunk.image_id)
+      )
+        continue;
+      images.push({
+        id: chunk.image_id,
+        documentId: chunk.document_id,
+        documentName: chunk.document_name,
+        index: typeof key === 'number' ? key : position,
+        chunk,
+      });
+    }
+    images.sort((a, b) => a.index - b.index);
+    return { images, cited };
   }, [messageContent, referenceChunks]);
 
-  const imageCount = images?.length || 0;
-
-  if (imageCount === 0) {
-    return <></>;
-  }
+  const imageCount = images.length;
 
   return (
-    <section className="@container w-full">
-      <ImageCarousel images={images} />
-    </section>
+    <>
+      {imageCount > 0 && (
+        <section className="@container w-full">
+          <ImageCarousel images={images} />
+        </section>
+      )}
+      <ChunkReferenceImages chunks={cited} />
+    </>
   );
 }

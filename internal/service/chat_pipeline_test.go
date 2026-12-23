@@ -37,7 +37,8 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
-	"ragflow/internal/service/graph"
+	"ragflow/internal/testutil"
+	"ragflow/internal/tokenizer"
 )
 
 // dialForTest builds a minimal *entity.Chat suitable for the
@@ -53,7 +54,6 @@ func dialForTest(llmid string) *entity.Chat {
 			"quote":            true,
 			"refine_multiturn": false,
 			"keyword":          false,
-			"use_kg":           false,
 			"toc_enhance":      false,
 		},
 		KBIDs:                  []interface{}{},
@@ -463,8 +463,7 @@ func TestDecorateAnswer_PreCheckSkipsInsertCitations(t *testing.T) {
 // --- P2 helpers ---
 
 // TestKBIDStrings_ExtractsAndFilters pins the contract of the
-// KB-id-string helper used by SQL retrieval, KG retrieval, and
-// DeepResearcher.
+// KB-id-string helper used by dataset retrieval and compiled evidence.
 func TestKBIDStrings_ExtractsAndFilters(t *testing.T) {
 	cases := []struct {
 		name string
@@ -606,10 +605,10 @@ func TestHydrateChunkVectors_NilKbinfosNoop(t *testing.T) {
 	}
 }
 
-// TestVectorSignalHelpers pins the Python parity that a zero vector is NOT
-// hydrated content: dialog_service.py:93-95 skips a chunk only when
-// `any(x for x in v)`, so a placeholder of zeros must still be queued for the
-// engine fetch. Without that, the agentic path — whose evidence chunks carry no
+// TestVectorSignalHelpers pins that a zero vector is NOT hydrated content:
+// hydration skips a chunk only when at least one element is non-zero, so a
+// placeholder of zeros must still be queued for the engine fetch. Without that,
+// the agentic path — whose evidence chunks carry no
 // `vector` key at all — left every chunk at zero similarity, and
 // insertCitations could never cite anything, so agentic answers came back with
 // no references while naive answers (real vectors inline) had them.
@@ -874,11 +873,10 @@ func TestDecorateAnswer_QuoteDisabledKeepsChunks(t *testing.T) {
 
 // --- normalizeInternetFlag / shouldUseWebSearch parity with Python ---
 
-// TestNormalizeInternetFlag_PythonParity pins the three-state return of
-// the Go port against every input shape _normalize_internet_flag accepts
-// in dialog_service.py:108-119. The key user-visible additions vs the
-// previous Go implementation are the truthy aliases "yes" / "on" / "1"
-// and the explicit falsy aliases "no" / "off" / "0" / "".
+// TestNormalizeInternetFlag_PythonParity verifies the three-state return for
+// every input shape accepted by normalizeInternetFlag, including truthy
+// aliases ("yes" / "on" / "1") and explicit falsy aliases ("no" / "off" / "0"
+// / "").
 func TestNormalizeInternetFlag_PythonParity(t *testing.T) {
 	tRue, fAlse := true, false
 	cases := []struct {
@@ -938,9 +936,8 @@ func TestNormalizeInternetFlag_PythonParity(t *testing.T) {
 }
 
 // TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet pins the two
-// conjuncts of Python's _should_use_web_search (dialog_service.py:122-126):
-// tavily_api_key must be set on prompt_config AND the internet flag must
-// normalize to explicit true.
+// conditions for enabling web search: tavily_api_key must be set on
+// prompt_config AND the internet flag must normalize to explicit true.
 func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 	svc := &ChatPipelineService{}
 	withTavily := &entity.Chat{
@@ -985,9 +982,9 @@ func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 	}
 }
 
-// --- P5 SQL retrieval parity helpers (Python use_sql alignment) ---
+// --- SQL retrieval helpers ---
 
-// TestStripISOTimestamps verifies the dialog_service.py:1309 cleanup.
+// TestStripISOTimestamps verifies ISO timestamp cleanup in rendered SQL rows.
 // The pattern `T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+Z)?\|` strips the
 // timestamp + trailing pipe; the leading pipe/space is preserved (the
 // function is meant to operate on the cell boundary). Python's
@@ -1016,8 +1013,8 @@ func TestStripISOTimestamps(t *testing.T) {
 	}
 }
 
-// TestMapColumnName exercises the map_column_name algorithm at
-// dialog_service.py:1238-1280.
+// TestMapColumnName exercises column-name mapping from SQL result columns to
+// display fields.
 func TestMapColumnName(t *testing.T) {
 	fieldMap := map[string]interface{}{
 		"title":      "Title",
@@ -1058,7 +1055,7 @@ func TestMapColumnName(t *testing.T) {
 	}
 }
 
-// TestChunkKBIDForDoc mirrors _chunk_kb_id_for_doc at dialog_service.py:56-59.
+// TestChunkKBIDForDoc verifies knowledge-base ID extraction from chunk maps.
 func TestChunkKBIDForDoc(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -1126,8 +1123,8 @@ func TestChunkKBIDForDoc(t *testing.T) {
 	}
 }
 
-// TestCleanCellValue verifies the per-cell rendering at
-// dialog_service.py:1298 (remove_redundant_spaces + replace None with space).
+// TestCleanCellValue verifies per-cell rendering (collapsing redundant spaces
+// and replacing nil/None values with a space).
 func TestCleanCellValue(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1178,8 +1175,8 @@ func TestExtractSourceColumnIndexes(t *testing.T) {
 	}
 }
 
-// TestBuildChunkFetchSQL verifies the WHERE-clause extraction and SQL
-// construction at dialog_service.py:1321-1331.
+// TestBuildChunkFetchSQL verifies WHERE-clause extraction and chunk-fetch SQL
+// construction.
 func TestBuildChunkFetchSQL(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -1300,7 +1297,7 @@ func TestExpectedDocNameColumn(t *testing.T) {
 	}
 }
 
-// TestIsAggregateSQL matches the regex from dialog_service.py:974.
+// TestIsAggregateSQL verifies aggregate SQL detection.
 func TestIsAggregateSQL(t *testing.T) {
 	cases := []struct {
 		sql  string
@@ -1368,7 +1365,7 @@ func TestFetchAggregateChunks_SkipsInfinityMultiKB(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		"docnm", []string{"kb_a", "kb_b"},
+		"docnm", []*entity.Knowledgebase{{ID: "kb_a"}, {ID: "kb_b"}},
 	)
 	if chunks != nil || docAggs != nil {
 		t.Errorf("expected nil chunks/docAggs on Infinity multi-KB, got %v / %v", chunks, docAggs)
@@ -1393,7 +1390,7 @@ func TestFetchAggregateChunks_SingleKBSuccess(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		"docnm_kwd", []string{scopeAllowedKB},
+		"docnm_kwd", []*entity.Knowledgebase{{ID: scopeAllowedKB}},
 	)
 	if len(chunks) != 3 {
 		t.Fatalf("chunks len = %d, want 3", len(chunks))
@@ -1425,7 +1422,7 @@ func TestFetchAggregateChunks_NoWhereClause(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t",
-		"docnm_kwd", []string{"kb_a"},
+		"docnm_kwd", []*entity.Knowledgebase{{ID: "kb_a"}},
 	)
 	if chunks != nil || docAggs != nil {
 		t.Errorf("expected nil on no-WHERE, got %v / %v", chunks, docAggs)
@@ -1446,7 +1443,7 @@ func TestFetchAggregateChunks_RunSQLError(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		"docnm_kwd", []string{scopeAllowedKB},
+		"docnm_kwd", []*entity.Knowledgebase{{ID: scopeAllowedKB}},
 	)
 	if !called {
 		t.Fatal("expected the secondary query to execute")
@@ -1749,8 +1746,8 @@ func TestKnowledgeTokenBudgetSubtractsTemplateCitationAndReserve(t *testing.T) {
 	s := NewChatPipelineService()
 	template := "You are a helpful assistant. Answer from the knowledge base.\n{knowledge}"
 	kwargs := map[string]interface{}{"knowledge": strings.Repeat("caller knowledge ", 500)}
-	templateTokens := graph.NumTokensFromString("You are a helpful assistant. Answer from the knowledge base.\n ")
-	citationTokens := graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	templateTokens := tokenizer.NumTokensFromString("You are a helpful assistant. Answer from the knowledge base.\n ")
+	citationTokens := tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	if got, want := s.knowledgeTokenBudget(32768, template, kwargs, true, 4096), 32768-templateTokens-citationTokens-4096; got != want {
 		t.Errorf("quoted budget = %d, want %d", got, want)
 	}
@@ -1776,7 +1773,7 @@ func TestKnowledgeTokenBudgetSplitsAcrossKnowledgeInsertions(t *testing.T) {
 		{"two placeholders", "Answer from the knowledge base.\n{knowledge}\nAgain:\n{knowledge}", "Answer from the knowledge base.\n \nAgain:\n ", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want := (32768 - graph.NumTokensFromString(tc.rendered) - 4096) / tc.insertions
+			want := (32768 - tokenizer.NumTokensFromString(tc.rendered) - 4096) / tc.insertions
 			if got := s.knowledgeTokenBudget(32768, tc.template, nil, false, 4096); got != want {
 				t.Errorf("budget = %d, want %d", got, want)
 			}
@@ -1791,7 +1788,7 @@ func TestKBPromptKeepsNoPassageWithoutBudget(t *testing.T) {
 		{"content_with_weight": "The amendment takes effect next year.", "docnm_kwd": "b.pdf"},
 	}}
 	for _, budget := range []int{0, -1} {
-		if got := s.kbPrompt(kbinfos, budget); len(got) != 0 {
+		if got := s.kbPrompt(kbinfos, budget, budget); len(got) != 0 {
 			t.Errorf("kbPrompt(budget %d) kept %d passages, want none", budget, len(got))
 		}
 	}
@@ -1810,7 +1807,7 @@ func TestEmptyResponseReferenceOmitsChunksOutsideThePrompt(t *testing.T) {
 		"doc_aggs": []interface{}{map[string]interface{}{"doc_id": "d1", "doc_name": "a.pdf", "count": 1}},
 	}
 	budget := s.knowledgeTokenBudget(100, strings.Repeat("word ", 200), nil, true, 25)
-	knowledges := s.kbPrompt(retrieved, budget)
+	knowledges := s.kbPrompt(retrieved, budget, budget)
 	if !emptyResponseApplies(len(knowledges), "", false) {
 		t.Fatalf("budget %d kept %d passages, want the fallback to apply", budget, len(knowledges))
 	}
@@ -1852,7 +1849,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 	if kwargs == nil {
 		kwargs = map[string]interface{}{}
 	}
-	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve))
+	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve), window)
 	if len(knowledges) == 0 || len(knowledges) == len(chunks) {
 		t.Fatalf("kept %d of %d passages; the retrieval must be cut by the budget", len(knowledges), len(chunks))
 	}
@@ -1862,7 +1859,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 		{"role": "user", "content": "Which budget amendments did the regional council approve this year?"},
 	}
 	used, _ := s.messageFitIn(messages, int(float64(window)*0.95))
-	citation := graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	citation := tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	if _, _, err := clampChatConfigMaxTokens(cfg, window, used+citation); err != nil {
 		t.Fatalf("full-window retrieval left no completion room: %v", err)
 	}
@@ -1884,7 +1881,7 @@ func TestFullWindowRetrievalKeepsModelMaxOutputReserve(t *testing.T) {
 func TestFullWindowRetrievalKeepsReserveWithLargePromptParameter(t *testing.T) {
 	const template = "You are a helpful assistant. Answer from the knowledge base.\nCase file:\n{case_file}\n{knowledge}"
 	params := map[string]interface{}{"case_file": strings.Repeat("The applicant filed an appeal against the permit decision. ", 600)}
-	if tokens := graph.NumTokensFromString(params["case_file"].(string)); tokens < 4000 {
+	if tokens := tokenizer.NumTokensFromString(params["case_file"].(string)); tokens < 4000 {
 		t.Fatalf("case_file is %d tokens, want a parameter of several thousand", tokens)
 	}
 	if room := fillWindowAndClamp(t, 32768, &modelModule.ChatConfig{}, 0, template, params); room < defaultCompletionReserve {
@@ -1991,6 +1988,23 @@ func TestAsyncChatEmptyResponseQuoteDisabled(t *testing.T) {
 	}
 }
 
+func TestTurnUsageCacheHit(t *testing.T) {
+	for _, cached := range []*int{nil, new(0), new(48)} {
+		raw, err := json.Marshal(TurnUsage{PromptTokens: 64, CachedInputTokens: cached})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var usage map[string]int
+		if err := json.Unmarshal(raw, &usage); err != nil {
+			t.Fatal(err)
+		}
+		value, reported := usage["cached_input_tokens"]
+		if reported != (cached != nil) || cached != nil && value != *cached {
+			t.Fatalf("unexpected cache count in %s", raw)
+		}
+	}
+}
+
 // TestThinkEventWireKeys pins the JSON keys of a fully populated step: they ARE
 // the client contract (the SSE `think_event` field), so renaming or dropping a tag
 // breaks every client while neither the compiler nor any Go caller notices.
@@ -2003,6 +2017,7 @@ func TestThinkEventWireKeys(t *testing.T) {
 	// Every field populated: with `omitempty` on all but Kind and Summary, that is
 	// what makes the whole key set appear.
 	full := ThinkEvent{
+		CallID:     "c1",
 		Kind:       "tool_result",
 		Stage:      "Function tool",
 		Tool:       "retrieve",
@@ -2013,11 +2028,12 @@ func TestThinkEventWireKeys(t *testing.T) {
 		Results:    3,
 		Documents:  2,
 		Sources:    []string{"c1", "c2"},
-		DurationMS: 12,
+		DurationMS: new(int64(12)),
+		ExitCode:   new(0),
 		Summary:    "The retrieve tool returned 3 results from 2 documents.",
 	}
 	want := []string{
-		"args", "cause", "documents", "duration_ms", "kind", "reason",
+		"args", "call_id", "cause", "documents", "duration_ms", "exit_code", "kind", "reason",
 		"results", "sources", "stage", "status", "summary", "tool",
 	}
 	if got := thinkEventWireKeys(t, full); strings.Join(got, ",") != strings.Join(want, ",") {
@@ -2063,7 +2079,7 @@ func thinkEventWireKeys(t *testing.T, ev ThinkEvent) []string {
 func setupChatPipelineToolSupportTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -2278,6 +2294,19 @@ func TestResolveReasoningLevelReadsAgenticLevel(t *testing.T) {
 	}
 }
 
+// TestEngineLevelsPinTheFrontendContract pins the engine level numbers: a
+// mismatch means the UI and this package disagree on which number means which
+// engine (mode 5 smart-reasoning, mode 8 Codex; the values message-input/next.tsx
+// sends).
+func TestEngineLevelsPinTheFrontendContract(t *testing.T) {
+	if reasoningLevelAgentic != 5 {
+		t.Fatalf("reasoningLevelAgentic = %d, want 5 (the level message-input/next.tsx sends)", reasoningLevelAgentic)
+	}
+	if reasoningLevelCodex != 8 {
+		t.Fatalf("reasoningLevelCodex = %d, want 8 (message-input/next.tsx)", reasoningLevelCodex)
+	}
+}
+
 // TestQuoteEnabledNeedsBothSourcesToAgree pins the effective citation setting:
 // the request and the dialog each get a veto, and an absent setting on either
 // side leaves citations on.
@@ -2312,36 +2341,97 @@ func TestQuoteEnabledNeedsBothSourcesToAgree(t *testing.T) {
 	}
 }
 
-// TestAgenticDispatchRequiresKnowledgeBaseScope pins that the agentic branch is
-// unreachable without a knowledge base.
+// TestSelectAgenticEngine pins the engine dispatch: which agentic engine a turn
+// runs on, from the reasoning level alone. Mode 5 is unreachable without a
+// knowledge base; mode 8 is reachable with or without one.
 //
-// The agent resolves a citation against an explicit kb_id scope, and
-// buildBoolQueryFromCondition drops that term when the scope is empty — so an
-// agentic turn on a KB-less dialog would resolve a cited chunk out of ANY KB in
-// the tenant. The dispatch therefore falls through instead of running the agent
-// with an unbounded scope, which keeps the empty-scope query unconstructible
-// rather than trusting each retrieval path to defend itself.
-func TestAgenticDispatchRequiresKnowledgeBaseScope(t *testing.T) {
+// Mode 5 resolves citations against an explicit kb_id scope, and
+// buildBoolQueryFromCondition drops that term when the scope is empty — so a turn
+// on a KB-less dialog would resolve a cited chunk out of ANY KB in the tenant. The
+// dispatch therefore falls through for it instead of running an engine with an
+// unbounded scope, keeping the empty-scope query unconstructible rather than trusting
+// each retrieval path to defend itself. mode 8 instead lets Codex converse without a
+// KB and makes the MCP retrieval tools error on a no-scope call (see the mode 8 plan).
+//
+// It calls the production selector rather than re-deriving it: an earlier version of
+// this test mirrored the condition, which would have kept passing while the real
+// branch said something else.
+func TestSelectAgenticEngine(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		hasKBs bool
-		kwargs map[string]interface{}
-		want   bool
+		name     string
+		level    int
+		hasKBs   bool
+		hasLayer bool
+		want     agenticEngine
 	}{
-		{"agentic level with KBs", true, map[string]interface{}{"reasoning": reasoningLevelAgentic}, true},
-		{"agentic level without KBs", false, map[string]interface{}{"reasoning": reasoningLevelAgentic}, false},
-		{"explicit agent_mode without KBs", false, map[string]interface{}{"agent_mode": "smart-reasoning"}, false},
-		{"explicit agent_mode with KBs", true, map[string]interface{}{"agent_mode": "smart-reasoning"}, true},
-		{"no selection without KBs", false, map[string]interface{}{"reasoning": 0}, false},
+		{"agentic level with KBs", reasoningLevelAgentic, true, false, engineAgenticRAG},
+		{"agentic level without KBs", reasoningLevelAgentic, false, false, ""},
+		// mode 8 (Codex) is exempt from the KB gate: Codex can converse without a
+		// KB, and its MCP retrieval tools error on a no-scope call rather than
+		// querying an unbounded scope.
+		{"codex level with KBs", reasoningLevelCodex, true, false, engineCodex},
+		{"codex level without KBs", reasoningLevelCodex, false, false, engineCodex},
+		// The depth levels stay on the regular pipeline: they select a harness
+		// mode, not an engine.
+		{"harness depth with KBs", 3, true, false, ""},
+		{"harness depth without KBs", 4, false, false, ""},
+		{"off with KBs", 0, true, false, ""},
+		{"off without KBs", 0, false, false, ""},
+		// A level above the ladder (a future level, or a stale client) must not be
+		// read as "deeper"; nothing above 7 exists and nothing below 0 does.
+		{"above the ladder", 9, true, false, ""},
+		{"below the ladder", -1, true, false, ""},
+		// A bound knowledge layer replaces the corpus scope: the turn has exactly
+		// one way to be answered, so mode 5 runs even with no KB and even when the
+		// request asked for nothing. With KBs it runs in guide mode; the naive
+		// pipeline never reads the layer, so falling through would make the
+		// setting silently ineffective.
+		{"knowledge layer without KBs", reasoningLevelAgentic, false, true, engineAgenticRAG},
+		{"knowledge layer without KBs and no level", 0, false, true, engineAgenticRAG},
+		{"knowledge layer with KBs and no level", 0, true, true, engineAgenticRAG},
+		{"knowledge layer with KBs and a harness depth", 3, true, true, engineAgenticRAG},
+		// Codex still wins: the knowledge layer does not override an explicit
+		// mode-8 request.
+		{"knowledge layer with codex level", reasoningLevelCodex, false, true, engineCodex},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Mirrors the guard in AsyncChat's agentic branch.
-			_, byMode := tc.kwargs["agent_mode"].(string)
-			byLevel := resolveReasoningLevel(tc.kwargs, nil) == reasoningLevelAgentic
-			dispatches := (byMode || byLevel) && tc.hasKBs
-			if dispatches != tc.want {
-				t.Errorf("dispatches to agentic = %v, want %v (byMode=%v byLevel=%v hasKBs=%v)",
-					dispatches, tc.want, byMode, byLevel, tc.hasKBs)
+			if got := selectAgenticEngine(tc.level, tc.hasKBs, tc.hasLayer); got != tc.want {
+				t.Errorf("selectAgenticEngine(%d, %v, %v) = %q, want %q",
+					tc.level, tc.hasKBs, tc.hasLayer, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAgentModeIsNotASelector pins the removal: an `agent_mode` kwarg — the
+// parameter the API used to carry — must no longer choose an engine. Only the
+// reasoning level does, so a client that still sends one gets the level's engine,
+// and a client that sends ONLY agent_mode gets the plain pipeline.
+func TestAgentModeIsNotASelector(t *testing.T) {
+	chat := &entity.Chat{TenantID: "t1", KBIDs: []any{"kb1"}}
+	for _, tc := range []struct {
+		name   string
+		kwargs map[string]interface{}
+		want   agenticEngine
+	}{
+		{
+			"a mode-5 agent_mode alone selects nothing",
+			map[string]interface{}{"agent_mode": "smart-reasoning"},
+			"",
+		},
+		{
+			"the level wins and the stale kwarg is ignored",
+			map[string]interface{}{"agent_mode": "smart-reasoning", "reasoning": 5},
+			engineAgenticRAG,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := selectAgenticEngine(
+				resolveReasoningLevel(tc.kwargs, map[string]interface{}(chat.PromptConfig)),
+				true,
+				false)
+			if got != tc.want {
+				t.Errorf("dispatch = %q, want %q", got, tc.want)
 			}
 		})
 	}

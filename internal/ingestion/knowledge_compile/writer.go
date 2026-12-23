@@ -12,15 +12,16 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -32,14 +33,13 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
-	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
+
 	"ragflow/internal/tokenizer"
 )
 
 // Writer persists dataset-level merged products and removes them on document
-// deletion (§11.7).
+// deletion.
 type Writer interface {
 	// WriteMerged upserts the dataset-level merged products (available_int=1).
 	WriteMerged(ctx context.Context, tenant, kb string, products []kccommon.Product) error
@@ -101,10 +101,31 @@ type StructureBucket struct {
 	SourceDocIDs   []string // union of source doc ids
 	SourceChunkIDs []string // union of source chunk ids
 	Vector         []float32
-	VecCount       int    // number of vectors folded into Vector (for true mean)
-	FromEntity     string // relation only
-	ToEntity       string // relation only
-	// CompileKwd is the canonical knowledge compilation kind for this bucket.
+	VecCount       int // number of vectors folded into Vector (for true mean)
+	// Attr is the union of the rows' declared datatype attributes, keyed by
+	// attribute name, written to the row's `attr` json column (entity buckets
+	// only). A dataset row IS the folded instance, so a reader asking at dataset
+	// scope — the default scope of the instance views — must still see the
+	// values the doc rows hold; without the fold the dataset row carries no
+	// attributes at all and the class panel shows an empty attribute set.
+	Attr map[string]any
+	// Contract is the folded execution contract of an action bucket; the zero
+	// value (all fields missing) for every other bucket. It is a column of its
+	// own rather than an attribute because the two need opposite merge rules:
+	// attributes let the newest extraction win, while a contract value is only
+	// overwritten when the new extraction brought a quote for it.
+	Contract   common.ActionContract
+	FromEntity string // relation only
+	ToEntity   string // relation only
+	// FromType / ToType are the endpoint classes of a relation (from_type_kwd /
+	// to_type_kwd). They are what the class-level ontology graph is drawn and
+	// counted from, so a relation row without them cannot be placed on it.
+	FromType string // relation only
+	ToType   string // relation only
+	// CompileKwd is the canonical knowledge compilation kind for this bucket:
+	// structureCompileKind normalizes it through types.CanonicalCompilationKind,
+	// so distinct spellings of one structure never collide in a dataset
+	// namespace.
 	CompileKwd string
 	// TemplateID is the compilation template id (compilation_template_ids[0]) that
 	// produced this bucket. Stamped on the dataset row so read/delete paths can
@@ -112,7 +133,11 @@ type StructureBucket struct {
 	TemplateID string
 	// TemplateKind identifies the producing template and determines CompileKwd.
 	TemplateKind string
-	// RelationType is the relation type ( default "related"), persisted as
+	// TemplateVersion is the published model version that extracted the folded
+	// rows (0 when the template was never published). It is what lets a reader
+	// see that a dataset row predates the model version now in force.
+	TemplateVersion int
+	// RelationType is the relation type ("related" by default), persisted as
 	// relation_type_kwd and part of the relation bucket/ID identity.
 	RelationType string
 	// MentionCount is the entity mention count (mention_count_int); 0 when unset.
@@ -120,14 +145,21 @@ type StructureBucket struct {
 }
 
 // engineWriter persists dataset-level merged products through the injected
-// DocEngine (§11.7). The engine is wired by the server assembly point (see
+// DocEngine. The engine is wired by the server assembly point (see
 // WithDocEngine); the storage schema lives behind the engine abstraction
 // rather than in this package. A writer without an engine fails fast instead
 // of silently reporting successful writes.
 type engineWriter struct {
-	eng           engine.DocEngine
-	db            *gorm.DB
-	commitService pageCommitter
+	eng engine.DocEngine
+	db  *gorm.DB
+	// pageVersionRecorder is the edition's wiki page history recorder. Nil lets
+	// versionRecorder() ask the build; tests may inject a fake.
+	pageVersionRecorder pageVersionRecorder
+	// artifactVersionRecorder and artifactRemovalRecorder keep the history of the
+	// dataset-level compiled rows a merge writes and retracts. Nil falls back to
+	// the build's recorders (see artifact_version.go); tests may inject fakes.
+	artifactVersionRecorder ArtifactVersionRecorder
+	artifactRemovalRecorder ArtifactRemovalRecorder
 	// resolveLanguage returns the dataset language the dataset-level rows are
 	// tokenized with; nil reads it from the dataset row via db, defaulting to
 	// English when db is nil.
@@ -151,10 +183,6 @@ func (w engineWriter) datasetTokenizer(ctx context.Context, kb string) (tokenize
 	return tokenizer.New(language), nil
 }
 
-type pageCommitter interface {
-	RecordPageEdit(context.Context, file.PageEditCommitInput) (*entity.FileCommit, error)
-}
-
 func (w engineWriter) DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -164,11 +192,202 @@ func (w engineWriter) DeleteMergedWikiPages(ctx context.Context, tenant, kb stri
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	// The pages are named before they go: a delete leaves nothing behind to say
+	// which page it was. The enterprise page history records them first; the
+	// community build has no recorder and skips this.
+	if recorder := w.versionRecorder(); recorder != nil {
+		recorder.RecordRemovals(ctx, tenant, kb, ids, pageRemovalByCompilation)
+	}
 	_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 		"id": ids, "kb_id": kb, "available_int": 1, "scope_kwd": "dataset", "type_kwd": compileKwdWikiPage,
 	}, baseName, kb)
 	return err
 }
+
+var wikiMarkdownLink = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+
+// removeMergedWikiLinksToPages turns links to deleted dataset pages into plain
+// text and removes the corresponding graph metadata from the surviving pages.
+func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, kb string, pages []kccommon.Product) error {
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
+	if len(pages) == 0 {
+		return nil
+	}
+	deleted := make(map[string]struct{}, len(pages))
+	for _, page := range pages {
+		slug := strings.TrimSpace(kccommon.MetaString(page.Meta, "slug"))
+		if slug != "" {
+			slug = normalizeWikiLinkSlug(slug)
+			deleted[slug] = struct{}{}
+			if lastSlash := strings.LastIndexByte(slug, '/'); lastSlash >= 0 {
+				deleted[slug[lastSlash+1:]] = struct{}{}
+			}
+		}
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+
+	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	lexicalFields := kccommon.WikiPageUsesLexicalFields(w.eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
+	targets := make([]string, 0, len(deleted))
+	for slug := range deleted {
+		targets = append(targets, slug)
+	}
+	sort.Strings(targets)
+	selectFields := []string{
+		"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
+		"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
+		"outlinks_kwd", "related_kb_pages_kwd",
+	}
+	if lexicalFields {
+		selectFields = append(selectFields, "title_tks", "title_sm_tks", "content_ltks", "content_sm_ltks")
+	}
+	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+		for {
+			result, err := w.eng.Search(ctx, &types.SearchRequest{
+				IndexNames: []string{baseName},
+				KbIDs:      []string{kb},
+				Filter: map[string]interface{}{
+					"type_kwd":      compileKwdWikiPage,
+					"available_int": 1,
+					"kb_id":         kb,
+					field:           targets,
+				},
+				SelectFields: selectFields,
+				Limit:        1000,
+			})
+			if err != nil {
+				return err
+			}
+			if result == nil || len(result.Chunks) == 0 {
+				break
+			}
+			for _, row := range result.Chunks {
+				id := kccommon.MetaString(row, "id")
+				if id == "" {
+					return fmt.Errorf("remove links to deleted Wiki page: matching row has no id")
+				}
+				update := make(map[string]interface{})
+				if content := kccommon.MetaString(row, "content_with_weight"); content != "" {
+					if rewritten := unlinkWikiMarkdown(content, kb, deleted); rewritten != content {
+						update["content_with_weight"] = rewritten
+					}
+				}
+				for _, linkField := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+					links := kccommon.MetaStringSlice(row, linkField)
+					filtered := make([]string, 0, len(links))
+					for _, link := range links {
+						if _, isDeleted := deleted[normalizeWikiLinkSlug(link)]; !isDeleted {
+							filtered = append(filtered, link)
+						}
+					}
+					if len(filtered) != len(links) {
+						update[linkField] = filtered
+					}
+				}
+				if len(update) == 0 {
+					return fmt.Errorf("remove links to deleted Wiki page: search matched %s but found no matching link", id)
+				}
+				if lexicalFields {
+					sources := kccommon.WikiPageLexicalSources(update, row)
+					if err := kccommon.PopulateWikiPageLexicalFields(tok, update, sources); err != nil {
+						return err
+					}
+				}
+				if err := w.eng.UpdateChunks(ctx, map[string]interface{}{"id": id, "kb_id": kb}, update, baseName, kb); err != nil {
+					return fmt.Errorf("remove links to deleted Wiki page from %s: %w", id, err)
+				}
+				if recorder := w.versionRecorder(); recorder != nil {
+					oldContent := kccommon.MetaString(row, "content_with_weight")
+					newContent, _ := update["content_with_weight"].(string)
+					if newContent == "" {
+						newContent = oldContent
+					}
+					page := kccommon.Product{
+						ID: id, DocID: kb, TenantID: tenant, Variant: kccommon.VariantWiki, Merged: true,
+						Content: newContent,
+						Meta: map[string]any{
+							"kind":             "page",
+							"slug":             kccommon.MetaString(row, "slug_kwd"),
+							"title":            kccommon.MetaString(row, "title_kwd"),
+							"page_type":        types.WikiPageCategory(row),
+							"topic":            kccommon.MetaString(row, "topic_kwd"),
+							"summary":          kccommon.MetaString(row, "summary_with_weight"),
+							"entity_names":     kccommon.MetaStringSlice(row, "entity_names_kwd"),
+							"source_doc_ids":   kccommon.MetaStringSlice(row, "source_doc_ids"),
+							"source_chunk_ids": kccommon.MetaStringSlice(row, "source_chunk_ids"),
+							"outlinks":         updateOrExisting(update, row, "outlinks_kwd"),
+							"related_kb_pages": updateOrExisting(update, row, "related_kb_pages_kwd"),
+						},
+					}
+					recorder.RecordGenerated(ctx, kb, []kccommon.Product{page}, map[string]string{id: oldContent})
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func updateOrExisting(update map[string]interface{}, row map[string]any, field string) any {
+	if value, exists := update[field]; exists {
+		return value
+	}
+	return row[field]
+}
+
+func unlinkWikiMarkdown(content, kb string, deleted map[string]struct{}) string {
+	return wikiMarkdownLink.ReplaceAllStringFunc(content, func(match string) string {
+		parts := wikiMarkdownLink.FindStringSubmatch(match)
+		if len(parts) != 3 {
+			return match
+		}
+		target := wikiArtifactTarget(parts[2], kb)
+		if _, isDeleted := deleted[target]; isDeleted {
+			return parts[1]
+		}
+		return match
+	})
+}
+
+func wikiArtifactTarget(href, kb string) string {
+	parsed, err := url.Parse(href)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(parsed.EscapedPath(), "/"), "/")
+	if len(parts) < 4 || parts[0] != "artifact" || parts[1] != kb {
+		return ""
+	}
+	target, err := url.PathUnescape(strings.Join(parts[2:], "/"))
+	if err != nil {
+		return ""
+	}
+	return normalizeWikiLinkSlug(target)
+}
+
+func normalizeWikiLinkSlug(slug string) string {
+	slug = strings.Trim(strings.TrimSpace(slug), "/")
+	slug = strings.ReplaceAll(slug, "_", "-")
+	return strings.ToLower(slug)
+}
+
+// Comments put on the commits that record a page leaving the dataset. They are
+// what tells a removal apart from an edit in the page history.
+const (
+	pageRemovalByCompilation = "Removed by artifact compilation"
+	pageRemovalByDocDelete   = "Removed because its source document was deleted"
+)
 
 // datasetStructureSupported reports whether the running doc engine can filter
 // the dataset-structure fields (type_kwd + scope_kwd + raw
@@ -176,7 +395,7 @@ func (w engineWriter) DeleteMergedWikiPages(ctx context.Context, tenant, kb stri
 // OpenSearch support them today; OceanBase/SeekDB/SereneDB have explicit schemas that lack
 // these filter keys and would reject the query or silently drop unknown fields.
 // The guard is checked at every dataset-structure write/delete/rebuild entry so
-// those engines never leave partial state or hit an unknown-filter error (plan §5).
+// those engines never leave partial state or hit an unknown-filter error.
 // It reads the engine injected via engineWriter.eng rather than the process
 // global, so the dependency is explicit.
 func (w engineWriter) datasetStructureSupported() bool {
@@ -213,17 +432,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		return nil
 	}
 	var existingWikiPageContent map[string]string
-	canRecordWikiCommits := w.commitService != nil
-	if canRecordWikiCommits {
+	recorder := w.versionRecorder()
+	if recorder != nil {
 		var err error
-		existingWikiPageContent, err = w.loadWikiPageContent(ctx, tenant, kb, products)
+		existingWikiPageContent, err = recorder.ExistingContent(ctx, tenant, kb, products)
 		if err != nil {
 			// The compiled page write must not fail because the audit lookup is
 			// unavailable. Skip auditing this batch rather than recording an
 			// incorrect add commit for a page whose old content is unknown.
 			common.Warn("knowledge_compile: failed to load Wiki page content for version history",
 				zap.String("kb_id", kb), zap.Error(err))
-			canRecordWikiCommits = false
+			recorder = nil
 		}
 	}
 	// Dataset-level telemetry: break the merged set down by compile_kwd so a
@@ -231,8 +450,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// received any wiki_page products" (generation/merge bug) rather than
 	// "received then dropped" (downstream delete bug).
 	byKwd := map[string]int{}
+	hasWikiPage := false
 	for _, p := range products {
 		byKwd[compileKwdForVariant(p.Variant)]++
+		hasWikiPage = hasWikiPage || wikiProductRowType(p) == compileKwdWikiPage
 	}
 	common.Info("knowledge_compile: WriteMerged dataset-level products",
 		zap.String("kb_id", kb),
@@ -245,10 +466,20 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	// Source-tracing fields (tasks/2026-08-07-wiki-duplicates-research.md §5.1):
-	// one runID + inputHash + timestamp per WriteMerged call, shared by every
-	// shard, so rows from the same execution share plan_kwd and reruns of the
-	// same plan share input_hash_kwd.
+	// ES and OpenSearch index pre-tokenized fields. Infinity analyzes the raw
+	// title and body itself and maps the logical title fields to one column.
+	lexicalFields := hasWikiPage && kccommon.WikiPageUsesLexicalFields(eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
+	// Source-tracing fields: one runID + inputHash + timestamp per WriteMerged
+	// call, shared by every shard, so rows from the same execution share
+	// plan_kwd and reruns of the same plan share input_hash_kwd.
 	now := time.Now()
 	runID := common.GenerateUUID()
 	inputHash := mergedInputHash(products)
@@ -274,17 +505,28 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// Shard the rows and drive the inserts through the shared global pool
 	// (docengine-bounded) instead of one monolithic InsertChunks call.
 	jobs := make([]CompilerJob, 0, (len(products)+writeMergedBatchSize-1)/writeMergedBatchSize)
+	// Build every shard before submitting inserts. A tokenizer failure is a
+	// preparation error and must not leave sibling shards partly written.
+	// Keep the prepared rows for the history recorder after all inserts succeed.
+	written := make([][]map[string]interface{}, 0, cap(jobs))
 	for start := 0; start < len(products); start += writeMergedBatchSize {
 		end := start + writeMergedBatchSize
 		if end > len(products) {
 			end = len(products)
 		}
 		batch := products[start:end]
-		jobs = append(jobs, func() error {
-			chunks := make([]map[string]interface{}, 0, len(batch))
-			for _, p := range batch {
-				chunks = append(chunks, mergedChunkMap(tenant, kb, runID, inputHash, now, p))
+		chunks := make([]map[string]interface{}, 0, len(batch))
+		for _, p := range batch {
+			row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
+			if lexicalFields && row["type_kwd"] == compileKwdWikiPage {
+				if err := kccommon.PopulateWikiPageLexicalFields(tok, row, kccommon.WikiPageLexicalSources(row, nil)); err != nil {
+					return err
+				}
 			}
+			chunks = append(chunks, row)
+		}
+		written = append(written, chunks)
+		jobs = append(jobs, func() error {
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
 			// compile_kwd=wiki_page (vs the WriteMerged stats that only reflect
 			// the in-memory Variant). If this shows wiki_page but ES returns "",
@@ -304,177 +546,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	if err := runCompilerJobs(ctx, jobs); err != nil {
 		return err
 	}
-	if canRecordWikiCommits {
-		w.recordWikiPageCommits(ctx, kb, products, existingWikiPageContent)
+	if recorder != nil {
+		recorder.RecordGenerated(ctx, kb, products, existingWikiPageContent)
+	}
+	// The merged rows are outside every document, so the chunk history that makes
+	// a document restorable does not reach them. Record what this merge wrote, at
+	// the version it belongs to, or a restore to this version has no way to know
+	// the rows existed.
+	for _, rows := range written {
+		w.recordArtifactVersions(ctx, kb, rows)
 	}
 	return nil
-}
-
-type wikiPageCommitTarget struct {
-	key      string
-	fullSlug string
-	bareSlug string
-	pageType string
-}
-
-// loadWikiPageContent returns the currently persisted content for the page
-// products in products. A missing key means that this is the page's first
-// generated version, while an empty value means an existing page currently has
-// empty content; callers must preserve that distinction.
-func (w engineWriter) loadWikiPageContent(ctx context.Context, tenant, kb string, products []kccommon.Product) (map[string]string, error) {
-	if w.eng == nil {
-		return nil, errEngineNotConfigured
-	}
-	eng := w.eng
-	result := make(map[string]string)
-
-	pageSlugs := make(map[string]struct{})
-	for _, product := range products {
-		target, ok := wikiPageCommitTargetForProduct(product)
-		if ok {
-			pageSlugs[target.fullSlug] = struct{}{}
-		}
-	}
-	if len(pageSlugs) == 0 {
-		return result, nil
-	}
-
-	slugs := make([]string, 0, len(pageSlugs))
-	for slug := range pageSlugs {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
-	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	const pageBatchSize = 2000
-	for offset := 0; ; offset += pageBatchSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames: []string{baseName},
-			KbIDs:      []string{kb},
-			Offset:     offset,
-			Limit:      pageBatchSize,
-			SelectFields: []string{
-				"id", "slug_kwd", "page_type_kwd", "compile_kwd", "entity_type_kwd", "type_kwd", "content_with_weight",
-			},
-			Filter: map[string]interface{}{
-				"type_kwd":      compileKwdWikiPage,
-				"available_int": 1,
-				"kb_id":         kb,
-				"slug_kwd":      slugs,
-			},
-			OrderBy: (&types.OrderByExpr{}).Asc("slug_kwd"),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if res == nil || len(res.Chunks) == 0 {
-			break
-		}
-		for _, row := range res.Chunks {
-			target, ok := wikiPageCommitTargetForRow(
-				types.WikiPageCategory(row),
-				pageEngineString(row["slug_kwd"]),
-			)
-			if !ok {
-				continue
-			}
-			content := types.WikiPageContent(row)
-			if content == "" {
-				raw, err := eng.GetChunk(ctx, baseName, pageEngineString(row["id"]), []string{kb})
-				if err != nil {
-					return nil, err
-				}
-				stored, _ := raw.(map[string]interface{})
-				content = types.WikiPageContent(stored)
-			}
-			result[target.key] = content
-		}
-		if len(res.Chunks) < pageBatchSize {
-			break
-		}
-	}
-	return result, nil
-}
-
-// recordWikiPageCommits records generated page revisions after their merged
-// rows have been written. Sections and other Wiki products are intentionally
-// excluded because generated-page history is page-level only
-func (w engineWriter) recordWikiPageCommits(ctx context.Context, kb string, products []kccommon.Product, existing map[string]string) {
-	if w.commitService == nil {
-		return
-	}
-	seen := make(map[string]struct{})
-	for _, product := range products {
-		target, ok := wikiPageCommitTargetForProduct(product)
-		if !ok {
-			continue
-		}
-		if _, duplicate := seen[target.key]; duplicate {
-			continue
-		}
-		seen[target.key] = struct{}{}
-
-		_, err := w.commitService.RecordPageEdit(ctx, file.PageEditCommitInput{
-			DatasetID:  kb,
-			Slug:       target.bareSlug,
-			PageType:   target.pageType,
-			Title:      "Regenerated by artifact compilation",
-			Comments:   "Auto-update via incremental wiki compilation",
-			OldContent: existing[target.key],
-			NewContent: product.Content,
-		})
-		if err != nil {
-			common.Warn("knowledge_compile: failed to record generated Wiki page version",
-				zap.String("kb_id", kb),
-				zap.String("slug", target.fullSlug),
-				zap.Error(err))
-		}
-	}
-}
-
-func wikiPageCommitTargetForProduct(product kccommon.Product) (wikiPageCommitTarget, bool) {
-	if product.Variant != kccommon.VariantWiki || strings.ToLower(strings.TrimSpace(kccommon.MetaString(product.Meta, "kind"))) != "page" {
-		return wikiPageCommitTarget{}, false
-	}
-	return wikiPageCommitTargetForRow(
-		kccommon.MetaString(product.Meta, "page_type"),
-		kccommon.MetaString(product.Meta, "slug"),
-	)
-}
-
-func wikiPageCommitTargetForRow(pageType, slug string) (wikiPageCommitTarget, bool) {
-	pageType = strings.TrimSpace(pageType)
-	slug = strings.TrimSpace(slug)
-	if pageType == "" || slug == "" {
-		return wikiPageCommitTarget{}, false
-	}
-	bareSlug := strings.TrimPrefix(slug, pageType+"/")
-	if bareSlug == "" {
-		return wikiPageCommitTarget{}, false
-	}
-	return wikiPageCommitTarget{
-		key:      pageType + "\x00" + bareSlug,
-		fullSlug: pageType + "/" + bareSlug,
-		bareSlug: bareSlug,
-		pageType: pageType,
-	}, true
-}
-
-func pageEngineString(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case []string:
-		if len(typed) > 0 {
-			return typed[0]
-		}
-	case []any:
-		if len(typed) > 0 {
-			if text, ok := typed[0].(string); ok {
-				return text
-			}
-		}
-	}
-	return ""
 }
 
 // WriteMergedStructure writes the dataset-level structure merged rows for a KB
@@ -512,7 +594,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		}
 		desc := strings.TrimSpace(b.Description)
 		template := structureTemplateIdentity(b.TemplateID, b.TemplateKind)
-		bid := datasetLevelStructureID(tenant, kb, template, b.Name, b.Type, b.CompileKwd, b.RelationType)
+		bid := datasetLevelStructureID(tenant, kb, template, b)
 		ckwd := b.CompileKwd
 		if ckwd == "" {
 			ckwd = compileKwdStructure
@@ -572,17 +654,51 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		if b.TemplateID != "" {
 			row["compilation_template_ids"] = []string{b.TemplateID}
 		}
+		if b.TemplateVersion > 0 {
+			row["compilation_template_version_int"] = b.TemplateVersion
+		}
 		if b.FromEntity != "" || b.ToEntity != "" {
 			// relation row: carries from/to entities; kind=relation, no name_kwd.
 			row["type_kwd"] = "relation"
 			row["from_entity_kwd"] = b.FromEntity
 			row["to_entity_kwd"] = b.ToEntity
+			// prop_kwd / from_type_kwd / to_type_kwd are the ontology view's
+			// input: the property name and the endpoint classes. They are values
+			// here, never column names, so the template vocabulary is free to
+			// change without a schema change.
+			if b.RelationType != "" {
+				// Written verbatim (not through structureRelationType): the doc
+				// rows carry the model's own spelling and the ontology view keys
+				// its counts by it, so both levels must agree on the raw value.
+				// Normalisation stays where it belongs — in the bucket identity.
+				row["prop_kwd"] = b.RelationType
+			}
+			if b.FromType != "" {
+				row["from_type_kwd"] = b.FromType
+			}
+			if b.ToType != "" {
+				row["to_type_kwd"] = b.ToType
+			}
 		} else {
 			row["type_kwd"] = "entity"
 			row["name_kwd"] = strings.ToLower(b.Name)
 			row["entity_type_kwd"] = b.Type
 			if b.MentionCount > 0 {
 				row["mention_count_int"] = b.MentionCount
+			}
+			// The folded datatype attributes: the same json column the doc
+			// rows carry, so both scopes decode through one reader.
+			if len(b.Attr) > 0 {
+				row["attr"] = b.Attr
+			}
+			// An action's execution contract, plus the parallel array that makes
+			// "which actions still lack authorization" one query. Both are
+			// written from the same value so they cannot disagree; the reader
+			// still treats an empty {"_v":1} as "all missing", because rows
+			// compiled before the column existed have an empty array too.
+			if !b.Contract.IsEmpty() {
+				row["contract"] = b.Contract
+				row["contract_missing_kwd"] = common.ContractMissingFields(b.Contract)
 			}
 		}
 		if len(b.Vector) > 0 {
@@ -595,9 +711,9 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	// bucket key gains a template dimension). The marker is available_int=0 and
 	// carries create_timestamp_flt as its timestamp (build_timestamp_flt is a
 	// _META_ROW_KWD legacy field NOT present in the Infinity/ES/OS schemas
-	// so writing it would fail with an undefined-column error — see review). It is
-	// a write/delete-side marker — GET discovery does NOT read it (it scans
-	// type_kwd=["entity"] rows instead, per §6).
+	// so writing it would fail with an undefined-column error). It is a
+	// write/delete-side marker — GET discovery does NOT read it (it scans
+	// type_kwd=["entity"] rows instead).
 	seenKwd := map[string]bool{}
 	for _, b := range buckets {
 		ckwd := b.CompileKwd
@@ -623,6 +739,10 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	if len(rows) == 0 {
 		return nil
 	}
+	// A rebuilt fold replaces the whole row, so the verdict it carried has to be
+	// handed back first. Every row here is template-stamped, and the stale
+	// deletions below run after the inserts, so the old rows are still readable.
+	kccommon.CarryOver(ctx, eng, baseName, kb, rows)
 	// Insert in bounded batches, matching writeMergedBatchSize.
 	jobs := make([]CompilerJob, 0, (len(rows)+writeMergedBatchSize-1)/writeMergedBatchSize)
 	for start := 0; start < len(rows); start += writeMergedBatchSize {
@@ -643,15 +763,32 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": staleIDs, "kb_id": kb}, baseName, kb); err != nil {
 			return fmt.Errorf("structure merge remove superseded rows: %w", err)
 		}
+		// A superseded row re-keyed under a new id has to be retracted in the
+		// history too, or a restore would bring the old key back alongside the new
+		// one.
+		w.recordArtifactRemovals(ctx, kb, staleIDs)
 	}
+	w.recordArtifactVersions(ctx, kb, rows)
 	return nil
 }
 
 func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, baseName, tenant, kb string, buckets []StructureBucket) ([]string, error) {
 	byIdentity := make(map[string]int, len(buckets))
+	// Class-agnostic lookup for existing rows that carry no class (see
+	// structureBucketNameIdentity). It is only usable when one bucket owns the
+	// name: with several classes there is no way to tell which one such a row
+	// belonged to, and guessing would file its sources under the wrong class.
+	byNameIdentity := make(map[string]int, len(buckets))
+	nameIdentityAmbiguous := make(map[string]bool, 4)
 	compileKinds := make([]string, 0, len(buckets))
 	for i := range buckets {
 		byIdentity[structureBucketIdentity(buckets[i])] = i
+		nameIdentity := structureBucketNameIdentity(buckets[i])
+		if _, seen := byNameIdentity[nameIdentity]; seen {
+			nameIdentityAmbiguous[nameIdentity] = true
+		} else {
+			byNameIdentity[nameIdentity] = i
+		}
 		compileKinds = common.AppendUnique(compileKinds, []string{structureCompileKind(buckets[i].CompileKwd)})
 	}
 	if len(byIdentity) == 0 {
@@ -665,15 +802,23 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			IndexNames: []string{baseName},
 			KbIDs:      []string{kb},
 			SelectFields: []string{
-				"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
-				"type_kwd", "knowledge_graph_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
-				"content_with_weight", "source_doc_ids", "source_chunk_ids",
+				"id", "compile_kwd", "compilation_template_ids",
+				"type_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
+				"prop_kwd", "from_type_kwd", "to_type_kwd",
+				"content_with_weight", "kc_payload", "source_doc_ids", "source_chunk_ids",
+				// The stored attributes are folded in below: a batch that
+				// recompiles one document still has to keep the attribute values
+				// the other documents contributed to the same instance.
+				"attr",
+				// Same reason for the contract, with a stricter rule: the stored
+				// value wins unless this batch quotes the field again.
+				"contract",
 			},
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         compileKinds,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":       kb,
+				"scope_kwd":   "dataset",
+				"compile_kwd": compileKinds,
+				"type_kwd":    []string{"entity", "relation"},
 			},
 			Offset: offset,
 			Limit:  pageSize,
@@ -685,6 +830,19 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			identity := structureRowIdentity(row)
 			idx, ok := byIdentity[identity]
 			if !ok {
+				// The name-level fallback covers the two directions a class can be
+				// missing: the stored row carries none (written before classes were
+				// part of the identity) or this batch could not resolve one
+				// (its endpoint entity was compiled in an earlier pass). Both mean
+				// one side has no class to disagree about; a row and a bucket that
+				// each state a different class must never be folded together.
+				nameIdentity := structureRowNameIdentity(row)
+				if candidate, seen := byNameIdentity[nameIdentity]; seen && !nameIdentityAmbiguous[nameIdentity] &&
+					(structureRowClassless(row) || structureBucketClassless(buckets[candidate])) {
+					idx, ok = candidate, true
+				}
+			}
+			if !ok {
 				continue
 			}
 			bucket := &buckets[idx]
@@ -693,6 +851,12 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			}
 			bucket.SourceDocIDs = common.AppendUnique(bucket.SourceDocIDs, firstStringSlice(row["source_doc_ids"]))
 			bucket.SourceChunkIDs = common.AppendUnique(bucket.SourceChunkIDs, firstStringSlice(row["source_chunk_ids"]))
+			bucket.Attr = mergeBucketAttrs(bucket.Attr, chunkJSONObject(row["attr"]))
+			// The contract folds the other way round: the stored row is the base
+			// and this batch may only overwrite the fields it quotes. That is the
+			// whole protection an operator's edit needs — no origin column, no
+			// manual-fields mask, no override table.
+			bucket.Contract = common.ParseActionContract(row["contract"]).MergeExtracted(bucket.Contract)
 			payload := structureRowPayload(row)
 			if bucket.FromEntity == "" && bucket.ToEntity == "" {
 				existingType := structureString(row["entity_type_kwd"])
@@ -700,9 +864,20 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 					existingType = structureString(payload["type"])
 				}
 				bucket.Type = preferredStructureEntityType(existingType, bucket.Type)
+			} else {
+				// Relation bucket: keep the endpoint classes already stored when
+				// this batch could not resolve them (its endpoint entity was
+				// compiled in an earlier pass), so a partial rewrite never drops
+				// a relation off the ontology graph.
+				if bucket.FromType == "" {
+					bucket.FromType = structureString(row["from_type_kwd"])
+				}
+				if bucket.ToType == "" {
+					bucket.ToType = structureString(row["to_type_kwd"])
+				}
 			}
 			id := structureString(row["id"])
-			newID := datasetLevelStructureID(tenant, kb, structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind), bucket.Name, bucket.Type, bucket.CompileKwd, bucket.RelationType)
+			newID := datasetLevelStructureID(tenant, kb, structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind), *bucket)
 			if id != "" && id != newID {
 				stale[id] = true
 			}
@@ -742,12 +917,66 @@ func structureBucketIdentity(bucket StructureBucket) string {
 	template := structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind)
 	compileKwd := structureCompileKind(bucket.CompileKwd)
 	if bucket.FromEntity != "" || bucket.ToEntity != "" {
+		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.FromEntity) + "\x00" + structureEntityTypeKey(bucket.FromType) + "\x00" + structureRelationType(bucket.RelationType) + "\x00" + normalizedStructureEntityName(bucket.ToEntity) + "\x00" + structureEntityTypeKey(bucket.ToType)
+	}
+	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.Name) + "\x00" + structureEntityTypeKey(bucket.Type)
+}
+
+func structureRowIdentity(row map[string]interface{}) string {
+	templateID := ""
+	if ids := firstStringSlice(row["compilation_template_ids"]); len(ids) > 0 {
+		templateID = ids[0]
+	}
+	template := structureTemplateIdentity(templateID, types.CompilationKind(row))
+	compileKwd := structureCompileKind(types.CompilationKind(row))
+	payload := structureRowPayload(row)
+	if strings.EqualFold(structureRowType(row), "relation") {
+		from := structureString(row["from_entity_kwd"])
+		to := structureString(row["to_entity_kwd"])
+		if from == "" {
+			from = structureString(payload["from"])
+		}
+		if to == "" {
+			to = structureString(payload["to"])
+		}
+		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(from) + "\x00" + structureEntityTypeKey(structureRowEndpointType(row, "from")) + "\x00" + structureRelationType(structureString(payload["type"])) + "\x00" + normalizedStructureEntityName(to) + "\x00" + structureEntityTypeKey(structureRowEndpointType(row, "to"))
+	}
+	name := structureString(row["name_kwd"])
+	if name == "" {
+		name = structureString(payload["name"])
+	}
+	typ := structureString(row["entity_type_kwd"])
+	if typ == "" {
+		typ = structureString(payload["type"])
+	}
+	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(name) + "\x00" + structureEntityTypeKey(typ)
+}
+
+// structureRowEndpointType reads one endpoint class off a relation row, falling
+// back to the payload the same way the other structure fields do.
+func structureRowEndpointType(row map[string]interface{}, side string) string {
+	if value := structureString(row[side+"_type_kwd"]); value != "" {
+		return value
+	}
+	return structureString(structureRowPayload(row)[side+"_type"])
+}
+
+// structureBucketNameIdentity is structureBucketIdentity with the classes left
+// out. It is the fallback lookup for rows whose class columns are empty: before
+// classes were part of the identity, an instance the model could not classify
+// ("other") was folded into the same row as its classified namesake, so those
+// rows must still find that bucket instead of being deleted as superseded.
+func structureBucketNameIdentity(bucket StructureBucket) string {
+	template := structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind)
+	compileKwd := structureCompileKind(bucket.CompileKwd)
+	if bucket.FromEntity != "" || bucket.ToEntity != "" {
 		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.FromEntity) + "\x00" + structureRelationType(bucket.RelationType) + "\x00" + normalizedStructureEntityName(bucket.ToEntity)
 	}
 	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.Name)
 }
 
-func structureRowIdentity(row map[string]interface{}) string {
+// structureRowNameIdentity is structureRowIdentity with the classes left out.
+func structureRowNameIdentity(row map[string]interface{}) string {
 	templateID := ""
 	if ids := firstStringSlice(row["compilation_template_ids"]); len(ids) > 0 {
 		templateID = ids[0]
@@ -773,11 +1002,33 @@ func structureRowIdentity(row map[string]interface{}) string {
 	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(name)
 }
 
-func structureRowType(row map[string]interface{}) string {
-	if value := structureString(row["type_kwd"]); value != "" {
-		return value
+// structureBucketClassless reports whether an incoming bucket states no class at
+// all. Only such a bucket may adopt a stored row that does state one: the classes
+// the row carries are then copied into the bucket (see the endpoint-class copy in
+// mergeExistingStructureBuckets), so the row that replaces it keeps them.
+func structureBucketClassless(bucket StructureBucket) bool {
+	if bucket.FromEntity != "" || bucket.ToEntity != "" {
+		return structureEntityTypeKey(bucket.FromType) == "" && structureEntityTypeKey(bucket.ToType) == ""
 	}
-	return structureString(row["knowledge_graph_kwd"])
+	return structureEntityTypeKey(bucket.Type) == ""
+}
+
+// structureRowClassless reports whether a stored row carries no class at all.
+// Only such a row may fall back to the name-level lookup: a row that states a
+// class must never be merged into a bucket of another class.
+func structureRowClassless(row map[string]interface{}) bool {
+	if strings.EqualFold(structureRowType(row), "relation") {
+		return structureEntityTypeKey(structureRowEndpointType(row, "from")) == "" && structureEntityTypeKey(structureRowEndpointType(row, "to")) == ""
+	}
+	typ := structureString(row["entity_type_kwd"])
+	if typ == "" {
+		typ = structureString(structureRowPayload(row)["type"])
+	}
+	return structureEntityTypeKey(typ) == ""
+}
+
+func structureRowType(row map[string]interface{}) string {
+	return structureString(row["type_kwd"])
 }
 
 func structureRowPayload(row map[string]interface{}) map[string]interface{} {
@@ -834,7 +1085,7 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	}
 	// Page through structure dataset rows (mirroring StripMergedSources) so a
 	// dataset with more than one page of rows does not leave ghosts past the cap
-	// surviving silently (review Minor).
+	// surviving silently.
 	const pageSize = 500
 	var ghostIDs []string
 	// Raw compile kinds whose entity/relation rows were declared ghosts; used to
@@ -846,13 +1097,14 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			KbIDs:        []string{kb},
 			SelectFields: []string{"id", "source_doc_ids", "compile_kwd"},
 			// Match dataset-scope entity/relation rows across ALL structure kinds
-			// (timeline/graph/session_graph/mindmap), which now each stamp their
-			// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd
-			// =dataset is the kind-agnostic predicate (plan §1, §4.2).
+			// (timeline/graph/memory_facts/mindmap), which now each stamp their
+			// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd=dataset
+			// is the kind-agnostic predicate: it selects those rows whichever
+			// template produced them.
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":     kb,
+				"scope_kwd": "dataset",
+				"type_kwd":  []string{"entity", "relation"},
 			},
 			Offset: offset,
 			Limit:  pageSize,
@@ -896,18 +1148,22 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": ghostIDs, "kb_id": kb}, baseName, kb); err != nil {
 		return fmt.Errorf("structure ghost cleanup: %w", err)
 	}
+	// The ghost rows are dataset-level artifacts: nothing in a document's chunk
+	// history records them, so the retraction is stamped here or a restore brings
+	// them back.
+	w.recordArtifactRemovals(ctx, kb, ghostIDs)
 	// Drop the kg_build_meta build marker for any raw kind that no longer has an
-	// entity/relation row (plan §3.1.1 step 4).
+	// entity/relation row.
 	for ckwd := range affectedKinds {
 		res, err := eng.Search(ctx, &types.SearchRequest{
 			IndexNames:   []string{baseName},
 			KbIDs:        []string{kb},
 			SelectFields: []string{"id"},
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         ckwd,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":       kb,
+				"scope_kwd":   "dataset",
+				"compile_kwd": ckwd,
+				"type_kwd":    []string{"entity", "relation"},
 			},
 			Limit: 1,
 		})
@@ -917,29 +1173,38 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 		if len(res.Chunks) > 0 {
 			continue // still has entity/relation rows; keep the marker
 		}
-		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
-			"kb_id":               kb,
-			"scope_kwd":           "dataset",
-			"compile_kwd":         ckwd,
-			"knowledge_graph_kwd": "kg_build_meta",
-		}, baseName, kb); err != nil {
+		markerFilter := map[string]interface{}{
+			"kb_id":       kb,
+			"scope_kwd":   "dataset",
+			"compile_kwd": ckwd,
+			"type_kwd":    "kg_build_meta",
+		}
+		// The marker is a dataset-level row too: name it before it goes.
+		markerIDs := w.datasetArtifactIDs(ctx, tenant, kb, markerFilter)
+		if _, err := eng.DeleteChunks(ctx, markerFilter, baseName, kb); err != nil {
 			return fmt.Errorf("structure meta cleanup (kind %s): %w", ckwd, err)
 		}
+		w.recordArtifactRemovals(ctx, kb, markerIDs)
 	}
 	return nil
 }
 
 // datasetLevelStructureID builds the stable dataset-level id for a structure
-// bucket, keyed on template, name, compile kind, and relation type. It must be
-// deterministic so an incremental merge read-modify-writes the same row (and a
-// rebuild clean removes it). Including the raw compile kind keeps
-// timeline/graph/mindmap buckets from colliding in the same dataset namespace;
-// including the relation type keeps two relation types between the same endpoints
-// (e.g. "causes" vs "contradicts") from colliding into one id (review fix).
-func datasetLevelStructureID(tenant, kb, template, name, typ, compileKwd, relationType string) string {
-	identity := template + "\x00" + normalizedStructureEntityName(name) + "\x00" + structureCompileKind(compileKwd)
-	if relationType != "" {
-		identity += "\x00" + typ + "\x00" + structureRelationType(relationType)
+// bucket, keyed on template, name, class, compile kind, and relation type (plus
+// the endpoint classes for relations). It must be deterministic so an
+// incremental merge read-modify-writes the same row (and a rebuild clean removes
+// it). Including the raw compile kind keeps timeline/graph/mindmap buckets from
+// colliding in the same dataset namespace; including the relation type keeps two
+// relation types between the same endpoints (e.g. "causes" vs "contradicts")
+// from colliding into one id.
+//
+// The classes are part of the id for the same reason they are part of the fold
+// key: a dataset row states one class, so two classes sharing a name must be two
+// rows rather than one row that answers a class filter incorrectly.
+func datasetLevelStructureID(tenant, kb, template string, b StructureBucket) string {
+	identity := template + "\x00" + normalizedStructureEntityName(b.Name) + "\x00" + structureEntityTypeKey(b.Type) + "\x00" + structureCompileKind(b.CompileKwd)
+	if b.RelationType != "" {
+		identity += "\x00" + structureRelationType(b.RelationType) + "\x00" + structureEntityTypeKey(b.FromType) + "\x00" + structureEntityTypeKey(b.ToType)
 	}
 	return "dataset_structure_" + hashStr(tenant+"\x00"+kb+"\x00"+identity)
 }
@@ -954,16 +1219,22 @@ func f32ToF64Slice(v []float32) []float64 {
 	return out
 }
 
+func wikiProductRowType(p kccommon.Product) string {
+	if p.Variant != kccommon.VariantWiki {
+		return ""
+	}
+	return "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+}
+
 // mergedChunkMap builds the chunk-index document for a dataset-level merged
-// product. It uses the dataset-level idempotency key (§11.6) as `id`, never the
+// product. It uses the dataset-level idempotency key as `id`, never the
 // per-doc key, and is always available_int=1 (searchable).
 //
-// runID and inputHash carry the minimal source-tracing fields (see
-// tasks/2026-08-07-wiki-duplicates-research.md §5.1): runID is the execution
-// identifier shared by every row of one WriteMerged call (plan_kwd), inputHash
-// is the canonical input fingerprint shared by reruns of the same plan
-// (input_hash_kwd), and now stamps both wall-clock audit fields. We deliberately
-// do not write the full PLAN JSON into the engine.
+// runID and inputHash carry the minimal source-tracing fields: runID is the
+// execution identifier shared by every row of one WriteMerged call (plan_kwd),
+// inputHash is the canonical input fingerprint shared by reruns of the same
+// plan (input_hash_kwd), and now stamps both wall-clock audit fields. We
+// deliberately do not write the full PLAN JSON into the engine.
 func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccommon.Product) map[string]interface{} {
 	srcDocIDs := kccommon.MetaStringSlice(p.Meta, "source_doc_ids")
 	srcChunkIDs := kccommon.MetaStringSlice(p.Meta, "source_chunk_ids")
@@ -986,8 +1257,8 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.Unix()),
 	}
-	if p.Variant == kccommon.VariantWiki {
-		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+	if kind := wikiProductRowType(p); kind != "" {
+		m["type_kwd"] = kind
 	}
 	// wiki_incremental port: preserve the original creation timestamp across a
 	// page merge. If the incoming merged product already carries
@@ -1094,6 +1365,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 
 	const batchSize = 2000
 	var toDeleteIDs []string
+	var artifactDeleteIDs []string
 	var jobs []CompilerJob
 	offset := 0
 	for {
@@ -1108,9 +1380,12 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 				"available_int":  1,
 				"source_doc_ids": deletedDocIDs,
 			},
-			SelectFields: []string{"id", "source_doc_ids"},
-			Limit:        batchSize,
-			Offset:       offset,
+			SelectFields: []string{"id", "source_doc_ids", "type_kwd", "compile_kwd"},
+			// Same reason as the clear sweep: an unordered offset scan can miss a
+			// row, and the survivor keeps a deleted document in its sources.
+			OrderBy: (&types.OrderByExpr{}).Asc("id"),
+			Limit:   batchSize,
+			Offset:  offset,
 		})
 		if err != nil {
 			return err
@@ -1138,13 +1413,31 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			}
 			if len(kept) == 0 {
 				toDeleteIDs = append(toDeleteIDs, id)
+				// A page is retracted in its own commit chain below; any other row
+				// is a dataset-level artifact that only this timeline can name.
+				if kind := types.CompilationRowType(c); kind != compileKwdWikiPage && kind != compileKwdWikiSection {
+					artifactDeleteIDs = append(artifactDeleteIDs, id)
+				}
 				continue
 			}
 			keptCopy := append([]string(nil), kept...)
 			idCopy := id
 			jobs = append(jobs, func() error {
-				return eng.UpdateChunks(ctx, map[string]interface{}{"id": idCopy},
-					map[string]interface{}{"source_doc_ids": keptCopy}, baseName, kb)
+				if err := eng.UpdateChunks(ctx, map[string]interface{}{"id": idCopy},
+					map[string]interface{}{"source_doc_ids": keptCopy}, baseName, kb); err != nil {
+					return err
+				}
+				// The row changed without being rewritten, so the history has to
+				// record it as it now stands: a snapshot left showing the old source
+				// list would hand a restore a row that still points at a deleted
+				// document. The row is read back after the update - a partial update
+				// only names the fields it moved - and the new source list is what
+				// says it moved.
+				if row := w.artifactRowAfterUpdate(ctx, baseName, kb, idCopy); row != nil {
+					row["source_doc_ids"] = keptCopy
+					w.recordArtifactVersions(ctx, kb, []map[string]any{row})
+				}
+				return nil
 			})
 		}
 		if len(res.Chunks) < batchSize {
@@ -1156,14 +1449,44 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 		return err
 	}
 	if len(toDeleteIDs) > 0 {
+		// A page that lost its last source document leaves the dataset here, so the
+		// timeline has to record the removal with the same fidelity as a delete.
+		if recorder := w.versionRecorder(); recorder != nil {
+			recorder.RecordRemovals(ctx, tenant, kb, toDeleteIDs, pageRemovalByDocDelete)
+		}
 		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
 			"id":    toDeleteIDs,
 			"kb_id": kb,
 		}, baseName, kb); err != nil {
 			return err
 		}
+		w.recordArtifactRemovals(ctx, kb, artifactDeleteIDs)
 	}
 	return nil
+}
+
+// artifactRowAfterUpdate reads a row back after a partial update so the history can
+// record the whole of it. A partial update only names the fields it moved, and a
+// snapshot rebuilt from those alone would carry a body-less row.
+//
+// A failed read returns nil: the update has already landed, so failing the compile
+// would not undo it - it would only stop the rest of the strip and leave the
+// history missing a row that is reported.
+func (w engineWriter) artifactRowAfterUpdate(ctx context.Context, baseName, kb, id string) map[string]any {
+	if w.eng == nil {
+		return nil
+	}
+	raw, err := w.eng.GetChunk(ctx, baseName, id, []string{kb})
+	if err != nil {
+		common.Warn("knowledge_compile: failed to read a stripped row back for the artifact history",
+			zap.String("kb_id", kb), zap.String("id", id), zap.Error(err))
+		return nil
+	}
+	row, ok := raw.(map[string]interface{})
+	if !ok || row == nil {
+		return nil
+	}
+	return row
 }
 
 // canonicalKey derives a stable cluster key for a merged product.
@@ -1184,15 +1507,14 @@ func canonicalKey(p kccommon.Product) string {
 	return hashStr(p.Content)
 }
 
-// datasetLevelID is the dataset-level idempotency key (§11.6): a stable hash of
+// datasetLevelID is the dataset-level idempotency key: a stable hash of
 // (tenant, kb, variant, canonical cluster key).
 func datasetLevelID(tenant, kb string, p kccommon.Product) string {
 	return hashStr(tenant + "\x00" + kb + "\x00" + string(p.Variant) + "\x00" + canonicalKey(p))
 }
 
 func hashStr(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
+	return common.SHA256Hex(s)
 }
 
 // mergedInputHash derives a canonical SHA-256 fingerprint of a WriteMerged
@@ -1386,17 +1708,135 @@ func (w engineWriter) ProjectWikiGraph(ctx context.Context, tenant, kb string) e
 	// Zero pages: the dataset has no wiki graph. Drop any stale graph rows and
 	// return — a full reprojection of an empty set would only rewrite nothing.
 	if len(pages) == 0 {
-		return w.dropWikiGraph(ctx, tenant, kb)
+		return w.dropWikiGraph(ctx, tenant, kb, true)
 	}
 	rows, err := w.projectWikiGraphRows(ctx, tenant, kb, pages)
 	if err != nil {
 		return err
 	}
 	// delete-then-insert: drop the previous graph first, then write the new one.
-	if err := w.dropWikiGraph(ctx, tenant, kb); err != nil {
+	// The rows the new projection keeps are about to be written, so only the ones
+	// it no longer produces are retracted in the history; recording a tombstone
+	// for a row this same projection re-writes would leave two rows of the same
+	// version disagreeing about whether the id exists.
+	//
+	// The ids are only read when a build keeps tombstones: a build without a
+	// recorder has no history to retract from, and the lookup would be an extra
+	// engine round trip for nothing.
+	var dropped []string
+	if _, removals := w.artifactRecorders(); removals != nil {
+		dropped = w.datasetArtifactIDs(ctx, tenant, kb, wikiGraphDeleteFilter(kb))
+	}
+	if err := w.dropWikiGraph(ctx, tenant, kb, false); err != nil {
 		return err
 	}
-	return w.insertWikiGraphChunks(ctx, tenant, kb, rows)
+	if err := w.insertWikiGraphChunks(ctx, tenant, kb, rows); err != nil {
+		return err
+	}
+	written := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if id, ok := row["id"].(string); ok {
+			written[id] = struct{}{}
+		}
+	}
+	gone := make([]string, 0, len(dropped))
+	for _, id := range dropped {
+		if _, stillThere := written[id]; !stillThere {
+			gone = append(gone, id)
+		}
+	}
+	w.recordArtifactRemovals(ctx, kb, gone)
+	return nil
+}
+
+// wikiGraphDeleteFilter selects the graph projection rows DropWikiGraph clears.
+func wikiGraphDeleteFilter(kb string) map[string]interface{} {
+	return map[string]interface{}{
+		"kb_id": kb,
+		"compile_kwd": []string{
+			compileKwdWikiEntity,
+			compileKwdWikiRelation,
+			compileKwdWikiPageGraph,
+		},
+	}
+}
+
+// datasetArtifactIDs reads the ids a filter would delete. A delete by filter
+// leaves nothing behind to say which rows it removed, and the history needs the
+// ids: a row the history still calls present is one a restore would bring back.
+// A failed read returns what was collected so far, because a partial tombstone
+// set is still better than none.
+func (w engineWriter) datasetArtifactIDs(ctx context.Context, tenant, kb string, filter map[string]interface{}) []string {
+	ids := make([]string, 0, 64)
+	for _, row := range w.datasetArtifactRows(ctx, tenant, kb, filter) {
+		if id, ok := row["id"].(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// datasetArtifactRows reads the rows a filter would delete, with the two columns
+// that say which history owns them. The caller reads them before deleting, because
+// a delete by filter leaves nothing behind to say what went.
+func (w engineWriter) datasetArtifactRows(ctx context.Context, tenant, kb string, filter map[string]interface{}) []map[string]interface{} {
+	if w.eng == nil {
+		return nil
+	}
+	const pageSize = 1000
+	rows := make([]map[string]interface{}, 0, pageSize)
+	// Every row is needed: the history has to name each id the delete retracts, so
+	// this walks the rows rather than asking the engine to aggregate them. The walk
+	// is a cursor where the engine has one - an offset scan of a filter-only set has
+	// no total order and cannot pass index.max_result_window.
+	//
+	// A failed read keeps what was collected: a partial tombstone set still
+	// restores better than none.
+	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
+		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenant)},
+		KbIDs:        []string{kb},
+		SelectFields: []string{"id", "type_kwd", "compile_kwd"},
+		Filter:       filter,
+		Limit:        pageSize,
+	}, func(page []map[string]interface{}) error {
+		rows = append(rows, page...)
+		return nil
+	})
+	if err != nil && len(rows) == 0 {
+		return nil
+	}
+	return rows
+}
+
+// datasetArtifactClearIDs scans the dataset-level rows a full clear removes, minus
+// the page rows: a page is retracted in its own commit chain (the delete path above
+// records it there), and a tombstone here as well would give one row two timelines.
+//
+// The scan is split per predicate instead of reusing the clear's "or" filter, so it
+// does not depend on the engine's boolean-should shape matching the delete's.
+func (w engineWriter) datasetArtifactClearIDs(ctx context.Context, tenant, kb string) []string {
+	ids := make([]string, 0, 128)
+	seen := make(map[string]struct{}, 128)
+	collect := func(filter map[string]interface{}) {
+		for _, row := range w.datasetArtifactRows(ctx, tenant, kb, filter) {
+			id, _ := row["id"].(string)
+			if id == "" {
+				continue
+			}
+			kind := types.CompilationRowType(row)
+			if kind == compileKwdWikiPage || kind == compileKwdWikiSection {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	collect(map[string]interface{}{"kb_id": kb, "type_kwd": []string{"nav_doc", "nav_cluster"}})
+	collect(map[string]interface{}{"kb_id": kb, "scope_kwd": "dataset"})
+	return ids
 }
 
 // loadActiveDocumentWikiPages loads the immutable document-level page
@@ -1479,7 +1919,7 @@ func (w engineWriter) loadActiveDocumentWikiPages(ctx context.Context, tenant, k
 
 // DropWikiGraph deletes every wiki_entity / wiki_relation row for the dataset.
 func (w engineWriter) DropWikiGraph(ctx context.Context, tenant, kb string) error {
-	return w.dropWikiGraph(ctx, tenant, kb)
+	return w.dropWikiGraph(ctx, tenant, kb, true)
 }
 
 // DeleteMerged removes the dataset-level (available_int=1) wiki merged rows for
@@ -1505,6 +1945,14 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		if !w.datasetStructureSupported() {
 			return w.errDatasetStructureUnsupported()
 		}
+		if recorder := w.versionRecorder(); recorder != nil {
+			recorder.RecordAllRemovals(ctx, tenant, kb, pageRemovalByCompilation, false)
+		}
+		// Read the rows before they go: the clear removes the dataset-level
+		// artifacts by filter, and the history has to name them or a restore hands
+		// them back. The page rows are read out of that set - their commit chain
+		// recorded them above.
+		cleared := w.datasetArtifactClearIDs(ctx, tenant, kb)
 		_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 			"kb_id": kb,
 			"or": []map[string]interface{}{
@@ -1523,6 +1971,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		if err != nil {
 			return fmt.Errorf("delete merged (structure scope): %w", err)
 		}
+		w.recordArtifactRemovals(ctx, kb, cleared)
 		return nil
 	}
 	// Each output family has its own role, scope, and visibility constraints.
@@ -1531,6 +1980,9 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		case kccommon.VariantWiki:
 			// wiki merged rows are tagged available_int=1 (distinct from
 			// doc-level available_int=0); scope the wiki delete to them only.
+			if recorder := w.versionRecorder(); recorder != nil {
+				recorder.RecordAllRemovals(ctx, tenant, kb, pageRemovalByCompilation, false)
+			}
 			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
 				"kb_id":         kb,
 				"available_int": 1,
@@ -1544,27 +1996,35 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 			}
 			// structure/mindmap dataset rows are scope_kwd="dataset" +
 			// type_kwd ∈ {entity,relation,kg_build_meta} with a raw
-			// compile_kwd (timeline/graph/session_graph/mindmap). type_kwd
+			// compile_kwd (timeline/graph/memory_facts/mindmap). type_kwd
 			// is required: wiki merged rows ALSO carry scope_kwd="dataset" (W5), so
 			// a scope-only sweep would wrongly delete wiki merged rows too (review
 			// Major). kg_build_meta (the build marker) is deleted together with the
 			// entity/relation rows.
-			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"knowledge_graph_kwd": []string{"entity", "relation", "kg_build_meta"},
-			}, baseName, kb); err != nil {
+			structureFilter := map[string]interface{}{
+				"kb_id":     kb,
+				"scope_kwd": "dataset",
+				"type_kwd":  []string{"entity", "relation", "kg_build_meta"},
+			}
+			// These are dataset-level artifacts: their retraction has to reach the
+			// history, or a restore of a later version hands them back.
+			cleared := w.datasetArtifactIDs(ctx, tenant, kb, structureFilter)
+			if _, err := eng.DeleteChunks(ctx, structureFilter, baseName, kb); err != nil {
 				return fmt.Errorf("delete merged (structure/mindmap): %w", err)
 			}
+			w.recordArtifactRemovals(ctx, kb, cleared)
 		case kccommon.VariantTree:
 			// Navigation rows have available_int=0;
 			// do NOT add available_int=1 (that would exclude them).
-			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
+			navFilter := map[string]interface{}{
 				"kb_id":    kb,
 				"type_kwd": []string{"nav_doc", "nav_cluster"},
-			}, baseName, kb); err != nil {
+			}
+			cleared := w.datasetArtifactIDs(ctx, tenant, kb, navFilter)
+			if _, err := eng.DeleteChunks(ctx, navFilter, baseName, kb); err != nil {
 				return fmt.Errorf("delete merged (nav): %w", err)
 			}
+			w.recordArtifactRemovals(ctx, kb, cleared)
 		}
 	}
 	return nil
@@ -1576,21 +2036,26 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 // wiki_page_graph blob left by an earlier writer so the index does not
 // accumulate stale state. The dataset-wide full delete of merged rows is owned
 // by DeleteDocLevelForKb elsewhere and is not repeated here.
-func (w engineWriter) dropWikiGraph(ctx context.Context, tenant, kb string) error {
+func (w engineWriter) dropWikiGraph(ctx context.Context, tenant, kb string, recordRemovals bool) error {
 	if w.eng == nil {
 		return errEngineNotConfigured
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	_, err := eng.DeleteChunks(ctx, map[string]interface{}{
-		"kb_id": kb,
-		"compile_kwd": []string{
-			compileKwdWikiEntity,
-			compileKwdWikiRelation,
-			compileKwdWikiPageGraph,
-		},
-	}, baseName, kb)
-	return err
+	var dropped []string
+	if recordRemovals {
+		// Read the ids before they go: the delete is by filter, and the history
+		// needs to name what it retracted.
+		dropped = w.datasetArtifactIDs(ctx, tenant, kb, wikiGraphDeleteFilter(kb))
+	}
+	_, err := eng.DeleteChunks(ctx, wikiGraphDeleteFilter(kb), baseName, kb)
+	if err != nil {
+		return err
+	}
+	if recordRemovals {
+		w.recordArtifactRemovals(ctx, kb, dropped)
+	}
+	return nil
 }
 
 // loadMergedWikiPages scrolls every merged wiki_page product for the dataset.
@@ -1864,7 +2329,13 @@ func (w engineWriter) insertWikiGraphChunks(ctx context.Context, tenant, kb stri
 			return err
 		})
 	}
-	return runCompilerJobs(ctx, jobs)
+	if err := runCompilerJobs(ctx, jobs); err != nil {
+		return err
+	}
+	// Graph rows are dataset-level too: nothing else records them, so a restore
+	// would lose the projection without this.
+	w.recordArtifactVersions(ctx, kb, rows)
+	return nil
 }
 
 // capSourceDocs returns up to wikiGraphSourceDocCap source doc ids.

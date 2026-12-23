@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package infinity
 
@@ -33,14 +33,12 @@ import (
 )
 
 func TestMessageSubstringLiteralAndReadErrors(t *testing.T) {
-	if err := common.InitLogger("error", common.FileOutput{}, "sdk_message_contract"); err != nil {
-		t.Fatal(err)
-	}
+	common.InitLogger("error", common.FileOutput{}, "sdk_message_contract")
 	uri := os.Getenv("RAGFLOW_INFINITY_URI")
 	if uri == "" {
 		uri = "localhost:23817"
 	}
-	e, err := NewEngine(t.Context(), config.InfinityConfig{URI: uri, DBName: "sdk_source_contract"})
+	e, err := NewEngine(t.Context(), config.InfinityConfig{URI: uri, DBName: "sdk_message_contract"})
 	if err != nil {
 		t.Fatal(err)
 	}

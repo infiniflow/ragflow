@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 'use client';
 
 import * as DialogPrimitive from '@radix-ui/react-dialog';
@@ -68,11 +84,11 @@ const DialogContent = React.forwardRef<
             onPointerDownOutside?.(e);
           }}
           className={cn(
-            'outline-none outline-0 fixed left-[50%] top-[50%] rounded-lg z-50 grid w-full max-w-xl translate-x-[-50%] translate-y-[-50%]',
+            'outline-none outline-0 fixed left-[50%] top-[50%] rounded-dialog z-50 grid w-full max-w-xl translate-x-[-50%] translate-y-[-50%]',
             // TODO: to keep scrollbar perfectly aligned to header bottom and/or footer top,
             //       'gap-4' should be removed, then bring your own body container with padding-y instead.
             'gap-4',
-            'border-0.5 border-border-button bg-bg-base p-6 shadow-lg duration-200 sm:rounded-lg',
+            'border-0.5 border-border-button bg-bg-base p-6 shadow-lg duration-200',
             'data-[state=open]:animate-in data-[state=closed]:animate-out',
             'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
             'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
@@ -90,7 +106,7 @@ const DialogContent = React.forwardRef<
         absolute right-4 top-4 p-2 rounded-sm opacity-70 outline-none text-text-secondary transition-colors
         hover:bg-border-button hover:text-text-primary
         focus-visible:bg-border-button focus-visible:text-text-primary
-        disabled:pointer-events-none data-[state=open]:bg-bg-accent data-[state=open]:text-muted-foreground
+        disabled:pointer-events-none data-[state=open]:bg-bg-accent data-[state=open]:text-text-secondary
       "
             >
               <X className="h-4 w-4" />

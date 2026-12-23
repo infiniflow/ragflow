@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -18,6 +34,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	dataset "ragflow/internal/service/dataset"
+	"ragflow/internal/testutil"
 )
 
 const (
@@ -30,6 +47,7 @@ func setupListDatasetsTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -92,10 +110,10 @@ func newListDatasetsTestRouter() *gin.Engine {
 }
 
 type listDatasetsTestResponse struct {
-	Code          int                      `json:"code"`
-	Data          []map[string]interface{} `json:"data"`
-	Message       string                   `json:"message"`
-	TotalDatasets int64                    `json:"total_datasets"`
+	Code    int                      `json:"code"`
+	Data    []map[string]interface{} `json:"data"`
+	Message string                   `json:"message"`
+	Total   int64                    `json:"total"`
 }
 
 func getListDatasets(t *testing.T, r *gin.Engine, rawQuery string) listDatasetsTestResponse {
@@ -126,8 +144,8 @@ func TestDatasetsHandlerListDatasetsFiltersByIDs(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 || len(body.Data) != 1 {
-		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.TotalDatasets, len(body.Data))
+	if body.Total != 1 || len(body.Data) != 1 {
+		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.Total, len(body.Data))
 	}
 	if body.Data[0]["id"] != listDatasetsTestKBID {
 		t.Fatalf("expected dataset id %q, got %#v", listDatasetsTestKBID, body.Data[0]["id"])
@@ -144,8 +162,8 @@ func TestDatasetsHandlerListDatasetsFiltersMissingIDs(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 || len(body.Data) != 1 {
-		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.TotalDatasets, len(body.Data))
+	if body.Total != 1 || len(body.Data) != 1 {
+		t.Fatalf("expected exactly one dataset, got total=%d len=%d", body.Total, len(body.Data))
 	}
 	if body.Data[0]["id"] != listDatasetsTestKBID {
 		t.Fatalf("expected dataset id %q, got %#v", listDatasetsTestKBID, body.Data[0]["id"])
@@ -191,8 +209,8 @@ func TestDatasetsHandlerListDatasetsAcceptsSort(t *testing.T) {
 	if body.Code != int(common.CodeSuccess) {
 		t.Fatalf("code=%d message=%q", body.Code, body.Message)
 	}
-	if body.TotalDatasets != 1 {
-		t.Fatalf("expected the dataset to be listed, got total=%d", body.TotalDatasets)
+	if body.Total != 1 {
+		t.Fatalf("expected the dataset to be listed, got total=%d", body.Total)
 	}
 }
 

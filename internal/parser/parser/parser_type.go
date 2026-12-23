@@ -1,23 +1,24 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
 
 import (
 	"fmt"
+	"strings"
 
 	"ragflow/internal/utility"
 )
@@ -57,14 +58,55 @@ func selectParser(fileType utility.FileType, data []byte, textOnly bool) (ParseR
 	return p, fileType, nil
 }
 
-// parserFactories holds extra FileType→parser factory mappings registered by
-// editions. Lookups consult this map before the built-in switch so an edition
-// can add parsers for its own file types without the community switch changing.
+// newParser checks parserFactories before its built-in file type switch.
 var parserFactories = map[utility.FileType]func(textOnly bool) (ParseResultProducer, error){}
 
-// RegisterParserFactory registers a parser factory for a FileType not handled by
-// the community switch. Enterprise editions call this from init() to inject
-// parsers for their extra file types.
+// parseMethodFactories holds parser overrides keyed by file type and method.
+var parseMethodFactories = map[utility.FileType]map[string]func(textOnly bool) (ParseResultProducer, error){}
+
+// RegisterParseMethodFactory registers a parser factory for a specific
+// file type and method pair. Register factories during package initialization.
+// Methods are matched case-insensitively.
+func RegisterParseMethodFactory(ft utility.FileType, method string, factory func(textOnly bool) (ParseResultProducer, error)) {
+	method = strings.ToLower(strings.TrimSpace(method))
+	if ft == "" || method == "" || factory == nil {
+		return
+	}
+	byMethod := parseMethodFactories[ft]
+	if byMethod == nil {
+		byMethod = map[string]func(textOnly bool) (ParseResultProducer, error){}
+		parseMethodFactories[ft] = byMethod
+	}
+	byMethod[method] = factory
+}
+
+// HasParseMethod reports whether a FileType + parse_method override exists.
+func HasParseMethod(ft utility.FileType, method string) bool {
+	method = strings.ToLower(strings.TrimSpace(method))
+	if method == "" {
+		return false
+	}
+	_, ok := parseMethodFactories[ft][method]
+	return ok
+}
+
+// GetParserWithMethod selects a registered method-specific parser. When the
+// method is not registered it falls back to the ordinary FileType route, which
+// owns validation/fallback for that family.
+func GetParserWithMethod(ft utility.FileType, method string, data []byte, textOnly bool) (ParseResultProducer, utility.FileType, error) {
+	method = strings.ToLower(strings.TrimSpace(method))
+	if factory, ok := parseMethodFactories[ft][method]; ok {
+		p, err := factory(textOnly)
+		if err != nil {
+			return nil, ft, err
+		}
+		return p, ft, nil
+	}
+	return selectParser(ft, data, textOnly)
+}
+
+// RegisterParserFactory registers a factory for a file type during package initialization.
+// The registered factory takes precedence over the built-in parser for that file type.
 func RegisterParserFactory(ft utility.FileType, factory func(textOnly bool) (ParseResultProducer, error)) {
 	if ft == "" {
 		return
@@ -118,6 +160,7 @@ func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, e
 		}
 		p.textOnly = textOnly
 		p.mediaRefs = !textOnly
+		p.keepFrontMatter = true
 		return p, nil
 	case utility.FileTypeTXT:
 		return NewTextParser(), nil

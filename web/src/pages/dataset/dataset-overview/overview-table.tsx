@@ -1,3 +1,20 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { DataTableContent } from '@/components/data-table';
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import FileStatusBadge from '@/components/file-status-badge';
@@ -5,13 +22,6 @@ import { FileIcon } from '@/components/icon-font';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { Button } from '@/components/ui/button';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import {
   Tooltip,
   TooltipContent,
@@ -29,7 +39,6 @@ import {
   ColumnFiltersState,
   Row,
   SortingState,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -47,8 +56,9 @@ import {
   ViewModeLabelKeyMap,
 } from '../compilation/constants';
 import { RunningStatus } from '../dataset/constant';
-import ProcessLogModal, { ILogInfo } from '../process-log-modal';
-import { DatasetTableLayout } from '../components/dataset-table-layout';
+import type { ILogInfo } from '../process-log-modal';
+import { ProcessLogSheet } from '../process-log-sheet';
+import { PaginatedTableLayout } from '@/components/paginated-table-layout';
 import { useIngestionMessages } from '../ingestion-message-hooks';
 import { LogTabs } from './dataset-common';
 import { DocumentLog, FileLogsTableProps, IFileLogItem } from './interface';
@@ -205,6 +215,7 @@ export const getFileLogsTableColumns = (
           <Button
             variant="ghost"
             size="icon-sm"
+            aria-label={t('fileLogs')}
             onClick={() => {
               showLog(row, LogTabs.FILE_LOGS);
             }}
@@ -314,6 +325,7 @@ export const getDatasetLogsTableColumns = (
           <Button
             variant="ghost"
             size="icon-sm"
+            aria-label={t('datasetLog')}
             onClick={() => {
               showLog(row, LogTabs.DATASET_LOGS);
             }}
@@ -340,9 +352,12 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
   const { t } = useTranslate('knowledgeDetails');
   const { t: tRoot } = useTranslation();
   const { t: tDatasetOverview } = useTranslate('datasetOverview');
-  const [isModalVisible, setIsModalVisible] = useState(false);
+  const [isLogSheetVisible, setIsLogSheetVisible] = useState(false);
   const [logInfo, setLogInfo] = useState<ILogInfo>();
   const [selectedLogID, setSelectedLogID] = useState<string>();
+  const [tableContainer, setTableContainer] = useState<HTMLDivElement | null>(
+    null,
+  );
   const { id: routeId } = useParams();
   const { knowledgeId } = useGetKnowledgeSearchParams();
   const datasetId = knowledgeId || routeId;
@@ -351,14 +366,16 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
     fetchPreviousPage,
     hasPreviousPage,
     isFetchingPreviousPage,
-  } = useIngestionMessages(datasetId, selectedLogID, isModalVisible);
+  } = useIngestionMessages(datasetId, selectedLogID, isLogSheetVisible);
   const showLog = useCallback((row: Row<IFileLogItem & DocumentLog>) => {
     const logDetail = {
       taskId: row.original?.dsl?.task_id,
       fileName: row.original.document_name,
       source: row.original.source_from,
       task: row.original?.task_type,
-      status: row.original.status as RunningStatus,
+      // The pipeline log reports the legacy "Scheduled" ("5") for an enqueued
+      // run; render it like the file list's queue state instead.
+      status: row.original.operation_status,
       startDate: formatDate(row.original.process_begin_at),
       duration: formatSecondsToHumanReadable(
         row.original.process_duration || 0,
@@ -367,16 +384,19 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
     } as ILogInfo;
     setLogInfo(logDetail);
     setSelectedLogID(row.original.id);
-    setIsModalVisible(true);
+    setIsLogSheetVisible(true);
   }, []);
-  const modalLogInfo = useMemo<ILogInfo | undefined>(() => {
+  const hideLogSheet = useCallback(() => {
+    setIsLogSheetVisible(false);
+  }, []);
+  const sheetLogInfo = useMemo<ILogInfo | undefined>(() => {
     if (!logInfo) {
       return undefined;
     }
     return {
       ...logInfo,
       // Keep the seeded progress_msg visible until events arrive: blanking
-      // details unconditionally flashes an empty modal while the messages
+      // details unconditionally flashes an empty sheet while the messages
       // query is still loading (mirrors the dataset page's useShowLog).
       details: messages?.items.length ? '' : logInfo.details,
       // An empty array is truthy, so passing it through would render a blank
@@ -434,66 +454,41 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
 
   return (
     <>
-      <DatasetTableLayout
-        pagination={
-          <RAGFlowPagination
-            {...{ current: pagination.current, pageSize: pagination.pageSize }}
-            total={pagination.total}
-            onChange={(page, pageSize) => setPagination({ page, pageSize })}
+      <div ref={setTableContainer} className="flex min-h-0 flex-1 flex-col">
+        <PaginatedTableLayout
+          pagination={
+            <RAGFlowPagination
+              {...{
+                current: pagination.current,
+                pageSize: pagination.pageSize,
+              }}
+              total={pagination.total}
+              onChange={(page, pageSize) => setPagination({ page, pageSize })}
+            />
+          }
+        >
+          <DataTableContent
+            table={table}
+            columnsLength={columns.length}
+            bodyClassName="relative"
+            rowClassName="group"
+            emptyContent={
+              <Empty type={EmptyType.Data} text={tDatasetOverview('noData')} />
+            }
+            applyColumnCellClassName
           />
-        }
-      >
-        <TableHeader>
-          {table.getHeaderGroups().map((headerGroup) => (
-            <TableRow key={headerGroup.id}>
-              {headerGroup.headers.map((header) => (
-                <TableHead key={header.id}>
-                  {flexRender(
-                    header.column.columnDef.header,
-                    header.getContext(),
-                  )}
-                </TableHead>
-              ))}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody className="relative">
-          {table.getRowModel().rows?.length ? (
-            table.getRowModel().rows.map((row) => (
-              <TableRow
-                key={row.id}
-                data-state={row.getIsSelected() && 'selected'}
-                className="group"
-              >
-                {row.getVisibleCells().map((cell) => (
-                  <TableCell
-                    key={cell.id}
-                    className={cell.column.columnDef.meta?.cellClassName}
-                  >
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell colSpan={columns.length} className="h-24 text-center">
-                <Empty
-                  type={EmptyType.Data}
-                  text={tDatasetOverview('noData')}
-                />
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </DatasetTableLayout>
+        </PaginatedTableLayout>
+      </div>
 
-      {isModalVisible && (
-        <ProcessLogModal
+      {isLogSheetVisible && tableContainer && (
+        <ProcessLogSheet
           title={active === LogTabs.FILE_LOGS ? t('fileLogs') : t('datasetLog')}
-          visible={isModalVisible}
-          onCancel={() => setIsModalVisible(false)}
-          logInfo={modalLogInfo as ILogInfo}
+          open={isLogSheetVisible}
+          onClose={hideLogSheet}
+          container={tableContainer}
+          logInfo={sheetLogInfo as ILogInfo}
+          datasetId={datasetId}
+          logId={selectedLogID}
         />
       )}
     </>

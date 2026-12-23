@@ -18,6 +18,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +26,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { SearchDropdownGuard } from '@/ee/pages/next-searches/search-dropdown-guard';
+import {
+  SearchDropdownGuard,
+  useCanManageSearch,
+} from '@/ee/pages/next-searches/search-dropdown-guard';
 import { PenLine, Trash2 } from 'lucide-react';
 import { MouseEventHandler, PropsWithChildren, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +47,10 @@ export function SearchDropdown({
 }) {
   const { t } = useTranslation();
   const { deleteSearch } = useDeleteSearch();
+  const canManage = useCanManageSearch(
+    dataset.operator_permission ?? 0,
+    dataset.tenant_id,
+  );
   const handleShowChatRenameModal: MouseEventHandler<HTMLDivElement> =
     useCallback(
       (e) => {
@@ -55,16 +63,23 @@ export function SearchDropdown({
     deleteSearch({ search_id: dataset.id });
   }, [dataset.id, deleteSearch]);
 
+  if (!canManage) {
+    return null;
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <SearchDropdownGuard
-          dataset={dataset}
+          canManage={canManage}
           showPrivilegeModal={showPrivilegeModal}
           manageItems={
-            <DropdownMenuItem onClick={handleShowChatRenameModal}>
-              {t('common.rename')} <PenLine />
+            <DropdownMenuItem
+              justifyBetween={false}
+              onClick={handleShowChatRenameModal}
+            >
+              <PenLine /> {t('common.rename')}
             </DropdownMenuItem>
           }
           deleteItems={
@@ -82,8 +97,8 @@ export function SearchDropdown({
                   ),
                 }}
               >
-                <DropdownMenuItem
-                  className="text-state-error"
+                <DeleteDropdownMenuItem
+                  justifyBetween={false}
                   onSelect={(e) => {
                     e.preventDefault();
                   }}
@@ -91,8 +106,8 @@ export function SearchDropdown({
                     e.stopPropagation();
                   }}
                 >
-                  {t('common.delete')} <Trash2 />
-                </DropdownMenuItem>
+                  <Trash2 /> {t('common.delete')}
+                </DeleteDropdownMenuItem>
               </ConfirmDeleteDialog>
             </>
           }

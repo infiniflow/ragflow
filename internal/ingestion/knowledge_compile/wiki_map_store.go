@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -277,6 +278,15 @@ func wikiMapVersionRow(version kccommon.WikiMapVersion) map[string]interface{} {
 		"content_with_weight": string(version.Payload),
 		"available_int":       0,
 	}
+}
+
+// WikiMapCacheDocID is the doc_id namespace a document's MAP extract cache
+// lives under. A caller that reclaims the cache of a document no version can
+// restore needs the same spelling the writer used, which is why this is the
+// exported form of the store's own prefix rather than a literal at the call
+// site: a drifted second spelling would delete nothing and look like a success.
+func WikiMapCacheDocID(documentID string) string {
+	return wikiMapCacheDocID(documentID)
 }
 
 func wikiMapCacheDocID(documentID string) string {

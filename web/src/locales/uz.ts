@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -29,6 +45,7 @@ export default {
       next: 'Keyingi',
       create: 'Yaratish',
       edit: 'Tahrirlash',
+      configuration: 'Sozlamalar',
       upload: 'Yuklash',
       english: 'Ingliz tili',
       portugueseBr: 'Portugal tili (Braziliya)',
@@ -387,7 +404,6 @@ export default {
       },
       sideBar: {
         messages: 'Xabarlar',
-        configuration: 'Sozlamalar',
       },
     },
     knowledgeList: {
@@ -534,14 +550,13 @@ export default {
       chunkMethodTab: 'Bo‘laklash usuli',
       testResults: 'Natijalar',
       testSetting: 'Sozlash',
-      retrievalTesting: 'Qidiruv testi',
+      retrievalTesting: 'Qidiruv',
       retrievalTestingDescription:
-        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruv testini o‘tkazing.',
+        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruvni bajaring.',
       Parse: 'Tahlil qilish',
       dataset: 'Ma’lumotlar to‘plami',
-      testing: 'Qidiruv testi',
+      testing: 'Qidiruv',
       files: 'fayl',
-      configuration: 'Sozlamalar',
       nextConfiguration: 'Ma’lumotlar to‘plami sozlamalari',
       knowledgeGraph: 'Bilimlar grafi',
       compilation: 'Kompilyatsiya',
@@ -572,7 +587,7 @@ export default {
       noTestResultsForNotRuned:
         'Hali test o‘tkazilmagan. Natijalar shu yerda paydo bo‘ladi.',
       testingDescription:
-        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruv testini o‘tkazing. Optimal natijalarga erishish uchun standart sozlamalarni (masalan, kalit so‘z o‘xshashlik og‘irligi yoki o‘xshashlik chegarasi) o‘zgartirgan bo‘lsangiz, bu o‘zgarishlar avtomatik saqlanmasligini yodda tuting. Ularni chat yordamchisi sozlamalariga yoki Qidiruv agent komponenti sozlamalariga qo‘llashingiz kerak.',
+        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruvni bajaring. Optimal natijalarga erishish uchun standart sozlamalarni (masalan, kalit so‘z o‘xshashlik og‘irligi yoki o‘xshashlik chegarasi) o‘zgartirgan bo‘lsangiz, bu o‘zgarishlar avtomatik saqlanmasligini yodda tuting. Ularni chat yordamchisi sozlamalariga yoki Qidiruv agent komponenti sozlamalariga qo‘llashingiz kerak.',
       similarityThreshold: 'O‘xshashlik chegarasi',
       similarityThresholdTip:
         'RAGFlow qidiruvda vaznli kalit so‘z o‘xshashligi va vaznli vektor kosinus o‘xshashligi kombinatsiyasidan, yoki reranker modeli tanlanganda vaznli kalit so‘z o‘xshashligi va vaznli qayta reyting balli kombinatsiyasidan foydalanadi. Bu parametr foydalanuvchi so‘rovi va bo‘laklar o‘rtasidagi o‘xshashlik chegarasini belgilaydi. Bu chegaramdan past ball olgan bo‘lak natijalardan chiqarib tashlanadi. Standart bo‘yicha chegara 20 ga teng: gibrid o‘xshashlik balli 20 yoki undan yuqori bo‘lgan bo‘laklargina qidirib olinadi. Agar vektor o‘xshashligi vazni 0 qilib belgilansa, bu chegara qo‘llanilmaydi.',
@@ -954,7 +969,6 @@ export default {
         knowledge_graph: 'Bilimlar grafi',
         mind_map: 'On’a xaritasi',
         page_index: 'Sahifa indeksi',
-        timeline: 'Vaqt chizig‘i',
         tree: 'Daraxt',
         raptor: 'RAPTOR',
       },
@@ -1139,9 +1153,6 @@ export default {
       howUseId: 'Chat ID’dan qanday foydalanish?',
       description: 'Yordamchi tavsifi',
       descriptionPlaceholder: 'Men chat yordamchisiman.',
-      useKnowledgeGraph: 'Bilimlar grafidan foydalanish',
-      useKnowledgeGraphTip:
-        'Ko‘p bosqichli savol-javob uchun qidiruvda belgilangan to‘plamlardagi bilimlar grafi(lar)i ishlatilsinmi. Yoqilganda obyekt, munosabat va jamoa hisoboti bo‘laklari bo‘ylab iterativ qidiruvlar o‘tkaziladi, bu qidiruv vaqtini sezilarli oshiradi.',
       keyword: 'Kalit so‘z tahlili',
       keywordTip:
         'LLM yordamida foydalanuvchi savollarini tahlil qilib, tegishlilik hisoblashda urg‘u beriladigan kalit so‘zlarni ajratib oladi. Uzun so‘rovlar bilan yaxshi ishlaydi, lekin javob vaqtini oshiradi.',
@@ -1642,8 +1653,6 @@ export default {
         'Olish uchun GitHub’dan pull request va issue’larni sinxronlang.',
       airtableDescription:
         'Airtable’ga ulaning va belgilangan workspace’dagi aniq jadvaldan fayllarni sinxronlang.',
-      dingtalkAITableDescription:
-        'Dingtalk AI Table’ga ulaning va aniq jadvaldan yozuvlarni sinxronlang.',
       gitlabDescription:
         'GitLab’ni ulab, repositorylar, issue’lar, merge requestlar va tegishli hujjatlarni sinxronlang.',
       asanaDescription:
@@ -2385,12 +2394,10 @@ export default {
       navTree: 'Daraxt/PageIndex',
       graph: 'Graf',
       structureMindmap: 'On’a xaritasi',
-      structureTimeline: 'Vaqt chizig‘i',
       noWikiPages: 'Hozircha wiki yo‘q',
       noSkills: 'Hozircha ko‘nikmalar yo‘q',
       noStructureGraph: 'Hozircha graf yo‘q',
       noStructureMindmap: 'Hozircha on’a xaritasi yo‘q',
-      noStructureTimeline: 'Hozircha vaqt chizig‘i yo‘q',
       contents: 'Mundarija',
       topics: 'Mavzular',
       searchEntity: 'Obyektni qidirish',
@@ -3180,8 +3187,6 @@ export default {
       optional: 'Ixtiyoriy',
       pasteFileLink: 'Fayl havolasini joylash',
       testRun: 'Sinov ishga tushirish',
-      debugRunLimits:
-        'Sinov ishga tushirish oqim xatosiz bajarilishini tekshiradi: PDF faqat birinchi 2 sahifani tahlil qiladi (boshqa formatlar barcha sahifalarni); bo‘laklagich tugun mavjud bo‘lsa, faqat birinchi 3 bo‘lak ko‘rsatiladi; bilim kompilyatori tuguni mavjud bo‘lsa, u faqat lokal ishlaydi va to‘plamni qayta qurish yoki bildirishnomani ishga tushirmaydi.',
       template: 'Shablon',
       templateDescription:
         'Boshqa komponentlar chiqishini formatlaydigan komponent.1. Jinja2 shablonlarini qo‘llab-quvvatlaydi, avval kirishni obyektga aylantiradi va so‘ngra shablonni render qiladi, 2. Shu bilan birga {parameter} satr almashtirishning original usulini saqlaydi',
@@ -3247,7 +3252,7 @@ export default {
       mergePath: 'Yo‘lni birlashtirish',
       mergePathTip:
         'Yoqilganda, o‘zgaruvchidan darhol keyingi nuqta qo‘shimchasi {node@result.name} kabi yo‘l so‘roviga birlashtiriladi.',
-      historyVersion: 'Versiyalar tarixi',
+      historyVersion: 'Versiyalar',
       version: {
         created: 'Yaratilgan',
         details: 'Versiya tafsilotlari',
@@ -3415,7 +3420,6 @@ export default {
       parserDescription:
         'Pastdagi qayta ishlash uchun fayllardan xom matn va struktura ajratib oladi.',
       tokenizer: 'Indekslashchi',
-      tokenizerRequired: 'Iltimos, avval Indekslashchi tugunini qo‘shing',
       nodeFormInvalid: 'Noto‘g‘ri sozlamalar, iltimos, avval tuzating',
       agentModelMissing: 'Model tanlanmagan, iltimos, avval birini tanlang',
       extractorModelMissing: 'Model tanlanmagan, iltimos, avval birini tanlang',
@@ -3458,7 +3462,7 @@ export default {
         'Bu chunker uchun qo‘shimcha sozlash talab etilmaydi.',
       pageChunkerDescription:
         'Bu chunker uchun qo‘shimcha sozlash talab etilmaydi.',
-      extractor: 'Transformer',
+      extractor: 'Extractor',
       extractorDescription:
         'LLM yordamida hujjat bo‘laklaridan tuzilgan tushunchalarni — xulosalar, tasniflar va h.k. — ajratib oladi.',
       compiler: 'Kompilyator',
@@ -3497,8 +3501,6 @@ export default {
       markdownImageResponseType: 'Markdown rasm javob turi',
       systemPromptPlaceholder:
         'Rasm tahlili uchun tizim promptini kiriting, bo‘sh bo‘lsa tizim standart qiymati ishlatiladi',
-      exportJson: 'JSON eksport',
-      viewResult: 'Natijani ko‘rish',
       running: 'Bajarilmoqda',
       summary: 'Xulosa',
       keywords: 'Avto kalit so‘zlar',

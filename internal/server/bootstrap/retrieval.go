@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package bootstrap
 
 import (
@@ -47,12 +49,7 @@ func InitializeRetrievalServices(metadataService *service.MetadataService, memor
 		docEngine,
 		documentDAO,
 		agenttool.RetrievalModelConstructors{
-			Embedding: func(ctx context.Context, tenantID, modelRef string) (*modelModule.EmbeddingModel, error) {
-				if strings.TrimSpace(modelRef) == "" {
-					return modelFactory.NewDefaultEmbeddingModel(permission.WithTenantID(ctx, tenantID))
-				}
-				return modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), modelRef)
-			},
+			Embedding: modelFactory.NewDatasetEmbeddingModel,
 			Chat: func(ctx context.Context, tenantID, modelRef string) (*modelModule.ChatModel, error) {
 				if strings.TrimSpace(modelRef) == "" {
 					return modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantID))

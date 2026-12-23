@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
@@ -10,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -17,7 +34,8 @@ import (
 
 func TestDriverHTTPClientLogsProviderRequestAndResponseWhenEnabled(t *testing.T) {
 	t.Setenv(EnvLLMDebug, "true")
-	core, logs := observer.New(zapcore.InfoLevel)
+	resetSharedHTTPClients(t)
+	core, logs := observer.New(zapcore.WarnLevel)
 	previousLogger := Logger
 	Logger = zap.New(core)
 	t.Cleanup(func() {
@@ -51,6 +69,9 @@ func TestDriverHTTPClientLogsProviderRequestAndResponseWhenEnabled(t *testing.T)
 	entries := logs.All()
 	if len(entries) != 1 {
 		t.Fatalf("provider log count = %d, want 1", len(entries))
+	}
+	if entries[0].Level != zapcore.WarnLevel {
+		t.Errorf("provider log level = %s, want warn", entries[0].Level)
 	}
 	message := entries[0].Message
 	if strings.Contains(message, `\"`) {
@@ -110,7 +131,6 @@ func TestProviderLoggingRecordsTimingsAndTruncatesVectors(t *testing.T) {
 	}
 	timeIndex := 0
 	transport := &providerLoggingTransport{
-		debug: true,
 		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -180,14 +200,19 @@ func TestProviderLoggingDisabledAvoidsPayloadWork(t *testing.T) {
 	})
 
 	payload := &trackingReadCloser{reader: strings.NewReader(`{"query":"hello"}`)}
-	client := &http.Client{Transport: NewProviderLoggingTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusNoContent,
 			Header:     make(http.Header),
 			Body:       http.NoBody,
 			Request:    req,
 		}, nil
-	}))}
+	})
+	transport := NewProviderLoggingTransport(&base)
+	if transport != &base {
+		t.Fatalf("disabled provider logging returned %T, want the original transport", transport)
+	}
+	client := &http.Client{Transport: transport}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://provider.example/v1/rerank", payload)
 	if err != nil {
 		t.Fatalf("NewRequestWithContext() error = %v", err)
@@ -196,10 +221,8 @@ func TestProviderLoggingDisabledAvoidsPayloadWork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Do() error = %v", err)
 	}
-	// The body is still wrapped so the call can be timed, but nothing is
-	// captured and nothing is logged while LLM_DEBUG is disabled.
-	if wrapped, ok := resp.Body.(*providerResponseBody); ok && wrapped.capture {
-		t.Fatalf("response body was captured while LLM_DEBUG is disabled")
+	if resp.Body != http.NoBody {
+		t.Fatalf("response body was wrapped while LLM_DEBUG is disabled")
 	}
 	_ = resp.Body.Close()
 
@@ -211,93 +234,39 @@ func TestProviderLoggingDisabledAvoidsPayloadWork(t *testing.T) {
 	}
 }
 
-// TestProviderSlowStreamReportsTimingsWithoutDebug covers the always-on timing
-// line: a slow streaming call reports took/firstToken even with LLM_DEBUG off,
-// and never carries payloads.
-func TestProviderSlowStreamReportsTimingsWithoutDebug(t *testing.T) {
-	t.Setenv(EnvLLMDebug, "")
-	core, logs := observer.New(zapcore.InfoLevel)
-	previousLogger := Logger
-	Logger = zap.New(core)
-	t.Cleanup(func() {
-		Logger = previousLogger
-	})
-
-	startedAt := time.Unix(100, 0)
-	times := []time.Time{
-		startedAt,
-		startedAt.Add(time.Second),
-		startedAt.Add(7 * time.Second),
-	}
-	timeIndex := 0
-	transport := &providerLoggingTransport{
-		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			header := make(http.Header)
-			header.Set("Content-Type", "text/event-stream")
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     header,
-				Body:       io.NopCloser(strings.NewReader("data: {\"choices\":[]}\n\n")),
-				Request:    req,
-			}, nil
-		}),
-		now: func() time.Time {
-			current := times[timeIndex]
-			timeIndex++
-			return current
-		},
-	}
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://provider.example/v1/chat/completions", nil)
-	if err != nil {
-		t.Fatalf("NewRequestWithContext() error = %v", err)
-	}
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("RoundTrip() error = %v", err)
-	}
-	if _, err = io.ReadAll(resp.Body); err != nil {
-		t.Fatalf("ReadAll() error = %v", err)
-	}
-	_ = resp.Body.Close()
-
-	entries := logs.All()
-	if len(entries) != 1 {
-		t.Fatalf("provider log count = %d, want 1", len(entries))
-	}
-	fields := entries[0].ContextMap()
-	durationField := func(key string) (time.Duration, bool) {
-		switch v := fields[key].(type) {
-		case time.Duration:
-			return v, true
-		case int64:
-			return time.Duration(v), true
-		}
-		return 0, false
-	}
-	if took, ok := durationField("took"); !ok || took != 7*time.Second {
-		t.Errorf("took = %v, want 7s (fields %v)", fields["took"], fields)
-	}
-	if firstToken, ok := durationField("firstToken"); !ok || firstToken != time.Second {
-		t.Errorf("firstToken = %v, want 1s (fields %v)", fields["firstToken"], fields)
-	}
-	if _, ok := fields["payload"]; ok {
-		t.Errorf("timing log must not carry payloads while LLM_DEBUG is disabled: %v", fields)
-	}
-}
-
 // resetSharedHTTPClients drops the process-wide client cache so the next Get*
 // call rebuilds it under the test's environment, and restores the previous
 // cache afterwards. A test that changed the env must not leave a client built
 // from it behind for later tests.
 func resetSharedHTTPClients(t *testing.T) {
 	t.Helper()
-	previousSSRF, previousSchemeSafe := ssrfHTTPClient, schemeSafeHTTPClient
+	previousSSRF, previousSchemeSafe, previousLongCall := ssrfHTTPClient, schemeSafeHTTPClient, schemeSafeLongCallHTTPClient
 	ssrfHTTPClient = sync.OnceValue(newSSRFHTTPClient)
 	schemeSafeHTTPClient = sync.OnceValue(newSchemeSafeHTTPClient)
+	schemeSafeLongCallHTTPClient = sync.OnceValue(newSchemeSafeLongCallHTTPClient)
 	t.Cleanup(func() {
-		ssrfHTTPClient, schemeSafeHTTPClient = previousSSRF, previousSchemeSafe
+		ssrfHTTPClient, schemeSafeHTTPClient, schemeSafeLongCallHTTPClient = previousSSRF, previousSchemeSafe, previousLongCall
 	})
+}
+
+// TestSchemeSafeLongCallHTTPClientHasNoResponseHeaderTimeout pins the client
+// used by synchronous endpoints: neither the shared default nor the override
+// may cut a call that its context deadline still allows.
+func TestSchemeSafeLongCallHTTPClientHasNoResponseHeaderTimeout(t *testing.T) {
+	for _, value := range []string{"", "15s"} {
+		t.Run("override="+value, func(t *testing.T) {
+			t.Setenv(EnvLLMHTTPResponseHeaderTimeout, value)
+			resetSharedHTTPClients(t)
+
+			client := GetSchemeSafeLongCallHTTPClient()
+			if got := responseHeaderTimeoutOf(t, client); got != 0 {
+				t.Errorf("long-call response header timeout = %v, want none", got)
+			}
+			if client == GetSchemeSafeHTTPClient() {
+				t.Error("long-call client must not be the shared scheme-safe client")
+			}
+		})
+	}
 }
 
 func TestSharedHTTPClientsConcurrentInitialization(t *testing.T) {
@@ -347,18 +316,18 @@ func TestSharedHTTPClientsConcurrentInitialization(t *testing.T) {
 
 func responseHeaderTimeoutOf(t *testing.T, client *http.Client) time.Duration {
 	t.Helper()
-	logging, ok := client.Transport.(*providerLoggingTransport)
-	if !ok {
-		t.Fatalf("client transport = %T, want *providerLoggingTransport", client.Transport)
+	rt := client.Transport
+	if logging, ok := rt.(*providerLoggingTransport); ok {
+		rt = logging.base
 	}
 	var inner http.RoundTripper
-	switch tr := logging.base.(type) {
+	switch tr := rt.(type) {
 	case *schemeSafeTransport:
 		inner = tr.base
 	case *strictSSRFTransport:
 		inner = tr.base
 	default:
-		t.Fatalf("inner transport = %T, want scheme-safe or SSRF transport", logging.base)
+		t.Fatalf("inner transport = %T, want scheme-safe or SSRF transport", rt)
 	}
 	transport, ok := inner.(*http.Transport)
 	if !ok {
@@ -404,5 +373,22 @@ func TestProviderHTTPClientResponseHeaderTimeoutIgnoresInvalidValues(t *testing.
 				t.Errorf("SSRF response header timeout = %v, want default %v for %q", got, ssrfResponseHeaderTimeoutDefault, value)
 			}
 		})
+	}
+}
+
+func TestParseRequestIntPositiveRejectsNegativeWithoutFormatArtifact(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	for _, parameter := range []string{"-1", "-42"} {
+		got, err := ParseRequestIntPositive(c, parameter, "page", 1)
+		if err == nil {
+			t.Fatalf("ParseRequestIntPositive(%q) error = nil, want a rejection", parameter)
+		}
+		if got != 1 {
+			t.Errorf("ParseRequestIntPositive(%q) = %d, want the default 1", parameter, got)
+		}
+		if want := "page must be a positive integer or zero"; err.Error() != want {
+			t.Errorf("ParseRequestIntPositive(%q) error = %q, want %q", parameter, err.Error(), want)
+		}
 	}
 }

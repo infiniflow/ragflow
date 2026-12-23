@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -6,12 +22,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/license"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/permission"
@@ -44,12 +62,12 @@ func (s *DocumentService) GetDocumentImage(ctx context.Context, imageID string) 
 	if docID == "" {
 		return nil, ErrDocumentImageNotFound
 	}
-	return s.GetDocumentImageForDocument(ctx, docID, imageID)
+	return s.GetDocumentImageForDocument(ctx, docID, imageID, "")
 }
 
 // GetDocumentImageForDocument retrieves an image after proving that the exact
 // composite image ID belongs to an indexed chunk of an accessible document.
-func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID, imageID string) ([]byte, error) {
+func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID, imageID, chunkID string) ([]byte, error) {
 	doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
 	if err != nil && !dao.IsNotFoundErr(err) {
 		return nil, fmt.Errorf("load image document: %w", err)
@@ -63,6 +81,9 @@ func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID
 		}
 		return nil, ErrDocumentImageNotFound
 	}
+	if chunkID != "" {
+		return s.readChunkImage(ctx, doc, chunkID, imageID)
+	}
 	bucket, objectKey, ok := strings.Cut(imageID, "-")
 	if !ok || bucket == "" || objectKey == "" {
 		return nil, ErrDocumentImageNotFound
@@ -75,6 +96,10 @@ func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID
 		return nil, ErrDocumentImageNotFound
 	}
 
+	return readDocumentImage(ctx, bucket, objectKey)
+}
+
+func readDocumentImage(ctx context.Context, bucket, objectKey string) ([]byte, error) {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		return nil, fmt.Errorf("storage not initialized")
@@ -86,6 +111,10 @@ func (s *DocumentService) GetDocumentImageForDocument(ctx context.Context, docID
 	}
 	if len(data) == 0 {
 		return nil, ErrDocumentImageNotFound
+	}
+	data, _, err = convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document image for preview: %w", err)
 	}
 	return data, nil
 }
@@ -120,38 +149,51 @@ func (s *DocumentService) GetDocumentThumbnail(ctx context.Context, docID string
 	if len(data) == 0 {
 		return nil, ErrDocumentImageNotFound
 	}
+	data, _, err = convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document thumbnail for preview: %w", err)
+	}
 	return data, nil
 }
 
-func (s *DocumentService) imageDocumentID(ctx context.Context, kbID, imageID, docID string) (string, error) {
+func (s *DocumentService) findDocumentImage(ctx context.Context, kbID string, req *enginetypes.SearchRequest) ([]map[string]any, error) {
 	if s.docEngine == nil {
-		return "", ErrDocumentImageNotFound
+		return nil, ErrDocumentImageNotFound
 	}
 	tenantID, err := dao.GetTenantIDByKBID(ctx, dao.DB, kbID)
 	if err != nil {
 		if !dao.IsNotFoundErr(err) {
-			return "", fmt.Errorf("load image dataset tenant: %w", err)
+			return nil, fmt.Errorf("load image dataset tenant: %w", err)
 		}
-		return "", ErrDocumentImageNotFound
+		return nil, ErrDocumentImageNotFound
 	}
+
+	req.IndexNames = []string{service.IndexName(tenantID)}
+	req.KbIDs = []string{kbID}
+	req.Limit = 1
+	result, err := s.docEngine.Search(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("find document image: %w", err)
+	}
+	if result == nil || len(result.Chunks) == 0 {
+		return nil, ErrDocumentImageNotFound
+	}
+	return result.Chunks, nil
+}
+
+func (s *DocumentService) imageDocumentID(ctx context.Context, kbID, imageID, docID string) (string, error) {
 	filter := map[string]any{"img_id": imageID}
 	if docID != "" {
 		filter["doc_id"] = docID
 	}
-	result, err := s.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   []string{service.IndexName(tenantID)},
-		KbIDs:        []string{kbID},
-		Limit:        1,
+	rows, err := s.findDocumentImage(ctx, kbID, &enginetypes.SearchRequest{
 		SelectFields: []string{"doc_id", "img_id"},
 		Filter:       filter,
 	})
 	if err != nil {
-		return "", fmt.Errorf("find document image: %w", err)
+		return "", err
 	}
-	if result == nil {
-		return "", ErrDocumentImageNotFound
-	}
-	for _, chunk := range result.Chunks {
+	for _, chunk := range rows {
 		foundDocID, _ := chunk["doc_id"].(string)
 		foundImageID, _ := chunk["img_id"].(string)
 		if foundDocID != "" && foundImageID == imageID && (docID == "" || foundDocID == docID) {
@@ -169,7 +211,7 @@ func (s *DocumentService) imageDocumentID(ctx context.Context, kbID, imageID, do
 // its `documents/artifact/<name>` URL form). The authorization
 // gate runs BEFORE the storage read so a probe of an unknown
 // filename cannot distinguish "you cannot see it" from "it
-// exists" — both return ErrArtifactNotFound. Mirrors PR #16169.
+// exists" — both return ErrArtifactNotFound.
 func (s *DocumentService) GetDocumentArtifact(ctx context.Context, filename string) (*ArtifactResponse, error) {
 	basename := filepath.Base(filename)
 	if basename != filename || strings.Contains(filename, "/") || strings.Contains(filename, "\\") {
@@ -317,19 +359,14 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		}, nil
 	}
 
-	bucket, name, err := s.GetDocumentStorageAddress(ctx, doc)
+	ref, err := s.ResolveDocumentBlob(ctx, doc)
 	if err != nil {
 		return nil, fmt.Errorf("resolve storage address for document %s: %w", docID, err)
 	}
 
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, fmt.Errorf("storage not initialized")
-	}
-
-	data, err := storageImpl.Get(ctx, bucket, name)
+	data, err := storage.Fetch(ctx, ref)
 	if err != nil {
-		return nil, fmt.Errorf("read document object %s/%s: %w", bucket, name, err)
+		return nil, fmt.Errorf("read document bytes for %s: %w", docID, err)
 	}
 	if len(data) == 0 {
 		return nil, ErrPreviewFileEmpty
@@ -344,7 +381,18 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		if text, cerr := extractDOCPreviewText(ctx, fileName, data); cerr == nil {
 			data = []byte(text)
 			contentType = "text/plain; charset=utf-8"
+		} else if errors.Is(cerr, license.ErrFeatureDisabled) {
+			return nil, cerr
 		}
+	}
+
+	data, converted, err := convertTIFFToPNG(data)
+	if err != nil {
+		return nil, fmt.Errorf("convert document preview image: %w", err)
+	}
+	if converted {
+		contentType = "image/png"
+		fileName = previewFileNameWithExtension(fileName, ".png")
 	}
 
 	return &DocumentPreview{
@@ -406,15 +454,44 @@ func cleanupPreviewArtifacts(ctx context.Context, doc *entity.Document) {
 	cleanupPreviewArtifactsEE(ctx, doc)
 }
 
-// previewFileName keeps the original stem but advertises the generated PDF
-// extension so Content-Disposition stays consistent with the payload.
+// previewFileName keeps the source stem and matches the generated PDF payload.
 func previewFileName(fileName string) string {
+	return previewFileNameWithExtension(fileName, ".pdf")
+}
+
+func previewFileNameWithExtension(fileName, extension string) string {
 	if strings.TrimSpace(fileName) == "" {
-		return "preview.pdf"
+		return "preview" + extension
 	}
 	ext := filepath.Ext(fileName)
 	if ext == "" {
-		return fileName + ".pdf"
+		return fileName + extension
 	}
-	return strings.TrimSuffix(fileName, ext) + ".pdf"
+	return strings.TrimSuffix(fileName, ext) + extension
+}
+
+// readChunkImage verifies membership against the authorized document, including hidden parents.
+func (s *DocumentService) readChunkImage(ctx context.Context, doc *entity.Document, chunkID, imageID string) ([]byte, error) {
+	objectKey := entity.ChunkImageObjectKey(doc.KbID, imageID)
+	if objectKey == "" {
+		return nil, ErrDocumentImageNotFound
+	}
+	rows, err := s.findDocumentImage(ctx, doc.KbID, &enginetypes.SearchRequest{
+		IncludeUnavailable: true,
+		SelectFields:       []string{"id", "doc_id", "kb_id", "extra"},
+		Filter:             map[string]any{"id": chunkID, "doc_id": doc.ID},
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if common.FirstEngineString(row["id"]) != chunkID || common.FirstEngineString(row["doc_id"]) != doc.ID ||
+			common.FirstEngineString(row["kb_id"]) != doc.KbID {
+			continue
+		}
+		if slices.ContainsFunc(entity.StoredChunkImageRefs(row), func(ref entity.ChunkImageRef) bool { return ref.ImageID == imageID }) {
+			return readDocumentImage(ctx, doc.KbID, objectKey)
+		}
+	}
+	return nil, ErrDocumentImageNotFound
 }

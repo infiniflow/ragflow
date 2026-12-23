@@ -28,10 +28,11 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 		{name: "both tenants", total: 2},
 		{name: "overflow falls back", total: metaPushdownMaxSize + 1},
 		{name: "missing index falls back", missingIndex: true},
-		{name: "missing dataset falls back", missingKB: true},
+		{name: "missing dataset is skipped", missingKB: true, total: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var searches atomic.Int32
@@ -80,16 +81,51 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 				kbIDs = append(kbIDs, "missing")
 			}
 			got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, kbIDs, conditions, "and")
-			if tc.missingIndex || tc.missingKB || tc.total > metaPushdownMaxSize {
+			if tc.missingIndex || tc.total > metaPushdownMaxSize {
 				if got != nil {
 					t.Fatalf("partial result = %v, want fallback", got)
 				}
 			} else if !reflect.DeepEqual(got, []string{"doc-a", "doc-b"}) {
 				t.Fatalf("doc IDs = %v, want both tenants' documents", got)
 			}
-			if (tc.missingIndex || tc.missingKB) && searches.Load() != 0 {
+			if tc.missingIndex && searches.Load() != 0 {
 				t.Fatal("searched despite incomplete tenant scope")
 			}
 		})
+	}
+}
+
+// TestMetadataPushdownEmptyResultIsDefinitive guards the three-way return
+// contract of FilterDocIdsByMetaPushdown: a query that ran successfully and
+// matched nothing must return a non-nil empty slice, not nil. nil is reserved
+// for "push-down not viable", so returning it here makes callers repeat the
+// whole metadata scan in memory for every legitimate zero-match filter.
+func TestMetadataPushdownEmptyResultIsDefinitive(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Nobody"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if got == nil {
+		t.Fatal("empty push-down result = nil, want non-nil empty slice so callers treat it as definitive")
+	}
+	if len(got) != 0 {
+		t.Fatalf("empty push-down result = %v, want empty slice", got)
 	}
 }

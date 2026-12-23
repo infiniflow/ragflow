@@ -32,7 +32,7 @@ import (
 // ListAPIKeys resolves the caller's tenant scope before loading its API keys.
 func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	ctx := c.Request.Context()
-	code, err := currentAPIKeyOwner(c)
+	code, err := requireAPIKeyMember(c)
 	if err != nil {
 		respondAPIKeyContextError(c, code, err)
 		return
@@ -53,9 +53,12 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 	common.StartOperationLog(c, "create_api_key")
 	defer common.FinishOperationLog(c)
 	ctx := c.Request.Context()
-	code, err := currentAPIKeyOwner(c)
+	code, err := requireAPIKeyMember(c)
 	if err != nil {
 		respondAPIKeyContextError(c, code, err)
+		return
+	}
+	if !allowAPIKeyCreation(c) {
 		return
 	}
 
@@ -86,7 +89,7 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 	common.StartOperationLog(c, "delete_api_key")
 	defer common.FinishOperationLog(c)
 	ctx := c.Request.Context()
-	code, err := currentAPIKeyOwner(c)
+	code, err := requireAPIKeyMember(c)
 	if err != nil {
 		respondAPIKeyContextError(c, code, err)
 		return
@@ -108,7 +111,7 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-func currentAPIKeyOwner(c *gin.Context) (common.ErrorCode, error) {
+func requireAPIKeyMember(c *gin.Context) (common.ErrorCode, error) {
 	userValue, exists := c.Get("user")
 	if !exists {
 		return common.CodeUnauthorized, errors.New("Unauthorized")
@@ -123,9 +126,8 @@ func currentAPIKeyOwner(c *gin.Context) (common.ErrorCode, error) {
 		// Community Edition keeps the single-tenant user ID as its scope.
 		tenantID = user.ID
 	}
-	membership, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(c.Request.Context(), dao.DB, user.ID, tenantID)
-	if err != nil || membership.Role != "owner" {
-		return common.CodeForbidden, errors.New("Only the tenant owner can manage API keys")
+	if _, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(c.Request.Context(), dao.DB, user.ID, tenantID); err != nil {
+		return common.CodeForbidden, errors.New("Only active tenant members can manage their API keys")
 	}
 	return common.CodeSuccess, nil
 }

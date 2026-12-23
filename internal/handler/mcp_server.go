@@ -34,21 +34,21 @@ import (
 // MCPServerHandler handles MCP protocol requests (JSON-RPC over HTTP).
 // It exposes RAGFlow capabilities as MCP tools to external AI clients.
 type MCPServerHandler struct {
-	listDatasetsFunc func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
+	listDatasetsFunc func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
 	listChatsFunc    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
-	retrievalFunc    func(ctx context.Context, req mcp.RetrievalRequest) (string, error)
+	retrievalFunc    func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error)
 }
 
 // NewMCPServerHandler shares the service callbacks between API and standalone transports.
 func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService) *MCPServerHandler {
 	return &MCPServerHandler{
-		listDatasetsFunc: func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
-			return mcpListDatasets(ctx, ds, page, pageSize, orderby, desc)
+		listDatasetsFunc: func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error) {
+			return mcpListDatasets(ctx, ds, page, pageSize)
 		},
 		listChatsFunc: func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
 			return mcpListChats(ctx, chats, page, pageSize, orderby, desc)
 		},
-		retrievalFunc: func(ctx context.Context, req mcp.RetrievalRequest) (string, error) {
+		retrievalFunc: func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
 			return mcpRetrieval(ctx, ds, req)
 		},
 	}
@@ -87,8 +87,8 @@ func (h *MCPServerHandler) NewStandalone(ctx context.Context, auth *AuthHandler,
 
 // HandleMCP is the Gin handler for the MCP endpoint. It reads the JSON-RPC
 // request body, creates a connector for the authenticated user, and returns
-// the JSON-RPC response. The endpoint is placed behind BetaAuthMiddleware
-// so the user is already resolved from the Authorization header.
+// the JSON-RPC response. The endpoint is placed behind AuthMiddleware so the
+// user is already resolved from a user token or API key.
 //
 // @Summary MCP Endpoint (JSON-RPC over HTTP)
 // @Tags mcp
@@ -116,13 +116,13 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 
 // mcpListDatasets wraps DatasetService.ListDatasets for the MCP tool handler,
 // filling in default values for parameters that the MCP tool does not expose.
-func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
+func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, pageSize int) ([]map[string]interface{}, int64, error) {
 	if permission.UserIDFromContext(ctx) == "" {
 		return nil, 0, permission.ErrUnauthenticated
 	}
 	data, total, _, err := ds.ListDatasets(ctx,
-		"", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}},
-		"", nil, "", "", nil, "",
+		"", "", page, pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}},
+		"", nil, "", "", nil, 0,
 	)
 	return data, total, err
 }
@@ -133,7 +133,7 @@ func mcpListChats(ctx context.Context, chatService *service.ChatService, page, p
 	if permission.UserIDFromContext(ctx) == "" {
 		return nil, 0, permission.ErrUnauthenticated
 	}
-	resp, err := chatService.ListChats(ctx, "1", "", "", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}}, nil)
+	resp, err := chatService.ListChats(ctx, "1", "", "", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}}, nil, 0)
 	if err != nil {
 		return nil, 0, err
 	}

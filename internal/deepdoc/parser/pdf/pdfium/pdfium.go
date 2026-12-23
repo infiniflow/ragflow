@@ -1,16 +1,39 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 // Package pdfium renders PDF pages using libpdfium (statically linked
 // at build time via CGO_LDFLAGS). It exists solely to replace pdf_oxide's
 // RenderPageRaw for use cases where image quality matters for downstream
 // OCR/DLA — pdf_oxide still handles all text/char/table extraction.
+//
+// The linker flags live in the preamble below, one directive per OS, and the
+// other files in the package carry none: cgo merges them all, and -ldl/-lpthread
+// do not exist in the MinGW toolchain Windows builds with.
 package pdfium
 
 /*
-#cgo LDFLAGS: -lm -lpthread -ldl
+#cgo linux LDFLAGS: -lm -lpthread -ldl
+#cgo darwin LDFLAGS: -lm -lpthread
+#cgo windows LDFLAGS: -lm
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct FPDF_DOCUMENT__  { int unused; } *FPDF_DOCUMENT;
 typedef struct FPDF_PAGE__     { int unused; } *FPDF_PAGE;
@@ -42,6 +65,66 @@ extern FPDF_BOOKMARK FPDFBookmark_GetNextSibling(FPDF_DOCUMENT document, FPDF_BO
 extern unsigned long  FPDFBookmark_GetTitle(FPDF_BOOKMARK bookmark, void* buffer, unsigned long buflen);
 extern FPDF_DEST      FPDFBookmark_GetDest(FPDF_DOCUMENT document, FPDF_BOOKMARK bookmark);
 extern int            FPDFDest_GetDestPageIndex(FPDF_DOCUMENT document, FPDF_DEST dest);
+
+// Page import / document creation / save API
+extern FPDF_DOCUMENT FPDF_CreateNewDocument(void);
+extern int           FPDF_ImportPagesByIndex(FPDF_DOCUMENT dest_doc,
+                                             FPDF_DOCUMENT src_doc,
+                                             const int* page_indices,
+                                             unsigned long length,
+                                             int index);
+
+typedef struct FPDF_FILEWRITE_ {
+  int version;
+  int (*WriteBlock)(struct FPDF_FILEWRITE_* self,
+                    const void* data,
+                    unsigned long size);
+} FPDF_FILEWRITE;
+
+extern int FPDF_SaveAsCopy(FPDF_DOCUMENT document,
+                           FPDF_FILEWRITE* file_write,
+                           unsigned long flags);
+
+typedef struct {
+    FPDF_FILEWRITE file_write;
+    void* buffer;
+    size_t size;
+    size_t capacity;
+} MemBufferWriter;
+
+static int mem_write_block(struct FPDF_FILEWRITE_* self, const void* data, unsigned long size) {
+    MemBufferWriter* writer = (MemBufferWriter*)self;
+    if (writer->size + size > writer->capacity) {
+        size_t new_cap = (writer->capacity == 0) ? 65536 : writer->capacity * 2;
+        while (new_cap < writer->size + size) {
+            new_cap *= 2;
+        }
+        void* new_buf = realloc(writer->buffer, new_cap);
+        if (!new_buf) {
+            return 0;
+        }
+        writer->buffer = new_buf;
+        writer->capacity = new_cap;
+    }
+    memcpy((char*)writer->buffer + writer->size, data, size);
+    writer->size += size;
+    return 1;
+}
+
+static MemBufferWriter* create_mem_writer(void) {
+    MemBufferWriter* writer = (MemBufferWriter*)calloc(1, sizeof(MemBufferWriter));
+    if (!writer) return NULL;
+    writer->file_write.version = 1;
+    writer->file_write.WriteBlock = mem_write_block;
+    return writer;
+}
+
+static void free_mem_writer(MemBufferWriter* writer) {
+    if (writer) {
+        if (writer->buffer) free(writer->buffer);
+        free(writer);
+    }
+}
 */
 import "C"
 import (
@@ -120,7 +203,18 @@ func PageSizes(ctx context.Context, pdfData []byte, pageIndexes []int) (sizes ma
 
 // RenderPage renders a single page of a PDF to an *image.RGBA at the given DPI.
 // pdfData is the raw PDF bytes, pageIdx is 0-based.
-func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err error) {
+func RenderPage(pdfData []byte, pageIdx int, dpi float64) (*image.RGBA, error) {
+	return renderBitmap(pdfData, pageIdx, dpi, nil)
+}
+
+// RenderRegion renders only the intersection of r and the rotated page.
+// r uses pixels at the requested DPI, with its origin at the displayed top left.
+// The returned bitmap starts at (0,0).
+func RenderRegion(pdfData []byte, pageIdx int, dpi float64, r image.Rectangle) (*image.RGBA, error) {
+	return renderBitmap(pdfData, pageIdx, dpi, &r)
+}
+
+func renderBitmap(pdfData []byte, pageIdx int, dpi float64, region *image.Rectangle) (out *image.RGBA, err error) {
 	pdfsync.With(func() {
 		Init()
 		_, page, pw, ph, closeAll, e := openPage(pdfData, pageIdx)
@@ -131,14 +225,27 @@ func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err 
 		defer closeAll()
 
 		scale := dpi / 72.0
-		pxW := int(math.Round(pw * scale))
-		pxH := int(math.Round(ph * scale))
+		w, h := math.Round(pw*scale), math.Round(ph*scale)
+		if !(w >= 1 && h >= 1 && w <= math.MaxInt32 && h <= math.MaxInt32) {
+			err = fmt.Errorf("pdfium: invalid page %d dimensions at %g DPI", pageIdx, dpi)
+			return
+		}
+		full := image.Rect(0, 0, int(w), int(h))
+		clip := full
+		if region != nil {
+			clip = full.Intersect(*region)
+			if clip.Empty() {
+				err = fmt.Errorf("pdfium: region outside page %d", pageIdx)
+				return
+			}
+		}
+		pxW, pxH := clip.Dx(), clip.Dy()
 
 		// Reject absurd pages before pdfium allocates the bitmap. RenderPage
 		// holds two buffers at peak: pdfium's pxH*stride bitmap and the
 		// image.NewRGBA copy (4 bytes/pixel each), so budget 8 bytes/pixel.
 		const maxRenderBytes = 1 << 30
-		if int64(pxW)*int64(pxH)*8 > maxRenderBytes {
+		if pxW > maxRenderBytes/8/pxH {
 			err = fmt.Errorf("pdfium: page %d render buffers %dx%d exceed %d bytes", pageIdx, pxW, pxH, maxRenderBytes)
 			return
 		}
@@ -171,7 +278,7 @@ func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err 
 		// antialiased text more closely. (pdfium anti-aliases by default; 0x02
 		// only refines text AA. It does NOT affect vector/figure rendering, which
 		// is why dense figure pages keep their ~0.7px raster residual.)
-		C.FPDF_RenderPageBitmap(bitmap, page, 0, 0, C.int(pxW), C.int(pxH), 0, 0x01|0x02)
+		C.FPDF_RenderPageBitmap(bitmap, page, C.int(-clip.Min.X), C.int(-clip.Min.Y), C.int(full.Dx()), C.int(full.Dy()), 0, 0x01|0x02)
 
 		// pdfium outputs BGRA; convert to RGBA.
 		img := image.NewRGBA(image.Rect(0, 0, pxW, pxH))
@@ -320,4 +427,94 @@ func bookmarkTitle(bm C.FPDF_BOOKMARK) string {
 		u16 = u16[:n-1]
 	}
 	return string(utf16.Decode(u16))
+}
+
+// ExtractPages creates a new PDF document containing only the specified zero-based
+// page indices from the source PDF data. The pages are inserted in the order of pageIndices.
+func ExtractPages(pdfData []byte, pageIndices []int) ([]byte, error) {
+	if len(pdfData) == 0 {
+		return nil, errors.New("pdfium: empty pdf data")
+	}
+	if len(pageIndices) == 0 {
+		return nil, errors.New("pdfium: no pages specified")
+	}
+
+	var output []byte
+	var extractErr error
+
+	pdfsync.With(func() {
+		Init()
+
+		cData := C.CBytes(pdfData)
+		defer C.free(cData)
+
+		srcDoc := C.FPDF_LoadMemDocument(unsafe.Pointer(cData), C.int(len(pdfData)), nil)
+		if srcDoc == nil {
+			extractErr = errors.New("pdfium: failed to load source document")
+			return
+		}
+		defer C.FPDF_CloseDocument(srcDoc)
+
+		srcPageCount := int(C.FPDF_GetPageCount(srcDoc))
+		cIndices := make([]C.int, len(pageIndices))
+		for i, idx := range pageIndices {
+			if idx < 0 || idx >= srcPageCount {
+				extractErr = fmt.Errorf("pdfium: page index %d out of bounds [0, %d)", idx, srcPageCount)
+				return
+			}
+			cIndices[i] = C.int(idx)
+		}
+
+		destDoc := C.FPDF_CreateNewDocument()
+		if destDoc == nil {
+			extractErr = errors.New("pdfium: failed to create new document")
+			return
+		}
+		defer C.FPDF_CloseDocument(destDoc)
+
+		ok := C.FPDF_ImportPagesByIndex(
+			destDoc,
+			srcDoc,
+			&cIndices[0],
+			C.ulong(len(cIndices)),
+			0,
+		)
+		if ok == 0 {
+			extractErr = errors.New("pdfium: failed to import pages")
+			return
+		}
+
+		writer := C.create_mem_writer()
+		if writer == nil {
+			extractErr = errors.New("pdfium: failed to allocate memory writer")
+			return
+		}
+		defer C.free_mem_writer(writer)
+
+		saved := C.FPDF_SaveAsCopy(destDoc, &writer.file_write, 0)
+		if saved == 0 {
+			extractErr = errors.New("pdfium: failed to save document copy")
+			return
+		}
+
+		if writer.size > 0 && writer.buffer != nil {
+			output = C.GoBytes(writer.buffer, C.int(writer.size))
+		} else {
+			extractErr = errors.New("pdfium: exported document is empty")
+		}
+	})
+
+	return output, extractErr
+}
+
+// ExtractPageRange extracts a contiguous range of pages [startPage, endPage] (inclusive, 0-indexed).
+func ExtractPageRange(pdfData []byte, startPage, endPage int) ([]byte, error) {
+	if startPage < 0 || endPage < startPage {
+		return nil, fmt.Errorf("pdfium: invalid page range [%d, %d]", startPage, endPage)
+	}
+	indices := make([]int, endPage-startPage+1)
+	for i := range indices {
+		indices[i] = startPage + i
+	}
+	return ExtractPages(pdfData, indices)
 }

@@ -1,3 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { PipelinePreviewTranslations } from '@/ee/locales/pipeline-preview';
+import { CompilationTranslations } from '@/ee/locales/compilation';
 import { LanguageAbbreviation } from '@/constants/common';
 import storage from '@/utils/authorization-util';
 import dayjs from 'dayjs';
@@ -28,10 +46,12 @@ const languageImports: Record<string, () => Promise<{ default: any }>> = {
   [LanguageAbbreviation.It]: () => import('./it'),
   [LanguageAbbreviation.Bg]: () => import('./bg'),
   [LanguageAbbreviation.Ar]: () => import('./ar'),
+  [LanguageAbbreviation.Fa]: () => import('./fa'),
   [LanguageAbbreviation.Tr]: () => import('./tr'),
   [LanguageAbbreviation.Ko]: () => import('./ko'),
   [LanguageAbbreviation.Az]: () => import('./az'),
   [LanguageAbbreviation.Uz]: () => import('./uz'),
+  [LanguageAbbreviation.Sv]: () => import('./sv'),
 };
 
 const supportedLanguageCodes: Intl.UnicodeBCP47LocaleIdentifier[] =
@@ -62,11 +82,27 @@ import translation_zh_private from '@/ee/locales/zh-private';
 import translation_zh_traditional_private from '@/ee/locales/zh-traditional-private';
 
 const resources = {
-  [LanguageAbbreviation.En]: merge(translation_en, translation_en_private),
-  [LanguageAbbreviation.Zh]: merge(translation_zh, translation_zh_private),
+  [LanguageAbbreviation.En]: merge(translation_en, translation_en_private, {
+    translation: merge(
+      {},
+      CompilationTranslations[LanguageAbbreviation.En],
+      PipelinePreviewTranslations[LanguageAbbreviation.En],
+    ),
+  }),
+  [LanguageAbbreviation.Zh]: merge(translation_zh, translation_zh_private, {
+    translation: merge(
+      {},
+      CompilationTranslations[LanguageAbbreviation.Zh],
+      PipelinePreviewTranslations[LanguageAbbreviation.Zh],
+    ),
+  }),
   [LanguageAbbreviation.ZhTraditional]: merge(
     translation_zh_traditional,
     translation_zh_traditional_private,
+    {
+      translation:
+        PipelinePreviewTranslations[LanguageAbbreviation.ZhTraditional],
+    },
   ),
 };
 
@@ -109,7 +145,15 @@ export const loadLanguageAsync = async (lng: string): Promise<void> => {
   try {
     const module = await importFn();
     const translationData = module.default?.translation || module.default;
-    i18n.addResourceBundle(normalizedLng, 'translation', translationData);
+    i18n.addResourceBundle(
+      normalizedLng,
+      'translation',
+      merge(
+        translationData,
+        CompilationTranslations[normalizedLng],
+        PipelinePreviewTranslations[normalizedLng],
+      ),
+    );
   } catch (error) {
     console.error(`Failed to load language ${lng}:`, error);
   }

@@ -24,11 +24,11 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
@@ -44,16 +44,16 @@ const (
 
 const githubQueryDescription = "The search keywords to execute with GitHub. Use the most important terms and synonyms from the original request."
 
-// githubParams mirrors Python GitHubParam. Info() exposes only Query to the
-// model, while TopN is a canvas-side configuration value merged with defaults.
+// githubParams holds the GitHub search parameters. Info() exposes only Query
+// to the model, while TopN is a canvas-side configuration value merged with
+// defaults.
 type githubParams struct {
 	Query string `json:"query" doc:"The search keywords to execute with GitHub. Use the most important terms and synonyms from the original request." required:"true"`
 	TopN  int    `json:"top_n" schema:"-"`
 }
 
-// githubResponse keeps GitHub's raw repository objects intact. The Python
-// component stores response["items"] in its json output, so narrowing this to
-// selected fields would change downstream DSL behaviour.
+// githubResponse keeps GitHub's raw repository objects intact because
+// downstream DSL consumers read response["items"] directly from json output.
 type githubResponse struct {
 	Items []map[string]any `json:"items"`
 }
@@ -198,8 +198,8 @@ func (g *GitHubTool) ComponentSpec() ComponentSpec {
 	}
 }
 
-// BuildReferences creates the chunks and document aggregates Python's
-// ToolBase._retrieve_chunks records for GitHub results.
+// BuildReferences creates the chunks and document aggregates recorded for
+// GitHub results.
 func (g *GitHubTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
 	return buildGitHubReferences(envelope)
 }
@@ -213,7 +213,7 @@ func buildGitHubReferences(envelope map[string]any) ([]map[string]any, []map[str
 		if !ok {
 			continue
 		}
-		content := truncateGitHubRunes(githubValueString(repository["description"])+"\n stars:"+githubValueString(repository["watchers"]), 10000)
+		content := common.TruncateRunes(githubValueString(repository["description"])+"\n stars:"+githubValueString(repository["watchers"]), 10000)
 		if content == "" {
 			continue
 		}
@@ -295,11 +295,4 @@ func githubValueString(value any) string {
 		return "False"
 	}
 	return fmt.Sprint(value)
-}
-
-func truncateGitHubRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
 }

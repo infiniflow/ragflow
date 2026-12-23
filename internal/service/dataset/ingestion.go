@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -186,6 +202,10 @@ func (d *DatasetService) ListIngestionMessages(ctx context.Context, datasetID, l
 	if !isReadableIngestionLog(run) {
 		return nil, common.CodeDataError, errors.New("log not found")
 	}
+	if err := checkIngestionLogDocumentRead(ctx, run.DocumentID); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 	response := &IngestionMessagesResponse{}
 	if run.RunCount != nil {
 		response.RunCount = *run.RunCount
@@ -312,7 +332,12 @@ func (d *DatasetService) ListIngestionLogs(ctx context.Context, datasetID string
 		err   error
 	)
 	if logType == "file" {
-		logs, total, err = d.pipelineLogDAO.GetFileLogsByKBID(ctx, dao.DB, datasetID, page, pageSize, terms, keywords, documentID, operationStatus, createDateFrom, createDateTo)
+		readableDocuments, scopeErr := readableIngestionLogDocuments(ctx, datasetID)
+		if scopeErr != nil {
+			code, permissionErr := permissionresponse.Normalize(scopeErr)
+			return nil, code, permissionErr
+		}
+		logs, total, err = d.pipelineLogDAO.GetFileLogsByKBID(ctx, dao.DB, datasetID, page, pageSize, terms, keywords, documentID, operationStatus, createDateFrom, createDateTo, readableDocuments)
 	} else {
 		logs, total, err = d.pipelineLogDAO.GetDatasetLogsByKBID(ctx, dao.DB, datasetID, page, pageSize, terms, operationStatus, createDateFrom, createDateTo, keywords, documentID)
 	}
@@ -370,6 +395,10 @@ func (d *DatasetService) GetIngestionLog(ctx context.Context, datasetID, logID s
 	}
 	if !isReadableIngestionLog(log) {
 		return nil, common.CodeDataError, errors.New("log not found")
+	}
+	if err := checkIngestionLogDocumentRead(ctx, log.DocumentID); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
 	}
 
 	latestEvents, err := dao.NewIngestionTaskLogDAO().LatestEventsByPipelineLogIDs(ctx, dao.DB, []string{log.ID})

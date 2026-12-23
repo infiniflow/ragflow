@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   useFetchNextChunkList,
   useSwitchChunk,
@@ -29,6 +45,7 @@ import {
   NodeDetailPanel,
 } from '@/pages/chunk/representation/components/claim-list';
 import { useGetDocumentUrl } from '@/components/document-preview/hooks';
+import { hasEditPermission } from '@/ee/utils/permission-util';
 import FileIcon from '@/components/file-icon';
 import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
@@ -50,6 +67,8 @@ import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar
 import { getExtension } from '@/utils/document-util';
 import { useMemoizedFn } from 'ahooks';
 import { ArrowLeft } from 'lucide-react';
+
+const EMPTY_POSITIONS: number[][] = [];
 
 function Chunk() {
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
@@ -75,6 +94,8 @@ function Chunk() {
   const { handleChunkCardClick, selectedChunkId } = useHandleChunkCardClick();
 
   const { t } = useTranslation();
+  const documentPermission = documentInfo?.operator_permission ?? 0;
+  const canEditDocument = hasEditPermission(documentPermission);
   const { changeChunkTextMode, textMode } = useChangeChunkTextMode();
   const { switchChunk } = useSwitchChunk();
   const [chunkList, setChunkList] = useState(data);
@@ -94,7 +115,7 @@ function Chunk() {
   const handleBack = navigateToDataFile(
     getQueryString(QueryStringMap.id) as string,
   );
-  const fileUrl = useGetDocumentUrl(false);
+  const fileUrl = useGetDocumentUrl();
 
   // Entering the chunk page collapses the primary sidebar to the icon rail
   // (same persisted preference the dataset pages write). The rail's expand
@@ -155,6 +176,7 @@ function Chunk() {
   }, [t]);
 
   const handleRemoveChunk = useCallback(async () => {
+    if (!canEditDocument) return;
     if (selectedChunkIds.length > 0) {
       const resCode: number = await removeChunk(selectedChunkIds, documentId);
       if (resCode === 0) {
@@ -165,6 +187,7 @@ function Chunk() {
     }
   }, [
     selectedChunkIds,
+    canEditDocument,
     documentId,
     removeChunk,
     showSelectedChunkWarning,
@@ -173,6 +196,7 @@ function Chunk() {
 
   const handleRemoveChunkById = useCallback(
     async (chunkId: string) => {
+      if (!canEditDocument) return;
       const resCode: number = await removeChunk([chunkId], documentId);
       if (resCode === 0) {
         setSelectedChunkIds((previousIds) =>
@@ -183,11 +207,29 @@ function Chunk() {
         }
       }
     },
-    [removeChunk, documentId, selectedChunkId, handleChunkCardClick],
+    [
+      removeChunk,
+      documentId,
+      selectedChunkId,
+      handleChunkCardClick,
+      canEditDocument,
+    ],
+  );
+
+  const handleCreateChunk = useCallback(() => {
+    if (canEditDocument) showChunkUpdatingModal();
+  }, [canEditDocument, showChunkUpdatingModal]);
+
+  const handleEditChunk = useCallback(
+    (chunkId: string) => {
+      if (canEditDocument) showChunkUpdatingModal(chunkId);
+    },
+    [canEditDocument, showChunkUpdatingModal],
   );
 
   const handleSwitchChunk = useCallback(
     async (available?: number, chunkIds?: string[]) => {
+      if (!canEditDocument) return;
       let ids = chunkIds;
       if (!chunkIds) {
         ids = selectedChunkIds;
@@ -213,6 +255,7 @@ function Chunk() {
     },
     [
       switchChunk,
+      canEditDocument,
       documentId,
       selectedChunkIds,
       showSelectedChunkWarning,
@@ -223,9 +266,15 @@ function Chunk() {
   const { highlights, setWidthAndHeight } =
     useGetChunkHighlights(selectedChunkId);
   const selectedChunk = useGetSelectedChunk(selectedChunkId);
-  const positions = Array.isArray(selectedChunk?.positions)
-    ? selectedChunk.positions
-    : [];
+  // Stable identity while nothing is selected: a fresh [] per render would
+  // re-run every effect keyed on positions inside the preview.
+  const positions = useMemo(
+    () =>
+      Array.isArray(selectedChunk?.positions)
+        ? selectedChunk.positions
+        : EMPTY_POSITIONS,
+    [selectedChunk],
+  );
 
   // Two columns until the artifact tree opens a claims / evidence panel: the
   // middle column only exists while there is something to show in it.
@@ -261,7 +310,7 @@ function Chunk() {
 
   return (
     <main className="h-full flex flex-col">
-      <Card className="m-5 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
+      <Card className="m-2.5 ml-0 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
         <header className="flex shrink-0 items-center gap-2 p-5 border-b-0.5 border-b-border-button">
           <Button
             variant="ghost"
@@ -368,7 +417,8 @@ function Chunk() {
                         changeChunkTextMode={changeChunkTextMode}
                         textMode={textMode}
                         total={total}
-                        createChunk={showChunkUpdatingModal}
+                        canEditDocument={canEditDocument}
+                        createChunk={handleCreateChunk}
                         available={available}
                         selectAllChunk={selectAllChunk}
                         handleSetAvailable={handleSetAvailable}
@@ -377,9 +427,13 @@ function Chunk() {
                       <CheckboxSets
                         className="h-8"
                         selectAllChunk={selectAllChunk}
+                        canEditDocument={canEditDocument}
                         switchChunk={handleSwitchChunk}
                         removeChunk={handleRemoveChunk}
-                        checked={selectedChunkIds.length === data.length}
+                        checked={
+                          data.length > 0 &&
+                          selectedChunkIds.length === data.length
+                        }
                         selectedChunkIds={selectedChunkIds}
                       />
                     </div>
@@ -390,7 +444,8 @@ function Chunk() {
                       selectedChunkId={selectedChunkId}
                       selectedChunkIds={selectedChunkIds}
                       textMode={textMode}
-                      editChunk={showChunkUpdatingModal}
+                      canEditDocument={canEditDocument}
+                      editChunk={handleEditChunk}
                       removeChunk={handleRemoveChunkById}
                       handleCheckboxClick={handleSingleCheckboxClick}
                       switchChunk={handleSwitchChunk}
@@ -437,6 +492,7 @@ interface ChunkVirtualListProps {
   selectedChunkId?: string;
   selectedChunkIds: string[];
   textMode: ChunkTextMode;
+  canEditDocument: boolean;
   editChunk: (chunkId: string) => void;
   removeChunk: (chunkId: string) => void;
   handleCheckboxClick: (chunkId: string, checked: boolean) => void;
@@ -454,6 +510,7 @@ function ChunkVirtualList({
   selectedChunkId,
   selectedChunkIds,
   textMode,
+  canEditDocument,
   editChunk,
   removeChunk,
   handleCheckboxClick,
@@ -497,9 +554,11 @@ function ChunkVirtualList({
             >
               <ChunkCard
                 item={item}
+                canEditDocument={canEditDocument}
                 editChunk={editChunk}
                 removeChunk={removeChunk}
                 checked={selectedChunkIds.some((x) => x === item.chunk_id)}
+                selectionActive={selectedChunkIds.length > 0}
                 handleCheckboxClick={handleCheckboxClick}
                 switchChunk={switchChunk}
                 clickChunkCard={clickChunkCard}

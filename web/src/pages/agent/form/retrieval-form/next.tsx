@@ -1,3 +1,20 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { RetrievalFrom } from '@/constants/agent';
 import { Collapse } from '@/components/collapse';
 import { CrossLanguageFormField } from '@/components/cross-language-form-field';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
@@ -33,9 +50,8 @@ import {
   useWatch,
 } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router';
 import { z } from 'zod';
-import { RetrievalFrom, initialRetrievalValues } from '../../constant';
+import { initialRetrievalValues } from '../../constant';
 import { useResourceTenantId } from '../../context';
 import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
@@ -103,7 +119,6 @@ export type RetrievalFormSchemaType = z.infer<typeof FormSchema>;
 export function MemoryDatasetForm() {
   const { t } = useTranslation();
   const form = useFormContext();
-  const { id: canvasID } = useParams();
   const retrievalFrom = useWatch({
     control: form.control,
     name: 'retrieval_from',
@@ -128,11 +143,7 @@ export function MemoryDatasetForm() {
           <UserIdFormField></UserIdFormField>
         </>
       ) : (
-        <KnowledgeBaseFormField
-          showVariable
-          required
-          canvasID={canvasID}
-        ></KnowledgeBaseFormField>
+        <KnowledgeBaseFormField showVariable required></KnowledgeBaseFormField>
       )}
     </>
   );
@@ -147,10 +158,46 @@ export function useHideKnowledgeGraphField(form: UseFormReturn<any>) {
   return retrievalFrom === RetrievalFrom.Memory;
 }
 
+export function RetrievalAdvancedSettings() {
+  const { t } = useTranslation();
+  const form = useFormContext();
+  const resourceTenantId = useResourceTenantId();
+  const hideKnowledgeGraphField = useHideKnowledgeGraphField(form);
+
+  return (
+    <Collapse defaultOpen title={<div>{t('flow.advancedSettings')}</div>}>
+      <section className="space-y-5">
+        <SimilaritySliderFormField
+          similarityWeightName="keywords_similarity_weight"
+          isTooltipShown
+        ></SimilaritySliderFormField>
+        <RerankCandidatesCountFormField></RerankCandidatesCountFormField>
+        <TopNFormField></TopNFormField>
+        {hideKnowledgeGraphField || (
+          <>
+            <RerankFormFields
+              resourceTenantId={resourceTenantId}
+            ></RerankFormFields>
+            <MetadataFilter canReference></MetadataFilter>
+          </>
+        )}
+        {hideKnowledgeGraphField || (
+          <>
+            <CrossLanguageFormField name="cross_languages"></CrossLanguageFormField>
+            <SwitchFormField
+              name="highlight"
+              label={t('flow.highlight')}
+              tooltip={t('flow.highlightTip')}
+            ></SwitchFormField>
+          </>
+        )}
+      </section>
+    </Collapse>
+  );
+}
+
 function RetrievalForm({ node }: INextOperatorForm) {
   const { t } = useTranslation();
-  const resourceTenantId = useResourceTenantId();
-  const { id: canvasID } = useParams();
 
   const outputList = useMemo(() => {
     return [
@@ -170,7 +217,6 @@ function RetrievalForm({ node }: INextOperatorForm) {
   const { formSchema, datasetsFetched } = useStaleDatasetFormSchema(
     FormSchema,
     defaultValues?.dataset_ids,
-    { canvasID },
   );
 
   const form = useForm({
@@ -178,8 +224,6 @@ function RetrievalForm({ node }: INextOperatorForm) {
     resolver: zodResolver(formSchema),
     mode: 'onChange',
   });
-
-  const hideKnowledgeGraphField = useHideKnowledgeGraphField(form);
 
   useWatchFormChange(node?.id, form);
 
@@ -192,34 +236,7 @@ function RetrievalForm({ node }: INextOperatorForm) {
           <PromptEditor></PromptEditor>
         </RAGFlowFormItem>
         <MemoryDatasetForm></MemoryDatasetForm>
-        <Collapse defaultOpen title={<div>{t('flow.advancedSettings')}</div>}>
-          <section className="space-y-5">
-            <SimilaritySliderFormField
-              similarityWeightName="keywords_similarity_weight"
-              isTooltipShown
-            ></SimilaritySliderFormField>
-            <RerankCandidatesCountFormField></RerankCandidatesCountFormField>
-            <TopNFormField></TopNFormField>
-            {hideKnowledgeGraphField || (
-              <>
-                <RerankFormFields
-                  resourceTenantId={resourceTenantId}
-                ></RerankFormFields>
-                <MetadataFilter canReference></MetadataFilter>
-              </>
-            )}
-            {hideKnowledgeGraphField || (
-              <>
-                <CrossLanguageFormField name="cross_languages"></CrossLanguageFormField>
-                <SwitchFormField
-                  name="highlight"
-                  label={t('flow.highlight')}
-                  tooltip={t('flow.highlightTip')}
-                ></SwitchFormField>
-              </>
-            )}
-          </section>
-        </Collapse>
+        <RetrievalAdvancedSettings></RetrievalAdvancedSettings>
         <Output list={outputList}></Output>
       </FormWrapper>
     </Form>

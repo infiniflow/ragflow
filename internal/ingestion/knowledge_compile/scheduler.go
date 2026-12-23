@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -38,7 +39,7 @@ import (
 // sweeper reclaimed it). The caller must abort without writing.
 var ErrClaimTokenMismatch = errors.New("knowledge_compile: claim token mismatch")
 
-// notifySubject is the Option E wake-up channel (§11.4): publishers push a
+// notifySubject is the NATS wake-up channel: publishers push a
 // {dataset_id} payload here after appending to a KB's backlog; workers
 // subscribe to wake promptly. It carries no routing payload — MySQL is the
 // scheduling truth.
@@ -53,8 +54,8 @@ const (
 	DatasetStateCompleted = entity.DatasetStateCompleted
 )
 
-// BacklogEntry is one scheduling unit appended to a KB's backlog (Option E
-// §11.4). It carries the doc id plus the original event kind so the consumer
+// BacklogEntry is one scheduling unit appended to a KB's backlog.
+// It carries the doc id plus the original event kind so the consumer
 // can re-apply the same tombstone handling as the broker-based design without
 // re-reading the queue. The backlog is an ordered log; the last event for a
 // given doc (by queue position) wins.
@@ -83,14 +84,13 @@ type ClaimResult struct {
 	Token     string
 }
 
-// Publisher is the producer-side role (Option E §11.4). It appends a document
+// Publisher is the producer-side role. It appends a document
 // event to the dataset's durable backlog and wakes idle workers. MySQL is the
 // system of record; NATS notify is only a best-effort wake-up. Publish is the
 // single producer entry point so a publisher never forgets to Notify after
 // enqueue (the two are now one atomic call site).
 type Publisher interface {
 	// Provision ensures the backing store (table + notify subject) exists.
-	Provision(ctx context.Context) error
 
 	// Publish records one doc event in the dataset's durable backlog and wakes
 	// idle workers. It is transactional so concurrent publishers do not clobber
@@ -101,7 +101,7 @@ type Publisher interface {
 	Publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error
 }
 
-// Claimer is the consumer-side role (Option E §11.5). A cluster of competing
+// Claimer is the consumer-side role. A cluster of competing
 // workers claims closed batches (backlog -> inflight, a move not a copy) per
 // dataset, keeps the lease alive while processing, and acks when done. The claim
 // is per-KB, so the same dataset is serialized by its single live lease.
@@ -168,13 +168,6 @@ func newScheduler(db *gorm.DB, mq engine.MessageQueue, holder string, ttl time.D
 	return &mysqlScheduler{db: db, mq: mq, holder: holder, leaseTTL: ttl, claimBatchSize: defaultClaimBatch}
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // ---- MySQL-backed scheduler ----
 
 type mysqlScheduler struct {
@@ -188,17 +181,6 @@ type mysqlScheduler struct {
 // defaultClaimBatch is the closed-batch boundary when Claim is invoked without
 // an explicit size (the previous batchSize argument).
 const defaultClaimBatch = 32
-
-func (s *mysqlScheduler) Provision(ctx context.Context) error {
-	if s.db == nil {
-		return nil
-	}
-	return s.db.WithContext(ctx).AutoMigrate(
-		&entity.KnowledgeCompileDataset{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-	)
-}
 
 // appendQueueEntries requires the caller to hold the dataset scheduling row
 // lock. Positions preserve append order without deduplicating document events.
@@ -531,13 +513,6 @@ func (s *mysqlScheduler) SetError(ctx context.Context, datasetID, token, errMsg 
 
 const progressMessageMaxLength = 3000
 
-func timestampProgressMessage(message string) string {
-	if message == "" {
-		return ""
-	}
-	return time.Now().Format("15:04:05") + " " + message
-}
-
 func appendProgressMessage(previous, message string) string {
 	if message == "" {
 		return previous
@@ -602,10 +577,11 @@ func (s *mysqlScheduler) CancelInflight(ctx context.Context, datasetID, token st
 			}
 			return err
 		}
-		// No live lease (idle or already drained) → nothing to cancel.
-		now := time.Now()
-		liveLease := row.ClaimOwner != "" && row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now)
-		if !liveLease {
+		// A token identifies a claim even after its lease lapsed: the worker
+		// may still be running and could pass the write-lock token check. Clear
+		// it whenever one is set, not only while the lease is live, so a stale
+		// worker cannot repopulate the store after the rebuild clears it.
+		if row.ClaimToken == "" {
 			return nil
 		}
 		if _, err := requeueInflight(tx, datasetID); err != nil {
@@ -841,8 +817,6 @@ func NewFakeScheduler() *FakeScheduler {
 	}
 }
 
-func (f *FakeScheduler) Provision(_ context.Context) error { return nil }
-
 // Publish appends one doc event and pushes a notify (same contract as MySQL).
 func (f *FakeScheduler) Publish(_ context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {
 	return f.publishEntry(tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants, TaskTypes: taskTypes})
@@ -899,7 +873,7 @@ func (f *FakeScheduler) Claim(_ context.Context, datasetID string) (ClaimResult,
 	if len(r.backlog) == 0 {
 		return ClaimResult{}, false, nil
 	}
-	n := minInt(defaultClaimBatch, len(r.backlog))
+	n := min(defaultClaimBatch, len(r.backlog))
 	batch := append([]BacklogEntry{}, r.backlog[:n]...)
 	r.inflight = append(r.inflight, batch...)
 	r.backlog = append([]BacklogEntry{}, r.backlog[n:]...)

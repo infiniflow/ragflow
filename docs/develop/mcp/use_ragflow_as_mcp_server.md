@@ -19,7 +19,7 @@ External MCP client → Go MCP endpoint → RAGFlow services
 
 | Endpoint | Availability | Transport | Authentication |
 | --- | --- | --- | --- |
-| `POST /api/v1/mcp` on the Go API port | Available while the Go API runs | Streamable HTTP with JSON responses | Each client sends its RAGFlow credential in `Authorization`. |
+| `POST /api/v1/mcp` on the Go API port | Available while the Go API runs | Streamable HTTP with JSON responses | Each client sends its RAGFlow API key in `Authorization`. Share-link (beta) tokens are rejected. |
 | `/mcp` on the optional MCP listener | Enable `mcp.enabled` or `RAGFLOW_MCP_ENABLED` | Streamable HTTP; legacy SSE at `/sse` and `/messages/` when enabled | `host` mode authenticates each request; `self-host` mode uses one configured key for all clients. |
 
 For a local binary, start the API with `bin/ragflow_server --config conf/service_conf.yaml`. The target Go API port is `9380`, so its direct endpoint is `http://127.0.0.1:9380/api/v1/mcp`. Use the configured address if your port or reverse proxy differs. This API route accepts POST requests; it does not provide the legacy SSE paths.
@@ -71,9 +71,9 @@ Enabling the listener with its default `self-host` mode requires `mcp.host_api_k
 
 For the Go deployment, use `docker/docker-compose.yml` with `docker/.env`. Uncomment the `mcp` example in `docker/service_conf.yaml.template` or set the equivalent `RAGFLOW_MCP_*` values in `docker/.env`. The Go entrypoint generates the runtime configuration from that template.
 
-Set `RAGFLOW_MCP_HOST=0.0.0.0` and connect to `http://<docker-host-ip>:${SVR_MCP_PORT}/mcp`. Compose publishes `SVR_MCP_PORT` (default `9382`) on all host IPv4 interfaces to the configured `RAGFLOW_MCP_PORT` (default `9382`) inside the container. Recreate the container after changing these settings.
+The default Compose file publishes no MCP host port. After enabling the listener (`RAGFLOW_MCP_HOST=0.0.0.0` and the matching `RAGFLOW_MCP_*` settings), uncomment the MCP mapping in `docker/docker-compose.yml`. That commented mapping binds `127.0.0.1:${SVR_MCP_PORT}` (set `SVR_MCP_PORT=9382` in `docker/.env`) to the container's `RAGFLOW_MCP_PORT` (default `9382`), so only local clients can reach `http://127.0.0.1:${SVR_MCP_PORT}/mcp`. Recreate the container after changing these settings. Remote access needs an explicit change to that port mapping (for example binding a non-loopback address); the access restrictions in the next paragraph still apply.
 
-This exposes the listener to any network that can reach the host port. In `self-host` mode, every client reaching it shares the configured user's identity. Restrict access with a firewall and use `host` mode when clients should authenticate with their own RAGFlow credentials.
+Changing the mapping to publish beyond localhost exposes the listener to any network that can reach the host port. In `self-host` mode, every client reaching it shares the configured user's identity. Restrict access with a firewall and use `host` mode when clients should authenticate with their own RAGFlow credentials. A firewall does not encrypt traffic: for remote clients, terminate TLS with a reverse proxy or tunnel and use an `https://` URL, and keep the plain HTTP port reachable only from the proxy or localhost.
 
 ## Verify the endpoint
 

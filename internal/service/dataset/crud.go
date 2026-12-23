@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -10,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
@@ -19,13 +36,13 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // resolvePipelineVersionID determines which canvas version to bind for a
-// dataset/document in Pipeline mode (design section 5 sticky snapshot). When a
-// specific version is requested it must belong to the bound pipeline (ownership
-// check, design T13); otherwise the latest version of the bound canvas is used.
-// BuiltIn mode (no pipelineID) yields nil.
+// dataset/document in Pipeline mode. When a specific version is requested it
+// must belong to the bound pipeline; otherwise the latest version of the bound
+// canvas is used. BuiltIn mode (no pipelineID) yields nil.
 func resolvePipelineVersionID(ctx context.Context, db *gorm.DB, pipelineID *string, requestedVersionID *string) (*string, error) {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
 		return nil, nil
@@ -237,12 +254,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	modelCtx := permission.WithTenantID(ctx, tenantID)
 	embdID, tenantEmbdID := "", ""
 	if embeddingModel == "" {
-		embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
-		if embeddingErr == nil {
-			embdID = service.ModelReference(embeddingInfo)
-			tenantEmbdID = embeddingInfo.ID
-		} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
-			return nil, common.CodeServerError, embeddingErr
+		// A gp- default must round-trip unchanged into both columns. Resolving
+		// it here would pin the dataset to whichever member the picker chose and
+		// strip the group's failover provenance.
+		if defaultRef, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeEmbedding); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(defaultRef); isGroup {
+				embdID = defaultRef
+				tenantEmbdID = defaultRef
+			}
+		}
+		if tenantEmbdID == "" {
+			embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
+			if embeddingErr == nil {
+				embdID = service.ModelReference(embeddingInfo)
+				tenantEmbdID = embeddingInfo.ID
+			} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
+				return nil, common.CodeServerError, embeddingErr
+			}
 		}
 	}
 	if embeddingModel != "" {
@@ -252,6 +280,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 		embdID = embeddingModel
 		tenantEmbdID = ""
+		if _, isGroup := common.ParseGroupModelRef(embeddingModel); isGroup {
+			tenantEmbdID = embeddingModel
+		}
 	}
 	if embdID != "" && tenantEmbdID == "" {
 		target, err := modelFactory.ResolveInfo(modelCtx, entity.ModelTypeEmbedding, embdID)
@@ -261,6 +292,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 			return nil, common.CodeDataError, err
 		}
 	}
+	// embd_id is authoritative: persist the resolved row id / gp- reference
+	// there too, keeping tenant_embd_id in sync for the dual-write window.
+	embdID = service.ModelWriteRef(embdID, tenantEmbdID)
 
 	kbID := common.GenerateToken()
 	status := string(entity.StatusValid)
@@ -272,11 +306,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	name = dedupedName
 
 	llmID := ""
-	chatInfo, chatErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
-	if chatErr == nil {
-		llmID = service.ModelReference(chatInfo)
-	} else if !errors.Is(chatErr, service.ErrNoDefaultModel) {
-		return nil, common.CodeServerError, chatErr
+	// A gp- default must keep its group reference: ResolveDefaultInfo picks
+	// the group's first active member and stamps that member's name into the
+	// extractor/compiler llm_id — the UI then echoes a member name where the
+	// group name is expected, and parse time loses the group's failover
+	// provenance. Same pattern as search.go's completion-plan default.
+	if ref, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeChat); refErr == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			llmID = ref
+		}
+	}
+	if llmID == "" {
+		chatInfo, chatErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeChat)
+		if chatErr == nil {
+			llmID = service.ModelReference(chatInfo)
+		} else if !errors.Is(chatErr, service.ErrNoDefaultModel) {
+			return nil, common.CodeServerError, chatErr
+		}
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
@@ -301,7 +347,12 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		if err := d.kbDAO.Create(ctx, tx, kb); err != nil {
 			return err
 		}
-		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID})
+		if err := permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID}); err != nil {
+			return err
+		}
+		// Version 0 describes the dataset as created, so every later change has a
+		// starting point to diff against and restore to.
+		return d.seedDatasetBaselineVersionTxEE(ctx, tx, kb, userID)
 	}); err != nil {
 		if dao.IsDuplicateKeyErr(err) {
 			return nil, common.CodeDataError, fmt.Errorf("dataset name '%s' already exists", name)
@@ -339,8 +390,8 @@ func (d *DatasetService) GetDataset(ctx context.Context, datasetID string) (map[
 		return nil, common.CodeDataError, errors.New("lack of \"Dataset ID\"")
 	}
 
-	// Mirror Python's get_dataset: no UUID validation up front — any unknown
-	// or malformed id simply fails the permission check.
+	// No UUID validation up front: any unknown or malformed id fails the
+	// lookup/permission check with the normalized hidden error.
 	normalizedID, err := normalizeDatasetID(datasetID)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
@@ -419,6 +470,10 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 		if tenantID == "" {
 			return nil, common.CodeUnauthorized, errors.New("tenant id is required to delete all datasets")
 		}
+		if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return nil, code, permissionErr
+		}
 		if err := checker.CheckTenant(ctx, tenantID, permission.TenantOwner); err != nil {
 			code, permissionErr := permissionresponse.Normalize(err)
 			return nil, code, permissionErr
@@ -446,19 +501,30 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 		accessibleIDs[ref.ID] = struct{}{}
 	}
 
-	kbs := make([]*entity.Knowledgebase, 0, len(normalizedIDs))
-	unauthorizedIDs := make([]string, 0)
+	accessibleIDsInOrder := make([]string, 0, len(accessibleIDs))
 	for _, id := range normalizedIDs {
-		if _, ok := accessibleIDs[id]; !ok {
-			unauthorizedIDs = append(unauthorizedIDs, id)
-			continue
+		if _, ok := accessibleIDs[id]; ok {
+			accessibleIDsInOrder = append(accessibleIDsInOrder, id)
 		}
-		kb, err := d.kbDAO.GetByID(ctx, dao.DB, id)
-		if err != nil || kb == nil {
-			unauthorizedIDs = append(unauthorizedIDs, id)
+	}
+	loaded, loadErr := service.LoadKBsInOrder(ctx, dao.DB, d.kbDAO, accessibleIDsInOrder)
+	if loadErr != nil {
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", loadErr)
+	}
+
+	kbs := make([]*entity.Knowledgebase, 0, len(accessibleIDsInOrder))
+	unauthorizedIDs := make([]string, 0)
+	for i, kb := range loaded {
+		if kb == nil {
+			unauthorizedIDs = append(unauthorizedIDs, accessibleIDsInOrder[i])
 			continue
 		}
 		kbs = append(kbs, kb)
+	}
+	for _, id := range normalizedIDs {
+		if _, ok := accessibleIDs[id]; !ok {
+			unauthorizedIDs = append(unauthorizedIDs, id)
+		}
 	}
 	if len(unauthorizedIDs) > 0 {
 		_, permissionErr := permissionresponse.Normalize(permission.ErrPermissionDenied)
@@ -467,10 +533,19 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 
 	successCount := 0
 	for _, kb := range kbs {
-		if err := d.deleteDataset(ctx, kb); err != nil {
-			common.Warn("deleteDataset failed", zap.String("dataset", datasetNameAndID(kb)), zap.String("kb_id", kb.ID), zap.Error(err))
+		// Stop in-flight ingestion before removing the rows and objects it uses.
+		// This waits, so it stays outside the delete transaction.
+		if err := d.stopDatasetIngestionTasks(ctx, kb, datasetNameAndID(kb)); err != nil {
 			return nil, common.CodeServerError, err
 		}
+		plan, err := d.DeleteDatasetTx(ctx, dao.DB, kb)
+		if err != nil {
+			common.Warn("DeleteDatasetTx failed", zap.String("dataset", datasetNameAndID(kb)), zap.String("kb_id", kb.ID), zap.Error(err))
+			return nil, common.CodeServerError, err
+		}
+		// dao.DB is a standalone handle: DeleteDatasetTx committed on return, so
+		// it is now safe to remove the non-transactional external resources.
+		d.CleanupDatasetExternal(ctx, plan)
 		successCount++
 	}
 
@@ -480,60 +555,65 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 	}, common.CodeSuccess, nil
 }
 
-// deleteDataset cleans up storage and index data before committing metadata deletion.
-func (d *DatasetService) deleteDataset(ctx context.Context, kb *entity.Knowledgebase) error {
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return fmt.Errorf("storage not initialized")
-	}
+// DatasetCleanupPlan is the immutable snapshot of the external resources that
+// belong to a dataset. DeleteDatasetTx collects it inside the DB transaction;
+// the caller then passes it to CleanupDatasetExternal exactly once, after the
+// handle has really committed. Discard the plan if the transaction rolls back.
+type DatasetCleanupPlan struct {
+	KBID         string
+	TenantID     string
+	DatasetName  string
+	DocLocations []string
+	DocIDs       []string
+}
+
+// DeleteDatasetTx deletes a dataset's metadata rows through the caller-supplied
+// db handle and returns a snapshot of the external resources to clean up. The
+// caller must invoke CleanupDatasetExternal after db has really committed:
+// pass dao.DB for a standalone delete (committed on return), or, when db is a
+// transaction handle, wait for the outer transaction to commit. If the caller
+// rolls back, discard the returned plan — no external cleanup will have run,
+// leaving storage/index data behind but never a row pointing at deleted data.
+// Only DB mutations happen here; storage and engine cleanup are intentionally
+// deferred so they cannot be observed by a rolled-back transaction.
+func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) (DatasetCleanupPlan, error) {
+	var plan DatasetCleanupPlan
+	db = db.WithContext(ctx)
 	datasetNameID := datasetNameAndID(kb)
 
-	// Collect document IDs first so engine cleanup can run before the
-	// transaction (engine ops are not transactional). Only the columns the
-	// loop actually reads (id, name, location) are fetched; the full document
-	// row - including the potentially large parser_config - is never loaded.
-	var documents []entity.Document
-	if err := dao.DB.Select("id", "name", "location").Where("kb_id = ?", kb.ID).Find(&documents).Error; err != nil {
-		return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
-	}
-	cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	for _, document := range documents {
-		if document.Location == nil || *document.Location == "" {
-			continue
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		// Match the run-identity paths: lock documents before ingestion tasks.
+		// Project only the columns the external cleanup needs.
+		var documents []entity.Document
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "name", "location").Where("kb_id = ?", kb.ID).Order("id").Find(&documents).Error; err != nil {
+			return fmt.Errorf("lock documents for dataset %s: %w", kb.ID, err)
 		}
-		docNameID := documentNameAndID(document)
-		exists, err := storageImpl.ObjectExists(cleanupCtx, kb.ID, *document.Location)
-		if err != nil {
-			return fmt.Errorf("check document %s in dataset %s: %w", document.ID, kb.ID, err)
+		plan = DatasetCleanupPlan{KBID: kb.ID, TenantID: kb.TenantID, DatasetName: datasetNameID, DocIDs: extractDocIDs(documents)}
+		for _, document := range documents {
+			if document.Location == nil || *document.Location == "" {
+				continue
+			}
+			plan.DocLocations = append(plan.DocLocations, *document.Location)
 		}
-		if !exists {
-			common.Warn("Dataset document object already missing", zap.String("document", docNameID), zap.String("document_id", document.ID), zap.String("dataset", datasetNameID), zap.String("bucket", kb.ID))
-			continue
-		}
-		if err := storageImpl.Remove(cleanupCtx, kb.ID, *document.Location); err != nil {
-			return fmt.Errorf("remove document %s from dataset %s: %w", docNameID, kb.ID, err)
-		}
-		common.Info("Removed dataset document object", zap.String("document", docNameID), zap.String("document_id", document.ID), zap.String("dataset", datasetNameID), zap.String("bucket", kb.ID))
-	}
-	exists, err := storageImpl.BucketExistsWithError(cleanupCtx, kb.ID)
-	if err != nil {
-		return fmt.Errorf("check dataset bucket %s: %w", kb.ID, err)
-	}
-	if !exists {
-		common.Warn("Dataset bucket already missing", zap.String("dataset", datasetNameID), zap.String("bucket", kb.ID))
-	} else {
-		if err := storageImpl.RemoveBucket(cleanupCtx, kb.ID); err != nil {
-			return fmt.Errorf("remove dataset bucket for dataset %s: %w", datasetNameID, err)
-		}
-		common.Info("Removed dataset bucket", zap.String("dataset", datasetNameID), zap.String("bucket", kb.ID))
-	}
-	docIDs := extractDocIDs(documents)
-	if len(docIDs) > 0 {
-		d.deleteDatasetEngineData(ctx, kb, docIDs)
-	}
+		docIDs := plan.DocIDs
 
-	if err := dao.DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize cleanup with event writers on the task rows before deleting logs.
+		var ingestionTaskIDs []string
+		if err := tx.Model(&entity.IngestionTask{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("dataset_id = ?", kb.ID).Order("id").Pluck("id", &ingestionTaskIDs).Error; err != nil {
+			return fmt.Errorf("lock ingestion tasks for dataset %s: %w", kb.ID, err)
+		}
+		if len(ingestionTaskIDs) > 0 {
+			if err := tx.Where("task_id IN ?", ingestionTaskIDs).Delete(&entity.IngestionTaskLog{}).Error; err != nil {
+				return fmt.Errorf("delete ingestion task logs for dataset %s: %w", kb.ID, err)
+			}
+			if err := tx.Where("id IN ?", ingestionTaskIDs).Delete(&entity.IngestionTask{}).Error; err != nil {
+				return fmt.Errorf("delete ingestion tasks for dataset %s: %w", kb.ID, err)
+			}
+		}
+
 		// Delete index tasks referencing this KB.
 		if taskIDs := datasetIndexTaskIDs(kb); len(taskIDs) > 0 {
 			if err := tx.Where("id IN ?", taskIDs).Delete(&entity.Task{}).Error; err != nil {
@@ -555,8 +635,22 @@ func (d *DatasetService) deleteDataset(ctx context.Context, kb *entity.Knowledge
 				return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 			}
 			if len(fileIDs) > 0 {
-				if err := tx.Unscoped().Where("id IN ? AND source_type = ?", fileIDs, string(entity.FileSourceKnowledgebase)).Delete(&entity.File{}).Error; err != nil {
-					return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+				var files []entity.File
+				if err := tx.Where("id IN ?", fileIDs).Find(&files).Error; err != nil {
+					return fmt.Errorf("load dataset files for %s: %w", kb.ID, err)
+				}
+				generatedIDs := make([]string, 0, len(files))
+				for _, file := range files {
+					if file.SourceType == string(entity.FileSourceKnowledgebase) || dao.IsMirrorRow(&file) {
+						generatedIDs = append(generatedIDs, file.ID)
+					}
+				}
+				if len(generatedIDs) > 0 {
+					if err := tx.Unscoped().Where("id IN ?", generatedIDs).
+						Where("NOT EXISTS (SELECT 1 FROM file2document WHERE file2document.file_id = file.id)").
+						Delete(&entity.File{}).Error; err != nil {
+						return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+					}
 				}
 			}
 			if err := tx.Where("id IN ?", docIDs).Delete(&entity.Document{}).Error; err != nil {
@@ -564,30 +658,207 @@ func (d *DatasetService) deleteDataset(ctx context.Context, kb *entity.Knowledge
 			}
 		}
 
-		// Delete the KB folder file record.
+		// Keep surviving children's ancestry: local blob buckets use the parent folder ID.
+		var folders []entity.File
+		if err := tx.Where("type = ? AND dataset_id = ? AND tenant_id = ?", "folder", kb.ID, kb.TenantID).Find(&folders).Error; err != nil {
+			return fmt.Errorf("load dataset folders for %s: %w", kb.ID, err)
+		}
+		if len(folders) > 0 {
+			parents := make(map[string]string, len(folders))
+			folderIDs := make([]string, 0, len(folders))
+			for _, folder := range folders {
+				parents[folder.ID] = folder.ParentID
+				folderIDs = append(folderIDs, folder.ID)
+			}
+			var survivingParents []string
+			if err := tx.Model(&entity.File{}).Where("parent_id IN ? AND id NOT IN ?", folderIDs, folderIDs).Distinct().Pluck("parent_id", &survivingParents).Error; err != nil {
+				return fmt.Errorf("load surviving dataset children for %s: %w", kb.ID, err)
+			}
+			retained := make(map[string]bool)
+			for _, parentID := range survivingParents {
+				for {
+					next, bound := parents[parentID]
+					if !bound || retained[parentID] {
+						break
+					}
+					retained[parentID] = true
+					parentID = next
+				}
+			}
+			retainedIDs := make([]string, 0, len(retained))
+			for id := range retained {
+				retainedIDs = append(retainedIDs, id)
+			}
+			if len(retainedIDs) > 0 {
+				if err := tx.Model(&entity.File{}).Where("id IN ?", retainedIDs).Updates(map[string]interface{}{
+					"dataset_id": nil, "source_type": "", "source_identity": nil, "source_locator": nil,
+				}).Error; err != nil {
+					return fmt.Errorf("retain dataset folder ancestry for %s: %w", kb.ID, err)
+				}
+			}
+		}
+
+		// Delete generated folders that no longer have surviving children.
 		if err := tx.Unscoped().
-			Where("source_type = ? AND type = ? AND name = ? AND tenant_id = ?",
-				string(entity.FileSourceKnowledgebase), "folder", kb.Name, kb.TenantID).
+			Where("type = ? AND dataset_id = ? AND tenant_id = ?",
+				"folder", kb.ID, kb.TenantID).
 			Delete(&entity.File{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
 
+		// Delete first to serialize timer writes on the dataset row before cleanup.
 		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
+		if err := deleteDatasetAvailabilityTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset availability: %w", err)
+		}
+		// The recorded metadata field types are scoped to this dataset: nothing can
+		// write against them once its row is gone, and a dataset recreated under the
+		// same name gets a new id.
+		if err := tx.Where("kb_id = ?", kb.ID).Delete(&entity.DatasetMetadataField{}).Error; err != nil {
+			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		}
+		// The history names a dataset that no longer exists, so nothing can
+		// restore it; drop it in the same transaction.
+		if err := d.deleteDatasetVersionsTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset error for %s", kb.ID)
+		}
+		// The per-chunk history and index state of the removed documents have no
+		// other collector: the removed-document cleanup only walks removal rows,
+		// and a dataset delete never writes one.
+		if err := deleteDatasetChunkRuntimeTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset content history for %s: %w", kb.ID, err)
+		}
+		// A dataset that disappears must not leave a source binding behind: the
+		// orphan binding would block re-using the same folder (it looks like an
+		// overlap) and keep scheduling scans for a dataset that is gone.
+		if err := deleteDatasetConnectorBindingsTx(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset source bindings for %s: %w", kb.ID, err)
+		}
 		return nil
 	}); err != nil {
+		return plan, err
+	}
+	return plan, nil
+}
+
+// deleteDatasetConnectorBindingsTx removes the dataset's source bindings and
+// any local folder source that was theirs alone. Cloud connectors are kept even
+// when unbound: they are user-configured accounts, not per-dataset resources.
+func deleteDatasetConnectorBindingsTx(ctx context.Context, tx *gorm.DB, kbID string) error {
+	var bindings []entity.Connector2Kb
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Find(&bindings).Error; err != nil {
 		return err
 	}
-	common.Info("Deleted dataset", zap.String("dataset", datasetNameID), zap.String("kb_id", kb.ID))
+	if len(bindings) == 0 {
+		return nil
+	}
+	connectorIDs := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		connectorIDs = append(connectorIDs, binding.ConnectorID)
+	}
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Delete(&entity.Connector2Kb{}).Error; err != nil {
+		return err
+	}
+	for _, connectorID := range connectorIDs {
+		var remaining int64
+		if err := tx.WithContext(ctx).Model(&entity.Connector2Kb{}).
+			Where("connector_id = ?", connectorID).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining > 0 {
+			continue
+		}
+		var connector entity.Connector
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			return err
+		}
+		if connector.Source != "filesystem" {
+			continue
+		}
+		// The mirrored file rows and the queue entries belong to the source, not
+		// to the dataset: with the last binding gone they would be orphans that
+		// the next File page listing cannot place (their parent folder is being
+		// deleted) and that keep a task pointed at a dataset that no longer
+		// exists.
+		sourceType := "filesystem/" + connectorID
+		var linkedDocuments int64
+		if err := tx.Model(&entity.Document{}).Where("source_type = ?", sourceType).Count(&linkedDocuments).Error; err != nil {
+			return err
+		}
+		if linkedDocuments > 0 {
+			continue
+		}
+		if err := tx.WithContext(ctx).Unscoped().
+			Where("source_type = ?", sourceType).
+			Where("NOT EXISTS (SELECT 1 FROM file2document WHERE file2document.file_id = file.id)").
+			Delete(&entity.File{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).
+			Where("connector_id = ?", connectorID).Delete(&entity.SyncLogs{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).Delete(&entity.Connector{}).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-func documentNameAndID(document entity.Document) string {
-	if document.Name == nil || *document.Name == "" {
-		return document.ID
+// CleanupDatasetExternal removes the non-transactional resources of a deleted
+// dataset: storage objects and the dataset bucket, engine chunks/metadata, and
+// EE metadata states. Call this only after the handle behind plan has really
+// committed. The operation is idempotent — already-missing objects and buckets
+// are WARNed and skipped — so a caller may safely replay it. Failures are
+// logged, not returned: the DB delete is already committed and cannot be undone.
+func (d *DatasetService) CleanupDatasetExternal(ctx context.Context, plan DatasetCleanupPlan) {
+	storageImpl := storage.GetStorageFactory().GetStorage()
+	if storageImpl == nil {
+		common.Error("Dataset cleanup skipped: storage not initialized", nil, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
+		return
 	}
-	return fmt.Sprintf("%s (%s)", *document.Name, document.ID)
+	// Cleanup runs after the DB commit. Once the rows are gone there is no
+	// retry path, so the cleanup must not be truncated by the request lifecycle:
+	// a client disconnect cancels ctx, and the API write deadline (180 s) is
+	// shorter than this budget. Detach from the request and give cleanup its own
+	// full 5-minute window, matching the post-commit pattern in document/chunk.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
+	for _, location := range plan.DocLocations {
+		exists, err := storageImpl.ObjectExists(cleanupCtx, plan.KBID, location)
+		if err != nil {
+			common.Error("Dataset cleanup could not check object", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.String("location", location))
+			continue
+		}
+		if !exists {
+			common.Warn("Dataset document object already missing", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.String("location", location))
+			continue
+		}
+		if err := storageImpl.Remove(cleanupCtx, plan.KBID, location); err != nil {
+			common.Error("Dataset cleanup could not remove object", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.String("location", location))
+			continue
+		}
+		common.Info("Removed dataset document object", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.String("location", location))
+	}
+	exists, err := storageImpl.BucketExistsWithError(cleanupCtx, plan.KBID)
+	if err != nil {
+		common.Error("Dataset cleanup could not check bucket", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
+	} else if !exists {
+		common.Warn("Dataset bucket already missing", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
+	} else if err := storageImpl.RemoveBucket(cleanupCtx, plan.KBID); err != nil {
+		common.Error("Dataset cleanup could not remove bucket", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
+	}
+	d.deleteDatasetEngineData(cleanupCtx, &entity.Knowledgebase{ID: plan.KBID, TenantID: plan.TenantID})
+	// The metadata values of the removed documents live in the document engine,
+	// which the DB transaction cannot reach: drop them once the rows that named
+	// them are committed away.
+	deleteDatasetMetadataStatesEE(cleanupCtx, plan.KBID)
+	common.Info("Deleted dataset", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
 }
 
 func datasetNameAndID(kb *entity.Knowledgebase) string {
@@ -597,10 +868,9 @@ func datasetNameAndID(kb *entity.Knowledgebase) string {
 	return fmt.Sprintf("%s (%s)", kb.Name, kb.ID)
 }
 
-// ListDatasets applies resource permissions before pagination and optional canvas filtering.
-func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, terms []dao.OrderTerm, keywords string, ownerIDs []string, accessUserID, parserID string, ids []string, canvasID string) ([]map[string]interface{}, int64, common.ErrorCode, error) {
+// ListDatasets applies resource permissions before pagination and intersects an optional access user's scope.
+func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, terms []dao.OrderTerm, keywords string, ownerIDs []string, accessUserID, parserID string, ids []string, permissionFilter int32) ([]map[string]interface{}, int64, common.ErrorCode, error) {
 	id = strings.TrimSpace(id)
-	canvasID = strings.TrimSpace(canvasID)
 	accessUserID = strings.TrimSpace(accessUserID)
 	if id != "" && len(ids) > 0 {
 		return nil, 0, common.CodeDataError, fmt.Errorf("should not provide both 'id':%s and 'ids':%s", id, pythonStringListRepr(ids))
@@ -648,18 +918,9 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 	err := dao.DB.Transaction(func(tx *gorm.DB) error {
 		checker := permission.NewDatabaseChecker(tx)
 		accessCtx, hasAccessUser := accessUserContext(ctx, accessUserID)
-		operation := permission.OperationRead
-		var entry *permission.ResourceRef
-		if canvasID != "" {
-			operation = permission.OperationUse
-			entry = &permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}
-		}
 		checkAccessAs := func(checkCtx context.Context, datasetID string) error {
 			dependency := permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}
-			if entry == nil {
-				return checker.CheckResource(checkCtx, dependency, operation)
-			}
-			return checker.CheckDependency(checkCtx, *entry, dependency, permission.OperationRun, operation)
+			return checker.CheckResource(checkCtx, dependency, permission.OperationRead)
 		}
 		checkAccess := func(datasetID string) error {
 			if err := checkAccessAs(ctx, datasetID); err != nil {
@@ -681,9 +942,33 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			}
 			listQuery = listQuery.Where("knowledgebase.id = ?", id)
 		case len(ids) > 0:
+			refs := make([]permission.ResourceRef, 0, len(ids))
+			for _, datasetID := range ids {
+				refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID})
+			}
+			filterAs := func(checkCtx context.Context, refs []permission.ResourceRef) ([]permission.ResourceRef, error) {
+				return checker.FilterResources(checkCtx, refs, permission.OperationRead)
+			}
+			visible, err := filterAs(ctx, refs)
+			if err == nil && hasAccessUser && len(visible) > 0 {
+				visible, err = filterAs(accessCtx, visible)
+			}
+			var allowed map[permission.ResourceRef]bool
+			if err == nil {
+				allowed = make(map[permission.ResourceRef]bool, len(visible))
+				for _, ref := range visible {
+					allowed[ref] = true
+				}
+			}
+
 			resourceIDs = make([]string, 0, len(ids))
 			for _, datasetID := range ids {
-				checkErr := checkAccess(datasetID)
+				var checkErr error
+				if allowed == nil || strings.TrimSpace(datasetID) == "" {
+					checkErr = checkAccess(datasetID)
+				} else if !allowed[permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}] {
+					checkErr = permission.ErrPermissionDenied
+				}
 				if checkErr == nil {
 					resourceIDs = append(resourceIDs, datasetID)
 					continue
@@ -702,18 +987,16 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 				listQuery = listQuery.Where("knowledgebase.id IN ?", resourceIDs)
 			}
 		default:
-			scopeQuery := permission.ScopeQuery{Kind: permission.ResourceKindDataset, Operation: operation}
-			if entry != nil {
-				scopeQuery.Entry = entry
-				scopeQuery.EntryOp = permission.OperationRun
-			}
+			scopeQuery := permission.ScopeQuery{Kind: permission.ResourceKindDataset, Operation: permission.OperationRead, PermissionFilter: permissionFilter}
 			scope, checkErr := checker.QueryScope(ctx, scopeQuery)
 			if checkErr != nil {
 				return checkErr
 			}
 			listQuery = scope.Apply(listQuery)
 			if hasAccessUser {
-				accessScope, checkErr := checker.QueryScope(accessCtx, scopeQuery)
+				accessQuery := scopeQuery
+				accessQuery.PermissionFilter = 0
+				accessScope, checkErr := checker.QueryScope(accessCtx, accessQuery)
 				if checkErr != nil {
 					if errors.Is(checkErr, permission.ErrPermissionDenied) || errors.Is(checkErr, permission.ErrMembershipNotFound) || errors.Is(checkErr, permission.ErrResourceNotFound) {
 						listQuery = listQuery.Where("1 = 0")
@@ -730,18 +1013,29 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			return err
 		}
 		kbs, total = listed, count
+		refs := make([]permission.ResourceRef, 0, len(kbs))
 		for _, kb := range kbs {
-			if kb == nil {
-				continue
+			if kb != nil {
+				refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID})
 			}
-			access, accessErr := checker.ResolveAccess(ctx, permission.ResourceRef{
-				Kind: permission.ResourceKindDataset,
-				ID:   kb.ID,
-			})
-			if accessErr != nil {
-				return accessErr
+		}
+		if len(refs) == 0 {
+			return nil
+		}
+		accesses, err := checker.ResolveAccesses(ctx, refs)
+		if err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			access, ok := accesses[ref]
+			if !ok {
+				// Preserve the list error when a resource changed after pagination.
+				access, err = checker.ResolveAccess(ctx, ref)
+				if err != nil {
+					return err
+				}
 			}
-			operatorPermissions[kb.ID] = access.PermissionMask
+			operatorPermissions[ref.ID] = access.PermissionMask
 		}
 		return nil
 	})
@@ -773,35 +1067,54 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		item["operator_permission"] = operatorPermissions[kb.ID]
 		// Mirror the memory list: surface the concrete model display name
 		// (modelName@instance@provider) instead of a raw tenant_model ID.
-		tenantEmbdID := ptrStringValue(kb.TenantEmbdID)
-		if tenantEmbdID == "" && isHexID(kb.EmbdID) {
-			tenantEmbdID = kb.EmbdID
-		}
-		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, tenantEmbdID, kb.EmbdID, modelNameCache)
+		// embd_id is authoritative (backfilled to a tenant_model UUID or gp-
+		// reference); the legacy tenant_embd_id column is no longer read.
+		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, kb.EmbdID, kb.EmbdID, modelNameCache)
 		data = append(data, item)
 	}
 	return data, total, common.CodeSuccess, nil
 }
 
-// ListDatasetFilters restricts owner choices to datasets the caller may read or use from the given canvas.
-func (d *DatasetService) ListDatasetFilters(ctx context.Context, canvasID string) (map[string]interface{}, common.ErrorCode, error) {
+// ListDatasetFilters restricts owner choices to datasets the caller may read.
+func (d *DatasetService) ListDatasetFilters(ctx context.Context) (map[string]interface{}, common.ErrorCode, error) {
 	owners := make([]*entity.DatasetOwnerFilter, 0)
+	permissions := make([]*entity.DatasetPermissionFilter, 0, 4)
 	err := dao.DB.Transaction(func(tx *gorm.DB) error {
+		cachedCtx := permission.WithRequestCache(ctx)
+		checker := permission.NewDatabaseChecker(tx)
 		query := permission.ScopeQuery{Kind: permission.ResourceKindDataset, Operation: permission.OperationRead}
-		if canvasID = strings.TrimSpace(canvasID); canvasID != "" {
-			query.Operation = permission.OperationUse
-			query.Entry = &permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}
-			query.EntryOp = permission.OperationRun
-		}
-		scope, err := permission.NewDatabaseChecker(tx).Scope(ctx, query)
+		scope, err := checker.QueryScope(cachedCtx, query)
 		if err != nil {
 			return err
 		}
-		if scope.Mode == permission.ScopeNone {
-			return nil
+		owners, err = d.kbDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(tx.Model(&entity.Knowledgebase{})))
+		if err != nil {
+			return err
 		}
-		owners, err = d.kbDAO.GetOwnerFilterByResourceIDs(ctx, tx, scope.ResourceIDs)
-		return err
+		if permission.ResourcePermissionFilterEnabled() {
+			for _, option := range []struct {
+				id         string
+				permission int32
+			}{
+				{"read", permission.ResourcePermissionRead},
+				{"write", permission.ResourcePermissionWrite},
+				{"manage", permission.ResourcePermissionManage},
+				{"owner", permission.ResourcePermissionOwner},
+			} {
+				filterQuery := query
+				filterQuery.PermissionFilter = option.permission
+				filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
+				if err != nil {
+					return err
+				}
+				var count int64
+				if err := filterScope.Apply(tx.Model(&entity.Knowledgebase{})).Count(&count).Error; err != nil {
+					return err
+				}
+				permissions = append(permissions, &entity.DatasetPermissionFilter{ID: option.id, Count: count})
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, permission.ErrUnauthenticated) || errors.Is(err, permission.ErrPermissionDenied) ||
@@ -814,16 +1127,16 @@ func (d *DatasetService) ListDatasetFilters(ctx context.Context, canvasID string
 
 	var total int64
 	for _, owner := range owners {
-		if owner != nil {
-			total += owner.Count
-		}
+		total += owner.Count
 	}
 
+	filter := map[string]interface{}{"owner": owners}
+	if permission.ResourcePermissionFilterEnabled() {
+		filter["permission"] = permissions
+	}
 	return map[string]interface{}{
-		"filter": map[string]interface{}{
-			"owner": owners,
-		},
-		"total": total,
+		"filter": filter,
+		"total":  total,
 	}, common.CodeSuccess, nil
 }
 
@@ -843,7 +1156,6 @@ func stringPtrIfNotEmpty(s string) *string {
 	return &s
 }
 
-// extractDocIDs returns the document IDs from a slice of documents.
 // datasetIndexTaskIDs returns the deduplicated set of dataset-level index task
 // ids recorded on the KB (graphrag/raptor/mindmap legacy task fields). It is
 // used by deleteDataset to clear residual entity.Task rows when a KB is deleted.
@@ -859,6 +1171,7 @@ func datasetIndexTaskIDs(kb *entity.Knowledgebase) []string {
 	return common.Deduplicate(taskIDs)
 }
 
+// extractDocIDs returns the document IDs from a slice of documents.
 func extractDocIDs(docs []entity.Document) []string {
 	ids := make([]string, 0, len(docs))
 	for _, doc := range docs {
@@ -867,16 +1180,24 @@ func extractDocIDs(docs []entity.Document) []string {
 	return ids
 }
 
-// deleteDatasetEngineData cleans up engine-level chunks and metadata for all
-// documents in a dataset being deleted. Called before the DB transaction
+// deleteDatasetEngineData cleans up engine-level chunks and metadata for a
+// dataset being deleted, scoped by kb_id so it also runs when the last
+// document was already removed. Called after the DB transaction commits
 // because engine operations are not transactional.
-func (d *DatasetService) deleteDatasetEngineData(ctx context.Context, kb *entity.Knowledgebase, docIDs []string) {
-	if d.docEngine == nil || len(docIDs) == 0 {
+func (d *DatasetService) deleteDatasetEngineData(ctx context.Context, kb *entity.Knowledgebase) {
+	if d.docEngine == nil {
 		return
 	}
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 
-	if _, err := d.docEngine.DeleteChunks(ctx, map[string]interface{}{"doc_id": docIDs}, indexName, kb.ID); err != nil {
+	// Infinity keeps one chunk table per dataset, so dropping the dataset
+	// drops the table (a missing table is already success there). Other
+	// engines share their store, so delete this dataset's chunks by kb_id.
+	if d.docEngine.GetType() == string(engine.EngineInfinity) {
+		if err := d.docEngine.DropChunkStore(ctx, indexName, kb.ID); err != nil {
+			common.Logger.Warn(fmt.Sprintf("deleteDataset: failed to drop chunk table for kb %s: %v", kb.ID, err))
+		}
+	} else if _, err := d.docEngine.DeleteChunks(ctx, map[string]interface{}{"kb_id": kb.ID}, indexName, kb.ID); err != nil {
 		common.Logger.Warn(fmt.Sprintf("deleteDataset: failed to delete chunks for kb %s: %v", kb.ID, err))
 	}
 	if _, err := d.docEngine.DeleteMetadata(ctx, map[string]interface{}{"kb_id": kb.ID}, kb.TenantID); err != nil {
@@ -897,4 +1218,64 @@ func extractUniqueFileIDs(mappings []entity.File2Document) []string {
 		ids = append(ids, *m.FileID)
 	}
 	return common.Deduplicate(ids)
+}
+
+// defaultTaskStopWait is how long DeleteDatasets waits for ingestion workers to
+// honour a stop request before deleting the dataset anyway.
+const defaultTaskStopWait = 30 * time.Second
+
+// stopDatasetIngestionTasks asks every active ingestion task of the dataset to
+// stop (the worker polls the cancel flag every 500 ms) and waits up to
+// taskStopWait for them to leave RUNNING/STOPPING. Tasks still active after the
+// wait are marked STOPPED and a warning is logged; DeleteDatasetTx then removes
+// every task row of the dataset.
+func (d *DatasetService) stopDatasetIngestionTasks(ctx context.Context, kb *entity.Knowledgebase, datasetNameID string) error {
+	db := dao.DB.WithContext(ctx)
+	var tasks []entity.IngestionTask
+	if err := db.Where("dataset_id = ? AND status IN ?", kb.ID, common.ActiveTaskStatuses).Find(&tasks).Error; err != nil {
+		return fmt.Errorf("list active ingestion tasks for dataset %s: %w", kb.ID, err)
+	}
+	if len(tasks) == 0 {
+		return ctx.Err()
+	}
+	svc := d.ingestionTaskSvc
+	if svc == nil {
+		svc = service.NewIngestionTaskService()
+	}
+	for _, task := range tasks {
+		if _, err := svc.RequestStop(ctx, task.ID); err != nil {
+			common.Warn("Failed to request stop of ingestion task", zap.String("dataset", datasetNameID), zap.String("task", task.ID), zap.Error(err))
+		}
+	}
+	wait := d.taskStopWait
+	if wait <= 0 {
+		wait = defaultTaskStopWait
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		var running int64
+		if err := db.Model(&entity.IngestionTask{}).
+			Where("dataset_id = ? AND status IN ?", kb.ID, []string{common.RUNNING, common.STOPPING}).
+			Count(&running).Error; err != nil {
+			return fmt.Errorf("poll ingestion tasks for dataset %s: %w", kb.ID, err)
+		}
+		if running == 0 {
+			return ctx.Err()
+		}
+		if !time.Now().Before(deadline) {
+			common.Warn("Ingestion tasks did not stop in time; marking them stopped before dataset cleanup",
+				zap.String("dataset", datasetNameID), zap.Int64("active_tasks", running), zap.Duration("waited", wait))
+			if err := db.Model(&entity.IngestionTask{}).
+				Where("dataset_id = ? AND status IN ?", kb.ID, []string{common.RUNNING, common.STOPPING}).
+				Update("status", common.STOPPED).Error; err != nil {
+				return fmt.Errorf("mark ingestion tasks stopped for dataset %s: %w", kb.ID, err)
+			}
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }

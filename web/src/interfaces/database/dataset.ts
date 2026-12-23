@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 // for the dataset list
 // The data structures returned by the `datasets` interface and `/api/v1/datasets/{id}` are inconsistent.
 
@@ -55,6 +71,10 @@ export interface IDataset {
   token_num: number;
   update_date: string;
   update_time: number;
+  // version is the dataset's own change sequence. Every recorded version — a
+  // settings change, an upload, a parse, a chunk edit — advances it, and the
+  // sidebar shows it beside "Updated".
+  version?: number;
   keywords_similarity_weight: number;
   connectors: IConnector[];
 }
@@ -63,6 +83,10 @@ export type IDatasetFilter = {
   owner: Array<{
     id: string;
     label: string;
+    count: number;
+  }>;
+  permission?: Array<{
+    id: string;
     count: number;
   }>;
 };
@@ -94,7 +118,7 @@ interface Parentchild {
 
 export interface IDatasetListResult {
   kbs: IDataset[];
-  total_datasets: number;
+  total: number;
 }
 
 // Types migrated from knowledge.ts
@@ -133,6 +157,7 @@ export interface IKnowledgeFile {
   update_date: string;
   update_time: number;
   parser_config: IKnowledgeFileParserConfig;
+  operator_permission?: number;
 }
 
 export interface ITenantInfo {
@@ -144,15 +169,32 @@ export interface ITenantInfo {
 
 export type ChunkDocType = 'image' | 'table' | 'text';
 
+export interface IChunkImageRef {
+  match_rank?: number;
+  image_id: string;
+  text_offset: number;
+  caption?: string;
+  page?: number;
+  positions?: number[][];
+  row_index?: number;
+  column_index?: number;
+}
+
 export interface IChunk {
+  source_image_id?: string;
+  mom_id?: string;
   available_int: number; // Whether to enable, 0: not enabled, 1: enabled
   chunk_id: string;
+  // Version of the text shown: 0 for the parser's output, higher after edits.
+  // Absent on editions that keep no chunk history.
+  content_version?: number;
   content_with_weight: string;
   doc_id: string;
   doc_name: string;
   doc_type_kwd?: ChunkDocType;
   document_url?: string;
   image_id: string;
+  image_refs?: IChunkImageRef[];
   important_kwd?: string[];
   question_kwd?: string[]; // keywords
   tag_kwd?: string[];
@@ -167,6 +209,7 @@ export interface ITestingChunk {
   document_id: string;
   document_keyword: string;
   image_id: string;
+  image_refs?: IChunkImageRef[];
   important_keywords: any[];
   questions?: any[];
   dataset_id: string;
@@ -231,26 +274,6 @@ export interface IArtifactPage {
   related_kb_pages: string[];
   source_chunk_ids: string[];
   source_doc_ids: string[];
-}
-
-export interface IWikiCommit {
-  id: string;
-  title: string;
-  comments: string;
-  user_id: string;
-  create_time: number;
-  create_date: string;
-  user_nickname: string;
-}
-
-export interface IWikiCommitDetail extends IWikiCommit {
-  diff: string;
-  content_after: string;
-}
-
-export interface IWikiCommitListResponse {
-  total: number;
-  items: IWikiCommit[];
 }
 
 export interface IArtifactGraphEntity {

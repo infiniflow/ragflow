@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package service
@@ -40,8 +40,8 @@ type IngestorOption func(*Ingestor)
 // so real values flow into the ingestor while nil values exercise the
 // nil-dependency guards. Engine stays nil: executor tests stub the index writer
 // or assert the downstream no-engine failure.
-func newUnitIngestor(name string, maxConcurrency int32, supportedTypes []string) *Ingestor {
-	return NewIngestor(name, maxConcurrency, supportedTypes, common.TierDefault, &ingestion.Deps{
+func newUnitIngestor(name string, maxConcurrency int32) *Ingestor {
+	return NewIngestor(name, maxConcurrency, common.TierDefault, &ingestion.Deps{
 		DB: dao.DB,
 		MQ: engine.GetMessageQueueEngine(),
 		KV: kvrocks.Get(),

@@ -48,6 +48,12 @@ docker cp ./fullchain.pem docker-ragflow-cpu-1:/tmp/fullchain.pem
 docker cp ./privkey.pem docker-ragflow-cpu-1:/tmp/privkey.pem
 ```
 
+The image does not include the HTTPS template, so copy it from the repository as well. Run this from the root of the RAGFlow repository:
+
+```bash
+docker cp docker/nginx/ragflow.https.conf docker-ragflow-cpu-1:/tmp/ragflow.https.conf
+```
+
 ## 4. Deploy Certificates Inside the Container
 
 Enter the container's interactive terminal:
@@ -74,7 +80,7 @@ Replace the default HTTP configuration with the HTTPS template:
 
 1. Navigate to the configuration directory: `cd /etc/nginx/conf.d/`.
 2. Back up the original configuration: `mv ragflow.conf ragflow.conf.bak`.
-3. Enable the HTTPS template: `cp /etc/nginx/ragflow.https.conf ./ragflow.conf`.
+3. Enable the HTTPS template: `cp /tmp/ragflow.https.conf ./ragflow.conf`.
 
 ## 6. Edit the HTTPS Template
 

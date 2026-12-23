@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -75,7 +91,7 @@ func TestEmitLifecycleEventIsFireAndForgetNonBlocking(t *testing.T) {
 	task := &entity.IngestionTask{ID: "task1"}
 
 	start := time.Now()
-	svc.emitLifecycleEvent(context.Background(), task, "completed", "COMPLETED", "")
+	svc.emitLifecycleEvent(context.Background(), task, "COMPLETED", "")
 	elapsed := time.Since(start)
 	if elapsed > 100*time.Millisecond {
 		t.Fatalf("emitLifecycleEvent blocked for %v; must be fire-and-forget and return immediately", elapsed)
@@ -94,7 +110,7 @@ func TestEmitLifecycleEventIsolatesPanic(t *testing.T) {
 	task := &entity.IngestionTask{ID: "task1"}
 
 	// Must not panic the caller even though the emitter panics.
-	svc.emitLifecycleEvent(context.Background(), task, "completed", "COMPLETED", "")
+	svc.emitLifecycleEvent(context.Background(), task, "COMPLETED", "")
 	// Reaching here means the panic was isolated to the instrumentation goroutine.
 	time.Sleep(50 * time.Millisecond)
 }

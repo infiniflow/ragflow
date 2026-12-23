@@ -97,3 +97,46 @@ describe('useSelectDerivedMessages addNewestAnswer', () => {
     expect(result.current.derivedMessages.at(-1)?.id).toBe('msg-1');
   });
 });
+
+describe('useSelectDerivedMessages addNewestOneAnswer', () => {
+  // The backend files a question and its answer under the same message id.
+  const persistedQuestion = (): IMessage[] =>
+    [
+      { id: 'message-1', role: MessageType.User, content: '你好' },
+    ] as IMessage[];
+
+  it('appends the answer below a persisted question that shares its id', () => {
+    const { result } = renderHook(() => useSelectDerivedMessages());
+
+    act(() => {
+      result.current.setDerivedMessages(persistedQuestion());
+    });
+    act(() => {
+      result.current.addNewestOneAnswer({ answer: '你好！', id: 'message-1' });
+    });
+
+    expect(result.current.derivedMessages).toMatchObject([
+      { id: 'message-1', role: MessageType.User, content: '你好' },
+      { id: 'message-1', role: MessageType.Assistant, content: '你好！' },
+    ]);
+  });
+
+  it('updates the assistant row of a persisted turn when the stream replays', () => {
+    const { result } = renderHook(() => useSelectDerivedMessages());
+
+    act(() => {
+      result.current.setDerivedMessages([
+        ...persistedQuestion(),
+        { id: 'message-1', role: MessageType.Assistant, content: '' },
+      ] as IMessage[]);
+    });
+    act(() => {
+      result.current.addNewestOneAnswer({ answer: '你好！', id: 'message-1' });
+    });
+
+    expect(result.current.derivedMessages).toMatchObject([
+      { id: 'message-1', role: MessageType.User, content: '你好' },
+      { id: 'message-1', role: MessageType.Assistant, content: '你好！' },
+    ]);
+  });
+});

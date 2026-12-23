@@ -1,13 +1,30 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package utility
 
 import (
+	"encoding/json"
 	"fmt"
-	"ragflow/internal/common"
+	"math"
 	"sort"
 )
 
 // NormalizePDFPages normalizes a raw "pages" value (list[list[int]], 1-indexed
-// inclusive ranges, JSON-decoded as []any of []any of float64) into a sorted,
+// inclusive ranges, JSON-decoded as nested []any) into a sorted,
 // merged, de-duplicated [][]int.
 //
 // Semantics (fail-fast):
@@ -18,7 +35,7 @@ import (
 //   - All ranges valid → (normalized, nil).
 //
 // Validation per range [from, to]:
-//   - both values must be integers (int, int64, or integral float64);
+//   - both values must be integers (int, int64, integral float64 or json.Number);
 //   - from >= 1 (1-indexed);
 //   - from <= to.
 //
@@ -48,13 +65,13 @@ func NormalizePDFPages(raw any) ([][]int, error) {
 		}
 
 		var from int
-		from, ok = common.ToInt(pair[0])
+		from, ok = pdfPageEndpoint(pair[0])
 		if !ok {
 			return nil, fmt.Errorf("invalid page range [%v,%v]: from must be an integer", pair[0], pair[1])
 		}
 
 		var to int
-		to, ok = common.ToInt(pair[1])
+		to, ok = pdfPageEndpoint(pair[1])
 		if !ok {
 			return nil, fmt.Errorf("invalid page range [%v,%v]: to must be an integer", pair[0], pair[1])
 		}
@@ -77,7 +94,7 @@ func NormalizePDFPages(raw any) ([][]int, error) {
 	merged := ranges[:1]
 	for _, r := range ranges[1:] {
 		last := merged[len(merged)-1]
-		if r[0] <= last[1]+1 { // overlap or adjacent
+		if r[0]-1 <= last[1] { // overlap or adjacent
 			if r[1] > last[1] {
 				last[1] = r[1]
 			}
@@ -86,6 +103,32 @@ func NormalizePDFPages(raw any) ([][]int, error) {
 		}
 	}
 	return merged, nil
+}
+
+func pdfPageEndpoint(value any) (int, bool) {
+	switch n := value.(type) {
+	case int:
+		return n, true
+	case int64:
+		page := int(n)
+		return page, int64(page) == n
+	case json.Number:
+		if page, err := n.Int64(); err == nil {
+			return pdfPageEndpoint(page)
+		}
+		f, err := n.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return pdfPageEndpoint(f)
+	case float64:
+		// The upper bound is exclusive because float64 can round MaxInt up.
+		if n >= float64(math.MinInt) && n < -float64(math.MinInt) {
+			page := int(n)
+			return page, float64(page) == n
+		}
+	}
+	return 0, false
 }
 
 // PDFPageInRanges reports whether the 1-indexed page lies inside ranges, as

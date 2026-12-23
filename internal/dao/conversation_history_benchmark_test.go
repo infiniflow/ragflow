@@ -1,5 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-// SPDX-License-Identifier: Apache-2.0
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package dao
 
@@ -114,7 +127,7 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 						}
 						continue
 					}
-					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, conversation.UserID, nil, update); err != nil {
+					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, nil, update); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -126,11 +139,11 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 					messageID, remaining := "new-question", size+b.N-1
 					if answer {
 						messageID, remaining = pendingID, size-1
-						if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, conversation.UserID, nil, ConversationHistoryUpdate{FeedbackMessageID: pendingID, Feedback: map[string]interface{}{"thumb_up": true, "feedback": nil}}); err != nil {
+						if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, nil, ConversationHistoryUpdate{FeedbackMessageID: pendingID, Feedback: map[string]interface{}{"thumb_up": true, "feedback": nil}}); err != nil {
 							b.Fatal(err)
 						}
 					}
-					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, conversation.UserID, nil, ConversationHistoryUpdate{DeleteMessageID: messageID}); err != nil {
+					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, nil, ConversationHistoryUpdate{DeleteMessageID: messageID}); err != nil {
 						b.Fatal(err)
 					}
 					var messageCount, referenceCount int64

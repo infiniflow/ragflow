@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package chunker
 
 import (
@@ -155,5 +171,27 @@ func TestXLSXQAMergedAnswerBelowFirstRow(t *testing.T) {
 		if !strings.Contains(text, "a2") {
 			t.Errorf("chunk %d did not inherit the data merge: %q", i+2, text)
 		}
+	}
+}
+
+func TestXLSXTableChunkKeepsTitleBeforeColumnLabels(t *testing.T) {
+	data := xlsxWorkbookWithMerges(t, [][]string{
+		{"角色岗位对照表"},
+		{"序号", "流程中角色", "对应岗位"},
+		{"1", "销售代表", "销售经理"},
+	}, [][2]string{{"A1", "C1"}})
+	p, _ := parser.NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "roles.xlsx", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	chunks := tableChunksOf(t, map[string]any{"name": "roles.xlsx", "output_format": "json", "json": res.JSON})
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(chunks))
+	}
+	text, _ := chunks[0]["text"].(string)
+	title, header, body := strings.Index(text, "角色岗位对照表"), strings.Index(text, "序号"), strings.Index(text, "销售代表")
+	if title < 0 || header <= title || body <= header {
+		t.Fatalf("rows reordered in chunk: %s", text)
 	}
 }

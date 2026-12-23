@@ -76,7 +76,7 @@ func NewPipelineOperationLogDAO() *PipelineOperationLogDAO {
 
 // GetDatasetLogsByKBID lists dataset-level (graph/raptor/mindmap) ingestion
 // logs for a knowledge base. Pagination is only applied when both page and
-// pageSize are positive, matching peewee's paginate behavior.
+// pageSize are positive.
 // Dataset-level writers leave run_count NULL; positive run counts identify
 // run-scoped ingestion rows and must not be returned from this list.
 //
@@ -131,7 +131,7 @@ func (dao *PipelineOperationLogDAO) GetDatasetLogsByKBID(ctx context.Context, db
 // resolve a queued document's early row: matching by document_name is a fuzzy
 // LIKE search that can push the row out of the first page when several
 // documents share a name.
-func (dao *PipelineOperationLogDAO) GetFileLogsByKBID(ctx context.Context, db *gorm.DB, kbID string, page, pageSize int, terms []OrderTerm, keywords, documentID string, operationStatus []string, createDateFrom, createDateTo string) ([]*entity.PipelineOperationLog, int64, error) {
+func (dao *PipelineOperationLogDAO) GetFileLogsByKBID(ctx context.Context, db *gorm.DB, kbID string, page, pageSize int, terms []OrderTerm, keywords, documentID string, operationStatus []string, createDateFrom, createDateTo string, readableDocuments *gorm.DB) ([]*entity.PipelineOperationLog, int64, error) {
 	query := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
 		Where("kb_id = ? AND (run_count > 0 OR run_count IS NULL)", kbID)
 
@@ -142,6 +142,9 @@ func (dao *PipelineOperationLogDAO) GetFileLogsByKBID(ctx context.Context, db *g
 		query = query.Where("document_id = ?", documentID)
 	}
 	query = query.Where("document_id <> ?", entity.DatasetLogDocumentID)
+	if readableDocuments != nil {
+		query = query.Where("document_id IN (?)", readableDocuments)
+	}
 
 	if len(operationStatus) > 0 {
 		query = query.Where("operation_status IN ?", expandPipelineOperationStatuses(operationStatus))
@@ -291,6 +294,25 @@ func (dao *PipelineOperationLogDAO) AdvanceOpenLog(ctx context.Context, db *gorm
 		return false, result.Error
 	}
 	return result.RowsAffected == 1, nil
+}
+
+// UpdateCompletedProgress refreshes the caller's successful run by ID after the
+// final sink flush, regardless of persisted status. It reports whether the run exists.
+func (dao *PipelineOperationLogDAO) UpdateCompletedProgress(ctx context.Context, db *gorm.DB, logID string, progress float64) (bool, error) {
+	result := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
+		Where("id = ?", logID).
+		Update("progress", progress)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected > 0 {
+		return true, nil
+	}
+	// MySQL can report zero changed rows when the stored progress is identical.
+	var count int64
+	err := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
+		Where("id = ?", logID).Count(&count).Error
+	return count > 0, err
 }
 
 // SetResolvedPipeline records the pipeline and version a run resolved.

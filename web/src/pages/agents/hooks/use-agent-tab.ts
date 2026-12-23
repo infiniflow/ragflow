@@ -14,15 +14,11 @@
  *  limitations under the License.
  */
 
-import { AgentQuery } from '@/constants/agent';
+import { AgentQuery, FlowType } from '@/constants/agent';
+import { AgentTabCategory, FlowTypeConfig } from '@/constants/flow-type';
 import { useCallback } from 'react';
 import { useSearchParams } from 'react-router';
-import {
-  AgentTabCategory,
-  CanvasCategoryToFlowType,
-  FlowType,
-  FlowTypeConfig,
-} from '../constant';
+import { CanvasCategoryToFlowType } from '../constant';
 
 const DefaultTabCategory = FlowTypeConfig[FlowType.Agent].canvasCategory;
 

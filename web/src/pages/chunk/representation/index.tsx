@@ -1,19 +1,30 @@
-import { ExpandableSearchInput } from '@/components/expandable-search-input';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
-import { SkeletonCard } from '@/components/skeleton-card';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
+import { RepresentationContent } from './representation-content';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { useFetchDocumentClaims } from '@/hooks/use-document-request';
 import { memo, useCallback, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import {
-  type ClickableNode,
-  RepresentationRenderer,
-} from '@/components/structure-graph/representation-renderer';
 import type {
   ClaimsPanelState,
   EvidencePanelState,
 } from './components/claim-list';
 import { useGraphEntitySearch } from './hooks/use-graph-entity-search';
+import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 
 export type {
   ClaimsPanelState,
@@ -37,29 +48,17 @@ function Representation({
   onClaimsPanelChange,
   onEvidencePanelChange,
 }: RepresentationProps) {
-  const { t } = useTranslation();
+  // Both halves of the scope: the panel shows ONE document, so the ontology ABox
+  // has to be narrowed the same way. Without the document id the panel would
+  // list rows from other documents under this document's heading.
+  const { knowledgeId: datasetId, documentId } = useGetKnowledgeSearchParams();
 
   const [claimsLeaf, setClaimsLeaf] = useState<ClickableNode | null>(null);
   const [evidenceDetail, setEvidenceDetail] = useState<ClickableNode | null>(
     null,
   );
 
-  const {
-    data,
-    loading,
-    templates,
-    selectedTemplateId,
-    selectedTemplate,
-    isGraphKind,
-    entityOptions,
-    searchKeyword,
-    graphSelectValue,
-    highlightNodeId,
-    handleSelectEntity,
-    handleNoMatchEnter,
-    handleSearchKeywordChange,
-    handleNodeClick,
-  } = graphSearch;
+  const { selectedTemplateId, selectedTemplate, handleNodeClick } = graphSearch;
 
   // Tree leaves carry a claim-count badge: clicking one opens its claims in the
   // artifact page's middle column, in addition to the usual chunk navigation.
@@ -78,8 +77,8 @@ function Representation({
   // that actually produce claim rows. Right now that's page_index (titles
   // + claim/fact/conclusion entities with gate-verified evidence) and tree
   // (RAPTOR leaf clusters with harvested claims). Other templates
-  // (knowledge_graph, mind_map, timeline, wiki, session_graph,
-  // session_essence, empty) emit no claim rows at all, so opening the
+  // (knowledge_graph, mind_map, timeline, wiki, memory_facts,
+  // memory_notes, empty) emit no claim rows at all, so opening the
   // panel for them would only ever show the empty state.
   const supportsClaims =
     selectedTemplate?.kind === CompilationTemplateKind.PageIndex ||
@@ -195,44 +194,12 @@ function Representation({
   );
 
   return (
-    <section className="p-5 rounded-2xl h-full flex flex-col">
-      <div className="flex items-center gap-2">
-        <div className="min-w-0">
-          {isGraphKind ? (
-            <SelectWithSearch
-              options={entityOptions}
-              value={graphSelectValue}
-              onChange={handleSelectEntity}
-              placeholder={t('knowledgeCompilation.searchEntity')}
-              allowClear
-              onNoMatchEnter={handleNoMatchEnter}
-              disableAutoSelectOnEnter
-            />
-          ) : (
-            <ExpandableSearchInput
-              value={searchKeyword}
-              onChange={handleSearchKeywordChange}
-              placeholder={t('common.search')}
-            />
-          )}
-        </div>
-      </div>
-      {loading && !data && <SkeletonCard className="mt-6" />}
-      {!(loading && !data) && templates.length === 0 && (
-        <div className="mt-6 text-text-secondary">
-          {t('knowledgeCompilation.representationEmpty')}
-        </div>
-      )}
-      {!(loading && !data) && templates.length > 0 && (
-        <RepresentationRenderer
-          template={selectedTemplate}
-          onNodeClick={handleNodeClickWithClaims}
-          highlightNodeId={highlightNodeId}
-          totalEntities={data?.total_entities}
-          returnedEntities={data?.returned_entities}
-        />
-      )}
-    </section>
+    <RepresentationContent
+      graphSearch={graphSearch}
+      onNodeClick={handleNodeClickWithClaims}
+      datasetId={datasetId}
+      documentId={documentId}
+    />
   );
 }
 

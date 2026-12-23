@@ -114,8 +114,8 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 			continue
 		}
 
-		// Action line: use the plain document id as _id, matching Python's
-		// es_conn.insert (readers shim hit._id back into the "id" field).
+		// Action line: use the plain document id as _id (readers shim hit._id back
+		// into the "id" field).
 		action, err := json.Marshal(map[string]interface{}{
 			"index": map[string]interface{}{
 				"_index": indexName,
@@ -215,8 +215,8 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 //
 // UpdateMetadata fully replaces the meta_fields for a document in the
 // document engine. Callers must send the complete desired meta_fields map —
-// unchanged keys are NOT preserved (unlike a merge). This mirrors Python's
-// replace_meta_fields semantics: stale keys must not survive an update.
+// unchanged keys are NOT preserved (unlike a merge), so stale keys cannot
+// survive an update.
 //
 // The metadata index must already exist; the service layer is responsible
 // for creating it before writing.
@@ -238,8 +238,8 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 		},
 	}
 
-	// Painless script: fully replace meta_fields (mirrors Python's
-	// replace_meta_fields — stale keys must not survive the update).
+	// Painless script: fully replace meta_fields so stale keys cannot survive
+	// the update.
 	updateReq := map[string]interface{}{
 		"query":     query,
 		"conflicts": "proceed",
@@ -331,7 +331,7 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 	}
 
 	// Execute delete by query. Refresh so follow-up reads/writes do not see
-	// the stale pre-delete state (mirrors Python's refresh semantics).
+	// the stale pre-delete state.
 	req := esapi.DeleteByQueryRequest{
 		Index:   []string{indexName},
 		Body:    bytes.NewReader(bodyBytes),
@@ -747,9 +747,7 @@ func (e *Engine) buildMetadataQueryFromCondition(condition map[string]interface{
 }
 
 // metaPushdownMaxSize caps how many doc IDs the metadata push-down is
-// willing to return in one shot. Matches the Python reference
-// (DocMetadataService.filter_doc_ids_by_meta_pushdown, default limit=10000)
-// and ES's default index.max_result_window.
+// willing to return in one shot, matching ES's default index.max_result_window.
 //
 // When the underlying query matches more than this, the push-down
 // returns nil and the caller falls back to the in-memory meta_filter,
@@ -759,7 +757,7 @@ const metaPushdownMaxSize = 10000
 
 // FilterDocIdsByMetaPushdown runs a metadata filter directly against the ES doc metadata index.
 //
-// Return value convention (matching Python's filter_doc_ids_by_meta_pushdown):
+// Return value convention:
 //
 //	nil        -> push-down was not viable / errored / result overflowed the
 //	              push-down cap (caller should fall back to in-memory)
@@ -837,6 +835,11 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 	// Extract doc IDs before the cap check so we can use uniqueDocIDs to
 	// detect silent truncation when the ES total isn't available.
 	docIDs := metafilter.ExtractDocIDs(result)
+	if docIDs == nil {
+		// nil is the engine's "push-down not viable" signal; a successful
+		// query with no hits is a definitive empty result.
+		docIDs = []string{}
+	}
 	uniqueDocIDs := esoscommon.DedupeStrings(docIDs)
 
 	// Detect silent truncation: the push-down is a fast path, not the
@@ -869,3 +872,88 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 
 	return docIDs
 }
+
+// docMetaTypedFieldsBody pins numeric metadata fields on indices that predate
+// the template entry. An index template only applies to indices created after
+// it, so a tenant index created earlier would otherwise let dynamic mapping
+// choose a numeric field's type from whichever value arrives first. The same
+// declarations ride in conf/doc_meta_es_mapping.json for indices created from
+// it; keep the two in sync.
+const docMetaTypedFieldsBody = `{"properties":{"meta_fields":{"properties":{"work_experience_years":{"type":"double"},"highest_degree_level":{"type":"integer"}}}}}`
+
+// EnsureMetadataFieldMappings applies docMetaTypedFieldsBody to every existing
+// doc-meta index. One legacy index whose dynamic mapping already conflicts
+// rejects the family-wide request, so a failed batch falls back to per-index
+// puts that name the conflicting index for the operator; the type of an
+// existing field cannot be changed in place, so conflicts are logged and left
+// for a reindex.
+func (e *Engine) EnsureMetadataFieldMappings(ctx context.Context) {
+	putMapping := func(index string) (status, errMsg string, failed bool) {
+		req := esapi.IndicesPutMappingRequest{
+			Index:             []string{index},
+			Body:              strings.NewReader(docMetaTypedFieldsBody),
+			AllowNoIndices:    boolPtr(true),
+			IgnoreUnavailable: boolPtr(true),
+		}
+		res, err := req.Do(ctx, e.client)
+		if err != nil {
+			return "", err.Error(), true
+		}
+		defer res.Body.Close()
+		if res.IsError() {
+			resBody, _ := io.ReadAll(res.Body)
+			return res.Status(), string(resBody), true
+		}
+		return "", "", false
+	}
+
+	// Fast path: one request covers the whole index family.
+	status, errMsg, failed := putMapping("ragflow_doc_meta_*")
+	if !failed {
+		return
+	}
+	common.Warn("Family-wide doc_meta mapping update rejected; retrying per index",
+		zap.String("status", status), zap.String("error", errMsg))
+
+	for _, name := range e.listDocMetaIndices(ctx) {
+		if status, errMsg, failed := putMapping(name); failed {
+			common.Warn("doc_meta index keeps its dynamically mapped numeric fields; reindex it to enable numeric range filters",
+				zap.String("index", name), zap.String("status", status), zap.String("error", errMsg))
+		}
+	}
+}
+
+// listDocMetaIndices resolves the concrete doc-meta index names behind the
+// ragflow_doc_meta_* family; empty when the cluster cannot answer.
+func (e *Engine) listDocMetaIndices(ctx context.Context) []string {
+	req := esapi.CatIndicesRequest{
+		Index:  []string{"ragflow_doc_meta_*"},
+		Format: "json",
+		H:      []string{"index"},
+	}
+	res, err := req.Do(ctx, e.client)
+	if err != nil {
+		common.Warn("Failed to list doc_meta indices", zap.Error(err))
+		return nil
+	}
+	defer res.Body.Close()
+	if res.IsError() {
+		return nil
+	}
+	var rows []struct {
+		Index string `json:"index"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&rows); err != nil {
+		common.Warn("Failed to decode doc_meta index list", zap.Error(err))
+		return nil
+	}
+	names := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.Index != "" {
+			names = append(names, r.Index)
+		}
+	}
+	return names
+}
+
+func boolPtr(v bool) *bool { return &v }

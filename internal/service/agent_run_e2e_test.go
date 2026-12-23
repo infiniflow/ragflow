@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // e2e integration tests for service.RunAgent covering the full
 // production chain.
 //
@@ -285,7 +287,7 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 		"path": []any{"begin_0", "history_0", "message_0"},
 	}
 	makeCanvasWithDSL(t, "canvas-history", "user-1", "tenant-1", "v-history", dsl)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-history",
 		DialogID: "canvas-history",
 		UserID:   "user-1",
@@ -316,8 +318,8 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 		t.Fatalf("first content = %q, want JSON-rendered sys.history", first.Content)
 	}
 	afterFirst := getAPIConversationForTest(t, testDB, "session-history")
-	if components, ok := afterFirst.DSL["components"].(map[string]any); !ok || len(components) != 3 {
-		t.Fatalf("persisted DSL lost runtime components: %#v", afterFirst.DSL)
+	if afterFirst.RuntimeState["checkpoint_workflow_id"] != nil {
+		t.Fatalf("completed turn kept a checkpoint workflow reference: %#v", afterFirst.RuntimeState)
 	}
 	second := run("again")
 	var secondHistory []string
@@ -337,11 +339,11 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 	}
 
 	session := getAPIConversationForTest(t, testDB, "session-history")
-	history, ok := session.DSL["history"].([]any)
+	history, ok := session.RuntimeState["history"].([]any)
 	if !ok || len(history) != 4 {
-		t.Fatalf("persisted history = %#v, want four user/assistant entries", session.DSL["history"])
+		t.Fatalf("persisted history = %#v, want four user/assistant entries", session.RuntimeState["history"])
 	}
-	globals, _ := session.DSL["globals"].(map[string]any)
+	globals, _ := session.RuntimeState["globals"].(map[string]any)
 	sysHistory, ok := globals["sys.history"].([]any)
 	if !ok || len(sysHistory) != 4 {
 		t.Fatalf("persisted sys.history = %#v, want four rendered entries", globals["sys.history"])
@@ -413,13 +415,13 @@ func TestRunAgent_NewSessionPersistsHistoryForNextTurn(t *testing.T) {
 	if session.ID == "" {
 		t.Fatal("persisted session has an empty ID")
 	}
-	if history, ok := session.DSL["history"].([]any); !ok || len(history) != 2 {
-		t.Fatalf("new session inherited replica history: %#v", session.DSL["history"])
+	if history, ok := session.RuntimeState["history"].([]any); !ok || len(history) != 2 {
+		t.Fatalf("new session inherited replica history: %#v", session.RuntimeState["history"])
 	}
-	if path, ok := session.DSL["path"].([]any); !ok || len(path) != 0 {
-		t.Fatalf("new session inherited replica path: %#v", session.DSL["path"])
+	if _, ok := session.RuntimeState["path"]; ok {
+		t.Fatalf("new session inherited replica path: %#v", session.RuntimeState["path"])
 	}
-	globals, _ := session.DSL["globals"].(map[string]any)
+	globals, _ := session.RuntimeState["globals"].(map[string]any)
 	if globals["env.topic"] != "preserved" {
 		t.Fatalf("new session lost reusable env state: %#v", globals["env.topic"])
 	}
@@ -469,12 +471,11 @@ func TestRunAgent_RejectsSessionOwnedByAnotherUser(t *testing.T) {
 	}
 	makeCanvasWithDSL(t, "canvas-session-owner", "user-1", "tenant-1", "v-session-owner", dsl)
 	foreignMessage := json.RawMessage(`[{"role":"assistant","content":"foreign"}]`)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-foreign",
 		DialogID: "canvas-session-owner",
 		UserID:   "user-2",
 		Message:  foreignMessage,
-		DSL:      entity.JSONMap(dsl),
 	}); err != nil {
 		t.Fatalf("create foreign session: %v", err)
 	}
@@ -566,12 +567,12 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 		"path": []any{"begin_0", "user_fill_up_0", "message_0"},
 	}
 	makeCanvasWithDSL(t, "canvas-fillup", "user-1", "tenant-1", "v-fillup", dsl)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
-		ID:       "session-fillup",
-		DialogID: "canvas-fillup",
-		UserID:   "user-1",
-		Message:  json.RawMessage(`[]`),
-		DSL:      entity.JSONMap(dsl),
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
+		ID:             "session-fillup",
+		DialogID:       "canvas-fillup",
+		UserID:         "user-1",
+		AgentVersionID: new("v-fillup"),
+		Message:        json.RawMessage(`[]`),
 	}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -621,9 +622,13 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 		t.Error("run 1: waiting_for_user event has empty cpn_id")
 	}
 	interrupted := getAPIConversationForTest(t, testDB, "session-fillup")
-	interruptedHistory, _ := interrupted.DSL["history"].([]any)
+	interruptedHistory, _ := interrupted.RuntimeState["history"].([]any)
 	if len(interruptedHistory) != 1 {
-		t.Fatalf("run 1: persisted history = %#v, want only the user turn", interrupted.DSL["history"])
+		t.Fatalf("run 1: persisted history = %#v, want only the user turn", interrupted.RuntimeState["history"])
+	}
+	if err := testDB.Model(&entity.UserCanvas{}).Where("id = ?", "canvas-fillup").
+		Update("dsl", entity.JSONMap(channelMessageDSL("edited draft"))).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// Run 2: with the checkpoint store wired, eino loads the
@@ -660,9 +665,9 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 		t.Errorf("run 2: Content = %q, want substring %q", messages2[0].Content, "got: my follow-up")
 	}
 	completed := getAPIConversationForTest(t, testDB, "session-fillup")
-	completedHistory, _ := completed.DSL["history"].([]any)
+	completedHistory, _ := completed.RuntimeState["history"].([]any)
 	if len(completedHistory) != 3 {
-		t.Fatalf("run 2: persisted history = %#v, want two user turns and one assistant turn", completed.DSL["history"])
+		t.Fatalf("run 2: persisted history = %#v, want two user turns and one assistant turn", completed.RuntimeState["history"])
 	}
 }
 
@@ -700,12 +705,11 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 		"path": []any{"begin_0", "prompt_0", "user_fill_up_0"},
 	}
 	makeCanvasWithDSL(t, "canvas-partial", "user-1", "tenant-1", "v-partial", dsl)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-partial",
 		DialogID: "canvas-partial",
 		UserID:   "user-1",
 		Message:  json.RawMessage(`[]`),
-		DSL:      entity.JSONMap(dsl),
 	}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -730,9 +734,9 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 	}
 
 	session := getAPIConversationForTest(t, testDB, "session-partial")
-	history, ok := session.DSL["history"].([]any)
+	history, ok := session.RuntimeState["history"].([]any)
 	if !ok || len(history) != 2 {
-		t.Fatalf("persisted history = %#v, want user and partial assistant", session.DSL["history"])
+		t.Fatalf("persisted history = %#v, want user and partial assistant", session.RuntimeState["history"])
 	}
 	assistant, ok := history[1].([]any)
 	if !ok || len(assistant) != 2 || assistant[0] != "assistant" {

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package storage
 
 import (
@@ -80,5 +96,50 @@ func TestGCSStoragePutCancelsUpload(t *testing.T) {
 				t.Errorf("caller context was canceled: %v", err)
 			}
 		})
+	}
+}
+
+// TestGCSStorageRemoveBucketMissingIsNoop pins that removing an already
+// absent bucket succeeds, matching every other storage backend. Callers drop
+// their pre-delete BucketExists probe and rely on this idempotency.
+func TestGCSStorageRemoveBucketMissingIsNoop(t *testing.T) {
+	client, err := gcs.NewClient(t.Context(), option.WithoutAuthentication(), option.WithHTTPClient(&http.Client{
+		Transport: gcsRoundTripper(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":404,"message":"Not Found","status":"NOT_FOUND"}}`)),
+			}, nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := (&GCSStorage{client: client}).RemoveBucket(t.Context(), "missing-bucket"); err != nil {
+		t.Fatalf("RemoveBucket on missing bucket = %v, want nil", err)
+	}
+}
+
+// TestGCSStorageRemoveBucketPropagatesBackendError guards that the missing-
+// bucket tolerance does not swallow an unrelated backend failure.
+func TestGCSStorageRemoveBucketPropagatesBackendError(t *testing.T) {
+	client, err := gcs.NewClient(t.Context(), option.WithoutAuthentication(), option.WithHTTPClient(&http.Client{
+		Transport: gcsRoundTripper(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":403,"message":"permission denied","status":"PERMISSION_DENIED"}}`)),
+			}, nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := (&GCSStorage{client: client}).RemoveBucket(t.Context(), "broken-bucket"); err == nil {
+		t.Fatal("RemoveBucket swallowed a 403 response")
 	}
 }

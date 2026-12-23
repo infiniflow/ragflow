@@ -19,6 +19,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"ragflow/internal/common"
@@ -26,11 +27,12 @@ import (
 	gcs "cloud.google.com/go/storage"
 	"github.com/minio/minio-go/v7"
 	"go.uber.org/zap"
+	"google.golang.org/api/googleapi"
 )
 
 // IsNotFound reports whether an object or bucket is missing from storage.
 func IsNotFound(err error) bool {
-	if errors.Is(err, ErrMemoryNotFound) || errors.Is(err, gcs.ErrObjectNotExist) || errors.Is(err, gcs.ErrBucketNotExist) || isS3NotFound(err) {
+	if errors.Is(err, ErrMemoryNotFound) || errors.Is(err, gcs.ErrObjectNotExist) || IsBucketNotFound(err) || isS3NotFound(err) {
 		return true
 	}
 	var minioErr minio.ErrorResponse
@@ -38,6 +40,22 @@ func IsNotFound(err error) bool {
 		return minioErr.Code == "NoSuchKey" || minioErr.Code == "NoSuchBucket" || minioErr.Code == "NotFound"
 	}
 	return false
+}
+
+// IsBucketNotFound reports a missing bucket without matching object-level
+// 404s, so a bucket removal cannot mistake a missing object for a missing
+// bucket. GCS's object iterator returns a raw googleapi 404 for this case,
+// while object handles wrap theirs in a typed sentinel.
+func IsBucketNotFound(err error) bool {
+	if errors.Is(err, ErrMemoryNotFound) || errors.Is(err, gcs.ErrBucketNotExist) || isS3BucketNotFound(err) {
+		return true
+	}
+	var minioErr minio.ErrorResponse
+	if errors.As(err, &minioErr) {
+		return minioErr.Code == "NoSuchBucket" || minioErr.Code == "NotFound"
+	}
+	var apiErr *googleapi.Error
+	return errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound
 }
 
 // retryObjectOp runs op up to attempts times, sleeping one second between
@@ -75,7 +93,15 @@ func retryObjectOp(ctx context.Context, attempts int, onRetry func(), op func() 
 // destination is removed best-effort under a detached 30s context derived via
 // context.WithoutCancel — so cleanup survives a parent canceled during the
 // source removal — and the move reports failure.
-func moveWithRollback(ctx context.Context, srcBucket, srcPath, destBucket, destPath string, copyFn func() bool, removeSrc, removeDest func(context.Context) error) bool {
+//
+// Moving an object onto itself is a no-op that succeeds only when the object
+// exists. It must not go through copy-then-remove: the remove would delete
+// the object the copy just wrote, and some backends reject a self-copy
+// outright. existsFn answers the existence question for that case.
+func moveWithRollback(ctx context.Context, srcBucket, srcPath, destBucket, destPath string, existsFn, copyFn func() bool, removeSrc, removeDest func(context.Context) error) bool {
+	if srcBucket == destBucket && srcPath == destPath {
+		return existsFn()
+	}
 	if !copyFn() {
 		return false
 	}

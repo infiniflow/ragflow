@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	"ragflow/internal/utility"
 )
 
@@ -63,7 +64,7 @@ func GetEmbeddingTokenConsumption(output map[string]any) int {
 // Note: kb_id is intentionally NOT stamped here. It is an index-physical
 // concern owned by the search engine at the write boundary (ES chunk.go
 // InsertChunks and Infinity chunk.go InsertChunks both set kb_id = datasetID),
-// so ingestion never carries the index schema for it. See issue #17371.
+// so ingestion never carries the index schema for it.
 func ProcessChunksForPipeline(
 	chunks []map[string]any,
 	docID string,
@@ -93,13 +94,22 @@ func ProcessChunksForPipeline(
 		}
 
 		cleanupConsumedChunkFields(ck)
-		// The spreadsheet identity is keyed off fields the strip is about to
-		// remove, so it must be read before it.
+		// The spreadsheet identity and page/slide number are keyed off fields
+		// the strip is about to remove, so they must be read before it.
 		spreadsheet := isSpreadsheetChunk(ck)
+		pageNum := 0
+		if !spreadsheet {
+			pageNum = extractChunkPageNumber(ck)
+		}
 		stripPipelineOnlyFields(ck)
 		metadata = mergeChunkMetadata(metadata, ck)
 		RenameTextToContentWithWeight(ck)
 		processChunkPositions(ck, spreadsheet)
+		if pageNum > 0 {
+			if _, exists := ck["page_num_int"]; !exists {
+				ck["page_num_int"] = []int{pageNum}
+			}
+		}
 	}
 	return metadata, nil
 }
@@ -133,48 +143,51 @@ func requireStringText(ck map[string]any) (string, error) {
 	return text, nil
 }
 
-// cleanupConsumedChunkFields materializes the stored array form of the
-// questions/keywords fields (when the upstream Tokenizer did not already set
-// them) and strips the consumed source fields (questions/keywords/summary)
-// before persist. This is persist-schema mapping, NOT linguistic tokenization:
-// question_tks / important_tks / content_ltks are owned by the Tokenizer
-// component; the executor no longer falls back to producing them.
+// cleanupConsumedChunkFields strips the pipeline-only source fields
+// (questions/keywords/summary) before persist. The stored question_kwd /
+// important_kwd arrays and question_tks / important_tks / content_ltks are
+// owned by the Tokenizer component; the executor does not produce them.
 func cleanupConsumedChunkFields(ck map[string]any) {
-	if q, ok := ck["questions"].(string); ok {
-		if _, has := ck["question_kwd"]; !has {
-			ck["question_kwd"] = utility.SplitQuestions(q)
-		}
-	}
 	delete(ck, "questions")
-
-	if kws, ok := ck["keywords"].(string); ok {
-		if _, has := ck["important_kwd"]; !has {
-			ck["important_kwd"] = utility.SplitKeywords(kws)
-		}
-	}
 	delete(ck, "keywords")
-
 	delete(ck, "summary")
 }
 
-// pipelineOnlyFields are the parser/chunker BOOKKEEPING keys: each one is
-// consumed inside the pipeline (layout drives block-kind decisions, tk_nums
-// carries the chunker's token count into the Tokenizer, layout*/image/context_*
-// describe the media block, and page_number/table_id/sheet/headers/cells
-// describe the table or spreadsheet block) and NONE of them is a chunk-store
-// column.
+// pipelineOnlyFields are the pipeline's BOOKKEEPING keys, none of them a
+// chunk-store column: the parser/chunker keys are consumed inside the
+// pipeline (layout drives block-kind decisions, tk_nums carries the chunker's
+// token count into the Tokenizer, layout*/image/context_* describe the media
+// block, and page_number/table_id/sheet/headers/cells describe the table or
+// spreadsheet block); embedding_text is the extractor's enriched embedding
+// input consumed by the Tokenizer's fields selection; and
+// _managed_metadata_keys carries the extractor-owned document metadata keys
+// that the doc-state merge collects before this strip — the managed-key
+// cleanup needs them, the index doc does not.
 //
 // The index doc carries none of them — its chunk builder emits only the
-// persist fields — but Go's chunker hands them on, and the write boundary is
-// where they stop: Elasticsearch and Vastbase would add a field for each key,
-// and Infinity would drop each key at insert with a warning. media_ref is the
-// deferred-image reference consumed by the upload pass; a chunk that still
-// carries one must not reach the index.
+// persist fields — and the write boundary is where they stop: Elasticsearch
+// and Vastbase would add a field for each key, and Infinity would drop each
+// key at insert with a warning. media_ref is the deferred-image reference
+// consumed by the upload pass; a chunk that still carries one must not reach
+// the index.
 var pipelineOnlyFields = []string{
 	"tk_nums", "layout", "layout_type", "layoutno", "image", "media_ref",
-	"context_above", "context_below", "page_number", "_preserve_order",
+	"context_above", "context_below", entity.DOCXCellContextKey, entity.SlideVisionContextKey,
+	"page_number", "slide_number", "media_order", "_preserve_order",
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",
+	"embedding_text", "figure_caption", "vlm_caption", "_managed_metadata_keys",
+}
+
+func extractChunkPageNumber(ck map[string]any) int {
+	for _, key := range []string{"page_number", "slide_number"} {
+		if raw, ok := ck[key]; ok {
+			if n, ok := positionNumber(raw); ok && int(n) > 0 {
+				return int(n)
+			}
+		}
+	}
+	return 0
 }
 
 // stripPipelineOnlyFields drops those bookkeeping keys at the index boundary,

@@ -14,13 +14,16 @@
  *  limitations under the License.
  */
 
+import { usePipelineOperatorNodesPrivate } from '@/ee/hooks/use-pipeline-operator-private';
 import { useFetchPipelineDslByPipelineId } from '@/hooks/use-agent-request';
-import { RAGFlowNodeType } from '@/interfaces/database/agent';
+import { DSLComponents, RAGFlowNodeType } from '@/interfaces/database/agent';
 import {
   buildParserConfigFromNodes,
-  buildPipelineOperatorNodes,
+  transformSavedParserConfigToForm,
 } from '@/utils/pipeline-operator';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import isEqual from 'lodash/isEqual';
+import isPlainObject from 'lodash/isPlainObject';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { UseFormReturn } from 'react-hook-form';
 
 export const usePipelineOperatorNodes = ({
@@ -28,6 +31,7 @@ export const usePipelineOperatorNodes = ({
   versionId,
   savedParserConfig,
   isBuiltin = false,
+  versionPending = false,
 }: {
   pipelineId?: string;
   // Selected canvas version id; ignored for builtin pipelines. Without it no
@@ -37,6 +41,7 @@ export const usePipelineOperatorNodes = ({
   // saved pipeline+version binding; otherwise defaults come from the DSL.
   savedParserConfig?: Record<string, any>;
   isBuiltin?: boolean;
+  versionPending?: boolean;
 }) => {
   const { dsl, loading } = useFetchPipelineDslByPipelineId(
     pipelineId,
@@ -44,11 +49,27 @@ export const usePipelineOperatorNodes = ({
     isBuiltin,
   );
 
-  const operatorNodes = useMemo(() => {
-    return buildPipelineOperatorNodes(dsl, savedParserConfig);
-  }, [dsl, savedParserConfig]);
+  const { operatorNodes, loading: privateLoading } =
+    usePipelineOperatorNodesPrivate({ dsl, savedParserConfig });
 
-  return { operatorNodes, loading };
+  const definition = dsl?.components;
+  const components =
+    definition && isPlainObject(definition) && Object.keys(definition).length
+      ? definition
+      : undefined;
+  const waitingForVersion =
+    !isBuiltin && !!pipelineId && !versionId && versionPending;
+  return {
+    operatorNodes,
+    components,
+    loading: loading || privateLoading || waitingForVersion,
+    definitionUnavailable:
+      !isBuiltin &&
+      !!pipelineId &&
+      !loading &&
+      !waitingForVersion &&
+      !components,
+  };
 };
 
 /**
@@ -72,6 +93,8 @@ export const useResetParserConfigOnPipelineChange = ({
   versionId,
   savedPipelineId,
   savedVersionId,
+  savedParserConfig,
+  components,
   operatorNodes,
 }: {
   form: UseFormReturn<any>;
@@ -79,9 +102,29 @@ export const useResetParserConfigOnPipelineChange = ({
   versionId: string | undefined;
   savedPipelineId: string | undefined;
   savedVersionId: string | undefined;
+  savedParserConfig?: Record<string, any>;
+  components?: DSLComponents;
   operatorNodes: RAGFlowNodeType[];
 }) => {
   const previousBindingRef = useRef<string>();
+
+  // Initial decoding precedes the DSL fetch and can use the wrong form for
+  // an aliased component. Replace the saved baseline once its type is known.
+  useLayoutEffect(() => {
+    if (!components || !savedParserConfig) return;
+    const current = form.getValues('parser_config');
+    const decoded = transformSavedParserConfigToForm(
+      savedParserConfig,
+      components,
+    );
+    if (
+      isEqual(current, decoded) ||
+      !isEqual(current, transformSavedParserConfigToForm(savedParserConfig))
+    )
+      return;
+    form.register('parser_config');
+    form.resetField('parser_config', { defaultValue: decoded });
+  }, [form, components, savedParserConfig]);
 
   useEffect(() => {
     if (!pipelineId) {

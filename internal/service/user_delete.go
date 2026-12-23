@@ -30,6 +30,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DeleteUserResult result of delete user operation
@@ -76,11 +77,43 @@ func namedDocument(document entity.Document) string {
 	return namedID(*document.Name, document.ID)
 }
 
-func (s UserDeletionService) Delete(ctx context.Context, user *entity.User) (*DeleteUserResult, error) {
-	data, err := loadUserDeletionData(ctx, user.ID)
+// DeleteTx deletes a user's database rows through the caller-supplied db handle
+// and returns a snapshot of the external resources to clean up. It performs DB
+// mutations only — storage objects, engine data and deletion events are left to
+// CleanupUserExternal, which the caller must invoke after db has really committed.
+// Pass dao.DB for a standalone delete (committed on return), or a transaction
+// handle to join a larger unit of work; if the caller rolls back, discard the
+// snapshot so no external cleanup runs. This keeps a rolled-back delete from
+// leaving external data removed while the DB rows survive.
+func (s UserDeletionService) DeleteTx(ctx context.Context, db *gorm.DB, user *entity.User) (*userDeletionData, *DeleteUserResult, error) {
+	data, err := loadUserDeletionData(ctx, db, user.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+
+	result := &DeleteUserResult{
+		Username:       user.Email,
+		DeletedDetails: []string{fmt.Sprintf("Drop user: %s", user.Email)},
+	}
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return data.deleteDatabaseRows(ctx, tx, user.ID, result)
+	}); err != nil {
+		return nil, nil, fmt.Errorf("failed to delete user data: %w", err)
+	}
+	result.DeletedDetails = append(result.DeletedDetails, "Delete done!")
+	common.Info("Delete user success with all related data")
+	return data, result, nil
+}
+
+// CleanupUserExternal removes the non-transactional resources of a deleted
+// user: storage objects and buckets, engine chunks/metadata, and deletion
+// events. The snapshot comes from DeleteTx. Call this only after the handle
+// behind the snapshot has really committed. The operation is idempotent —
+// already-missing objects and buckets are tolerated — so a caller may replay it.
+// Failures are logged and returned as warnings rather than errors: the DB delete
+// is already committed and cannot be undone.
+func (s UserDeletionService) CleanupUserExternal(ctx context.Context, data *userDeletionData) []string {
+	var warnings []string
 	docEngine := s.engine
 	if docEngine == nil {
 		docEngine = engine.Get()
@@ -90,18 +123,10 @@ func (s UserDeletionService) Delete(ctx context.Context, user *entity.User) (*De
 		store = storage.GetStorageFactory().GetStorage()
 	}
 	if err := data.deleteExternalData(ctx, docEngine, store); err != nil {
-		return nil, err
+		common.Warn("user external cleanup failed", zap.Error(err))
+		warnings = append(warnings, fmt.Sprintf("- Warning: external data cleanup failed: %v", err))
 	}
 
-	result := &DeleteUserResult{
-		Username:       user.Email,
-		DeletedDetails: []string{fmt.Sprintf("Drop user: %s", user.Email)},
-	}
-	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return data.deleteDatabaseRows(ctx, tx, user.ID, result)
-	}); err != nil {
-		return nil, fmt.Errorf("failed to delete user data: %w", err)
-	}
 	datasetIDs := make(map[string]struct{}, len(data.datasetIDs))
 	for _, id := range data.datasetIDs {
 		datasetIDs[id] = struct{}{}
@@ -124,17 +149,15 @@ func (s UserDeletionService) Delete(ctx context.Context, user *entity.User) (*De
 		}
 	}
 	if publishWarning {
-		result.DeletedDetails = append(result.DeletedDetails, "- Warning: dataset artifact refresh could not be scheduled for some deleted documents.")
+		warnings = append(warnings, "- Warning: dataset artifact refresh could not be scheduled for some deleted documents.")
 	}
-	result.DeletedDetails = append(result.DeletedDetails, "Delete done!")
-	common.Info("Delete user success with all related data")
-	return result, nil
+	return warnings
 }
 
-func loadUserDeletionData(ctx context.Context, userID string) (*userDeletionData, error) {
-	db := dao.DB.WithContext(ctx)
-	var tenants []entity.UserTenant
-	if err := db.Where("user_id = ? AND role = ?", userID, "owner").Find(&tenants).Error; err != nil {
+func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*userDeletionData, error) {
+	db = db.WithContext(ctx)
+	tenants, err := dao.NewUserTenantDAO().GetOwnerRelationsByUserIDAll(ctx, db, userID)
+	if err != nil {
 		return nil, fmt.Errorf("load owned tenant: %w", err)
 	}
 	if len(tenants) > 1 {
@@ -148,7 +171,7 @@ func loadUserDeletionData(ctx context.Context, userID string) (*userDeletionData
 	if data.ownedTenantID != "" {
 		datasetQuery = datasetQuery.Or("tenant_id = ?", data.ownedTenantID)
 	}
-	if err := datasetQuery.Find(&data.datasets).Error; err != nil {
+	if err = datasetQuery.Find(&data.datasets).Error; err != nil {
 		return nil, fmt.Errorf("load datasets: %w", err)
 	}
 	data.datasetNames = make(map[string]string, len(data.datasets))
@@ -156,7 +179,7 @@ func loadUserDeletionData(ctx context.Context, userID string) (*userDeletionData
 		data.datasetIDs = append(data.datasetIDs, dataset.ID)
 		data.datasetNames[dataset.ID] = dataset.Name
 	}
-	if err := db.Model(&entity.Document{}).Select("id", "kb_id", "name", "location", "token_num", "chunk_num").Where("created_by = ?", userID).Find(&data.documents).Error; err != nil {
+	if err = db.Model(&entity.Document{}).Select("id", "kb_id", "name", "location", "token_num", "chunk_num").Where("created_by = ?", userID).Find(&data.documents).Error; err != nil {
 		return nil, fmt.Errorf("load documents: %w", err)
 	}
 	seenDocuments := make(map[string]struct{}, len(data.documents))
@@ -199,7 +222,7 @@ func loadUserDeletionData(ctx context.Context, userID string) (*userDeletionData
 			for start := 0; start < len(ids); start += 1000 {
 				end := min(start+1000, len(ids))
 				var datasets []entity.Knowledgebase
-				if err := db.Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
+				if err = db.Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
 					return nil, fmt.Errorf("load document tenants: %w", err)
 				}
 				for _, dataset := range datasets {
@@ -216,14 +239,14 @@ func loadUserDeletionData(ctx context.Context, userID string) (*userDeletionData
 	if data.ownedTenantID != "" {
 		fileQuery = fileQuery.Or("tenant_id = ?", data.ownedTenantID)
 	}
-	if err := fileQuery.Find(&data.files).Error; err != nil {
+	if err = fileQuery.Find(&data.files).Error; err != nil {
 		return nil, fmt.Errorf("load files: %w", err)
 	}
 	for _, file := range data.files {
 		data.fileIDs = append(data.fileIDs, file.ID)
 	}
 	if data.ownedTenantID != "" {
-		if err := db.Select("id", "tenant_id").Where("tenant_id = ?", data.ownedTenantID).Find(&data.memories).Error; err != nil {
+		if err = db.Select("id", "tenant_id").Where("tenant_id = ?", data.ownedTenantID).Find(&data.memories).Error; err != nil {
 			return nil, fmt.Errorf("load memories: %w", err)
 		}
 	}
@@ -231,8 +254,8 @@ func loadUserDeletionData(ctx context.Context, userID string) (*userDeletionData
 }
 
 func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine engine.DocEngine, store storage.Storage) error {
-	// External stores cannot join the SQL transaction. Keep the user row until
-	// cleanup succeeds so a failed request can be retried.
+	// External stores cannot join the SQL transaction. The user row is already committed before external cleanup
+	// runs, so a failure is reported as a warning rather than reverting the deletion.
 	if docEngine == nil && (data.ownedTenantID != "" || len(data.datasets) > 0 || len(data.documents) > 0) {
 		return fmt.Errorf("document engine is unavailable for user data cleanup")
 	}
@@ -248,14 +271,6 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 			continue
 		}
 		docNameID := namedDocument(document)
-		exists, err := store.ObjectExists(ctx, document.KbID, *document.Location)
-		if err != nil {
-			return fmt.Errorf("check document %s: %w", document.ID, err)
-		}
-		if !exists {
-			common.Warn("Document object already missing", zap.String("document", docNameID), zap.String("document_id", document.ID), zap.String("dataset", namedID(data.datasetNames[document.KbID], document.KbID)), zap.String("bucket", document.KbID))
-			continue
-		}
 		if err := store.Remove(ctx, document.KbID, *document.Location); err != nil {
 			return fmt.Errorf("remove document %s: %w", docNameID, err)
 		}
@@ -263,12 +278,14 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	}
 	for _, dataset := range data.datasets {
 		datasetNameID := namedID(dataset.Name, dataset.ID)
+		// Some backends refuse to remove a logical bucket outright. Skip the
+		// call when the physical bucket is already gone, as the caller did
+		// before bucket removal was made unconditional.
 		exists, err := store.BucketExistsWithError(ctx, dataset.ID)
 		if err != nil {
 			return fmt.Errorf("check dataset bucket %s: %w", dataset.ID, err)
 		}
 		if !exists {
-			common.Warn("Dataset bucket already missing", zap.String("dataset", datasetNameID), zap.String("bucket", dataset.ID))
 			continue
 		}
 		if err := store.RemoveBucket(ctx, dataset.ID); err != nil {
@@ -293,14 +310,6 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	}
 	for _, file := range data.files {
 		if file.SourceType != string(entity.FileSourceKnowledgebase) && file.Location != nil && *file.Location != "" && file.Type != "folder" {
-			exists, err := store.ObjectExists(ctx, file.ParentID, *file.Location)
-			if err != nil {
-				return fmt.Errorf("check file %s: %w", file.ID, err)
-			}
-			if !exists {
-				common.Warn("File object already missing", zap.String("file", namedID(file.Name, file.ID)), zap.String("file_id", file.ID), zap.String("bucket", file.ParentID))
-				continue
-			}
 			if err := store.Remove(ctx, file.ParentID, *file.Location); err != nil {
 				return fmt.Errorf("remove file %s: %w", file.ID, err)
 			}
@@ -309,14 +318,6 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	}
 	for _, file := range data.files {
 		if file.Type != "folder" || file.SourceType == string(entity.FileSourceKnowledgebase) || file.TenantID != data.ownedTenantID {
-			continue
-		}
-		exists, err := store.BucketExistsWithError(ctx, file.ID)
-		if err != nil {
-			return fmt.Errorf("check folder bucket %s: %w", file.ID, err)
-		}
-		if !exists {
-			common.Warn("Folder bucket already missing", zap.String("folder", namedID(file.Name, file.ID)), zap.String("bucket", file.ID))
 			continue
 		}
 		if err := store.RemoveEmptyBucket(ctx, file.ID); err != nil {
@@ -457,7 +458,7 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 	owner := data.ownedTenantID
 	var chatIDs, canvasIDs, conversationIDs, apiConversationIDs []string
 	var connectorIDs, providerIDs, instanceIDs, modelIDs []string
-	var ingestionTaskIDs, pipelineLogIDs, memoryTaskIDs, commitIDs []string
+	var ingestionTaskIDs, pipelineLogIDs, memoryTaskIDs []string
 	var err error
 	if owner != "" {
 		if chatIDs, err = selectIDs(&entity.Chat{}, "tenant_id = ?", owner); err != nil {
@@ -544,28 +545,27 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 			return err
 		}
 	}
-	commitQuery := tx.Model(&entity.FileCommit{}).Where("author_id = ?", userID)
-	commitFolderIDs := append(append([]string{}, data.fileIDs...), data.datasetIDs...)
-	if len(commitFolderIDs) > 0 {
-		commitQuery = commitQuery.Or("folder_id IN ?", commitFolderIDs)
+	if len(conversationIDs) > 0 {
+		var locked []string
+		if err := tx.Model(&entity.ChatSession{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", conversationIDs).Order("id").Pluck("id", &locked).Error; err != nil {
+			return err
+		}
+		conversationIDs = locked
 	}
-	if err = commitQuery.Pluck("id", &commitIDs).Error; err != nil {
-		return err
-	}
-
 	for _, child := range []struct {
 		label string
 		model interface{}
 		ids   []string
 	}{
 		{"conversation messages", &entity.ConversationMessage{}, conversationIDs},
-		{"conversation references", &entity.ConversationReference{}, conversationIDs},
 		{"API conversation messages", &entity.API4ConversationMessage{}, apiConversationIDs},
-		{"API conversation references", &entity.API4ConversationReference{}, apiConversationIDs},
 	} {
 		if err := removeIDs(child.label, child.model, "conversation_id", child.ids); err != nil {
 			return err
 		}
+	}
+	if err := dao.DeleteChatTurns(tx, conversationIDs); err != nil {
+		return err
 	}
 	if err := removeIDs("conversations", &entity.ChatSession{}, "id", conversationIDs); err != nil {
 		return err
@@ -612,13 +612,7 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 	if err := removeIDs("documents", &entity.Document{}, "id", data.documentIDs); err != nil {
 		return err
 	}
-	if err := removeIDs("file commit items", &entity.FileCommitItem{}, "commit_id", commitIDs); err != nil {
-		return err
-	}
-	if err := removeIDs("file commit items", &entity.FileCommitItem{}, "file_id", data.fileIDs); err != nil {
-		return err
-	}
-	if err := removeIDs("file commits", &entity.FileCommit{}, "id", commitIDs); err != nil {
+	if err := deleteFileCommitsEE(ctx, tx, userID, data.fileIDs, data.datasetIDs, result); err != nil {
 		return err
 	}
 	if err := removeIDs("files", &entity.File{}, "id", data.fileIDs); err != nil {

@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -30,8 +32,8 @@ func TestNewQueryBuilder(t *testing.T) {
 	}
 	// Check default fields
 	expectedFields := []string{
-		"title_tks^10",
-		"title_sm_tks^5",
+		"title_tks^2",
+		"title_sm_tks^2",
 		"important_kwd^30",
 		"important_tks^20",
 		"question_tks^20",
@@ -313,6 +315,40 @@ func TestQueryBuilder_Question(t *testing.T) {
 	}
 }
 
+func TestQueryBuilder_QuestionHyphenatedKeywordKeepsPhrase(t *testing.T) {
+	qb := NewQueryBuilder()
+
+	expr, _ := qb.Question("PPR-9087", "test", 0.5, "")
+	if expr == nil {
+		t.Fatal("Question returned nil expression for a hyphenated keyword")
+	}
+
+	const phrase = `"ppr-9087"^5.0`
+	if !strings.Contains(expr.MatchingText, phrase) {
+		t.Fatalf("hyphenated query %q does not preserve the complete phrase: %q", phrase, expr.MatchingText)
+	}
+	if !strings.HasPrefix(expr.MatchingText, phrase+" ") {
+		t.Fatalf("complete hyphenated phrase should be evaluated before split terms: %q", expr.MatchingText)
+	}
+
+	plainExpr, _ := qb.Question("PPR 9087", "test", 0.5, "")
+	if plainExpr == nil {
+		t.Fatal("Question returned nil expression for a plain keyword query")
+	}
+	if strings.Contains(plainExpr.MatchingText, phrase) {
+		t.Fatalf("plain keyword query unexpectedly contains a hyphenated phrase: %q", plainExpr.MatchingText)
+	}
+}
+
+func TestQueryBuilder_AddHyphenatedPhrasesCapsInput(t *testing.T) {
+	qb := NewQueryBuilder()
+	query := qb.addHyphenatedPhrases("base", strings.Repeat("id-1 ", 257))
+
+	if got := strings.Count(query, `"id-1"^5.0`); got != 256 {
+		t.Fatalf("hyphenated phrase count = %d, want 256", got)
+	}
+}
+
 func TestQueryBuilder_Paragraph(t *testing.T) {
 	qb := NewQueryBuilder()
 	tests := []struct {
@@ -383,8 +419,8 @@ func TestQueryBuilder_Paragraph(t *testing.T) {
 			}
 			// Check default fields
 			defaultFields := []string{
-				"title_tks^10",
-				"title_sm_tks^5",
+				"title_tks^2",
+				"title_sm_tks^2",
 				"important_kwd^30",
 				"important_tks^20",
 				"question_tks^20",

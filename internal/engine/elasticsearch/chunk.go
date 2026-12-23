@@ -155,15 +155,18 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "wait_for")
 }
 
+func (e *Engine) RefreshChunkIndex(ctx context.Context, index string) error {
+	return esoscommon.RefreshChunkIndex(ctx, e.client.Perform, index)
+}
+
 // InsertChunksNoRefresh inserts chunks without waiting for an index refresh:
 // they become visible on the index's normal refresh cycle (the KB index ships
 // with refresh_interval=1000ms), so the difference is at most a second of
 // visibility - against a measured ~0.5s median (1.0s p90, 5.0s max) of pure
 // latency per write when waiting.
 //
-// This is the ingestion path's contract, and it matches Python's: the Python
-// ingestion inserts chunks with refresh=False (rag/svr/task_executor_refactor/
-// chunk_service.py:386 and :423), while its API default stays "wait_for".
+// This is the ingestion path's contract: ingestion inserts chunks with
+// refresh=False, while the API default stays "wait_for".
 func (e *Engine) InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "")
 }
@@ -296,7 +299,10 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.WriteByte('\n')
 
 		// Document line: work with a copy to avoid mutating the original
-		docCopy := esoscommon.CopyFields(doc)
+		docCopy, err := esoscommon.CopyChunkFields(doc)
+		if err != nil {
+			return nil, err
+		}
 		docCopy["kb_id"] = datasetID
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
@@ -558,7 +564,10 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc := esoscommon.CopyFields(newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
+	}
 	delete(doc, "id")
 
 	removeValue, _ := doc["remove"]
@@ -681,11 +690,35 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 // update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
+//
+// The value is either one condition map, negated as a whole, or a list of
+// condition maps, each negated on its own. The list form carries independent
+// exclusions: negating their conjunction would let a doc that satisfies only
+// one of them through.
 func mustNotExistsClauses(value interface{}) []map[string]interface{} {
-	exclusions, ok := value.(map[string]interface{})
-	if !ok {
-		return nil
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		return mustNotClausesFor(exclusions)
+	case []interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, item := range exclusions {
+			if exclusion, ok := item.(map[string]interface{}); ok {
+				clauses = append(clauses, mustNotClausesFor(exclusion)...)
+			}
+		}
+		return clauses
+	case []map[string]interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, exclusion := range exclusions {
+			clauses = append(clauses, mustNotClausesFor(exclusion)...)
+		}
+		return clauses
 	}
+	return nil
+}
+
+// mustNotClausesFor renders one exclusion condition as must_not clauses.
+func mustNotClausesFor(exclusions map[string]interface{}) []map[string]interface{} {
 	if field, ok := exclusions["exists"]; ok && len(exclusions) == 1 {
 		return []map[string]interface{}{{"exists": map[string]interface{}{"field": field}}}
 	}
@@ -1254,6 +1287,12 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
+			// A field sort makes ES report _score as null, which reads back as 0.
+			// Callers that use the score as relevance (not just for ordering) ask
+			// for it explicitly.
+			if req.TrackScores {
+				queryBody["track_scores"] = true
+			}
 		}
 	}
 
@@ -1262,12 +1301,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// ES rejects from + size combinations where from + size > index.max_result_window
 	// (default 10,000) — see https://www.elastic.co/guide/en/elasticsearch/reference/current/paginate-search-results.html.
 	// For those requests we must drop `from` and walk the result set with
-	// `search_after` instead. The preconditions mirror the Python reference
-	// (rag/utils/es_conn.py):
+	// `search_after` instead, subject to these preconditions:
 	//   - explicit OrderBy is required (search_after needs a stable cursor,
 	//     and _score / KNN-similarity sorts are not unique enough to be safe)
 	//   - no dense/KNN match (knn queries do not honour `search_after` in the
-	//     same way and the Python path explicitly disallows them here)
+	//     same way and are disallowed here)
 	hasDense := hasVectorMatch
 	hasExplicitSort := req.OrderBy != nil && len(req.OrderBy.Fields) > 0
 	useSearchAfter := limit > 0 && (offset+limit > common.MAX_RESULT_WINDOW) && hasExplicitSort && !hasDense
@@ -1398,13 +1436,14 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	}, nil
 }
 
-// esIndexNameForTenant maps one tenant id to its physical ES index. Regexp
-// search deliberately has no multi-tenant mode.
-
 // SearchByRegexp executes a regex-match-only search over chunk content. It
 // reuses the same scope-filter builder and response converter as Search but
 // emits a Lucene `regexp` query on the chunk content field instead of text /
 // dense match expressions. This backs the agent's grep_chunks tool.
+//
+// It walks req.IndexNames one index per dataset tenant, the same way Search
+// does, so a conversation bound to datasets from different tenants greps all of
+// them. A tenant without an index yet contributes an empty result, not an error.
 //
 // The caller is responsible for translating a user regex into Lucene syntax;
 // patterns using unsupported constructs should be detected and handled by the
@@ -1413,11 +1452,8 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	if req == nil {
 		return nil, fmt.Errorf("regexp search request cannot be nil")
 	}
-	// Map the engine-agnostic tenant to this engine's physical index. ES
-	// stores one index per tenant (ragflow_<tenant>).
-	indexName, err := esoscommon.EsIndexNameForTenant(req.TenantID)
-	if err != nil {
-		return nil, err
+	if len(req.IndexNames) == 0 {
+		return nil, fmt.Errorf("index names cannot be empty")
 	}
 	if strings.TrimSpace(req.Pattern) == "" {
 		return nil, fmt.Errorf("regexp pattern cannot be empty")
@@ -1498,46 +1534,19 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 
 	payload := append([]byte(nil), buf.Bytes()...)
 
-	res, err := e.client.Search(
-		e.client.Search.WithContext(ctx),
-		e.client.Search.WithIndex(indexName),
-		e.client.Search.WithBody(bytes.NewReader(payload)),
-		e.client.Search.WithTrackTotalHits(true),
-	)
-	if err != nil {
-		common.Warn("Elasticsearch regexp query failed", zap.String("index", indexName), zap.Error(err))
-		return nil, err
-	}
-
-	if res.IsError() {
-		bodyBytes, _ := io.ReadAll(res.Body)
-		res.Body.Close()
-		common.Warn("Elasticsearch regexp error response", zap.String("index", indexName), zap.String("body", string(bodyBytes)))
-		return nil, fmt.Errorf("elasticsearch regexp error on index %q: %s", indexName, strings.TrimSpace(string(bodyBytes)))
-	}
-
-	var esResp SearchResponse
-	decodeErr := json.NewDecoder(res.Body).Decode(&esResp)
-	res.Body.Close()
-	if decodeErr != nil {
-		common.Warn("Elasticsearch regexp failed to parse response", zap.String("index", indexName), zap.Error(decodeErr))
-		return nil, fmt.Errorf("elasticsearch regexp parse error on index %q: %w", indexName, decodeErr)
-	}
-
-	allResults := convertESResponse(&esResp, "")
-	totalHits := esResp.Hits.Total.Value
-	if req.Sort != nil && len(req.Sort.Fields) > 0 {
-		allResults = esoscommon.SortByFields(allResults, req.Sort)
-	} else {
-		// Regexp matches have no meaningful relevance score. Preserve ES's
-		// returned order when no explicit deterministic sort was requested.
-	}
-	if len(allResults) > maxResults {
-		allResults = allResults[:maxResults]
+	perIndex := make([][]map[string]interface{}, len(req.IndexNames))
+	var totalHits int64
+	for i, indexName := range req.IndexNames {
+		chunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+		if esErr != nil {
+			return nil, fmt.Errorf("elasticsearch: regexp search index %q: %w", indexName, esErr)
+		}
+		totalHits += indexTotal
+		perIndex[i] = chunks
 	}
 
 	return &types.SearchResult{
-		Chunks: allResults,
+		Chunks: esoscommon.MergeRegexpHits(perIndex, maxResults, req.Sort),
 		Total:  totalHits,
 	}, nil
 }
@@ -1608,8 +1617,6 @@ type searchAfterFetcher func(
 // returning the page [offset, offset+limit) of an explicitly-sorted
 // result set. Used when offset+limit exceeds common.MAX_RESULT_WINDOW
 // and ES would otherwise reject the from/size combination.
-//
-// Mirrors rag/utils/es_conn.py:ESConnection._search_with_search_after:
 //
 //  1. Drop from/size from the base query (the caller has already omitted
 //     them on this path; this is a defensive no-op).
@@ -1731,9 +1738,10 @@ func searchAfterPaginate(
 			if chunk == nil {
 				chunk = map[string]interface{}{}
 			}
+			mergeHitFields(chunk, hit.Fields)
 			chunk["_score"] = hit.Score
 			chunk["_id"] = hit.ID
-			chunk["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+			chunk["id"] = hit.ID // shim id to _id
 			chunk["_index"] = hit.Index
 			collected = append(collected, chunk)
 			collectedTake++
@@ -1825,8 +1833,7 @@ func (e *Engine) executeSearchRequest(
 // iterations means the index is exhausted.
 
 // mapMemoryMessageToESDoc converts a logical memory message into the
-// Elasticsearch storage document, mirroring Python
-// memory/utils/es_conn.py:map_message_to_es_fields. Elasticsearch has no
+// Elasticsearch storage document. Elasticsearch has no
 // server-side rag tokenizer, so tokenized_content_ltks is computed here
 // before write; on Infinity the equivalent insert path stores content
 // verbatim and lets Infinity tokenize on save.
@@ -1962,7 +1969,23 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 			continue
 		}
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range clause. The memory index answers as-of / window queries on its
+		// numeric timestamp companions this way. Any other map value is refused
+		// instead of being turned into a term query the engine would reject.
+		if bounds, isMap := v.(map[string]interface{}); isMap && k != "must_not" {
+			if rangeClause, ok := esoscommon.NumericRangeClause(k, bounds); ok {
+				filterClauses = append(filterClauses, rangeClause)
+			}
+			continue
+		}
 		if k == "must_not" {
+			// The recursion that expands the exclusion runs on logical field
+			// names, so a memory index has to map them first or the exclusion
+			// would address a column the index does not have.
+			if isMemoryIndex {
+				v = esoscommon.MapMemoryMessageESExclusions(v)
+			}
 			for _, clause := range mustNotExistsClauses(v) {
 				mustNotClauses = append(mustNotClauses, clause)
 			}
@@ -1994,6 +2017,18 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 				filterClauses = append(filterClauses, map[string]interface{}{"bool": map[string]interface{}{
 					"should": graphTypeClauses, "minimum_should_match": 1,
 				}})
+			}
+			continue
+		}
+		if k == "id_prefix" {
+			// A prefix needs its own clause: a terms filter only names whole ids.
+			if idClauses := idPrefixClauses(v); len(idClauses) > 0 {
+				filterClauses = append(filterClauses, map[string]interface{}{
+					"bool": map[string]interface{}{
+						"should":               idClauses,
+						"minimum_should_match": 1,
+					},
+				})
 			}
 			continue
 		}
@@ -2080,8 +2115,7 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 // matches whichever field it addressed: the stored id field or the
 // Elasticsearch _id. The caller makes the result mandatory.
 //
-// The query shapes mirror the Python reference (rag/utils/es_conn.py): a
-// scalar id is a term, a list of ids is a terms query.
+// A scalar id becomes a term query; a list of ids becomes a terms query.
 func idTermClauses(value interface{}) []interface{} {
 	switch val := value.(type) {
 	case nil:
@@ -2113,6 +2147,38 @@ func idTermClauses(value interface{}) []interface{} {
 	}
 }
 
+// idPrefixClauses renders prefixes as `prefix` queries on `id`. Unlike the exact
+// filter it emits no `_id` mirror: `_id` takes no prefix query.
+func idPrefixClauses(value interface{}) []interface{} {
+	items, ok := esoscommon.ConditionTermsList(value)
+	if !ok {
+		// Like idTermClauses, accept a scalar so an odd shape cannot drop the filter.
+		text, isString := value.(string)
+		if !isString {
+			return nil
+		}
+		items = []interface{}{text}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	clauses := make([]interface{}, 0, len(items))
+	for _, item := range items {
+		prefix, ok := item.(string)
+		if !ok {
+			continue
+		}
+		prefix = strings.ToLower(strings.TrimSpace(prefix))
+		if prefix == "" {
+			continue
+		}
+		clauses = append(clauses, map[string]interface{}{
+			"prefix": map[string]interface{}{"id": prefix},
+		})
+	}
+	return clauses
+}
+
 // buildQueryStringQuery builds a query_string query from MatchTextExpr
 // When isSkillIndex is true, uses skill-specific fields (name_tks, tags_tks, etc.)
 // Otherwise uses document fields (title_tks, content_ltks, etc.)
@@ -2120,11 +2186,9 @@ func idTermClauses(value interface{}) []interface{} {
 // The MatchingText is lowercased: the *_tks/*_ltks fields it targets are
 // tokenized with the whitespace analyzer and RAGFlow's ingest pipeline stores
 // pre-lowercased tokens there, but the whitespace search analyzer does NOT
-// lowercase the query. Capitalized terms (any proper noun: "Ross Feldner",
-// "New Age Graphics") therefore silently match nothing, and a keyword query
-// consisting only of proper nouns returns zero hits — observed live when a
-// perfect pivot query ("Isabel Wood co-lead Ross Feldner ...") dead-ended a
-// benchmark question that was answerable from the corpus (q156).
+// lowercase the query. Capitalized terms (such as proper nouns) would
+// otherwise silently match nothing, causing a keyword query consisting only
+// of proper nouns to return zero hits.
 
 // buildRankFeatureQuery builds rank_feature queries for learning to rank
 
@@ -2153,6 +2217,7 @@ func (e *Engine) GetChunk(ctx context.Context, baseName, chunkID string, dataset
 }
 
 func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, datasetID string) (map[string]interface{}, bool, error) {
+	// ES 9.x omits dense_vector fields from a default _source, so project explicitly.
 	searchReq := map[string]interface{}{
 		"query": map[string]interface{}{
 			"bool": map[string]interface{}{
@@ -2162,6 +2227,7 @@ func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, da
 				},
 			},
 		},
+		"_source": []string{"*"},
 	}
 
 	body, err := json.Marshal(searchReq)
@@ -2604,47 +2670,46 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 
 // loadSkillMapping loads the skill index mapping from config file
 
-func (e *Engine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
+// memoryMessageIndexProperties returns the stored properties of one index, so a
+// caller can add only the columns the index does not have yet. An empty map with
+// a nil error means the index does not exist.
+func (e *Engine) memoryMessageIndexProperties(ctx context.Context, indexName string) (map[string]interface{}, error) {
 	req := esapi.IndicesGetMappingRequest{
 		Index: []string{indexName},
 	}
 	res, err := req.Do(ctx, e.client)
 	defer closeESBody(res)
 	if err != nil {
-		return false, fmt.Errorf("failed to get memory vector mapping: %w", err)
+		return nil, fmt.Errorf("failed to get memory index mapping: %w", err)
 	}
 
 	if res.StatusCode == http.StatusNotFound {
-		return false, nil
+		return nil, nil
 	}
 	if res.IsError() {
 		bodyBytes, _ := io.ReadAll(res.Body)
 		reason := extractErrorReason(bodyBytes)
 		if reason != "" {
-			return false, fmt.Errorf("elasticsearch error getting memory vector mapping %s.%s: %s", indexName, fieldName, reason)
+			return nil, fmt.Errorf("elasticsearch error getting memory index mapping %s: %s", indexName, reason)
 		}
-		return false, fmt.Errorf("elasticsearch returned error getting memory vector mapping %s.%s: %s, body: %s", indexName, fieldName, res.Status(), string(bodyBytes))
+		return nil, fmt.Errorf("elasticsearch returned error getting memory index mapping %s: %s, body: %s", indexName, res.Status(), string(bodyBytes))
 	}
 
 	var mappings map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&mappings); err != nil {
-		return false, fmt.Errorf("failed to decode memory vector mapping: %w", err)
+		return nil, fmt.Errorf("failed to decode memory index mapping: %w", err)
 	}
 
 	indexMapping, ok := mappings[indexName].(map[string]interface{})
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
 	mapping, ok := indexMapping["mappings"].(map[string]interface{})
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
-	properties, ok := mapping["properties"].(map[string]interface{})
-	if !ok {
-		return false, nil
-	}
-	_, ok = properties[fieldName]
-	return ok, nil
+	properties, _ := mapping["properties"].(map[string]interface{})
+	return properties, nil
 }
 
 func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
@@ -2653,19 +2718,47 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	}
 
 	fieldName := esoscommon.MemoryMessageVectorField(vectorSize)
-	exists, err := e.memoryMessageVectorMappingExists(ctx, indexName, fieldName)
+	stored, err := e.memoryMessageIndexProperties(ctx, indexName)
 	if err != nil {
 		return err
 	}
-	if exists {
+	if stored == nil {
+		// The index is gone (or was never created): there is nothing to amend.
+		// Creation builds the full mapping from GetMemoryMessageMapping.
 		return nil
 	}
 
-	body := map[string]interface{}{
-		"properties": map[string]interface{}{
-			fieldName: esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField),
-		},
+	// Only the columns the index does not have yet are sent. Re-asserting an
+	// existing one cannot improve it — Elasticsearch refuses an in-place type
+	// change — and it is a hard error when the stored type differs, which would
+	// fail the write. That is the shape a memory index created before
+	// `mentioned_at` joined the envelope has: it stores the column as text, the
+	// declaration says date, and only a reindex could ever reconcile them.
+	//
+	// Sending nothing when nothing is missing also keeps the write path free of
+	// a mapping update per insert.
+	additions := make(map[string]interface{})
+	for name, property := range esoscommon.MemoryMessageBaseProperties() {
+		if _, ok := stored[name]; ok {
+			continue
+		}
+		additions[name] = property
 	}
+	for name, property := range esoscommon.MemoryMessageExtraProperties() {
+		if _, ok := stored[name]; ok {
+			continue
+		}
+		// A dynamic mapping may have already guessed this column's type from a
+		// first write, so only the missing ones are offered.
+		additions[name] = property
+	}
+	if _, ok := stored[fieldName]; !ok {
+		additions[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField)
+	}
+	if len(additions) == 0 {
+		return nil
+	}
+	body := map[string]interface{}{"properties": additions}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)
@@ -2767,9 +2860,10 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		if chunks[i] == nil {
 			chunks[i] = make(map[string]interface{})
 		}
+		mergeHitFields(chunks[i], hit.Fields)
 		chunks[i]["_score"] = hit.Score
 		chunks[i]["_id"] = hit.ID
-		chunks[i]["id"] = hit.ID // shim id to _id, matching Python es_conn.py behavior
+		chunks[i]["id"] = hit.ID // shim id to _id
 		chunks[i]["_index"] = hit.Index
 		if len(hit.Highlight) > 0 {
 			chunks[i]["highlight"] = hit.Highlight
@@ -2778,12 +2872,20 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 	return chunks
 }
 
-// parseOrderByExpr parses the OrderBy expression into ES sort format
-
-// calculateScores calculates _score for chunks
-
-// toFloat64 converts a value to float64
-
-// sortByScore sorts chunks by _score descending and limits
-
-// getChunkScore extracts the score from a chunk
+// mergeHitFields copies values Elasticsearch returns only under the hit's
+// `fields` projection (dense_vector on ES 9.x, where _source drops them) into
+// the chunk. _source wins on duplicate keys, and the extra array level around
+// a vector value ([[v1, v2, ...]]) is unwrapped.
+func mergeHitFields(chunk, fields map[string]interface{}) {
+	for name, value := range fields {
+		if _, ok := chunk[name]; ok {
+			continue
+		}
+		if values, ok := value.([]interface{}); ok && len(values) == 1 {
+			if _, nested := values[0].([]interface{}); nested {
+				value = values[0]
+			}
+		}
+		chunk[name] = value
+	}
+}

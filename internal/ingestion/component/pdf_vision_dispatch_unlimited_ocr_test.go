@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -109,8 +110,8 @@ func TestDispatchUnlimitedOCR2PDF_ExplicitModelRefError(t *testing.T) {
 	origResolver := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = origResolver })
 
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return nil, "", nil, 0, fmt.Errorf("model disabled or not found")
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return nil, "", "", nil, 0, fmt.Errorf("model disabled or not found")
 	}
 
 	setup := schema.ParserSetup{
@@ -606,12 +607,12 @@ func TestDispatchUnlimitedOCR2PDF_TenantCredential_NoCallerOverride(t *testing.T
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = origResolver })
 
 	token := "secret-tenant-token"
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		driver := modelModule.NewUnlimitedOCRModel(
 			map[string]string{"default": envServer.URL},
 			modelModule.URLSuffix{DocumentParse: "file_parse", Task: "tasks"},
 		)
-		return driver, "Unlimited-OCR-2", &modelModule.APIConfig{
+		return driver, "Unlimited-OCR-2", "", &modelModule.APIConfig{
 			ApiKey: &token,
 		}, 0, nil
 	}
@@ -659,12 +660,12 @@ func TestDispatchUnlimitedOCR2PDF_TenantCredentialFailsClosedWithoutURL(t *testi
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = origResolver })
 
 	token := "secret-tenant-token"
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		driver := modelModule.NewUnlimitedOCRModel(
 			map[string]string{"default": "http://placeholder"},
 			modelModule.URLSuffix{DocumentParse: "file_parse", Task: "tasks"},
 		)
-		return driver, "Unlimited-OCR-2", &modelModule.APIConfig{
+		return driver, "Unlimited-OCR-2", "", &modelModule.APIConfig{
 			ApiKey: &token,
 		}, 0, nil
 	}
@@ -733,8 +734,8 @@ func TestDispatchUnlimitedOCR2PDF_MismatchedDriverFails(t *testing.T) {
 	origResolver := resolveTenantOCRModelByProvider
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = origResolver })
 
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return &mockNonUnlimitedDriver{}, "gpt-4o", &modelModule.APIConfig{}, 0, nil
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &mockNonUnlimitedDriver{}, "gpt-4o", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	_, err := dispatchUnlimitedOCR2PDF(
@@ -761,8 +762,8 @@ func TestDispatchUnlimitedOCR2PDF_ResolutionErrorSurfacedWithoutFallbackURL(t *t
 	origResolver := resolveTenantOCRModelByProvider
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = origResolver })
 
-	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return nil, "", nil, 0, fmt.Errorf("tenant %s has no active %s OCR model", tenantID, providerName)
+	resolveTenantOCRModelByProvider = func(ctx context.Context, db *gorm.DB, tenantID, providerName string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return nil, "", "", nil, 0, fmt.Errorf("tenant %s has no active %s OCR model", tenantID, providerName)
 	}
 
 	_, err := dispatchUnlimitedOCR2PDF(

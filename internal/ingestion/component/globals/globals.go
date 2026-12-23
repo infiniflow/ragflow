@@ -67,11 +67,6 @@ var GlobalMetadataKeys = []string{
 	"tenant_id",
 	"kb_id",
 	"lang",
-	// debug_chunk_cap is debug-only (canvas dry-run). Production pipeline
-	// inputs never set it, and no component outputs it, so SeedIngestionGlobals
-	// / PublishGlobals only ever propagate it in a debug run — where the
-	// chunker decorator reads it to limit preview chunks.
-	DebugChunkCapKey,
 }
 
 // taskIDKey is the CanvasState.Globals slot carrying the ingestion task id of
@@ -79,6 +74,13 @@ var GlobalMetadataKeys = []string{
 // GlobalMetadataKeys: the pipeline seeds it once via SetTaskID, so no run
 // input and no component output can overwrite the run's task scope.
 const taskIDKey = "task_id"
+
+// runIDKey is the CanvasState.Globals slot carrying the current ingestion run
+// identity (the pipeline operation log id). It is seeded once by the pipeline
+// and, like taskIDKey, is absent from GlobalMetadataKeys so no run input or
+// component output can overwrite it. Retrying a failed task keeps the task id
+// but opens a new run log, so a per-run key changes on retry.
+const runIDKey = "pipeline_run_id"
 
 // SetTaskID records the ingestion task id of the current run so components can
 // scope per-task bookkeeping (e.g. the per-chunk cache manifest). Called once
@@ -106,32 +108,28 @@ func TaskID(ctx context.Context) string {
 	return ""
 }
 
-// DebugChunkCapKey is the run-input key (seeded into CanvasState.Globals)
-// carrying the canvas-debug (dry-run) chunk cap: when >= 1, a chunker node in
-// a debug run emits at most this many leading chunks for preview. 0 means "no
-// cap" (no chunker, or cap disabled). The chunker decorator reads it via
-// DebugChunkCap; the executor seeds the default into run inputs only in the
-// debug branch of runPipelineWithDSL.
-const DebugChunkCapKey = "debug_chunk_cap"
-
-// DebugChunkCap reads the canvas-debug chunk cap from CanvasState.Globals.
-// Returns 0 when no cap is set (no debug run, no chunker node, or cap
-// disabled). The stored value is normally an int (Go-side default); a
-// JSON-decoded override may arrive as float64, both are accepted.
-func DebugChunkCap(ctx context.Context) int {
+// SetRunID records the current ingestion run identity for components that
+// need to scope per-run work. No-op when no CanvasState is attached.
+func SetRunID(ctx context.Context, runID string) {
+	if runID == "" {
+		return
+	}
 	if st := canvasStateFromContext(ctx); st != nil {
-		if v, ok := st.GetGlobal(DebugChunkCapKey); ok {
-			switch n := v.(type) {
-			case int:
-				return n
-			case int64:
-				return int(n)
-			case float64:
-				return int(n)
+		st.SetGlobal(runIDKey, runID)
+	}
+}
+
+// RunID returns the current ingestion run identity, or "" when the run has no
+// run scope.
+func RunID(ctx context.Context) string {
+	if st := canvasStateFromContext(ctx); st != nil {
+		if v, ok := st.GetGlobal(runIDKey); ok {
+			if s, ok := v.(string); ok {
+				return s
 			}
 		}
 	}
-	return 0
+	return ""
 }
 
 // SeedIngestionGlobals copies the whitelisted run-level metadata from `in`

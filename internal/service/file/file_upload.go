@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -14,8 +30,6 @@ import (
 	"ragflow/internal/utility"
 	"strings"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 const defaultDeploymentUploadMaxBytes int64 = common.DefaultMaxMultipartRequestBodyBytes
@@ -33,9 +47,6 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 	tenantID := permission.TenantIDFromContext(ctx)
 	if tenantID == "" {
 		tenantID = userID
-	}
-	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "file", permission.ActionWrite); err != nil {
-		return nil, err
 	}
 	if parentID == "" {
 		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
@@ -61,7 +72,7 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 		var maxNum int64
 		if _, err = fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
 			var docCount int64
-			docCount, err = s.GetDocCount(ctx, tenantID)
+			docCount, err = s.documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get document count: %w", err)
 			}
@@ -163,12 +174,7 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 			SourceType: "",
 		}
 
-		if err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := s.fileDAO.Insert(ctx, tx, fileRecord); err != nil {
-				return err
-			}
-			return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindFile, ID: fileRecord.ID})
-		}); err != nil {
+		if err = s.fileDAO.Insert(ctx, dao.DB, fileRecord); err != nil {
 			_ = storageImpl.Remove(ctx, lastFolder.ID, location)
 			return nil, fmt.Errorf("failed to insert file record: %w", err)
 		}
@@ -194,9 +200,9 @@ func readDeploymentUploadData(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// UploadInfos mirrors Python's upload_info file branch: store raw bytes in the
-// per-user downloads bucket and return lightweight upload descriptors instead
-// of creating full File rows in the file-management tree.
+// UploadInfos stores raw uploaded file bytes in the per-user downloads bucket
+// and returns lightweight upload descriptors instead of creating full File rows
+// in the file-management tree.
 func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
@@ -260,8 +266,8 @@ func (s *FileService) parseFilePath(filename string) []string {
 	return result
 }
 
-// toUploadInfoResponse converts a newly-uploaded file record to the shape
-// Python's upload_info endpoint returns.
+// toUploadInfoResponse converts a newly-uploaded file record to the
+// upload_info endpoint response shape.
 func (s *FileService) toUploadInfoResponse(file *entity.File, mimeType string) map[string]interface{} {
 	ext := ""
 	if idx := strings.LastIndex(file.Name, "."); idx >= 0 {

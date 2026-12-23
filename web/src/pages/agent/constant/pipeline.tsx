@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { ParseDocumentType } from '@/components/layout-recognize-form-field';
 import { initialLlmBaseValues, Operator } from '@/constants/agent';
 import { FileType } from '@/constants/file';
@@ -107,6 +123,9 @@ export const initialParserValues = {
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
+      parse_method: 'deepdoc',
+      layout_recognizer: '',
+      image_vision_model_id: '',
     },
     {
       fileFormat: FileType.Email,
@@ -114,7 +133,6 @@ export const initialParserValues = {
     },
     {
       fileFormat: FileType.TextMarkdown,
-      remove_toc: false,
     },
     {
       fileFormat: FileType.Code,
@@ -162,7 +180,8 @@ export const initialTokenChunkerValues = {
     { value: '！' },
     { value: '？' },
   ],
-  image_table_context_window: 0,
+  table_context_size: 0,
+  image_context_size: 0,
   enable_children: false,
   children_delimiters: [],
 };
@@ -187,6 +206,14 @@ export const initialGeneralChunkerValues = {
   image_context_size: 0,
   enable_children: false,
   children_delimiters: [],
+};
+
+export const initialTableChunkerValues = {
+  outputs: {
+    chunks: { type: 'Array<Object>', value: [] },
+  },
+  rows_per_chunk: 1,
+  include_header: true,
 };
 
 export enum Hierarchy {
@@ -309,30 +336,37 @@ export function getInitialExtractorValues() {
   return initialExtractorValues;
 }
 
+// The message node reads the conversation from the memory task that runs the
+// pipeline, and cuts it into compile units. The window settings follow
+// hindsight's retain chunker (3000 characters, cut at a turn boundary); 30 turns
+// and a 30-minute silence bound one sitting.
+export const initialMemoryMessageValues = {
+  window_chars: 3000,
+  window_turns: 30,
+  window_gap_minutes: 30,
+  outputs: {
+    chunks: { type: 'Array<Object>', value: [] },
+  },
+};
+
 export const initialCompilationValues = {
   ...initialLlmBaseValues,
+  // Exactly one of these three selectors is used; the form clears the others
+  // when the selection changes.
   compilation_template_group_id: '',
+  compilation_template_id: '',
+  builtin_compiler_id: '',
   llm_id: '',
   outputs: {
     chunks: { type: 'Array<Object>', value: [] },
   },
 };
 
-export const NoDebugOperatorsList = [Operator.File];
+export const NoDebugOperatorsList = [Operator.File, Operator.MemoryMessage];
 
 // Chunker operators available on the Go pipeline canvas. GeneralChunker is a
 // legacy Python operator and is deliberately excluded.
 export const ChunkerOperators = [Operator.TokenChunker, Operator.TitleChunker];
-
-// Operators offered in the flat top-level list of the pipeline "next step"
-// menu, distinct from the chunker group. Single-instance filtering happens
-// per entry in buildPipelineNextOperators.
-export const TopLevelOperators = [
-  Operator.Parser,
-  Operator.Tokenizer,
-  Operator.Compiler,
-  Operator.Extractor,
-];
 
 // Pipeline operators limited to a single instance per canvas. Title/Token
 // chunkers are separate entries here (each blocks its own duplication) but
@@ -341,6 +375,7 @@ export const SingleOperators = [
   Operator.Tokenizer,
   Operator.Compiler,
   Operator.Extractor,
+  Operator.MemoryMessage,
   Operator.GeneralChunker,
   Operator.TokenChunker,
   Operator.TitleChunker,

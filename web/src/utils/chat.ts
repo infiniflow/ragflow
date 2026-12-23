@@ -76,10 +76,16 @@ export const generateConversationId = () => {
 };
 
 // When rendering each message, add a prefix to the id to ensure uniqueness.
+// Prefer clientKey when present so optimistic→server ID updates keep the
+// virtualizer key and DOM element stable across the first SSE frame.
 export const buildMessageUuidWithRole = (
   message: Partial<Message | IMessage>,
 ) => {
-  return `${message.role}_${message.id}`;
+  const key =
+    'clientKey' in message && message.clientKey
+      ? message.clientKey
+      : message.id;
+  return `${message.role}_${key}`;
 };
 
 /** Merges streamed deltas, replacing the visible text with a final answer. */

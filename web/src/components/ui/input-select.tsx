@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { formatDate, formatPureDate } from '@/utils/date';
@@ -551,7 +567,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
               filteredOptions.map((option) => (
                 <div
                   key={option.value}
-                  className="px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
+                  className="rounded-xl px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
                   onClick={() => {
                     let optionValue: any;
                     if (type === 'number') {
@@ -572,7 +588,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
             {showInputAsOption && (
               <div
                 key={inputValue}
-                className="px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
+                className="rounded-xl px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
                 onClick={() =>
                   handleAddTag(
                     type === 'number'

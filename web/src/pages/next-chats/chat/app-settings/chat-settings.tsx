@@ -1,16 +1,37 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { Form } from '@/components/ui/form';
 import {
   ModelResourceAccessUserIdContext,
   ModelResourceTenantIdContext,
 } from '@/hooks/use-llm-request';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { DatasetMetadata } from '@/constants/chat';
 import {
   AgenticRagKeys,
   useFetchChat,
   useUpdateChat,
 } from '@/hooks/use-chat-request';
-import { useFindLlmByUuid } from '@/hooks/use-llm-request';
+import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
+import {
+  useFetchDefaultModelDictionary,
+  useFindLlmByUuid,
+} from '@/hooks/use-llm-request';
+import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import {
   useRevalidateStaleDatasetIds,
   useStaleDatasetFormSchema,
@@ -26,18 +47,29 @@ import { useQueryClient } from '@tanstack/react-query';
 import { isEmpty, omit } from 'lodash';
 import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { z } from 'zod';
 import ChatBasicSetting from './chat-basic-settings';
 import { ChatPromptEngine } from './chat-prompt-engine';
 import { resolveAgenticRagSubmitValue } from './agentic-rag-submit';
+import {
+  resolveDecisionModelFormValue,
+  resolveDecisionModelSubmitValue,
+} from './decision-model-value';
 import { SavingButton } from './saving-button';
 import { useChatSettingSchema } from './use-chat-setting-schema';
 import { useRevealSubmitErrors } from './use-reveal-submit-errors';
 import { getWebSearchProvider } from '../web-search-api-key';
 
 export function ChatSettings() {
-  const { data } = useFetchChat();
+  const { t } = useTranslation();
+  const { data, loading: chatLoading } = useFetchChat();
+  const { data: userInfo } = useFetchUserInfo();
+  const { canManageAll: canEditSettings } = useChatSessionAccess(
+    data,
+    userInfo?.id,
+  );
 
   const chatSettingSchema = useChatSettingSchema();
   const { formSchema, datasetsFetched } = useStaleDatasetFormSchema(
@@ -46,7 +78,12 @@ export function ChatSettings() {
     { accessUserId: data?.user_id },
   );
   const { updateChat, loading } = useUpdateChat();
-  const findLlmByUuid = useFindLlmByUuid(data?.tenant_id, data?.user_id);
+  const findLlmByUuid = useFindLlmByUuid(
+    data?.tenant_id,
+    chatLoading ? null : (data?.user_id ?? null),
+  );
+  const defaultModelDictionary = useFetchDefaultModelDictionary();
+  const defaultDecisionId = defaultModelDictionary.decision_id ?? '';
   const queryClient = useQueryClient();
   const { id } = useParams();
 
@@ -73,6 +110,7 @@ export function ChatSettings() {
     // deliberate (a user may switch back), but it is why the payload can carry more
     // than one provider key.
     shouldUnregister: false,
+    disabled: !canEditSettings,
     mode: 'onChange',
     defaultValues: {
       name: '',
@@ -101,6 +139,8 @@ export function ChatSettings() {
   });
 
   async function onSubmit(values: FormSchemaType) {
+    if (!canEditSettings) return;
+
     const nextValues: Record<string, any> = removeUselessFieldsFromValues(
       values,
       'llm_setting.',
@@ -131,9 +171,13 @@ export function ChatSettings() {
     // missing key / null as "inherit the tenant default" and would treat ''
     // as a literal empty model id. Normalise at the point where form values
     // become the wire payload, so clearing the override really persists.
-    if (nextValues.decision_id === '') {
-      nextValues.decision_id = null;
-    }
+    // A chat that never had an override also shows the tenant default; mapping
+    // that display value back to null keeps it inheriting future default changes.
+    nextValues.decision_id = resolveDecisionModelSubmitValue(
+      nextValues.decision_id,
+      defaultDecisionId,
+      data?.decision_id,
+    );
 
     updateChat({
       chatId: id!,
@@ -179,52 +223,61 @@ export function ChatSettings() {
       },
       ...llmSettingEnabledValues,
       keywords_similarity_weight: keywordsSimilarityWeight,
+      decision_id: resolveDecisionModelFormValue(
+        data.decision_id,
+        defaultDecisionId,
+      ),
     };
 
     if (!isEmpty(data)) {
       form.reset(nextData as FormSchemaType);
     }
-  }, [data, form]);
+  }, [data, form, defaultDecisionId]);
 
   useRevalidateStaleDatasetIds(form, datasetsFetched);
 
   return (
     <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
-      <ModelResourceAccessUserIdContext.Provider value={data?.user_id}>
-        <section
-          data-testid="chat-detail-settings"
-          className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-        >
-          <Form {...form}>
-            <form
-              ref={formContainerRef}
-              onSubmit={form.handleSubmit(onSubmit, handleInvalidSubmit)}
-              className="flex-1 flex flex-col min-h-0"
+      <ModelResourceAccessUserIdContext.Provider
+        value={chatLoading ? null : (data?.user_id ?? null)}
+      >
+        <Form {...form}>
+          <form
+            ref={formContainerRef}
+            onSubmit={form.handleSubmit(onSubmit, handleInvalidSubmit)}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <SettingsFormLayout
+              data-testid="chat-detail-settings"
+              header={
+                <h2 className="mb-10 text-2xl font-medium text-text-primary">
+                  {t('common.configuration')}
+                </h2>
+              }
+              actions={
+                canEditSettings ? (
+                  <SavingButton loading={loading}></SavingButton>
+                ) : undefined
+              }
             >
-              <ScrollArea viewportClassName="[&>div]:!block">
-                <section className="p-5 space-y-6 overflow-auto flex-1 min-h-0">
-                  <ChatBasicSetting
-                    collapseOpen={modelSettingOpen}
-                    onCollapseOpenChange={onModelSettingOpenChange}
-                    accessUserId={data?.user_id}
-                  ></ChatBasicSetting>
-                  <ChatPromptEngine
-                    advancedSettingOpen={advancedSettingOpen}
-                    onAdvancedSettingOpenChange={onAdvancedSettingOpenChange}
-                    naiveSettingOpen={naiveSettingOpen}
-                    onNaiveSettingOpenChange={onNaiveSettingOpenChange}
-                    agenticSettingOpen={agenticSettingOpen}
-                    onAgenticSettingOpenChange={onAgenticSettingOpenChange}
-                  ></ChatPromptEngine>
-                </section>
-              </ScrollArea>
-
-              <div className="p-5 pt-4 text-right">
-                <SavingButton loading={loading}></SavingButton>
-              </div>
-            </form>
-          </Form>
-        </section>
+              <section className="space-y-6">
+                <ChatBasicSetting
+                  collapseOpen={modelSettingOpen}
+                  onCollapseOpenChange={onModelSettingOpenChange}
+                  accessUserId={data?.user_id}
+                ></ChatBasicSetting>
+                <ChatPromptEngine
+                  advancedSettingOpen={advancedSettingOpen}
+                  onAdvancedSettingOpenChange={onAdvancedSettingOpenChange}
+                  naiveSettingOpen={naiveSettingOpen}
+                  onNaiveSettingOpenChange={onNaiveSettingOpenChange}
+                  agenticSettingOpen={agenticSettingOpen}
+                  onAgenticSettingOpenChange={onAgenticSettingOpenChange}
+                ></ChatPromptEngine>
+              </section>
+            </SettingsFormLayout>
+          </form>
+        </Form>
       </ModelResourceAccessUserIdContext.Provider>
     </ModelResourceTenantIdContext.Provider>
   );

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   initialKeywordsSimilarityWeightValue,
   initialSimilarityThresholdValue,
@@ -10,6 +26,7 @@ import {
   JsonSchemaDataType,
   Operator,
   ProgrammingLanguage,
+  RetrievalFrom,
   SwitchLogicOperator,
   SwitchOperatorOptions,
   initialLlmBaseValues,
@@ -84,11 +101,6 @@ export const DataOperationsOperatorOptions = [
 ];
 
 export const SwitchElseTo = 'end_cpn_ids';
-
-export enum RetrievalFrom {
-  Dataset = 'dataset',
-  Memory = 'memory',
-}
 
 export const initialRetrievalValues = {
   query: AgentGlobalsSysQueryWithBrace,
@@ -384,6 +396,224 @@ export const initialSearch1APICrawlValues = {
   },
 };
 
+export enum SearchApiTimePeriod {
+  Any = 'any',
+  LastHour = 'last_hour',
+  LastDay = 'last_day',
+  LastWeek = 'last_week',
+  LastMonth = 'last_month',
+  LastYear = 'last_year',
+}
+
+export const initialSearchApiValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_period: SearchApiTimePeriod.Any,
+  country: 'us',
+  language: 'en',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum OctenTimeRange {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialOctenSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_range: OctenTimeRange.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum GainflowFreshness {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialGainflowSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  freshness: GainflowFreshness.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum ExaSearchType {
+  Auto = 'auto',
+  Lite = 'lite',
+}
+
+export const initialExaSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  search_type: ExaSearchType.Auto,
+  include_domains: [] as string[],
+  exclude_domains: [] as string[],
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum TinyFishDomainType {
+  Web = 'web',
+  News = 'news',
+  ResearchPaper = 'research_paper',
+}
+
+export const initialTinyFishSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  domain_type: TinyFishDomainType.Web,
+  location: '',
+  language: '',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialSpecStreamSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  passages: false,
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialSpecStreamExtractValues = {
+  api_key: '',
+  url: '',
+  outputs: {
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export enum AnySearchZone {
+  Intl = 'intl',
+  Cn = 'cn',
+}
+
+export const initialAnySearchSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  top_n: 10,
+  zone: '',
+  language: '',
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialAnySearchExtractValues = {
+  api_key: '',
+  url: '',
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export enum DatacircleSort {
+  Score = 'score',
+  Price = 'price',
+  Provider = 'provider',
+}
+
+// Datacircle's API is open and takes no key. With no API and no query the node
+// lists every API with its best plan; the query matches provider and plan names.
+export const initialDatacircleValues = {
+  query: AgentGlobals.SysQuery,
+  api: '',
+  sort: DatacircleSort.Score,
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export const initialKeenableValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
@@ -591,11 +821,6 @@ export const initialCrawlerValues = {
   query: '',
 };
 
-export const InvokeParameterTypeOptions = [
-  { label: 'String', value: 'string' },
-  { label: 'Object', value: 'object' },
-];
-
 export const initialInvokeValues = {
   url: '',
   method: 'GET',
@@ -768,8 +993,8 @@ export const initialTavilyValues = {
 export const initialQueritValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  count: 10,
-  chunks_per_doc: 3,
+  count: undefined,
+  chunks_per_doc: undefined,
   site_include: [],
   site_exclude: [],
   time_range: '',
@@ -938,6 +1163,16 @@ export const RestrictedUpstreamMap = {
   [Operator.SofyaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
+  [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SpecStreamExtract]: [Operator.Begin],
+  [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.AnySearchExtract]: [Operator.Begin],
+  [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExeSQL]: [Operator.Begin],
   [Operator.Switch]: [Operator.Begin],
   [Operator.WenCai]: [Operator.Begin],
@@ -999,6 +1234,16 @@ export const NodeMap = {
   [Operator.SofyaSearch]: 'ragNode',
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
+  [Operator.TinyFishSearch]: 'ragNode',
+  [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.OctenSearch]: 'ragNode',
+  [Operator.ExaSearch]: 'ragNode',
+  [Operator.GainflowSearch]: 'ragNode',
+  [Operator.SpecStreamSearch]: 'ragNode',
+  [Operator.SpecStreamExtract]: 'ragNode',
+  [Operator.AnySearchSearch]: 'ragNode',
+  [Operator.AnySearchExtract]: 'ragNode',
+  [Operator.Datacircle]: 'ragNode',
   [Operator.ExeSQL]: 'ragNode',
   [Operator.Switch]: 'switchNode',
   [Operator.WenCai]: 'ragNode',
@@ -1029,6 +1274,10 @@ export const NodeMap = {
   [Operator.ManualChunker]: 'chunkerNode',
   [Operator.Extractor]: 'contextNode',
   [Operator.Compiler]: 'compilationNode',
+  // The memory pipeline's message node: Begin feeds it the conversation of the
+  // memory task, and it cuts that conversation into the windows the compiler
+  // batches over. It is not a begin node — Begin is.
+  [Operator.MemoryMessage]: 'messageNode',
   [Operator.DataOperations]: 'dataOperationsNode',
   [Operator.ListOperations]: 'listOperationsNode',
   [Operator.VariableAssigner]: 'variableAssignerNode',

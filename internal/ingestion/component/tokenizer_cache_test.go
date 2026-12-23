@@ -19,6 +19,7 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"ragflow/internal/agent/runtime"
 	"sync"
 	"testing"
 	"time"
@@ -135,7 +136,7 @@ func TestEmbedChunks_PerChunkCacheMissThenHit(t *testing.T) {
 	chunks := []schema.ChunkDoc{chunkWithID("chunk-1", "hello world")}
 
 	// First pass: cache miss -> embedder is called once.
-	out1, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "", chunks, store)
+	out1, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store)
 	if err != nil {
 		t.Fatalf("embedChunks (miss): %v", err)
 	}
@@ -148,7 +149,7 @@ func TestEmbedChunks_PerChunkCacheMissThenHit(t *testing.T) {
 	}
 
 	// Second pass with the same chunk id: cache hit -> embedder NOT called again.
-	out2, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "", chunks, store)
+	out2, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store)
 	if err != nil {
 		t.Fatalf("embedChunks (hit): %v", err)
 	}
@@ -175,7 +176,7 @@ func TestEmbedChunks_CacheKeyScopedByChunkAndEmbdID(t *testing.T) {
 
 	// Two distinct chunks -> two embedder calls, two cache keys.
 	a := []schema.ChunkDoc{chunkWithID("chunk-a", "alpha"), chunkWithID("chunk-b", "beta")}
-	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "", a, store); err != nil {
+	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "", a, store); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 	if got := stub.calls.Load(); got != 1 {
@@ -190,7 +191,7 @@ func TestEmbedChunks_CacheKeyScopedByChunkAndEmbdID(t *testing.T) {
 	// written under embd-a is not reusable and a stale vector is never served.
 	embdID = "embd-b"
 	b := []schema.ChunkDoc{chunkWithID("chunk-a", "alpha")}
-	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "", b, store); err != nil {
+	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "", b, store); err != nil {
 		t.Fatalf("embedChunks (rebound embd_id): %v", err)
 	}
 	if got := stub.calls.Load(); got != 2 {
@@ -225,7 +226,7 @@ func TestEmbedChunks_CacheIgnoresDSLEmbeddingModel(t *testing.T) {
 	store := newMemCacheStore()
 	chunks := []schema.ChunkDoc{chunkWithID("chunk-1", "hello world")}
 
-	if _, _, err := build("dsl-model-a").embedChunks(context.Background(), "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := build("dsl-model-a").embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks (dsl-model-a): %v", err)
 	}
 	if got := stub.calls.Load(); got != 1 {
@@ -233,7 +234,7 @@ func TestEmbedChunks_CacheIgnoresDSLEmbeddingModel(t *testing.T) {
 	}
 
 	// Same dataset embd_id, different DSL model -> must hit the same entry.
-	if _, _, err := build("dsl-model-b").embedChunks(context.Background(), "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := build("dsl-model-b").embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks (dsl-model-b): %v", err)
 	}
 	if got := stub.calls.Load(); got != 1 {
@@ -265,7 +266,7 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 	}
 
 	store := newMemCacheStore()
-	doc := schema.ChunkDoc{Text: "hello", Questions: "q1;q2"}
+	doc := schema.ChunkDoc{Text: "hello", Questions: []string{"q1", "q2"}}
 	doc.Extra = map[string]json.RawMessage{}
 	if err := doc.SetExtraValue("id", "chunk-1"); err != nil {
 		t.Fatalf("SetExtraValue(id): %v", err)
@@ -273,7 +274,7 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 	chunks := []schema.ChunkDoc{doc}
 
 	// Fields=["text"]: only the body is embedded -> cache miss, 1 call.
-	if _, _, err := build([]string{"text"}).embedChunks(context.Background(), "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := build([]string{"text"}).embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks (fields=text): %v", err)
 	}
 	if got := stub.calls.Load(); got != 1 {
@@ -282,7 +283,7 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 
 	// Fields=["text","questions"]: the embedded text now includes the questions,
 	// so the key must differ and the cache must be bypassed (another call).
-	if _, _, err := build([]string{"text", "questions"}).embedChunks(context.Background(), "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := build([]string{"text", "questions"}).embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks (fields=text,questions): %v", err)
 	}
 	if got := stub.calls.Load(); got != 2 {
@@ -301,7 +302,7 @@ func TestEmbedChunks_MissingChunkIDSkipsCache(t *testing.T) {
 	// Chunk without an id: cannot be cached, always embedded.
 	noID, _ := schema.ChunkDocFromMap(map[string]any{"text": "no id here"})
 
-	first, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "", []schema.ChunkDoc{noID}, store)
+	first, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "", []schema.ChunkDoc{noID}, store)
 	if err != nil {
 		t.Fatalf("embedChunks (no id): %v", err)
 	}
@@ -314,10 +315,51 @@ func TestEmbedChunks_MissingChunkIDSkipsCache(t *testing.T) {
 	}
 
 	// Second pass: still no id -> still embedded (calls increment).
-	comp.embedChunks(context.Background(), "tenant", "kb", "", []schema.ChunkDoc{noID}, store)
+	comp.embedChunks(context.Background(), "tenant", "kb", false, "", []schema.ChunkDoc{noID}, store)
 	if stub.calls.Load() != 2 {
 		t.Fatalf("expected a second embedder call for id-less chunk (cache not used), got %d", stub.calls.Load())
 	}
 }
 
 var _ chunkcache.Store = (*memCacheStore)(nil)
+
+// TestEmbedChunks_AllCacheHitsReportsTerminalDetail is the adversarial fixture
+// for review finding ④: when every chunk is served from cache (no embedder
+// batch runs), a terminal detail event must still be emitted with
+// current=total=embedTotal, so the progress log shows the finished position.
+func TestEmbedChunks_AllCacheHitsReportsTerminalDetail(t *testing.T) {
+	comp, _ := withStubEmbedder(t, 4)
+	comp.param.Fields = []string{"text"}
+	store := newMemCacheStore()
+	chunks := []schema.ChunkDoc{
+		chunkWithID("chunk-1", "hello world"),
+		chunkWithID("chunk-2", "another passage"),
+	}
+
+	// Prime the cache with one pass (may report details; not what we assert).
+	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "", chunks, store); err != nil {
+		t.Fatalf("prime: %v", err)
+	}
+
+	var details []detailObservation
+	ctx := runtime.WithProgressDetailCallback(context.Background(), func(c string, d runtime.ProgressDetail) {
+		details = append(details, detailObservation{c, d.Unit, d.Current, d.Total})
+	})
+	ctx = runtime.BindComponentDetail(ctx, "Tokenizer:cache")
+
+	// Second pass: all cache hits, the embedder batch loop is skipped.
+	out, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, store)
+	if err != nil {
+		t.Fatalf("embedChunks (all hits): %v", err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("expected 2 chunks, got %d", len(out))
+	}
+	if len(details) == 0 {
+		t.Fatal("expected a terminal detail event on all-cache-hit path, got none")
+	}
+	last := details[len(details)-1]
+	if last.component != "Tokenizer:cache" || last.unit != "chunk:embed" || last.current != 2 || last.total != 2 {
+		t.Errorf("terminal detail = %+v, want Tokenizer:cache/chunk/2/2", last)
+	}
+}

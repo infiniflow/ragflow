@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -13,6 +29,7 @@ export default {
       next: 'Siguiente',
       create: 'Crear',
       edit: 'Editar',
+      configuration: 'Configuración',
       upload: 'Subir',
       english: 'Ingles',
       spanish: 'Español',
@@ -81,9 +98,9 @@ export default {
       reselectParserAfterUploadHint:
         'Continúa con la carga y el sistema cambiará automáticamente estos archivos a una configuración de análisis integrada compatible.',
       dataset: 'Conjunto de datos',
-      testing: 'Pruebas de recuperación',
+      retrievalTesting: 'Recuperación',
+      testing: 'Recuperación',
       files: 'Archivos',
-      configuration: 'Configuración',
       name: 'Nombre',
       namePlaceholder: '¡Por favor ingresa un nombre',
       doc: 'Documentos',
@@ -484,8 +501,6 @@ export default {
       apiVersionMessage: '¡Por favor ingresa la versión de la API',
       modelsToBeAddedTooltip:
         'Si tu proveedor de modelos no aparece en la lista pero afirma ser compatible con OpenAI, selecciona la tarjeta OpenAI-API-compatible para añadir el/los modelo(s) correspondiente(s).',
-      dingtalkAITableDescription:
-        'Conéctese a Dingtalk AI Table y sincronice registros de una tabla especificada.',
     },
     message: {
       registered: '¡Registrado',
@@ -546,6 +561,8 @@ export default {
       destinationFolder: 'Carpeta de destino',
     },
     flow: {
+      historyVersion: 'Versiones',
+      setting: 'Ajustes',
       cite: 'Mostrar citas',
       citeTip: 'Consejo de cita',
       name: 'Nombre',

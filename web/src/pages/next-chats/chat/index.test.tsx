@@ -1,8 +1,35 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import Chat from './index';
 
 const mockAddTemporaryConversation = jest.fn();
+jest.mock('@/ee/pages/next-chats/chat-session-access', () => ({
+  useChatSessionAccess: () => ({
+    canRead: true,
+    canAccessChatSettings: true,
+    canManageAll: true,
+    canCreateSession: true,
+    canDeleteOwnSession: true,
+    canManageAllSessions: true,
+  }),
+}));
 const mockRemoveTemporaryConversation = jest.fn();
 const mockHandleConversationCardClick = jest.fn();
 const mockSetConversationBoth = jest.fn();
@@ -39,6 +66,7 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 jest.mock('react-router', () => ({
+  ...jest.requireActual('react-router'),
   useParams: () => ({ id: 'chat-1' }),
 }));
 jest.mock('@/hooks/use-chat-sidebar-collapse', () => ({
@@ -74,6 +102,9 @@ jest.mock('@/hooks/use-chat-request', () => ({
   useGetChatSearchParams: () => ({ conversationId: '', isNew: '' }),
   useFetchChat: () => ({ data: { name: 'Chat app', icon: '' } }),
   useRemoveSessions: () => ({ removeSessions: mockRemoveSessions }),
+}));
+jest.mock('@/hooks/use-user-setting-request', () => ({
+  useFetchUserInfo: () => ({ data: { id: 'user-1' } }),
 }));
 jest.mock('../hooks/use-click-card', () => ({
   useHandleClickConversationCard: () => ({
@@ -120,11 +151,23 @@ jest.mock('./conversation-dropdown', () => ({
   ConversationDropdown: MockConversationDropdown,
 }));
 
-function renderChat() {
+function renderChat(returnTo?: string) {
   return render(
-    <TooltipProvider>
-      <Chat />
-    </TooltipProvider>,
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: '/chat/chat-1',
+          state: returnTo ? { listReturnTo: returnTo } : null,
+        },
+      ]}
+    >
+      <TooltipProvider>
+        <RouterRoutes>
+          <Route path="/chat/:id" element={<Chat />} />
+          <Route path="/chats" element={<div>Chat list</div>} />
+        </RouterRoutes>
+      </TooltipProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -139,21 +182,22 @@ describe('Chat layout navigation', () => {
 
     expect(screen.getByText('Chat app')).toBeInTheDocument();
     expect(screen.getByTestId('mock-single-chat-box')).toBeInTheDocument();
-    const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
 
-    fireEvent.click(screen.getByTestId('chat-settings'));
+    const configurationButton = screen.getByRole('button', {
+      name: 'common.configuration',
+    });
+    fireEvent.click(configurationButton);
 
-    expect(screen.getByTestId('chat-settings')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(configurationButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('chat-detail-sessions')).toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
     expect(
       screen.queryByTestId('mock-single-chat-box'),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('chat-detail-embed-open')).toBe(embedButton);
+    expect(
+      screen.queryByTestId('chat-detail-embed-open'),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-content-frame')).toBe(contentFrame);
 
     fireEvent.click(screen.getByTestId('chat-detail-session-new'));
@@ -219,7 +263,6 @@ describe('Chat layout navigation', () => {
   it('replaces multiple models with settings without replacing the shared layout', () => {
     renderChat();
 
-    const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
     fireEvent.click(screen.getByTestId('chat-detail-multimodel-toggle'));
     fireEvent.click(screen.getByTestId('chat-settings'));
@@ -228,20 +271,44 @@ describe('Chat layout navigation', () => {
       screen.queryByTestId('mock-single-chat-box'),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('chat-detail-embed-open')).toBe(embedButton);
+    expect(
+      screen.queryByTestId('chat-detail-embed-open'),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-content-frame')).toBe(contentFrame);
     expect(
       screen.queryByTestId('mock-multiple-chat-box'),
     ).not.toBeInTheDocument();
   });
 
-  it('uses the existing Embed into webpage dialog entry', () => {
+  it('uses the existing Embed into webpage dialog entry inside the page frame', () => {
     renderChat();
 
+    const embedButton = screen.getByTestId('chat-detail-embed-open');
+    const pageFrame = embedButton.closest('article');
+    expect(pageFrame).not.toBeNull();
+    expect(pageFrame).toContainElement(
+      screen.getByTestId('chat-detail-content-frame'),
+    );
     expect(screen.getByText('common.embedIntoSite')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('chat-detail-embed-open'));
+    fireEvent.click(embedButton);
 
     expect(mockShowEmbedModal).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to the chat list from the secondary sidebar header', () => {
+    renderChat('/chats');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Chat list')).toBeInTheDocument();
+  });
+
+  it('returns to the chat list when opened without a list return location', () => {
+    renderChat();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Chat list')).toBeInTheDocument();
   });
 
   it('collapses both sidebars from the secondary sidebar header', () => {

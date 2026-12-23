@@ -1,16 +1,20 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
 
 package channels
 
@@ -60,66 +64,6 @@ func newSafeChannelHTTPClient(timeout time.Duration, policy channelURLPolicy) *h
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}
-}
-
-func newChannelSDKWebSocketDialer(base *websocket.Dialer) *websocket.Dialer {
-	if base == nil {
-		base = &websocket.Dialer{}
-	}
-	dialer := *base
-	dialer.NetDial = nil
-	dialer.NetDialTLSContext = nil
-	dialer.Proxy = func(req *http.Request) (*url.URL, error) {
-		if req == nil || req.URL == nil || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Fragment != "" {
-			return nil, fmt.Errorf("channel SDK WebSocket must use a valid TLS URL")
-		}
-		if err := validateChannelSDKWebSocketDestination(req.URL.Hostname(), channelURLPort(req.URL)); err != nil {
-			return nil, err
-		}
-		return nil, nil
-	}
-	dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if network != "tcp" && network != "tcp4" && network != "tcp6" {
-			return nil, fmt.Errorf("unsupported channel SDK WebSocket network %q", network)
-		}
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, fmt.Errorf("invalid channel SDK WebSocket destination")
-		}
-		host, err = normalizeChannelHost(host)
-		if err != nil {
-			return nil, fmt.Errorf("invalid channel SDK WebSocket host")
-		}
-		if err := validateChannelSDKWebSocketDestination(host, port); err != nil {
-			return nil, err
-		}
-		resolvedIP, err := common.AssertHostSafe(host)
-		if err != nil {
-			return nil, fmt.Errorf("channel SDK WebSocket host %q is not safe: %w", host, err)
-		}
-		return (&net.Dialer{Timeout: dialer.HandshakeTimeout, KeepAlive: 30 * time.Second}).DialContext(
-			ctx,
-			network,
-			net.JoinHostPort(resolvedIP, port),
-		)
-	}
-	return &dialer
-}
-
-func validateChannelSDKWebSocketDestination(host, port string) error {
-	host, err := normalizeChannelHost(host)
-	if err != nil {
-		return fmt.Errorf("invalid channel SDK WebSocket host")
-	}
-	if port != "443" {
-		return fmt.Errorf("channel SDK WebSocket destination must use port 443")
-	}
-	switch host {
-	case "msg-frontier.feishu.cn", "msg-frontier.larksuite.com", "wss-open-connection.dingtalk.com":
-		return nil
-	default:
-		return fmt.Errorf("channel SDK WebSocket host %q is not trusted", host)
 	}
 }
 

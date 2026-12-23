@@ -465,11 +465,7 @@ func (h *SkillSearchHandler) DeleteSpace(c *gin.Context) {
 	}
 
 	// Return 202 Accepted since deletion is async
-	c.JSON(http.StatusAccepted, gin.H{
-		"code":    0,
-		"data":    gin.H{"deleting": true, "space_id": spaceID},
-		"message": "success",
-	})
+	common.Respond(c, http.StatusAccepted, common.CodeSuccess, gin.H{"deleting": true, "space_id": spaceID}, "success")
 }
 
 // GetSpaceByFolder handles the get skill space by folder ID request

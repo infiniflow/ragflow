@@ -22,11 +22,11 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 )
 
@@ -42,7 +42,7 @@ func openVastbaseMetaForSQL(t *testing.T) *gorm.DB {
 	}), &gorm.Config{
 		DryRun:               true,
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open vastbase dialector: %v", err)
@@ -105,7 +105,6 @@ func TestVastbaseUpsertModelsHaveNoReturningFields(t *testing.T) {
 	for _, model := range []interface{}{
 		&entity.SystemSettings{}, // migration version marker upsert
 		&entity.TenantLangfuse{}, // SaveByTenantID upsert
-		&entity.CanvasTemplate{}, // template seeding upsert
 	} {
 		stmt := &gorm.Statement{DB: db, Dest: model}
 		if err := stmt.Parse(model); err != nil {
@@ -146,8 +145,9 @@ func TestVastbaseInsertSQLShape(t *testing.T) {
 }
 
 // TestVastbaseWithoutReturningEscapeHatch pins the config escape hatch: with
-// disable_returning set, no statement carries RETURNING — mirroring peewee's
-// returning_clause=False for Vastbase builds that reject it outright.
+// disable_returning set, no statement carries RETURNING, matching the
+// returning_clause=false behavior needed by Vastbase builds that reject it
+// outright.
 func TestVastbaseWithoutReturningEscapeHatch(t *testing.T) {
 	db, err := gorm.Open(newVastbaseDialector(config.VastbaseMetaConfig{
 		DatabaseName: "rag_flow", Host: "vastbase", Port: 5432,
@@ -155,7 +155,7 @@ func TestVastbaseWithoutReturningEscapeHatch(t *testing.T) {
 	}), &gorm.Config{
 		DryRun:               true,
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open vastbase dialector: %v", err)
@@ -205,7 +205,7 @@ func TestIsVastbaseMetaDBTargetsTheWrapperType(t *testing.T) {
 	}), &gorm.Config{
 		DryRun:               true,
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open plain postgres dialector: %v", err)

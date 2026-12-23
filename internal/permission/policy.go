@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package permission
 
@@ -19,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ragflow/internal/entity"
@@ -71,15 +73,21 @@ func (p *communityPolicy) CheckResource(ctx context.Context, ref ResourceRef, op
 	return newEvaluation(p.source).checkResource(ctx, ref, operation)
 }
 
-func (p *communityPolicy) CheckDependency(ctx context.Context, entryRef, dependencyRef ResourceRef, entryOperation, dependencyOperation Operation) error {
+func (p *communityPolicy) CheckResourcePermission(ctx context.Context, ref ResourceRef, required int32) error {
 	if strings.TrimSpace(UserIDFromContext(ctx)) == "" {
 		return ErrUnauthenticated
 	}
-	if !validOperation(entryOperation) || !validOperation(dependencyOperation) {
+	if !validResourcePermission(required) {
 		return ErrInvalidPermission
 	}
-	evaluation := newEvaluation(p.source)
-	return evaluation.checkDependency(ctx, entryRef, dependencyRef, entryOperation, dependencyOperation)
+	access, err := newEvaluation(p.source).resolveAccess(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if !resourcePermissionAllows(access.PermissionMask, required) {
+		return ErrPermissionDenied
+	}
+	return nil
 }
 
 func (p *communityPolicy) ResolveAccess(ctx context.Context, ref ResourceRef) (Access, error) {
@@ -128,7 +136,7 @@ func (p *communityPolicy) Scope(ctx context.Context, query ScopeQuery) (Scope, e
 		if query.Entry == nil {
 			checkErr = evaluation.checkResource(ctx, ref, query.Operation)
 		} else {
-			checkErr = evaluation.checkDependency(ctx, entryRef, ref, query.EntryOp, query.Operation)
+			checkErr = evaluation.checkDependencyLoaded(ctx, entryRef, ref, query.EntryOp, query.Operation)
 		}
 		if checkErr == nil {
 			accessible = append(accessible, ref)
@@ -172,34 +180,13 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 	if query.Kind == ResourceKindModelProvider || query.Kind == ResourceKindModelInstance || query.Kind == ResourceKindModel {
 		return p.modelQueryScope(ctx, query)
 	}
-	if query.Kind == ResourceKindDocument && query.Operation == OperationRead &&
-		query.Parent.Kind == ResourceKindDataset && strings.TrimSpace(query.Parent.ID) != "" && query.Entry == nil {
-		source, ok := p.source.(*databaseSource)
-		if !ok || source.db == nil {
-			return QueryScope{}, false, nil
-		}
-		if err := p.CheckResource(ctx, query.Parent, OperationRead); err != nil {
-			return QueryScope{}, true, err
-		}
-		parentID := query.Parent.ID
-		userID := strings.TrimSpace(UserIDFromContext(ctx))
-		return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
-			db := source.db.WithContext(ctx)
-			teamMember := db.Model(&entity.Knowledgebase{}).
-				Select("1").
-				Joins("JOIN user_tenant ON user_tenant.tenant_id = knowledgebase.tenant_id").
-				Where("knowledgebase.id = document.kb_id AND knowledgebase.permission = ?", string(entity.TenantPermissionTeam)).
-				Where("user_tenant.user_id = ? AND user_tenant.role = ? AND user_tenant.status = ?", userID, string(RoleNormal), string(entity.StatusValid))
-			return query.
-				Where("document.kb_id = ?", parentID).
-				Where("(COALESCE(NULLIF(TRIM(document.user_id), ''), NULLIF(TRIM(document.created_by), '')) = ? OR EXISTS (?))", userID, teamMember)
-		}}, true, nil
-	}
 	if query.Kind == ResourceKindMCPServer && query.Operation == OperationRead && query.Parent.ID == "" && query.Parent.Kind == "" && query.Entry == nil {
 		return p.mcpServerReadQueryScope(ctx, query.TenantID)
 	}
-	if query.Kind == ResourceKindFile || query.Kind == ResourceKindFolder {
-		return p.fileReadQueryScope(ctx, query)
+	if query.Kind == ResourceKindDocument && query.Operation == OperationRead &&
+		query.Parent.Kind == ResourceKindDataset && strings.TrimSpace(query.Parent.ID) != "" && query.Entry == nil {
+		scope, err := p.documentReadScope(ctx, []string{query.Parent.ID})
+		return scope, true, err
 	}
 	if query.Kind != ResourceKindDataset || query.Operation != OperationRead || query.Parent.ID != "" || query.Parent.Kind != "" || query.Entry != nil {
 		return QueryScope{}, false, nil
@@ -209,34 +196,54 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 		return QueryScope{}, true, ErrUnauthenticated
 	}
 	source, ok := p.source.(*databaseSource)
-	if !ok || source.db == nil {
+	if !ok || source.db == nil || tenantRoleMembershipEnabled(source.db) {
 		return QueryScope{}, false, nil
 	}
-	if err := source.validateDatasetTenants(ctx, userID); err != nil {
-		return QueryScope{}, true, err
-	}
-	// Enterprise tenant roles are stored as numeric IDs. The generic SQL fast
-	// path cannot resolve those IDs safely, so let the normal resource checks
-	// evaluate candidate IDs through databaseSource.GetMembership instead.
-	if tenantRoleMembershipEnabled(source.db) {
-		return QueryScope{}, false, nil
-	}
-
 	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
-		db := source.db.WithContext(ctx)
-		activeOwner := db.Model(&entity.UserTenant{}).
+		member := source.db.WithContext(ctx).Model(&entity.UserTenant{}).
 			Select("1").
-			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.role = ? AND user_tenant.status = ?", string(RoleOwner), string(entity.StatusValid))
-		callerIsMember := db.Model(&entity.UserTenant{}).
-			Select("1").
-			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.user_id = ? AND user_tenant.role = ? AND user_tenant.status = ?", userID, string(RoleNormal), string(entity.StatusValid))
-		accessibleDatasets := db.Model(&entity.Knowledgebase{}).
-			Select("knowledgebase.id").
+			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.user_id = ? AND user_tenant.status = ? AND user_tenant.role IN ?",
+				userID, string(entity.StatusValid), []string{string(RoleOwner), string(RoleAdmin), string(RoleNormal)})
+		owner := "(TRIM(knowledgebase.user_id) = ? OR (NULLIF(TRIM(knowledgebase.user_id), '') IS NULL AND TRIM(knowledgebase.created_by) = ?))"
+		return query.
 			Where("knowledgebase.status = ?", string(entity.StatusValid)).
-			Where("EXISTS (?)", activeOwner).
-			Where("(COALESCE(NULLIF(TRIM(knowledgebase.user_id), ''), NULLIF(TRIM(knowledgebase.created_by), '')) = ? OR (knowledgebase.permission = ? AND EXISTS (?)))", userID, string(entity.TenantPermissionTeam), callerIsMember)
-		return query.Where("knowledgebase.id IN (?)", accessibleDatasets)
+			Where("("+owner+" OR (knowledgebase.permission = ? AND EXISTS (?)))",
+				userID, userID, string(entity.TenantPermissionTeam), member)
 	}}, true, nil
+}
+
+// documentReadScope batches the parent dataset checks before allowing its
+// documents. Community documents inherit their dataset's visibility, so the
+// authorized dataset IDs are a complete SQL scope for readable documents.
+func (p *communityPolicy) documentReadScope(ctx context.Context, datasetIDs []string) (QueryScope, error) {
+	refs := make([]ResourceRef, 0, len(datasetIDs))
+	for _, id := range datasetIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		refs = append(refs, ResourceRef{Kind: ResourceKindDataset, ID: id})
+	}
+	if len(refs) == 0 {
+		return queryScopeForIDs(ResourceKindDocument, nil), nil
+	}
+	if err := CheckResources(ctx, p, refs, OperationRead); err != nil {
+		return QueryScope{}, err
+	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.ID)
+	}
+	userID := strings.TrimSpace(UserIDFromContext(ctx))
+	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
+		return query.
+			Where("document.kb_id IN ?", ids).
+			Where(`(EXISTS (
+				SELECT 1 FROM knowledgebase
+				WHERE knowledgebase.id = document.kb_id AND knowledgebase.permission = ?
+			) OR TRIM(document.user_id) = ? OR (NULLIF(TRIM(document.user_id), '') IS NULL AND TRIM(document.created_by) = ?))`,
+				string(entity.TenantPermissionTeam), userID, userID)
+	}}, nil
 }
 
 func (p *communityPolicy) modelQueryScope(ctx context.Context, query ScopeQuery) (QueryScope, bool, error) {
@@ -352,91 +359,17 @@ func (p *communityPolicy) mcpServerReadQueryScope(ctx context.Context, targetTen
 	}}, true, nil
 }
 
-func (p *communityPolicy) fileReadQueryScope(ctx context.Context, query ScopeQuery) (QueryScope, bool, error) {
-	if query.Operation != OperationRead || query.Parent.Kind != ResourceKindFolder || strings.TrimSpace(query.Parent.ID) == "" || query.Entry != nil {
-		return QueryScope{}, false, nil
-	}
-	userID := strings.TrimSpace(UserIDFromContext(ctx))
-	if userID == "" {
-		return QueryScope{}, true, ErrUnauthenticated
-	}
-	source, ok := p.source.(*databaseSource)
-	if !ok || source.db == nil {
-		return QueryScope{}, false, nil
-	}
-	// Tenant role IDs are resolved by the enterprise policy. Keep its existing
-	// policy-driven scope until that policy supplies its own SQL predicate.
-	if tenantRoleMembershipEnabled(source.db) {
-		return QueryScope{}, false, nil
-	}
-
-	parentID := query.Parent.ID
-	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
-		db := source.db.WithContext(ctx)
-		parent := db.Model(&entity.File{}).
-			Select("tenant_id").
-			Where("id = ? AND type = ?", parentID, "folder")
-
-		fileOwner := db.Model(&entity.UserTenant{}).
-			Select("1").
-			Where("user_tenant.tenant_id = file.tenant_id AND user_tenant.user_id = ? AND user_tenant.role = ? AND user_tenant.status = ?", userID, string(RoleOwner), string(entity.StatusValid))
-		anyFileOwner := db.Model(&entity.UserTenant{}).
-			Select("1").
-			Where("user_tenant.tenant_id = file.tenant_id AND user_tenant.role = ? AND user_tenant.status = ?", string(RoleOwner), string(entity.StatusValid))
-
-		rootMember := db.Model(&entity.UserTenant{}).
-			Select("1").
-			Where("user_tenant.tenant_id = file.tenant_id AND user_tenant.user_id = ? AND user_tenant.role IN ? AND user_tenant.status = ?", userID, []string{string(RoleOwner), string(RoleAdmin), string(RoleNormal)}, string(entity.StatusValid))
-		datasetOwner := db.Model(&entity.Knowledgebase{}).
-			Select("1").
-			Where("knowledgebase.id = document.kb_id").
-			Where("COALESCE(NULLIF(TRIM(knowledgebase.user_id), ''), NULLIF(TRIM(knowledgebase.created_by), '')) = ?", userID)
-		datasetMember := db.Model(&entity.UserTenant{}).
-			Select("1").
-			Joins("JOIN knowledgebase ON knowledgebase.tenant_id = user_tenant.tenant_id").
-			Where("knowledgebase.id = document.kb_id AND knowledgebase.permission = ?", string(entity.TenantPermissionTeam)).
-			Where("user_tenant.user_id = ? AND user_tenant.role = ? AND user_tenant.status = ?", userID, string(RoleNormal), string(entity.StatusValid))
-		activeDatasetOwner := db.Model(&entity.UserTenant{}).
-			Select("1").
-			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.role = ? AND user_tenant.status = ?", string(RoleOwner), string(entity.StatusValid))
-		sharedDataset := db.Table("file2document AS f2d").
-			Select("1").
-			Joins("JOIN document ON document.id = f2d.document_id").
-			Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").
-			Where("f2d.file_id = file.id AND knowledgebase.status = ?", string(entity.StatusValid)).
-			Where("EXISTS (?)", activeDatasetOwner).
-			Where("(EXISTS (?) OR (knowledgebase.permission = ? AND EXISTS (?)))", datasetOwner, string(entity.TenantPermissionTeam), datasetMember)
-
-		return query.
-			Where("file.tenant_id = (?)", parent).
-			Where("(file.parent_id = file.id AND ((TRIM(file.created_by) = ?) OR (NULLIF(TRIM(file.created_by), '') IS NULL AND (EXISTS (?) OR (file.tenant_id = ? AND NOT EXISTS (?)))) OR EXISTS (?))) OR (file.parent_id <> file.id AND ((TRIM(file.created_by) = ?) OR (NULLIF(TRIM(file.created_by), '') IS NULL AND (EXISTS (?) OR (file.tenant_id = ? AND NOT EXISTS (?)))) OR EXISTS (?)))",
-				userID, fileOwner, userID, anyFileOwner, rootMember,
-				userID, fileOwner, userID, anyFileOwner, sharedDataset)
-	}}, true, nil
-}
-
-func (s *databaseSource) validateDatasetTenants(ctx context.Context, userID string) error {
-	var tenantIDs []string
-	err := s.db.WithContext(ctx).Model(&entity.Knowledgebase{}).
-		Joins("JOIN user_tenant member ON member.tenant_id = knowledgebase.tenant_id").
-		Where("knowledgebase.status = ? AND member.user_id = ? AND member.status = ?", string(entity.StatusValid), userID, string(entity.StatusValid)).
-		Distinct("knowledgebase.tenant_id").
-		Pluck("knowledgebase.tenant_id", &tenantIDs).Error
-	if err != nil {
-		return err
-	}
-	_, err = s.loadTenantOwnerIDs(ctx, tenantIDs)
-	return err
-}
-
 func (p *communityPolicy) FilterResources(ctx context.Context, refs []ResourceRef, operation Operation) ([]ResourceRef, error) {
-	accesses, err := p.FilterAccesses(ctx, refs, operation)
+	if !validOperation(operation) {
+		return nil, ErrInvalidPermission
+	}
+	accesses, err := p.ResolveAccesses(ctx, refs)
 	if err != nil {
 		return nil, err
 	}
 	accessible := make([]ResourceRef, 0, len(accesses))
 	for _, ref := range uniqueRefs(refs) {
-		if _, ok := accesses[ref]; ok {
+		if access, ok := accesses[ref]; ok && access.Allows(operation) {
 			accessible = append(accessible, ref)
 		}
 	}
@@ -463,22 +396,6 @@ func (p *communityPolicy) ResolveAccesses(ctx context.Context, refs []ResourceRe
 			continue
 		}
 		return nil, err
-	}
-	return accesses, nil
-}
-
-func (p *communityPolicy) FilterAccesses(ctx context.Context, refs []ResourceRef, operation Operation) (map[ResourceRef]Access, error) {
-	if !validOperation(operation) {
-		return nil, ErrInvalidPermission
-	}
-	accesses, err := p.ResolveAccesses(ctx, refs)
-	if err != nil {
-		return nil, err
-	}
-	for ref, access := range accesses {
-		if !access.Allows(operation) {
-			delete(accesses, ref)
-		}
 	}
 	return accesses, nil
 }
@@ -527,17 +444,54 @@ func (e *evaluation) checkResource(ctx context.Context, ref ResourceRef, operati
 	return nil
 }
 
-func (e *evaluation) checkDependency(ctx context.Context, entryRef, dependencyRef ResourceRef, entryOperation, dependencyOperation Operation) error {
-	userID := strings.TrimSpace(UserIDFromContext(ctx))
-	if strings.TrimSpace(userID) == "" {
-		return ErrUnauthenticated
+// CheckDependencies verifies the entry and every dependency with one shared
+// resource load. Each dependency is still evaluated in request order and the
+// first failure is returned, so single-check semantics are preserved while the
+// entry and dataset rows are loaded only once for the whole batch.
+func (p *communityPolicy) CheckDependencies(ctx context.Context, entryRef ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) error {
+	_, err := p.checkDependencies(ctx, entryRef, dependencies, entryOperation, dependencyOperation, false)
+	return err
+}
+
+func (p *communityPolicy) checkDependencies(ctx context.Context, entryRef ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation, filter bool) ([]ResourceRef, error) {
+	if len(dependencies) == 0 {
+		return nil, nil
+	}
+	if strings.TrimSpace(UserIDFromContext(ctx)) == "" {
+		return nil, ErrUnauthenticated
 	}
 	if !validOperation(entryOperation) || !validOperation(dependencyOperation) {
-		return ErrInvalidPermission
+		return nil, ErrInvalidPermission
 	}
-	if err := e.loadResources(ctx, []ResourceRef{entryRef, dependencyRef}); err != nil {
-		return err
+	refs := make([]ResourceRef, 0, len(dependencies)+1)
+	refs = append(refs, entryRef)
+	refs = append(refs, dependencies...)
+	evaluation := newEvaluation(p.source)
+	if err := evaluation.loadResources(ctx, refs); err != nil {
+		return nil, err
 	}
+	var accessible []ResourceRef
+	for _, dependencyRef := range dependencies {
+		if err := evaluation.checkDependencyLoaded(ctx, entryRef, dependencyRef, entryOperation, dependencyOperation); err != nil {
+			if filter {
+				if errorsIsPermissionDenial(err) || errors.Is(err, ErrResourceNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			return nil, fmt.Errorf("%s %q: %w", dependencyRef.Kind, dependencyRef.ID, err)
+		}
+		if filter {
+			accessible = append(accessible, dependencyRef)
+		}
+	}
+	return accessible, nil
+}
+
+// checkDependencyLoaded evaluates one dependency using resources already
+// loaded into the evaluation, so a batch can check every dependency without
+// reloading the entry or the dataset rows each time.
+func (e *evaluation) checkDependencyLoaded(ctx context.Context, entryRef, dependencyRef ResourceRef, entryOperation, dependencyOperation Operation) error {
 	entry, err := e.getResource(entryRef)
 	if err != nil {
 		return err
@@ -641,7 +595,7 @@ func (e *evaluation) resolveResourceForUser(ctx context.Context, userID string, 
 		}
 		return resourceAccessWithOperations(resource, AccessSourceTenant, operations), nil
 	case VisibilityShared:
-		if contains(resource.SharedWithUserIDs, userID) {
+		if slices.Contains(resource.SharedWithUserIDs, userID) {
 			return resourceAccess(resource, AccessSourceShared), nil
 		}
 		for _, tenantID := range resource.SharedWithTenantIDs {
@@ -753,6 +707,28 @@ func validOperation(operation Operation) bool {
 	}
 }
 
+func validResourcePermission(required int32) bool {
+	return required == ResourcePermissionRead || required == ResourcePermissionWrite || required == ResourcePermissionManage
+}
+
+func resourcePermissionAllows(granted, required int32) bool {
+	if granted&ResourcePermissionOwner != 0 {
+		return true
+	}
+	var sufficient int32
+	switch required {
+	case ResourcePermissionRead:
+		sufficient = ResourcePermissionRead | ResourcePermissionWrite | ResourcePermissionManage
+	case ResourcePermissionWrite:
+		sufficient = ResourcePermissionWrite | ResourcePermissionManage
+	case ResourcePermissionManage:
+		sufficient = ResourcePermissionManage
+	default:
+		return false
+	}
+	return granted&sufficient != 0
+}
+
 func validTenantRequirement(requirement TenantRequirement) bool {
 	switch requirement {
 	case TenantMember, TenantNormalMember, TenantAdmin, TenantOwner:
@@ -819,15 +795,6 @@ func resourceAccessWithOperations(resource Resource, source AccessSource, operat
 
 func accessAllows(access Access, operation Operation) bool {
 	return access.Allows(operation)
-}
-
-func contains(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 func uniqueRefs(refs []ResourceRef) []ResourceRef {

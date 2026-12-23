@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compile
 
 import (
@@ -5,6 +21,8 @@ import (
 	"reflect"
 	"testing"
 
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -53,5 +71,41 @@ func TestRecoverDocTypesFromFallbackVariant(t *testing.T) {
 	}
 	if !reflect.DeepEqual(taskTypes, []string{kccommon.TaskTypeWiki}) {
 		t.Fatalf("recoverDocTypesFrom fallback task types = %v, want [Wiki]", taskTypes)
+	}
+}
+
+type rebuildGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *rebuildGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for _, row := range []map[string]any{
+		{"doc_id": "d1", "compile_kwd": "wiki", "type_kwd": "wiki_page"},
+		{"doc_id": "d1", "compile_kwd": []any{"wiki"}, "type_kwd": "wiki_section"},
+		{"doc_id": "d2", "compile_kwd": "tree", "type_kwd": "nav_doc"},
+	} {
+		if err := visit(types.ChunkGroup{Fields: row, Count: 2000}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestRecoverDocVariantsBatchUsesGroupedTypes(t *testing.T) {
+	eng := &rebuildGroupEngine{}
+	c := &Consumer{reader: engineReader{eng: eng}}
+	result, err := c.recoverDocVariantsBatch(t.Context(), "tenant", "kb", []string{"d1", "d2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eng.request.RequireNonEmptyContent ||
+		!reflect.DeepEqual(eng.request.Fields, []string{"doc_id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"}) {
+		t.Fatalf("group request = %#v", eng.request)
+	}
+	if !reflect.DeepEqual(result["d1"].variants, []string{string(kccommon.VariantWiki)}) ||
+		!reflect.DeepEqual(result["d1"].taskTypes, []string{kccommon.TaskTypeWiki}) || len(result["d2"].variants) != 0 {
+		t.Fatalf("recovered variants = %#v", result)
 	}
 }

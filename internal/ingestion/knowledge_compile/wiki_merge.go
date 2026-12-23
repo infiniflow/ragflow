@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -19,6 +20,7 @@ import (
 	"context"
 	"strings"
 
+	"ragflow/internal/common"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -201,16 +203,7 @@ func unionStrs(a, b []string) []string {
 	if len(b) == 0 {
 		return a
 	}
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, s := range append(append([]string(nil), a...), b...) {
-		if _, ok := seen[s]; ok {
-			continue
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
-	return out
+	return common.Deduplicate(append(append([]string(nil), a...), b...))
 }
 
 // isWikiGroup reports whether a merge group targets the wiki variant and needs

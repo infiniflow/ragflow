@@ -18,12 +18,14 @@ import { type IArtifactGraphEntity } from '@/interfaces/database/dataset';
 import { cn } from '@/lib/utils';
 import escape from 'lodash/escape';
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { useTranslation } from 'react-i18next';
 import ForceGraph2D, { type ForceGraphMethods } from 'react-force-graph-2d';
+import { GraphEntityCount } from './graph-entity-count';
+import { ArtifactGraphLegend } from './graph-legend';
 import {
   getNodeColor as defaultGetNodeColor,
   getNodeRadius as defaultGetNodeRadius,
   MinNodeRadius,
+  NodeRelSize,
 } from './node-style';
 import {
   type ArtifactForceGraphProps,
@@ -63,7 +65,6 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
   totalEntities,
   returnedEntities,
 }: ArtifactForceGraphProps<TNodeValue>) {
-  const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const fgRef = useRef<ForceGraphMethods<ArtifactGraphNode> | undefined>(
     undefined,
@@ -137,7 +138,17 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
   return (
     <div
       ref={containerRef}
-      className={cn('relative flex-1 min-h-0 h-full', !show && 'hidden')}
+      // `min-w-0` + `overflow-hidden` are load-bearing. ForceGraph writes an
+      // explicit pixel width on its canvas, and a flex item's default
+      // `min-width: auto` takes its min-content width from that canvas — so
+      // without `min-w-0` the column cannot shrink and the canvas overflows
+      // over whatever sits beside it (the drift panel), swallowing its clicks.
+      // `overflow-hidden` keeps a canvas that has not been re-measured yet
+      // inside this box instead of over the neighbour.
+      className={cn(
+        'relative flex-1 min-h-0 h-full min-w-0 overflow-hidden',
+        !show && 'hidden',
+      )}
     >
       {hasDimensions && (
         <ForceGraph2D
@@ -145,12 +156,15 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
           width={dimensions.width}
           height={dimensions.height}
           graphData={graphData}
-          nodeRelSize={1}
+          nodeRelSize={NodeRelSize}
           nodeColor={nodeColor}
           nodeVal={nodeVal}
           cooldownTicks={100}
           nodeLabel={getEscapedNodeLabel}
-          autoPauseRedraw={false}
+          // Redraws are request-driven (engine ticks, pan/zoom, prop changes)
+          // rather than a permanent 60fps loop. With the loop left on, every page
+          // re-render plus a hot simulation kept the main thread painting and the
+          // page stopped answering clicks.
           onEngineStop={handleEngineStop}
           onNodeClick={handleNodeClick}
           onNodeHover={handleNodeHover}
@@ -161,13 +175,16 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
           linkLabel={getLinkLabel}
         />
       )}
+      <ArtifactGraphLegend
+        nodes={graphData.nodes}
+        linkCount={graphData.links.length}
+      />
       {totalEntities !== undefined && returnedEntities !== undefined && (
-        <div className="absolute top-2 right-2 z-10 rounded-md border border-border-button bg-bg-card px-2 py-1 text-xs text-text-secondary">
-          {t('knowledgeCompilation.graphEntityCount', {
-            returned: returnedEntities,
-            total: totalEntities,
-          })}
-        </div>
+        <GraphEntityCount
+          totalEntities={totalEntities}
+          returnedEntities={returnedEntities}
+          className="absolute top-2 right-2 z-10"
+        />
       )}
     </div>
   );

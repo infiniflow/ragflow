@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package service
 
 import (
@@ -13,12 +31,14 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 )
 
 func setupChatChannelServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -62,6 +82,9 @@ func createServiceTestDialog(t *testing.T, db *gorm.DB, id, tenantID, name strin
 
 func createServiceTestChannel(t *testing.T, db *gorm.DB, channel *entity.ChatChannel) *entity.ChatChannel {
 	t.Helper()
+	if channel.Channel == "" {
+		channel.Channel = "telegram"
+	}
 
 	if err := db.Create(channel).Error; err != nil {
 		t.Fatalf("failed to create chat channel: %v", err)
@@ -91,6 +114,7 @@ func createServiceTestMembership(t *testing.T, db *gorm.DB, userID, tenantID str
 
 func TestChatChannelServiceCreateAndList(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "tenant-1")
 	createServiceTestDialog(t, db, "dialog-1", "tenant-1", "Assistant A")
 
 	svc := NewChatChannelService()
@@ -175,6 +199,7 @@ func TestChatChannelServiceListUsesPermissionScope(t *testing.T) {
 
 func TestChatChannelServiceUpdateChatChannelSuccess(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "tenant-1")
 	createServiceTestDialog(t, db, "dialog-1", "tenant-1", "Assistant A")
 	createServiceTestDialog(t, db, "dialog-2", "tenant-1", "Assistant B")
 	chatID := "dialog-1"
@@ -333,7 +358,7 @@ func TestChatChannelServiceDeleteChatChannel(t *testing.T) {
 		t.Fatalf("unexpected delete result: deleted=%v code=%v err=%v", deleted, code, err)
 	}
 
-	if _, err = dao.NewChatChannel().GetByID(ctx, dao.DB, "cc-1"); err == nil {
+	if _, err = dao.NewChatChannelDAO().GetByID(ctx, dao.DB, "cc-1"); err == nil {
 		t.Fatal("expected deleted record to be gone")
 	}
 }
@@ -529,60 +554,6 @@ func TestGetOrCreateForChannelFallbackNames(t *testing.T) {
 	})
 }
 
-func TestConsumeChannelStreamAccumulatesDeltas(t *testing.T) {
-	frames := make(chan string, 8)
-	frames <- `data:{"code": 0, "message": "success", "data": {"answer": "Hel"}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "lo", "start_to_think": false}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "Hello", "final": true}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": true}` + "\n\n"
-	close(frames)
-
-	var seen []string
-	got := consumeChannelStream(frames, func(text string) { seen = append(seen, text) })
-
-	if got.err != nil {
-		t.Fatalf("consumeChannelStream error = %v", got.err)
-	}
-	if got.answer != "Hello" {
-		t.Fatalf("answer = %q, want Hello", got.answer)
-	}
-	if len(seen) == 0 || seen[len(seen)-1] != "Hello" {
-		t.Fatalf("last delta = %v, want the complete answer", seen)
-	}
-}
-
-func TestConsumeChannelStreamReportsErrorFrames(t *testing.T) {
-	frames := make(chan string, 2)
-	frames <- "data:" + `{"code": 500, "message": "model configuration unavailable", "data": {"answer": "**ERROR**: model configuration unavailable"}}` + "\n\n"
-	close(frames)
-
-	got := consumeChannelStream(frames, func(string) {})
-	if got.err == nil || !strings.Contains(got.err.Error(), "model configuration unavailable") {
-		t.Fatalf("consumeChannelStream error = %v, want the frame message", got.err)
-	}
-}
-
-func TestConsumeChannelStreamDropsThinking(t *testing.T) {
-	frames := make(chan string, 6)
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "<think>", "start_to_think": true}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "secret reasoning"}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "</think>Hello", "end_to_think": true}}` + "\n\n"
-	close(frames)
-
-	var seen []string
-	got := consumeChannelStream(frames, func(text string) { seen = append(seen, text) })
-
-	if got.err != nil {
-		t.Fatalf("consumeChannelStream error = %v", got.err)
-	}
-	if got.answer != "Hello" {
-		t.Fatalf("answer = %q, want Hello", got.answer)
-	}
-	if len(seen) != 1 || seen[0] != "Hello" {
-		t.Fatalf("deltas = %v, want only the visible answer", seen)
-	}
-}
-
 func TestStripChannelThink(t *testing.T) {
 	inThink := false
 	if got := stripChannelThink("<think>", &inThink); got != "" || !inThink {
@@ -596,54 +567,5 @@ func TestStripChannelThink(t *testing.T) {
 	}
 	if got := stripChannelThink("plain", &inThink); got != "plain" {
 		t.Fatalf("plain text = %q, want plain", got)
-	}
-}
-
-func TestConsumeChannelStreamStripsThinkFromFinal(t *testing.T) {
-	frames := make(chan string, 6)
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "<think>", "start_to_think": true}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "secret reasoning"}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "</think>Hello", "end_to_think": true}}` + "\n\n"
-	// The agentic pipeline ships its authoritative answer with the thinking segment
-	// wrapped in <think> tags, so the final frame must not reach the channel as is.
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "<think>secret reasoning</think>\n\nHello there", "final": true}}` + "\n\n"
-	close(frames)
-
-	var seen []string
-	got := consumeChannelStream(frames, func(text string) { seen = append(seen, text) })
-
-	if got.err != nil {
-		t.Fatalf("consumeChannelStream error = %v", got.err)
-	}
-	if got.answer != "Hello there" {
-		t.Fatalf("answer = %q, want the visible final answer", got.answer)
-	}
-	if len(seen) == 0 || seen[len(seen)-1] != "Hello there" {
-		t.Fatalf("deltas = %v, want the visible final answer last", seen)
-	}
-	for _, text := range seen {
-		if strings.Contains(text, "think") || strings.Contains(text, "secret reasoning") {
-			t.Fatalf("deltas = %v, want the reasoning dropped", seen)
-		}
-	}
-}
-
-func TestConsumeChannelStreamAdoptsRewrittenFinal(t *testing.T) {
-	frames := make(chan string, 4)
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "Hello"}}` + "\n\n"
-	frames <- "data:" + `{"code": 0, "message": "success", "data": {"answer": "Different answer", "final": true}}` + "\n\n"
-	close(frames)
-
-	var seen []string
-	got := consumeChannelStream(frames, func(text string) { seen = append(seen, text) })
-
-	if got.err != nil {
-		t.Fatalf("consumeChannelStream error = %v", got.err)
-	}
-	if got.answer != "Different answer" {
-		t.Fatalf("answer = %q, want the authoritative final text", got.answer)
-	}
-	if len(seen) != 2 || seen[0] != "Hello" || seen[1] != "Different answer" {
-		t.Fatalf("deltas = %v, want the delta and then the final text", seen)
 	}
 }

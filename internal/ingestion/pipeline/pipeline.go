@@ -20,18 +20,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"ragflow/internal/agent/canvas"
-	_ "ragflow/internal/agent/component"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/mediacache"
 	"ragflow/internal/parser/media"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -42,6 +44,7 @@ var _ mediacache.Backend = (*kvrocks.Client)(nil)
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
 	taskID     string
+	runID      string // ingestion run identity (pipeline operation log id)
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
 	canvas  *canvas.Canvas
@@ -69,6 +72,12 @@ func WithRunTracker(t *canvas.RunTracker) PipelineOption {
 // rule). A nil client disables the RunTracker fallback.
 func WithKV(kv *kvrocks.Client) PipelineOption {
 	return func(p *Pipeline) { p.kv = kv }
+}
+
+// WithRunID binds the ingestion run identity (the pipeline operation log id)
+// so components can scope per-run work; a retried task gets a fresh run id.
+func WithRunID(runID string) PipelineOption {
+	return func(p *Pipeline) { p.runID = runID }
 }
 
 // WithDocumentID binds the pipeline's owning document so numeric progress can
@@ -170,6 +179,49 @@ func (p *Pipeline) WithComponentFactory(factory runtime.ComponentFactory) *Pipel
 	return p
 }
 
+// componentOverrides prepares run-level overrides against the selected canvas.
+func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
+	result := cloneMapOrEmpty(overrides)
+	for id, node := range p.canvas.Components {
+		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
+			result[id] = normalizeExtractorOverrides(params, node.Obj.Params)
+		}
+
+		// Give a shared parser the smallest image window its consumers request.
+		if !strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameParser) || len(node.Downstream) == 0 {
+			continue
+		}
+		budget := math.MaxInt
+		for _, target := range node.Downstream {
+			child := p.canvas.Components[target]
+			if !strings.EqualFold(child.Obj.ComponentName, schema.ComponentNameGeneralChunker) {
+				budget = 0
+				break
+			}
+			v := child.Obj.Params["image_context_size"]
+			childOverride, _ := overrides[target].(map[string]any)
+			strategy := child.Obj.Params[schema.ImageStrategyKey]
+			if selected, ok := childOverride[schema.ImageStrategyKey]; ok {
+				strategy = selected
+			}
+			if strategy == schema.ImageReferences {
+				budget = 0
+				break
+			}
+			if n, ok := childOverride["image_context_size"]; ok {
+				v = n
+			}
+			n, _ := schema.NumericFromAny(v)
+			budget = min(budget, max(0, int(n)))
+		}
+		orig, _ := result[id].(map[string]any)
+		params := cloneMapOrEmpty(orig)
+		params[schema.DOCXImageContextSize] = budget
+		result[id] = params
+	}
+	return result
+}
+
 func mergeInto(dst, src map[string]any) map[string]any {
 	if src == nil {
 		return dst
@@ -232,8 +284,17 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if overrideParams != nil {
-		compileOpts = append(compileOpts, canvas.WithOverrideParams(overrideParams))
+	effective := p.componentOverrides(overrideParams)
+	enabled, err := p.prepareImageNodes(effective)
+	if err != nil {
+		return nil, err
+	}
+	if run := component.ImageUploadRunFromContext(ctx); enabled && run != nil {
+		run.Enabled = true
+		ctx = parser.WithInlineImages(ctx)
+	}
+	if len(effective) > 0 {
+		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {
@@ -259,6 +320,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	runCtx = runtime.WithProgressCallback(runCtx, p.componentProgressCallback(ctx))
 	runCtx = runtime.WithProgressMessageCallback(runCtx, p.componentProgressMessageCallback(ctx))
 	runCtx = runtime.WithProgressFractionCallback(runCtx, p.componentFractionCallback(ctx))
+	runCtx = runtime.WithProgressDetailCallback(runCtx, p.componentDetailCallback(ctx))
 
 	current := cloneMapOrEmpty(inputs)
 
@@ -274,6 +336,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	// this the manifest is never populated and PurgeTask on success becomes a
 	// no-op, leaving orphaned cache entries until TTL expiry.
 	globals.SetTaskID(runCtx, p.taskID)
+	globals.SetRunID(runCtx, p.runID)
 	mediaCache := p.media
 	if mediaCache == nil && p.kv != nil {
 		mediaCache = mediacache.New(p.kv, p.taskID)
@@ -453,6 +516,25 @@ type detailedProgressSink interface {
 // not implement it simply receives no fraction channel.
 type fractionProgressSink interface {
 	OnComponentFraction(ctx context.Context, component string, fraction float64)
+}
+
+// detailProgressSink is the optional interface through which the pipeline
+// forwards structured progress positions (page/chunk/batch) to the sink's
+// ingestion-log emitter. A sink that does not implement it receives no detail
+// channel.
+type detailProgressSink interface {
+	OnProgressDetail(ctx context.Context, component, unit string, current, total uint32)
+}
+
+// componentDetailCallback forwards structured progress reports to the sink.
+func (p *Pipeline) componentDetailCallback(ctx context.Context) runtime.ProgressDetailCallback {
+	sink, ok := p.sink.(detailProgressSink)
+	if !ok {
+		return nil
+	}
+	return func(component string, detail runtime.ProgressDetail) {
+		sink.OnProgressDetail(ctx, component, detail.Unit, detail.Current, detail.Total)
+	}
 }
 
 // componentFractionCallback forwards fraction reports to the sink. The sink

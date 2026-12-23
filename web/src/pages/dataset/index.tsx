@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useDatasetSidebarCollapse } from '@/hooks/use-dataset-sidebar-collapse';
 import { useFetchKnowledgeBaseConfiguration } from '@/hooks/use-knowledge-request';
 import {
@@ -12,7 +28,7 @@ import { Routes } from '@/routes';
 import { useCallback, useEffect } from 'react';
 
 import { Outlet, useMatch } from 'react-router';
-import { SideBar } from './sidebar';
+import { DatasetSidebar } from './sidebar';
 
 export default function DatasetWrapper() {
   const { data, loading } = useFetchKnowledgeBaseConfiguration();
@@ -20,15 +36,6 @@ export default function DatasetWrapper() {
   const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
   const isCompilation = Boolean(
     useMatch(`${Routes.DatasetBase}${Routes.Compilation}/:id`),
-  );
-  const isDatasetOverview = Boolean(
-    useMatch(`${Routes.DatasetBase}${Routes.DataSetOverview}/:id`),
-  );
-  const isDatasetFiles = Boolean(
-    useMatch(`${Routes.DatasetBase}${Routes.Files}/:id`),
-  );
-  const isDatasetTesting = Boolean(
-    useMatch(`${Routes.DatasetBase}${Routes.DatasetTesting}/:id`),
   );
 
   useEffect(() => {
@@ -54,7 +61,7 @@ export default function DatasetWrapper() {
 
   return (
     <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
-      <ModelResourceAccessUserIdContext.Provider value={data?.user_id}>
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
         <ResourceTenantIdContext.Provider value={data?.tenant_id ?? ''}>
           <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
             <article
@@ -66,7 +73,7 @@ export default function DatasetWrapper() {
               )}
             >
               {!collapsed && (
-                <SideBar
+                <DatasetSidebar
                   dataset={data}
                   onCollapse={collapseSidebars}
                   onMenuSelect={collapsePrimarySidebar}
@@ -74,12 +81,7 @@ export default function DatasetWrapper() {
               )}
 
               <div
-                className={cn(
-                  'min-h-0 min-w-0',
-                  isDatasetOverview || isDatasetFiles || isDatasetTesting
-                    ? 'pt-2.5'
-                    : 'pt-3',
-                )}
+                className={cn('min-h-0 min-w-0', !isCompilation && 'pt-2.5')}
               >
                 <Outlet />
               </div>

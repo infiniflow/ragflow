@@ -14,7 +14,7 @@ A memory must be connected to an Agent before historical messages can be written
 
 ### Write Agent Messages to Memory
 
-1. Go to the **Agent** page and open the Agent that needs to be configured.
+1. Open the workflow under **Studio > Workflow**.
 2. Select or add the **Message** component on the Agent canvas.
 3. In the **Message** component configuration, find **Save to Memory**.
 4. Select the target memory and set **User ID** to identify the user whose messages will be stored.

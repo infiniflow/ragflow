@@ -91,9 +91,8 @@ func TestDelimiterKeepsSentencePeriod_JSONPath(t *testing.T) {
 func TestDelimiterKeepsSentencePeriod_TextPath(t *testing.T) {
 	const src = "春眠不觉晓。处处闻啼鸟。夜来风雨声。花落知多少。"
 	input := map[string]any{
-		"name":          "t",
-		"output_format": "text",
-		"text":          src,
+		"name": "t",
+		"json": []map[string]any{{"text": src, "doc_type_kwd": "text"}},
 	}
 	chunks := driveChunker(t, map[string]any{
 		"chunk_token_size": float64(512),

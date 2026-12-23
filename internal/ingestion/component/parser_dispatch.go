@@ -39,6 +39,10 @@ type parserSetupConfigurer interface {
 	ConfigureFromSetup(setup map[string]any)
 }
 
+type parserLanguageConfigurer interface {
+	SetLanguage(lang string)
+}
+
 // resolveParserFamily maps an already-selected parser type to its setup key.
 // A type name must not be reinterpreted as another filename extension.
 func resolveParserFamily(fileType utility.FileType) string {
@@ -57,6 +61,32 @@ func resolveParserFamily(fileType utility.FileType) string {
 		return "audio"
 	default:
 		return string(fileType)
+	}
+}
+
+// configuredParserMethod returns the parse_method a template pinned for the
+// file family, or "" when it did not set one.
+func configuredParserMethod(setups map[string]schema.ParserSetup, fileType utility.FileType) string {
+	setup, ok := setups[resolveParserFamily(fileType)]
+	if !ok {
+		return ""
+	}
+	method, _ := setup["parse_method"].(string)
+	return strings.TrimSpace(method)
+}
+
+// selectParserForRequest applies a registered override for the configured
+// method, falling back to the ordinary file-type route.
+func selectParserForRequest(fileType utility.FileType, data []byte, setups map[string]schema.ParserSetup) (parser.ParseResultProducer, utility.FileType, error) {
+	return parser.GetParserWithMethod(fileType, configuredParserMethod(setups, fileType), data, false)
+}
+
+func configureParserLanguage(p any, lang string) {
+	if lang == "" {
+		return
+	}
+	if cfg, ok := p.(parserLanguageConfigurer); ok {
+		cfg.SetLanguage(lang)
 	}
 }
 
@@ -90,6 +120,14 @@ func configureParserFromSetups(p any, fileType utility.FileType, setups map[stri
 // dispatcher picks a single backend per family and the Go
 // constructors mirror that.
 func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup, window progress.Window) parser.ParseResult {
+	return dispatchParseWithPageObserver(ctx, p, fileType, filename, data, setups, window, nil)
+}
+
+// dispatchParseWithPageObserver is dispatchParse plus an observer for the
+// number of pages whose DeepDOC parse completed. The observer runs alongside
+// any in-flight progress reporting and is used to meter interrupted parses by
+// the pages that actually finished.
+func dispatchParseWithPageObserver(ctx context.Context, p parser.ParseResultProducer, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup, window progress.Window, observePages func(done int)) parser.ParseResult {
 	if fileType == utility.FileTypeOTHER {
 		// Unknown / unset family. The component treats the bytes
 		// as text pages; splitIntoPages handles it. We return no
@@ -105,9 +143,23 @@ func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType u
 	}
 
 	configureParserFromSetups(p, fileType, setups)
-	attachPDFPageProgress(ctx, p, window)
+	finishPageProgress := attachPDFPageProgress(ctx, p, window)
+	if observePages != nil {
+		if pdfParser, ok := p.(*parser.PDFParser); ok {
+			previous := pdfParser.OnPageDone
+			pdfParser.OnPageDone = func(done, total int) {
+				if done > 0 {
+					observePages(done)
+				}
+				if previous != nil {
+					previous(done, total)
+				}
+			}
+			defer func() { pdfParser.OnPageDone = previous }()
+		}
+	}
 	var finishParserIO func()
-	if method := strings.ToLower(strings.TrimSpace(parseMethod)); method != "" && method != "deepdoc" && method != "plain_text" {
+	if method := strings.ToLower(strings.TrimSpace(parseMethod)); method != "" && method != "deepdoc" && method != "plain_text" && !parser.HasParseMethod(fileType, method) {
 		finishParserIO = agentruntime.TrackIO(ctx, "Parser", "remote parser", "backend="+method)
 	} else {
 		finishParserIO = func() {}
@@ -118,6 +170,7 @@ func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType u
 	if res.Err != nil {
 		return parser.ParseResult{Err: fmt.Errorf("parser: %q: %w", fileType, res.Err)}
 	}
+	finishPageProgress()
 	// Carry the configured parse_method on the file metadata so
 	// downstream consumers can read which provider ran.
 	if parseMethod != "" {
@@ -130,8 +183,12 @@ func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType u
 }
 
 // pdfPageProgressSupported reports whether the configured parser setup produces
-// in-flight page progress events (via DeepDOC OnPageDone). Remote engines
-// (MinerU, PaddleOCR, Docling, etc.) and non-PDF families do not report page progress.
+// in-flight page progress events (via DeepDOC OnPageDone). The in-process
+// "deepdoc"/default method and externally registered DeepDoc analyzer backends
+// all run the per-page worker loop and fire the callback; whole-document engines
+// (MinerU, PaddleOCR, Docling, ...) and non-PDF families do not. The decision is
+// delegated to the parser package so the set of page-reporting backends has a
+// single source of truth and this shared file never hard-codes method names.
 func pdfPageProgressSupported(fileType utility.FileType, setups map[string]schema.ParserSetup) bool {
 	if fileType != utility.FileTypePDF {
 		return false
@@ -139,15 +196,10 @@ func pdfPageProgressSupported(fileType utility.FileType, setups map[string]schem
 	var method string
 	if setup, ok := setups[resolveParserFamily(fileType)]; ok {
 		if s, ok := setup["parse_method"].(string); ok {
-			method = strings.ToLower(strings.TrimSpace(s))
+			method = s
 		}
 	}
-	switch method {
-	case "", "deepdoc":
-		return true
-	default:
-		return false
-	}
+	return parser.ReportsPageProgress(method)
 }
 
 // attachPDFPageProgress wires the DeepDOC page callback so a long PDF
@@ -155,22 +207,34 @@ func pdfPageProgressSupported(fileType utility.FileType, setups map[string]schem
 // the component exits. Only the local DeepDOC backend fires it; remote
 // engines (MinerU, PaddleOCR, Docling, …) never call the callback and
 // the fraction stays at zero.
-func attachPDFPageProgress(ctx context.Context, p parser.ParseResultProducer, window progress.Window) {
+func attachPDFPageProgress(ctx context.Context, p parser.ParseResultProducer, window progress.Window) func() {
 	pdfParser, ok := p.(*parser.PDFParser)
 	if !ok {
-		return
+		return func() {}
 	}
 	pdfParser.OnModelCall = func(callCtx context.Context, operation string) func() {
 		return agentruntime.TrackIO(callCtx, "DeepDOC", operation, "file_type=pdf")
 	}
 	if window.Span <= 0 {
-		return
+		return func() {}
 	}
+	// The total arrives with the first page callback, so the counter starts
+	// without one and establishes N/N on the first report. The returned hook
+	// pins the terminal position even when the backend skips its last callback.
+	var counter *progress.Counter
 	pdfParser.OnPageDone = func(done, total int) {
 		if total <= 0 {
 			return
 		}
-		window.Report(ctx, float64(done)/float64(total))
+		if counter == nil {
+			counter = progress.NewCounter(ctx, progress.UnitPageParse, 0, window)
+		}
+		counter.Report(uint32(done), uint32(total))
+	}
+	return func() {
+		if counter != nil {
+			counter.Finish()
+		}
 	}
 }
 
@@ -292,7 +356,6 @@ func ParserFileFamily(ext string) string {
 //
 //   - name           string        — from the upstream file/document name
 //     (or doc_id when no filename is available)
-//   - output_format  string        — always "json"
 //   - json           []map[string]any — normalized parser items
 //   - file           map[string]any — the parser-enriched file
 //     metadata, when present
@@ -304,7 +367,6 @@ func buildParserOutputs(ctx context.Context, dispatched parser.ParseResult, name
 		out["lang"] = lang
 	}
 	if dispatched.Produced() {
-		out["output_format"] = "json"
 		// Emit the parser's typed []DocItem directly. The chunker consumes
 		// it via schema.ChunkDocsFromDocItem (no ToMap round-trip); other
 		// consumers that still need the map form convert at their own
@@ -325,7 +387,6 @@ func buildParserOutputs(ctx context.Context, dispatched parser.ParseResult, name
 		txt := string(pageBytes)
 		fallbackItems = append(fallbackItems, parser.NewTextJSONItem(txt))
 	}
-	out["output_format"] = "json"
 	out["json"] = fallbackItems
 	return out
 }

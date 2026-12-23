@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -32,10 +34,11 @@ import (
 	"ragflow/internal/channels/core"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestStartIsolatesMalformedChannelAndKeepsReconciling(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +56,7 @@ func TestStartIsolatesMalformedChannelAndKeepsReconciling(t *testing.T) {
 	t.Cleanup(func() { dao.DB = originalDB })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	runtime, err := Start(ctx, nil)
+	runtime, err := Start(ctx, "http://127.0.0.1:9380")
 	if err != nil {
 		t.Fatalf("Start() error = %v, want isolated channel failure", err)
 	}
@@ -83,35 +86,42 @@ func TestStartIsolatesMalformedChannelAndKeepsReconciling(t *testing.T) {
 }
 
 func TestStartReturnsDatabaseFailure(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	originalDB := dao.DB
 	dao.DB = db
 	defer func() { dao.DB = originalDB }()
-	if _, err := Start(t.Context(), nil); err == nil {
+	if _, err := Start(t.Context(), "http://127.0.0.1:9380"); err == nil {
 		t.Fatal("Start() succeeded without the channel table")
 	}
 }
 
-func TestStartRetryDelay(t *testing.T) {
+func TestChannelRetryDelay(t *testing.T) {
 	tests := []struct {
 		name     string
 		attempts int
 		want     time.Duration
 	}{
-		{name: "zero attempt uses first delay", attempts: 0, want: initialStartRetryDelay},
-		{name: "first attempt", attempts: 1, want: initialStartRetryDelay},
-		{name: "second attempt doubles", attempts: 2, want: 2 * initialStartRetryDelay},
-		{name: "fifth attempt", attempts: 5, want: 16 * initialStartRetryDelay},
-		{name: "bounded", attempts: 20, want: maxStartRetryDelay},
+		{name: "zero attempt uses first delay", attempts: 0, want: 5 * time.Second},
+		{name: "first attempt", attempts: 1, want: 5 * time.Second},
+		{name: "second attempt doubles", attempts: 2, want: 10 * time.Second},
+		{name: "third attempt", attempts: 3, want: 20 * time.Second},
+		{name: "fourth attempt", attempts: 4, want: time.Minute},
+		{name: "fifth attempt", attempts: 5, want: 3 * time.Minute},
+		{name: "sixth attempt", attempts: 6, want: 10 * time.Minute},
+		{name: "seventh attempt", attempts: 7, want: 30 * time.Minute},
+		{name: "eighth attempt", attempts: 8, want: time.Hour},
+		{name: "ninth attempt", attempts: 9, want: 6 * time.Hour},
+		{name: "reaches cap", attempts: 10, want: 24 * time.Hour},
+		{name: "bounded", attempts: 20, want: 24 * time.Hour},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := startRetryDelay(tt.attempts); got != tt.want {
-				t.Fatalf("startRetryDelay(%d) = %s, want %s", tt.attempts, got, tt.want)
+			if got := channelRetryDelay(tt.attempts); got != tt.want {
+				t.Fatalf("channelRetryDelay(%d) = %s, want %s", tt.attempts, got, tt.want)
 			}
 		})
 	}
@@ -126,8 +136,8 @@ func TestRecordStartFailure(t *testing.T) {
 	if first.attempts != 1 {
 		t.Fatalf("attempts after first failure = %d, want 1", first.attempts)
 	}
-	if !first.nextRetryAt.Equal(now.Add(initialStartRetryDelay)) {
-		t.Fatalf("nextRetryAt after first failure = %s, want %s", first.nextRetryAt, now.Add(initialStartRetryDelay))
+	if !first.nextRetryAt.Equal(now.Add(initialChannelRetryDelay)) {
+		t.Fatalf("nextRetryAt after first failure = %s, want %s", first.nextRetryAt, now.Add(initialChannelRetryDelay))
 	}
 
 	rt.recordStartFailure("account-1", "fp-1", now)
@@ -135,8 +145,8 @@ func TestRecordStartFailure(t *testing.T) {
 	if second.attempts != 2 {
 		t.Fatalf("attempts after second failure = %d, want 2", second.attempts)
 	}
-	if !second.nextRetryAt.Equal(now.Add(2 * initialStartRetryDelay)) {
-		t.Fatalf("nextRetryAt after second failure = %s, want %s", second.nextRetryAt, now.Add(2*initialStartRetryDelay))
+	if !second.nextRetryAt.Equal(now.Add(2 * initialChannelRetryDelay)) {
+		t.Fatalf("nextRetryAt after second failure = %s, want %s", second.nextRetryAt, now.Add(2*initialChannelRetryDelay))
 	}
 
 	rt.recordStartFailure("account-1", "fp-2", now)
@@ -206,6 +216,90 @@ func TestGatewayHealthURLRejectsRemoteHost(t *testing.T) {
 	if got := gatewayHealthURL(); got != "" {
 		t.Fatalf("gatewayHealthURL() = %q, want empty URL for a non-loopback host", got)
 	}
+}
+
+func TestThinkingNotifierOnlySendsForWeCom(t *testing.T) {
+	msg := core.IncomingMessage{ChatID: "user-1", MessageID: "message-1"}
+	wecom := &recordingChannel{channelID: "wecom"}
+	notify := thinkingNotifier(t.Context(), wecom, msg)
+	if notify == nil {
+		t.Fatal("WeCom must have a thinking notifier")
+	}
+	if err := notify(); err != nil {
+		t.Fatalf("thinking notifier error = %v", err)
+	}
+	if len(wecom.sent) != 1 || wecom.sent[0].ChatID != msg.ChatID ||
+		wecom.sent[0].Text != thinkingPlaceholder || wecom.sent[0].ReplyToMessageID != msg.MessageID {
+		t.Fatalf("thinking message = %+v", wecom.sent)
+	}
+
+	if notify := thinkingNotifier(t.Context(), &recordingChannel{channelID: "telegram"}, msg); notify != nil {
+		t.Fatal("non-WeCom channels must not send the thinking placeholder")
+	}
+}
+
+func TestSendChannelAnswerRetriesWeComFinalDelivery(t *testing.T) {
+	ch := &recordingChannel{
+		channelID:  "wecom",
+		sendErrors: []error{retryableChannelSendTestError{}, retryableChannelSendTestError{}},
+	}
+	msg := core.OutgoingMessage{ChatID: "user-1", Text: "answer", ReplyToMessageID: "message-1"}
+	if err := sendChannelAnswer(t.Context(), ch, msg); err != nil {
+		t.Fatalf("sendChannelAnswer() error = %v", err)
+	}
+	if ch.sendCalls != weComFinalSendAttempts {
+		t.Fatalf("send calls = %d, want %d", ch.sendCalls, weComFinalSendAttempts)
+	}
+	if len(ch.sent) != 1 || ch.sent[0] != msg {
+		t.Fatalf("sent messages = %+v", ch.sent)
+	}
+}
+
+func TestSendChannelAnswerMarksExhaustedRetriesNonRetryable(t *testing.T) {
+	ch := &recordingChannel{
+		channelID: "wecom",
+		sendErrors: []error{
+			retryableChannelSendTestError{},
+			retryableChannelSendTestError{},
+			retryableChannelSendTestError{},
+		},
+	}
+	err := sendChannelAnswer(t.Context(), ch, core.OutgoingMessage{ChatID: "user-1", Text: "answer"})
+	if err == nil {
+		t.Fatal("sendChannelAnswer() succeeded after every delivery attempt failed")
+	}
+	if isRetryableChannelMessageError(err) {
+		t.Fatalf("exhausted final delivery remained retryable: %v", err)
+	}
+	if ch.sendCalls != weComFinalSendAttempts {
+		t.Fatalf("send calls = %d, want %d", ch.sendCalls, weComFinalSendAttempts)
+	}
+}
+
+type retryableChannelSendTestError struct{}
+
+func (retryableChannelSendTestError) Error() string   { return "retryable send failure" }
+func (retryableChannelSendTestError) Retryable() bool { return true }
+
+type recordingChannel struct {
+	channelID  string
+	sendErrors []error
+	sendCalls  int
+	sent       []core.OutgoingMessage
+}
+
+func (c *recordingChannel) ChannelID() string                     { return c.channelID }
+func (c *recordingChannel) AccountID() string                     { return "account-1" }
+func (c *recordingChannel) SetMessageHandler(core.MessageHandler) {}
+func (c *recordingChannel) Start(context.Context) error           { return nil }
+func (c *recordingChannel) Stop(context.Context) error            { return nil }
+func (c *recordingChannel) Send(_ context.Context, msg core.OutgoingMessage) error {
+	c.sendCalls++
+	if len(c.sendErrors) >= c.sendCalls {
+		return c.sendErrors[c.sendCalls-1]
+	}
+	c.sent = append(c.sent, msg)
+	return nil
 }
 
 func TestGatewayReachableUsesSafeLoopbackProbe(t *testing.T) {
@@ -287,7 +381,7 @@ func TestWhatsAppRetireChatWorkerRequiresCurrentEmptyWorker(t *testing.T) {
 }
 
 func TestRuntimeStopWaitsForAdapterCleanup(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

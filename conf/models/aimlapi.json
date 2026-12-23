@@ -6,12 +6,20 @@
   },
   "url_suffix": {
     "chat": "v1/chat/completions",
+    "decision": "v1/decisions",
     "embedding": "v1/embeddings",
     "models": "v1/models",
     "balance": "v1/key"
   },
   "class": "aimlapi.com",
   "models": [
+    {
+      "name": "typesafe/jev-1.14",
+      "context_length": 262144,
+      "model_types": [
+        "decision"
+      ]
+    },
     {
       "name": "openai/gpt-6.1-sol",
       "context_length": 1050000,

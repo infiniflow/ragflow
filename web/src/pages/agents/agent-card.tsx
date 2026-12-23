@@ -1,8 +1,23 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { HomeCard } from '@/components/home-card';
 import { MoreButton } from '@/components/more-button';
 import { SharedBadge } from '@/components/shared-badge';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -10,10 +25,9 @@ import {
 } from '@/components/ui/tooltip';
 import { AgentCategory } from '@/constants/agent';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { IFlow } from '@/interfaces/database/agent';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { useCallback, useRef, useState } from 'react';
-import { AgentListItemType, IFlow } from '@/interfaces/database/agent';
-import { CanvasCategoryToFlowType, FlowType, FlowTypeConfig } from './constant';
 import { AgentDropdown } from './agent-dropdown';
 import { useRenameAgent } from './use-rename-agent';
 import { Tag } from 'lucide-react';
@@ -23,31 +37,6 @@ export type DatasetCardProps = {
 } & Pick<ReturnType<typeof useRenameAgent>, 'showAgentRenameModal'> & {
     showPrivilegeModal(): void;
   };
-
-function AgentTypeIcon({
-  data,
-}: {
-  data: IFlow & { type?: AgentListItemType };
-}) {
-  const flowType =
-    data.type === AgentListItemType.CompilationTemplateGroup
-      ? FlowType.Compiler
-      : CanvasCategoryToFlowType[data.canvas_category ?? ''];
-
-  const config = flowType ? FlowTypeConfig[flowType] : null;
-
-  if (!config) {
-    return null;
-  }
-
-  const Icon = config.icon;
-
-  return (
-    <Button variant={'ghost'} size={'sm'}>
-      <Icon style={{ color: config.color }} />
-    </Button>
-  );
-}
 
 function AgentTags({ tags }: { tags?: string }) {
   const list = (tags || '')
@@ -145,7 +134,6 @@ export function AgentCard({
         </SharedBadge>
       }
       onClick={handleCardClick}
-      icon={<AgentTypeIcon data={data} />}
       extra={<AgentTags tags={data.tags} />}
       showReleaseTime
     />

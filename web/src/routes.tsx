@@ -14,110 +14,13 @@
  *  limitations under the License.
  */
 
-import { lazy, memo, Suspense } from 'react';
-import { createBrowserRouter, Navigate, type RouteObject } from 'react-router';
+import { Navigate } from 'react-router';
 import FallbackComponent from './components/fallback-component';
 import { QueryPreservingNavigate } from './components/query-preserving-navigate';
 import { IS_ENTERPRISE } from './pages/admin/utils';
+import { buildRouter, Routes, type LazyRouteConfig } from './routes-base';
 
-export enum Routes {
-  Root = '/',
-  Login = '/login-next',
-  Logout = '/logout',
-  Home = '/home',
-  Datasets = '/datasets',
-  DatasetBase = '/dataset',
-  Files = '/files',
-  Dataset = `${Routes.DatasetBase}/${Routes.Files}`,
-  Agent = '/agent',
-  AgentTemplates = '/agent-templates',
-  Agents = '/agents',
-  Pipeline = '/pipeline',
-  Explore = '/explore',
-  AgentExplore = `${Routes.Agent}/:id/explore`,
-  AgentSetting = `${Routes.Agent}/:id/setting`,
-  Memories = '/memories',
-  Memory = '/memory',
-  MemoryMessage = '/memory-message',
-  MemorySetting = '/memory-setting',
-  AgentList = '/agent-list',
-  Searches = '/searches',
-  Search = '/search',
-  SearchShare = '/search/share',
-  Chats = '/chats',
-  Chat = '/chat',
-
-  Skills = '/files/skills',
-  ProfileSetting = '/profile-setting',
-  Profile = '/profile',
-  Api = '/api',
-  Mcp = '/mcp',
-  Team = '/team',
-  Integrations = '/integrations',
-  Plan = '/plan',
-  Model = '/model',
-  Prompt = '/prompt',
-  CompilationTemplatesEditNext = '/compilation-templates/edit-next',
-  DataSource = '/data-source',
-  DataSourceDetailPage = '/data-source-detail-page',
-  ChatChannel = '/chat-channel',
-  ProfileMcp = `${ProfileSetting}${Mcp}`,
-  ProfileTeam = `${ProfileSetting}${Team}`,
-  ProfilePlan = `${ProfileSetting}${Plan}`,
-  ProfileModel = `${ProfileSetting}${Model}`,
-  ProfilePrompt = `${ProfileSetting}${Prompt}`,
-  ProfileProfile = `${ProfileSetting}${Profile}`,
-  DatasetTesting = '/retrieval',
-  Chunk = '/chunk',
-  Parsed = '/parsed',
-  ParsedResult = `${Chunk}${Parsed}`,
-  KnowledgeGraph = '/knowledge-graph',
-  Compilation = '/compilation',
-  AgentLogPage = '/agent-log-page',
-  AgentShare = '/agent/share',
-  ChatShare = `${Chats}/share`,
-  ChatWidget = `${Chats}/widget`,
-  UserSetting = '/user-setting',
-  DataSetOverview = '/logs',
-  DataSetSetting = '/configuration',
-  DataflowResult = '/dataflow-result',
-  Admin = '/admin',
-  AdminServices = `${Admin}/services`,
-  AdminUserManagement = `${Admin}/users`,
-  AdminSandboxSettings = `${Admin}/sandbox-settings`,
-  AdminWhitelist = `${Admin}/whitelist`,
-  AdminRoles = `${Admin}/roles`,
-  AdminMonitoring = `${Admin}/monitoring`,
-}
-
-const defaultRouteFallback = (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[1px]">
-    <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/70 border-t-transparent" />
-  </div>
-);
-
-type LazyRouteConfig = Omit<RouteObject, 'Component' | 'children'> & {
-  Component?: () => Promise<{ default: React.ComponentType<any> }>;
-  children?: LazyRouteConfig[];
-};
-
-const withLazyRoute = (
-  importer: () => Promise<{ default: React.ComponentType<any> }>,
-  fallback: React.ReactNode = defaultRouteFallback,
-) => {
-  const LazyComponent = lazy(importer);
-  const Wrapped: React.FC<any> = (props) => (
-    <Suspense fallback={fallback}>
-      <LazyComponent {...props} />
-    </Suspense>
-  );
-  Wrapped.displayName = `LazyRoute(${
-    (LazyComponent as unknown as React.ComponentType<any>).displayName ||
-    LazyComponent.name ||
-    'Component'
-  })`;
-  return process.env.NODE_ENV === 'development' ? LazyComponent : memo(Wrapped);
-};
+export { Routes };
 
 const routeConfigOptions = [
   {
@@ -175,6 +78,11 @@ const routeConfigOptions = [
     Component: () => import('@/pages/next-chats/chat'),
   },
   {
+    path: `${Routes.UserSetting}${Routes.Api}`,
+    Component: () => import('@/pages/user-setting/setting-api'),
+    layout: false,
+  },
+  {
     path: Routes.UserSetting,
     Component: () => import('@/pages/user-setting'),
     layout: false,
@@ -188,8 +96,8 @@ const routeConfigOptions = [
         Component: () => import('@/pages/user-setting/profile'),
       },
       {
-        path: `${Routes.UserSetting}${Routes.Api}`,
-        Component: () => import('@/pages/user-setting/setting-api'),
+        path: `${Routes.UserSetting}${Routes.Preferences}`,
+        Component: () => import('@/pages/user-setting/preferences'),
       },
       {
         path: `${Routes.UserSetting}${Routes.Model}`,
@@ -226,6 +134,11 @@ const routeConfigOptions = [
         ),
       },
     ],
+  },
+  {
+    path: Routes.AgentTemplates,
+    Component: () => import('@/pages/agents/agent-templates'),
+    layout: false,
   },
   {
     path: Routes.Root,
@@ -313,11 +226,6 @@ const routeConfigOptions = [
           import('@/pages/user-setting/compilation-templates/edit-next'),
       },
       {
-        path: Routes.AgentTemplates,
-        layout: false,
-        Component: () => import('@/pages/agents/agent-templates'),
-      },
-      {
         path: `${Routes.Memory}`,
         Component: () => import('@/pages/memory'),
         children: [
@@ -333,7 +241,13 @@ const routeConfigOptions = [
       },
       {
         path: Routes.Files,
-        Component: () => import('@/pages/files'),
+        Component: () => import('@/pages/files/layout'),
+        children: [
+          {
+            index: true,
+            Component: () => import('@/pages/files'),
+          },
+        ],
       },
       {
         path: Routes.Skills,
@@ -385,6 +299,36 @@ const routeConfigOptions = [
       },
     ],
   },
+  // The three workspaces that outgrew the editor's header. Instances and actions
+  // are separate routes because they answer different questions for different
+  // roles, and the audit is read-only by design.
+  {
+    path: `${Routes.CompilationTemplatesEditNext}/:id/instances`,
+    layout: false,
+    Component: () =>
+      import('@/pages/user-setting/compilation-templates/instances'),
+  },
+  {
+    path: `${Routes.CompilationTemplatesEditNext}/:id/actions`,
+    layout: false,
+    Component: () =>
+      import('@/pages/user-setting/compilation-templates/actions'),
+  },
+  // Competency questions get their own route because the coverage they show is
+  // exactly what the publish gate blocks on: a blocking finding must not be one
+  // tab deep inside the editor that produced it.
+  {
+    path: `${Routes.CompilationTemplatesEditNext}/:id/questions`,
+    layout: false,
+    Component: () =>
+      import('@/pages/user-setting/compilation-templates/questions'),
+  },
+  {
+    path: `${Routes.CompilationTemplatesEditNext}/:id/action-audit`,
+    layout: false,
+    Component: () =>
+      import('@/pages/user-setting/compilation-templates/action-audit'),
+  },
   {
     path: `${Routes.SearchShare}`,
     Component: () => import('@/pages/next-search/share'),
@@ -408,6 +352,10 @@ const routeConfigOptions = [
                 path: Routes.AgentExplore,
                 Component: () => import('@/pages/agent/explore'),
                 errorElement: <FallbackComponent />,
+              },
+              {
+                path: Routes.AgentVersionHistory,
+                Component: () => import('@/pages/agent/version-history'),
               },
               {
                 path: Routes.AgentSetting,
@@ -465,10 +413,6 @@ const routeConfigOptions = [
               ...(IS_ENTERPRISE
                 ? [
                     {
-                      path: Routes.AdminWhitelist,
-                      Component: () => import('@/pages/admin/whitelist'),
-                    },
-                    {
                       path: Routes.AdminRoles,
                       Component: () => import('@/pages/admin/roles'),
                     },
@@ -486,23 +430,6 @@ const routeConfigOptions = [
   } satisfies LazyRouteConfig,
 ];
 
-const wrapRoutes = (routes: LazyRouteConfig[]): RouteObject[] =>
-  routes.map((item) => {
-    const { Component, children, ...rest } = item;
-    const next: RouteObject = { ...rest, errorElement: <FallbackComponent /> };
-    if (Component) {
-      next.Component = withLazyRoute(Component);
-    }
-    if (children) {
-      next.children = wrapRoutes(children);
-    }
-    return next;
-  });
-
-const routeConfig = wrapRoutes(routeConfigOptions);
-
-const routers = createBrowserRouter(routeConfig, {
-  basename: import.meta.env.VITE_BASE_URL || '/',
-});
+const routers = buildRouter(routeConfigOptions as LazyRouteConfig[]);
 
 export { routers };

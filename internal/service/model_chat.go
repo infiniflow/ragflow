@@ -24,7 +24,10 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
 
 // streamDoneSentinel is the OpenAI-style end-of-stream marker model drivers
@@ -70,6 +73,12 @@ func chatStreamWithContext(ctx context.Context, chatModel *modelModule.ChatModel
 type TenantStreamAdapter struct {
 	Factory *ModelFactory
 	ModelID string
+
+	// TenantID scopes the gp- group failover. Optional: without it a gp-
+	// model ID still fails over as long as group membership can be looked up
+	// by the model ID alone, but callers should set it whenever the tenant is
+	// known.
+	TenantID string
 }
 
 func (a *TenantStreamAdapter) ChatStream(ctx context.Context, messages []modelModule.Message, config *modelModule.ChatConfig) (<-chan string, <-chan error, error) {
@@ -80,6 +89,61 @@ func (a *TenantStreamAdapter) ChatStream(ctx context.Context, messages []modelMo
 	if err != nil {
 		return nil, nil, err
 	}
-	ch, errCh := chatStreamWithContext(ctx, chatModel, messages, config)
+	// Non-group references degrade to the plain single-attempt stream.
+	if a.TenantID == "" {
+		if _, isGroup := common.ParseGroupModelRef(a.ModelID); !isGroup {
+			ch, errCh := chatStreamWithContext(ctx, chatModel, messages, config)
+			return ch, errCh, nil
+		}
+	}
+	ch := make(chan string, 256)
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(ch)
+		defer close(errCh)
+		// Deltas forwarded to the consumer cannot be unsent, so a failed
+		// attempt only flips to the next group member while nothing has
+		// been delivered yet. Once the consumer has seen answer text the
+		// error surfaces as before.
+		delivered := false
+		streamErr := dao.InvokeWithGroupFailover(ctx, dao.DB, a.TenantID, entity.ModelTypeChat, a.ModelID,
+			func(ctx context.Context) (*modelModule.ChatModel, error) {
+				return a.Factory.NewChatModel(permission.WithTenantID(ctx, a.TenantID), a.ModelID)
+			}, nil,
+			func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+				attemptCh, attemptErrCh := chatStreamWithContext(ctx, chatModel, messages, config)
+				for attemptCh != nil || attemptErrCh != nil {
+					select {
+					case delta, ok := <-attemptCh:
+						if !ok {
+							attemptCh = nil
+							continue
+						}
+						select {
+						case ch <- delta:
+							delivered = true
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					case err, ok := <-attemptErrCh:
+						if !ok {
+							attemptErrCh = nil
+							continue
+						}
+						return err
+					}
+				}
+				return nil
+			}, func(m *modelModule.ChatModel) string { return m.ModelID },
+			func(err error) bool {
+				// Deltas already forwarded cannot be replayed on a fresh
+				// member, so stop flipping once anything was delivered.
+				return !delivered && AuxChatFailoverCanRetry(err)
+			})
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) && !errors.Is(streamErr, context.DeadlineExceeded) {
+			common.Warn("Chat stream failed after group failover", zap.String("modelID", a.ModelID), zap.Error(streamErr))
+			errCh <- streamErr
+		}
+	}()
 	return ch, errCh, nil
 }

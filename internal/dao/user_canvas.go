@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 func splitUserCanvasTags(raw string) []string {
@@ -221,41 +222,18 @@ func (dao *UserCanvasDAO) ListByIDs(ctx context.Context, db *gorm.DB, canvasIDs,
 		return nil, 0, nil
 	}
 
-	base := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Select(`user_canvas.id,
-		user_canvas.avatar,
-		user_canvas.title,
-		user_canvas.description,
-		user_canvas.permission,
-		user_canvas.user_id,
-		COALESCE(NULLIF(user_canvas.tenant_id, ''), user_canvas.user_id) AS tenant_id,
-		owner.nickname,
-		tenant.avatar AS tenant_avatar,
-		user_canvas.canvas_type,
-		user_canvas.canvas_category,
-		user_canvas.tags,
-		user_canvas.create_time,
-		user_canvas.update_time`).
-		Joins("LEFT JOIN user AS owner ON user_canvas.user_id = owner.id").
-		Joins("LEFT JOIN user AS tenant ON COALESCE(NULLIF(user_canvas.tenant_id, ''), user_canvas.user_id) = tenant.id").
-		Where("user_canvas.id IN ?", canvasIDs)
-	if len(ownerIDs) > 0 {
-		base = base.Where("user_canvas.user_id IN ?", ownerIDs)
-	}
+	return dao.listByScope(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("user_canvas.id IN ?", canvasIDs)
+	}, ownerIDs, page, pageSize, terms, keywords, canvasCategories, canvasType, tags)
+}
 
-	if len(canvasCategories) > 0 {
-		base = base.Where("user_canvas.canvas_category IN ?", canvasCategories)
-	}
+// ListByQueryScope applies authorization before counting and paginating canvases.
+func (dao *UserCanvasDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string, canvasCategories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords, canvasCategories, canvasType, tags)
+}
 
-	if canvasType != "" {
-		base = base.Where("canvas_type = ?", canvasType)
-	}
-
-	if keywords != "" {
-		like := "%" + keywords + "%"
-		base = base.Where("user_canvas.title LIKE ? OR user_canvas.tags LIKE ?", like, like)
-	}
-	base = applyUserCanvasTagFilter(ctx, db, base, tags)
+func (dao *UserCanvasDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string, canvasCategories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+	base := canvasListProjection(filteredCanvasQuery(ctx, db, applyScope, ownerIDs, keywords, canvasCategories, canvasType, tags))
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
@@ -281,6 +259,103 @@ func (dao *UserCanvasDAO) ListByIDs(ctx context.Context, db *gorm.DB, canvasIDs,
 	return canvases, total, nil
 }
 
+// LoadListItemsByIDs loads the selected canvases within the supplied authorization scope.
+func (dao *UserCanvasDAO) LoadListItemsByIDs(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ids []string) ([]*UserCanvasListItem, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query := scope.Apply(db.WithContext(ctx).Model(&entity.UserCanvas{})).Where("user_canvas.id IN ?", ids)
+	var items []*UserCanvasListItem
+	err := canvasListProjection(query).Scan(&items).Error
+	return items, err
+}
+
+func canvasListProjection(query *gorm.DB) *gorm.DB {
+	return query.
+		Select(`user_canvas.id,
+		user_canvas.avatar,
+		user_canvas.title,
+		user_canvas.description,
+		user_canvas.permission,
+		user_canvas.user_id,
+		COALESCE(NULLIF(user_canvas.tenant_id, ''), user_canvas.user_id) AS tenant_id,
+		owner.nickname,
+		tenant.avatar AS tenant_avatar,
+		user_canvas.canvas_type,
+		user_canvas.canvas_category,
+		user_canvas.tags,
+		user_canvas.create_time,
+		user_canvas.update_time`).
+		Joins("LEFT JOIN user AS owner ON user_canvas.user_id = owner.id").
+		Joins("LEFT JOIN user AS tenant ON COALESCE(NULLIF(user_canvas.tenant_id, ''), user_canvas.user_id) = tenant.id")
+}
+
+func filteredCanvasQuery(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, keywords string, categories []string, canvasType string, tags []string) *gorm.DB {
+	base := db.WithContext(ctx).Model(&entity.UserCanvas{})
+	base = applyScope(base)
+	if len(ownerIDs) > 0 {
+		base = base.Where("user_canvas.user_id IN ?", ownerIDs)
+	}
+
+	if len(categories) > 0 {
+		base = base.Where("user_canvas.canvas_category IN ?", categories)
+	}
+
+	if canvasType != "" {
+		base = base.Where("canvas_type = ?", canvasType)
+	}
+
+	if keywords != "" {
+		like := "%" + keywords + "%"
+		base = base.Where("user_canvas.title LIKE ? OR user_canvas.tags LIKE ?", like, like)
+	}
+	return applyUserCanvasTagFilter(ctx, db, base, tags)
+
+}
+
+type MergedAgentListKey struct {
+	ID         string
+	SourceKind int
+}
+
+// ListMergedAgentKeys applies a common database sort and page to both resource types.
+func (dao *UserCanvasDAO) ListMergedAgentKeys(ctx context.Context, db *gorm.DB, scope permission.QueryScope, tenantID, userID string, ownerIDs []string, terms []OrderTerm, keywords string, categories []string, canvasType string, tags []string, page, pageSize int) ([]MergedAgentListKey, int64, error) {
+	canvases := filteredCanvasQuery(ctx, db, scope.Apply, ownerIDs, keywords, categories, canvasType, tags)
+	groups := savedCompilationGroupQuery(ctx, db, tenantID, userID, keywords, "")
+	combined := func(canvasQuery, groupQuery *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Table("(? UNION ALL ?) AS merged_agents", canvasQuery, groupQuery)
+	}
+	var total int64
+	if err := combined(canvases.Session(&gorm.Session{}).Select("user_canvas.id"),
+		groups.Session(&gorm.Session{}).Select("compilation_template_group.id")).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || page > 0 && pageSize > 0 && int64(page-1) > (total-1)/int64(pageSize) {
+		return nil, total, nil
+	}
+
+	timestamp := mergeTimestampColumn(terms)
+	// The source row number preserves the original ordering within equal timestamps.
+	// Both order clauses only render columns from their DAO allowlist.
+	canvasKeys := canvases.Select("user_canvas.id, 0 AS source_kind, COALESCE(user_canvas." + timestamp + ", 0) AS sort_time, " +
+		"ROW_NUMBER() OVER (ORDER BY " + userCanvasQualifiedOrderClause(terms) + ", user_canvas.id ASC) AS source_position")
+	groupKeys := groups.Select("compilation_template_group.id, 1 AS source_kind, COALESCE(compilation_template_group." + timestamp + ", 0) AS sort_time, " +
+		"ROW_NUMBER() OVER (ORDER BY " + compilationTemplateGroupOrderClause(terms) + ", compilation_template_group.id ASC) AS source_position")
+	order := "sort_time ASC"
+	if len(terms) > 0 && terms[0].Desc {
+		order = "sort_time DESC"
+	}
+	query := combined(canvasKeys, groupKeys).Select("id, source_kind").Order(order).Order("source_kind ASC, source_position ASC")
+	if page > 0 && pageSize > 0 {
+		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
+	}
+	var keys []MergedAgentListKey
+	if err := query.Scan(&keys).Error; err != nil {
+		return nil, 0, err
+	}
+	return keys, total, nil
+}
+
 // OwnerFilterItem is one row of the owner aggregation backing the
 // ?type=filter branch of the agents list endpoint.
 type OwnerFilterItem struct {
@@ -302,9 +377,13 @@ func (dao *UserCanvasDAO) GetOwnerFilterByCanvasIDs(ctx context.Context, db *gor
 	if len(canvasIDs) == 0 {
 		return nil, nil
 	}
+	return dao.GetOwnerFilterByQuery(ctx, db.Model(&entity.UserCanvas{}).Where("user_canvas.id IN ?", canvasIDs), canvasCategory)
+}
+
+// GetOwnerFilterByQuery aggregates canvases matched by query.
+func (dao *UserCanvasDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB, canvasCategory string) ([]*OwnerFilterItem, error) {
 	var items []*OwnerFilterItem
-	q := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Where("user_canvas.id IN ?", canvasIDs)
+	q := query.WithContext(ctx)
 	if canvasCategory != "" {
 		q = q.Where("user_canvas.canvas_category = ?", canvasCategory)
 	}
@@ -321,9 +400,13 @@ func (dao *UserCanvasDAO) GetCategoryFilterByCanvasIDs(ctx context.Context, db *
 	if len(canvasIDs) == 0 {
 		return nil, nil
 	}
+	return dao.GetCategoryFilterByQuery(ctx, db.Model(&entity.UserCanvas{}).Where("user_canvas.id IN ?", canvasIDs))
+}
+
+// GetCategoryFilterByQuery aggregates canvases matched by query.
+func (dao *UserCanvasDAO) GetCategoryFilterByQuery(ctx context.Context, query *gorm.DB) ([]*CategoryFilterItem, error) {
 	var items []*CategoryFilterItem
-	err := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Where("user_canvas.id IN ?", canvasIDs).
+	err := query.WithContext(ctx).
 		Select("user_canvas.canvas_category AS id, COUNT(user_canvas.id) AS count").
 		Group("user_canvas.canvas_category").
 		Scan(&items).Error
@@ -336,9 +419,12 @@ func (dao *UserCanvasDAO) ListTagsByCanvasIDs(ctx context.Context, db *gorm.DB, 
 		return map[string]int{}, nil
 	}
 
-	query := db.WithContext(ctx).Model(&entity.UserCanvas{}).
-		Select("user_canvas.tags").
-		Where("user_canvas.id IN ?", canvasIDs)
+	return dao.ListTagsByQuery(ctx, db.Model(&entity.UserCanvas{}).Where("user_canvas.id IN ?", canvasIDs), canvasCategory)
+}
+
+// ListTagsByQuery counts tags in the canvases matched by query.
+func (dao *UserCanvasDAO) ListTagsByQuery(ctx context.Context, query *gorm.DB, canvasCategory string) (map[string]int, error) {
+	query = query.WithContext(ctx).Select("user_canvas.tags")
 
 	if canvasCategory != "" {
 		query = query.Where("user_canvas.canvas_category = ?", canvasCategory)

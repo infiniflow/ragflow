@@ -23,10 +23,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -46,7 +46,7 @@ var pubmedDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;ba
 
 var pubmedNewlinePattern = regexp.MustCompile(`\n+`)
 
-// pubmedParams mirrors Python PubMedParam. Info() still only exposes query to
+// pubmedParams holds the PubMed search parameters. Info() exposes only query to
 // the LLM; top_n and email are canvas-side params merged with constructor
 // defaults at runtime.
 type pubmedParams struct {
@@ -55,8 +55,7 @@ type pubmedParams struct {
 	Email string `json:"email" schema:"-" component:"-"`
 }
 
-// pubmedResult is one PubMed reference rendered with the same fields and
-// fallbacks as Python PubMed._format_pubmed_content.
+// pubmedResult is one formatted PubMed reference entry.
 type pubmedResult struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`
@@ -265,7 +264,7 @@ func buildPubMedReferences(envelope map[string]any) ([]map[string]any, []map[str
 			continue
 		}
 		content := pubmedDataImagePattern.ReplaceAllString(pubmedText(item["content"]), "")
-		content = truncatePubMedRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}
@@ -316,13 +315,6 @@ func pubmedText(value any) string {
 		return text
 	}
 	return fmt.Sprint(value)
-}
-
-func truncatePubMedRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
 }
 
 func formatPubMedResult(article pubmedXMLArticle) pubmedResult {

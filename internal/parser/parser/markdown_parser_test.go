@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -6,11 +22,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/utility"
 )
 
 func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
@@ -39,6 +57,24 @@ func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
 	}
 }
 
+func TestMarkdownParser_HeadingKeepsInlineSpacing(t *testing.T) {
+	p, err := NewMarkdownParser(GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := "### Prepare the SSH `known_hosts` file\n\n## Use **one** [key](keys.md) per `user`.\n"
+	res := p.ParseWithResult(t.Context(), "guide.md", []byte(md))
+	want := []string{"### Prepare the SSH known_hosts file", "## Use one [key](keys.md) per user."}
+	if res.Err != nil || len(res.JSON) != len(want) {
+		t.Fatalf("got %d items, err = %v", len(res.JSON), res.Err)
+	}
+	for i, heading := range want {
+		if got := res.JSON[i].ToMap()["text"]; got != heading {
+			t.Errorf("heading = %q, want %q", got, heading)
+		}
+	}
+}
+
 func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	p, err := NewMarkdownParser(GoMarkdown)
 	if err != nil {
@@ -50,7 +86,7 @@ func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	}{
 		{"> First quote\n>\n> Second quote\n", "First quote\nSecond quote"},
 		{"> One\n>\n> Two\n>\n> Three\n", "One\nTwo\nThree"},
-		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\nitem one\nitem two"},
+		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\n- item one\n- item two"},
 	} {
 		res := p.ParseWithResult(t.Context(), "test.md", []byte(tc.md))
 		if res.Err != nil {
@@ -80,6 +116,80 @@ func TestMarkdownParser_ParseWithResult_UTF8BOM(t *testing.T) {
 	}
 	if got, _ := res.JSON[0].ToMap()["layout"].(string); got != "heading" {
 		t.Fatalf("first item layout = %q, want %q", got, "heading")
+	}
+}
+
+func TestMarkdownParser_FrontMatterIsPlainText(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		input    string
+		prefix   string
+		body     bool
+		textOnly bool
+	}{
+		{"dash closer", "---\ntitle: FAQ\n---\n# Real heading\nBody\n", "---\ntitle: FAQ\n---", true, false},
+		{"BOM CRLF and list", "\xef\xbb\xbf---\r\ntitle: 常见问题\r\ntags:\r\n  - search\r\n...\r\n# Real heading\r\nBody", "---\ntitle: 常见问题\ntags:\n  - search\n...", true, false},
+		{"closer at EOF", "---\ntitle: FAQ\n...", "---\ntitle: FAQ\n...", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.input)
+			p, _, err := GetParserWithMethod(utility.FileTypeMarkdown, "", data, tc.textOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []map[string]any{{"text": tc.prefix, "doc_type_kwd": "text"}}
+			if tc.body {
+				want = append(want,
+					map[string]any{"text": "# Real heading", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+					map[string]any{"text": "Body", "doc_type_kwd": "text"},
+				)
+			}
+			res := p.ParseWithResult(t.Context(), "faq.md", data)
+			if got := ItemsToMaps(res.JSON); res.Err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("ParseWithResult = %#v, err = %v, want %#v", got, res.Err, want)
+			}
+		})
+	}
+}
+
+func TestMarkdownParser_DashLinesOutsideFrontMatter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		input   string
+		heading string
+		body    string
+	}{
+		{"thematic break with blank line", "---\n \t\n# Real heading\n\n---\n\nBody\n", "# Real heading", "Body"},
+		{"unclosed opener", "---\nSection title\n--- \n\n... \n", "## Section title", "..."},
+		{"ordinary setext", "--- \nSection title\n---\nBody\n\n---\n", "## Section title", "Body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.input)
+			p, _, err := GetTextOnlyParser(utility.FileTypeMarkdown, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := p.ParseWithResult(t.Context(), "test.md", data)
+			if res.Err != nil || len(res.JSON) != 2 {
+				t.Fatalf("ParseWithResult = %#v, err = %v, want a heading and body", ItemsToMaps(res.JSON), res.Err)
+			}
+			if item := res.JSON[0].ToMap(); item["text"] != tc.heading || item["layout"] != "heading" {
+				t.Errorf("first item = %#v, want heading %q", item, tc.heading)
+			}
+			if item := res.JSON[1].ToMap(); item["text"] != tc.body || item["layout"] != nil {
+				t.Errorf("second item = %#v, want plain text %q", item, tc.body)
+			}
+		})
+	}
+}
+
+func TestMarkdownParser_PDFFragmentKeepsSetextHeading(t *testing.T) {
+	res := parsePDFMarkdown(t.Context(), "page.pdf", "---\nSection title\n---\n")
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("parsePDFMarkdown = %d items, err = %v, want one heading", len(res.JSON), res.Err)
+	}
+	if item := res.JSON[0].ToMap(); item["text"] != "## Section title" || item["layout"] != "heading" {
+		t.Errorf("PDF fragment item = %#v, want a setext heading", item)
 	}
 }
 
@@ -157,6 +267,11 @@ func TestMarkdownParser_OrderedListKeepsNumbers(t *testing.T) {
 			name: "starts at one",
 			md:   "1. first item\n2. second item\n",
 			want: []string{"1. first item", "2. second item"},
+		},
+		{
+			name: "nested list keeps its own numbers",
+			md:   "1. Install\n   1. Download the archive\n   2. Run the installer\n2. Configure\n",
+			want: []string{"1. Install\n1. Download the archive\n2. Run the installer", "2. Configure"},
 		},
 	}
 	for _, tc := range cases {
@@ -300,6 +415,35 @@ func TestMarkdownParser_PreservesUnresolvedImageReferences(t *testing.T) {
 	}
 	if got := table.Grid[1][1].Text; got != "![table](images/table.png)" {
 		t.Errorf("table image cell = %q, want the Markdown reference", got)
+	}
+}
+
+func TestMarkdownParser_KeepsLinkDestinations(t *testing.T) {
+	p, err := NewMarkdownParser(GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := "See the [product catalog](https://example.com/products).\n\n" +
+		"Read the [docs][d] or <https://example.com/home>.\n\n[d]: https://example.com/docs\n"
+	res := p.ParseWithResult(t.Context(), "test.md", []byte(md))
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	var textItems []string
+	for _, item := range ItemsToMaps(res.JSON) {
+		if text, _ := item["text"].(string); text != "" {
+			textItems = append(textItems, text)
+		}
+	}
+	texts := strings.Join(textItems, "\n")
+	for _, want := range []string{
+		"[product catalog](https://example.com/products)",
+		"[docs](https://example.com/docs)",
+		"or https://example.com/home.",
+	} {
+		if !strings.Contains(texts, want) {
+			t.Errorf("%q missing from text items: %q", want, texts)
+		}
 	}
 }
 
@@ -1107,142 +1251,13 @@ func tableRowsContain(td *entity.TableData, want string) bool {
 	return false
 }
 
-// TestMarkdownParser_RemoveTOC_Chinese verifies that Markdown TOC sections are filtered
-// when remove_toc is enabled, mirroring HTML and DOCX behavior.
-func TestMarkdownParser_RemoveTOC_Chinese(t *testing.T) {
+func TestMarkdownParser_PreservesTableOfContents(t *testing.T) {
 	ctx := t.Context()
 	p, err := NewMarkdownParser(GoMarkdown)
 	if err != nil {
 		t.Fatalf("NewMarkdownParser: %v", err)
 	}
 	p.ConfigureFromSetup(map[string]any{"remove_toc": true})
-
-	md := `# 前言
-
-前言内容。
-
-# 目录
-
-* 第一章 概述
-* 第二章 架构
-
-# 第一章 概述
-
-第一章正文内容。
-
-# 第二章 架构
-
-第二章正文内容。
-`
-
-	res := p.ParseWithResult(ctx, "test.md", []byte(md))
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if strings.Contains(text, "目录") {
-			t.Errorf("TOC heading %q was not removed", text)
-		}
-		if text == "* 第一章 概述" || text == "* 第二章 架构" {
-			t.Errorf("TOC entry %q was not removed", text)
-		}
-	}
-
-	wantTexts := map[string]bool{
-		"# 前言":     false,
-		"前言内容。":    false,
-		"# 第一章 概述": false,
-		"第一章正文内容。": false,
-		"# 第二章 架构": false,
-		"第二章正文内容。": false,
-	}
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if _, ok := wantTexts[text]; ok {
-			wantTexts[text] = true
-		}
-	}
-	for text, found := range wantTexts {
-		if !found {
-			t.Errorf("expected text %q was unexpectedly removed", text)
-		}
-	}
-}
-
-// TestMarkdownParser_RemoveTOC_English verifies that English Markdown TOC sections
-// are filtered when remove_toc is enabled.
-func TestMarkdownParser_RemoveTOC_English(t *testing.T) {
-	ctx := t.Context()
-	p, err := NewMarkdownParser(GoMarkdown)
-	if err != nil {
-		t.Fatalf("NewMarkdownParser: %v", err)
-	}
-	p.ConfigureFromSetup(map[string]any{"remove_toc": true})
-
-	md := `# Overview
-
-Project overview.
-
-# Table of Contents
-
-* Chapter 1 Getting Started
-* Chapter 2 Deep Dive
-
-# Chapter 1 Getting Started
-
-First chapter content.
-
-# Chapter 2 Deep Dive
-
-Second chapter content.
-`
-
-	res := p.ParseWithResult(ctx, "test_en.md", []byte(md))
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if strings.Contains(strings.ToLower(text), "table of contents") {
-			t.Errorf("TOC heading %q was not removed", text)
-		}
-		if text == "* Chapter 1 Getting Started" || text == "* Chapter 2 Deep Dive" {
-			t.Errorf("TOC entry %q was not removed", text)
-		}
-	}
-
-	wantTexts := map[string]bool{
-		"# Overview":                  false,
-		"Project overview.":           false,
-		"# Chapter 1 Getting Started": false,
-		"First chapter content.":      false,
-		"# Chapter 2 Deep Dive":       false,
-		"Second chapter content.":     false,
-	}
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if _, ok := wantTexts[text]; ok {
-			wantTexts[text] = true
-		}
-	}
-	for text, found := range wantTexts {
-		if !found {
-			t.Errorf("expected text %q was unexpectedly removed", text)
-		}
-	}
-}
-
-// TestMarkdownParser_RemoveTOC_DisabledByDefault verifies that TOC content is preserved
-// when remove_toc is disabled or omitted.
-func TestMarkdownParser_RemoveTOC_DisabledByDefault(t *testing.T) {
-	ctx := t.Context()
-	p, err := NewMarkdownParser(GoMarkdown)
-	if err != nil {
-		t.Fatalf("NewMarkdownParser: %v", err)
-	}
 
 	md := `# 目录
 
@@ -1271,110 +1286,9 @@ func TestMarkdownParser_RemoveTOC_DisabledByDefault(t *testing.T) {
 		}
 	}
 	if !foundHeading {
-		t.Errorf("expected TOC heading to be preserved by default")
+		t.Error("expected TOC heading to be preserved")
 	}
 	if !foundEntry {
-		t.Errorf("expected TOC entry to be preserved by default")
-	}
-}
-
-// TestMarkdownParser_RemoveTOC_OrderedList verifies that TOC entries formatted as
-// ordered lists (1. ..., 2. ...) are stripped when remove_toc is enabled.
-func TestMarkdownParser_RemoveTOC_OrderedList(t *testing.T) {
-	ctx := t.Context()
-	p, err := NewMarkdownParser(GoMarkdown)
-	if err != nil {
-		t.Fatalf("NewMarkdownParser: %v", err)
-	}
-	p.ConfigureFromSetup(map[string]any{"remove_toc": true})
-
-	md := `# Contents
-
-1. Introduction
-2. Installation
-
-# Introduction
-
-Welcome to the project.
-
-# Installation
-
-Run npm install.
-`
-
-	res := p.ParseWithResult(ctx, "test_ordered.md", []byte(md))
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if strings.EqualFold(text, "# Contents") || strings.EqualFold(text, "Contents") {
-			t.Errorf("TOC heading %q was not removed", text)
-		}
-		if strings.HasPrefix(text, "1. Introduction") || strings.HasPrefix(text, "2. Installation") {
-			t.Errorf("TOC entry %q was not removed", text)
-		}
-	}
-
-	wantTexts := map[string]bool{
-		"# Introduction":          false,
-		"Welcome to the project.": false,
-		"# Installation":          false,
-		"Run npm install.":        false,
-	}
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if _, ok := wantTexts[text]; ok {
-			wantTexts[text] = true
-		}
-	}
-	for text, found := range wantTexts {
-		if !found {
-			t.Errorf("expected body text %q was unexpectedly removed", text)
-		}
-	}
-}
-
-// TestMarkdownParser_RemoveTOC_PreservesAcknowledgments verifies that standalone
-// 致谢 / Acknowledgments headings and their content are NOT treated as TOCs.
-func TestMarkdownParser_RemoveTOC_PreservesAcknowledgments(t *testing.T) {
-	ctx := t.Context()
-	p, err := NewMarkdownParser(GoMarkdown)
-	if err != nil {
-		t.Fatalf("NewMarkdownParser: %v", err)
-	}
-	p.ConfigureFromSetup(map[string]any{"remove_toc": true})
-
-	md := `# 致谢
-
-感谢所有开源贡献者的付出。
-
-# Acknowledgments
-
-We thank all contributors for their support.
-`
-
-	res := p.ParseWithResult(ctx, "test_ack.md", []byte(md))
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-
-	wantTexts := map[string]bool{
-		"# 致谢": false,
-		"感谢所有开源贡献者的付出。":                                false,
-		"# Acknowledgments":                            false,
-		"We thank all contributors for their support.": false,
-	}
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		if _, ok := wantTexts[text]; ok {
-			wantTexts[text] = true
-		}
-	}
-	for text, found := range wantTexts {
-		if !found {
-			t.Errorf("expected acknowledgment text %q was unexpectedly removed", text)
-		}
+		t.Error("expected TOC entry to be preserved")
 	}
 }

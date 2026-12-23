@@ -59,24 +59,26 @@ type documentServiceIface interface {
 	ListDocuments(ctx context.Context, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
 	ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
+	ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error)
 	ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error)
 	GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error)
 	GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error)
 	GetDocumentsByAuthorID(ctx context.Context, authorID, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	GetThumbnails(ctx context.Context, docIDs []string) (map[string]string, error)
 	GetDocumentImage(ctx context.Context, imageID string) ([]byte, error)
-	GetDocumentImageForDocument(ctx context.Context, docID, imageID string) ([]byte, error)
+	GetDocumentImageForDocument(ctx context.Context, docID, imageID, chunkID string) ([]byte, error)
 	GetDocumentThumbnail(ctx context.Context, docID string) ([]byte, error)
 	GetMetadataSummary(ctx context.Context, kbID string, docIDs []string) (map[string]interface{}, error)
 	GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]interface{}, error)
+	GetDocumentMetadataByIDs(ctx context.Context, kbID string, docIDs []string) (map[string]map[string]interface{}, error)
 	GetDocumentArtifact(ctx context.Context, filename string) (*document.ArtifactResponse, error)
 	GetDocumentPreview(ctx context.Context, docID string) (*document.DocumentPreview, error)
-	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string)
+	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string)
 	UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error)
 	UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error)
 	DownloadDocument(ctx context.Context, datasetID, docID string) (*document.DownloadDocumentResp, error)
 	UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *document.UpdateDatasetDocumentRequest, present map[string]bool) (*document.UpdateDatasetDocumentResponse, common.ErrorCode, error)
-	ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
+	ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
 	BatchUpdateDocumentMetadatas(ctx context.Context, datasetID string, selector *document.MetadataSelector, updates []document.MetadataUpdate, deletes []document.MetadataDelete) (*document.BatchUpdateMetadatasResponse, common.ErrorCode, error)
 	ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error)
 	IngestDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error)
@@ -84,6 +86,7 @@ type documentServiceIface interface {
 	Ingest(ctx context.Context, req *document.IngestDocumentRequest) (common.ErrorCode, error)
 	RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error)
 	BatchUpdateDocumentStatus(ctx context.Context, datasetID, status string, DocumentIDs []string) (map[string]interface{}, common.ErrorCode, error)
+	ResyncDataset(ctx context.Context, datasetID string, req *document.ResyncDatasetRequest) (*document.ResyncDatasetResponse, common.ErrorCode, error)
 	HasActiveIngestionTasks(ctx context.Context, datasetID string) (bool, error)
 }
 
@@ -215,7 +218,22 @@ func (h *DocumentHandler) GetDocumentImageForDocument(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
-	data, err := h.documentService.GetDocumentImageForDocument(c.Request.Context(), c.Param("id"), c.Param("image_id"))
+	chunkID, scoped := c.GetQuery("chunk_id")
+	if scoped && strings.TrimSpace(chunkID) == "" {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "chunk_id cannot be empty")
+		return
+	}
+	data, err := h.documentService.GetDocumentImageForDocument(c.Request.Context(), c.Param("id"), c.Param("image_id"), chunkID)
+	if scoped {
+		if errors.Is(err, document.ErrDocumentImageNotFound) || err == nil && documentImageContentType(data) == "" {
+			common.Respond(c, http.StatusNotFound, common.CodeNotFound, nil, "Image not found")
+			return
+		}
+		if err != nil {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, "Could not read image")
+			return
+		}
+	}
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, "Image not found: "+err.Error())
 		return
@@ -306,6 +324,9 @@ func (h *DocumentHandler) GetDocumentPreview(c *gin.Context) {
 	ctx := c.Request.Context()
 	preview, err := h.documentService.GetDocumentPreview(ctx, docID)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, document.ErrPreviewDocumentNotFound):
 			common.RespondError(c, common.CodeDataError, "document not found")
@@ -324,8 +345,7 @@ func (h *DocumentHandler) GetDocumentPreview(c *gin.Context) {
 	// Use the shared preview-headers helper so that safe types get
 	// Content-Disposition: inline with filename, while dangerous
 	// types (HTML, SVG, XML) fall back to forced attachment with
-	// nosniff. Mirrors Python document_api.py:2063 which calls
-	// apply_preview_file_response_headers() with the document name.
+	// nosniff.
 	utility.SetPreviewFileResponseHeaders(c.Writer.Header(), preview.ContentType, ext, preview.FileName)
 
 	c.Data(http.StatusOK, preview.ContentType, preview.Data)
@@ -348,9 +368,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -364,16 +382,14 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 		}
 		return
 	}
-	if err := service.CheckDocumentAccess(ctx, doc.ID, doc.KbID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDocumentManage(ctx, doc.ID, doc.KbID, permission.OperationUpdate, permission.OperationUpdate); err != nil {
 		respondPermissionError(c, err, false)
 		return
 	}
 
 	var req document.UpdateDocumentRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -405,9 +421,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -427,15 +441,11 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	}
 
 	if err = h.documentService.DeleteDocument(ctx, id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "deleted successfully",
-	})
+	common.RespondSuccess(c, nil, "deleted successfully")
 }
 
 // DeleteDocuments handles DELETE /api/v1/datasets/:dataset_id/documents
@@ -579,7 +589,73 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 	common.RespondSuccess(c, result, "success")
 }
 
+// ResyncDataset re-runs ingestion for every document of a dataset, rebuilding
+// its chunks in the document engine.
+func (h *DocumentHandler) ResyncDataset(c *gin.Context) {
+	common.StartOperationLog(c, "resync_dataset_index")
+	defer common.FinishOperationLog(c)
+
+	_, code, errorMessage := GetUser(c)
+	if code != common.CodeSuccess {
+		common.RespondError(c, code, errorMessage)
+		return
+	}
+
+	ctx := c.Request.Context()
+	if permission.UserIDFromContext(ctx) == "" {
+		common.RespondError(c, common.CodeArgumentError, "invalid user id")
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		common.RespondError(c, common.CodeArgumentError, "dataset_id is required")
+		return
+	}
+	common.SetOperationResource(c, "dataset_id", datasetID)
+
+	var req document.ResyncDatasetRequest
+	// Bind unconditionally: a chunked request reports ContentLength -1, and
+	// skipping the body there would turn a dry run into a real rebuild.
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	result, code, err := h.documentService.ResyncDataset(ctx, datasetID, &req)
+	if err != nil {
+		// A rebuild that enqueued nothing still read the dataset and counted
+		// what it authorized and failed; the error envelope carries those counts
+		// in detail so the caller can see how far it got.
+		if result != nil {
+			common.RespondError(c, code, err.Error(), common.ResponseOptions{Detail: result})
+			return
+		}
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, result, "success")
+}
+
 // ListDocuments document list
+// ListDatasetDirectories lists the source folders directly under parent_path, so
+// the dataset page can browse a zero-copy source's structure.
+func (h *DocumentHandler) ListDatasetDirectories(c *gin.Context) {
+	datasetID := c.Param("dataset_id")
+	ctx := c.Request.Context()
+	if _, err := documentReadAccessScope(ctx, datasetID); err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+	folders, err := h.documentService.ListSourceDirectories(ctx, datasetID, c.Query("parent_path"))
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to list source folders: "+err.Error())
+		return
+	}
+	common.RespondSuccess(c, gin.H{"folders": folders}, "success")
+}
+
 func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	datasetID := c.Param("dataset_id")
@@ -629,7 +705,7 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	// Use kbID to filter documents.
 	// Note: create_time_from / create_time_to are applied post-query (not at DB level)
-	// so that total reflects the unfiltered count, matching the Python API contract.
+	// so that total reflects the unfiltered count.
 	documents, total, err := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, opts, page, pageSize)
 	if err != nil {
 		common.RespondError(c, 1, "failed to get documents: "+err.Error())
@@ -658,6 +734,11 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 	}
 
 	docs := make([]map[string]interface{}, 0, len(documents))
+	operatorPermissions, permissionErr := documentOperatorPermissions(ctx, documents)
+	if permissionErr != nil {
+		common.RespondError(c, common.CodeServerError, "failed to resolve document permissions: "+permissionErr.Error())
+		return
+	}
 	runIDs := make([]string, 0, len(documents))
 	for _, doc := range documents {
 		if doc != nil && doc.PipelineLogID != nil && *doc.PipelineLogID != "" {
@@ -673,6 +754,10 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 			latestEventsByRun = map[string]*service.IngestionEventItem{}
 		}
 	}
+	// Apply the post-query time filters first, then read metadata for the
+	// surviving documents in a single batch instead of one query per document.
+	eligibleDocs := make([]*entity.DocumentListItem, 0, len(documents))
+	docIDs := make([]string, 0, len(documents))
 	for _, doc := range documents {
 		if opts.CreateTimeFrom > 0 && doc.CreateTime != nil && *doc.CreateTime < opts.CreateTimeFrom {
 			continue
@@ -680,8 +765,18 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		if opts.CreateTimeTo > 0 && doc.CreateTime != nil && *doc.CreateTime > opts.CreateTimeTo {
 			continue
 		}
-		metaFields, err := h.documentService.GetDocumentMetadataByID(ctx, doc.ID)
-		if err != nil {
+		eligibleDocs = append(eligibleDocs, doc)
+		if doc != nil {
+			docIDs = append(docIDs, doc.ID)
+		}
+	}
+	var metaByDoc map[string]map[string]interface{}
+	if len(docIDs) > 0 {
+		metaByDoc, _ = h.documentService.GetDocumentMetadataByIDs(ctx, datasetID, docIDs)
+	}
+	for _, doc := range eligibleDocs {
+		metaFields := metaByDoc[doc.ID]
+		if metaFields == nil {
 			metaFields = make(map[string]interface{})
 		}
 
@@ -689,7 +784,9 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		if doc.PipelineLogID != nil {
 			latestEvent = latestEventsByRun[*doc.PipelineLogID]
 		}
-		docs = append(docs, mapDocumentListItem(doc, metaFields, latestEvent))
+		item := mapDocumentListItem(doc, metaFields, latestEvent)
+		item["operator_permission"] = operatorPermissions[doc.ID]
+		docs = append(docs, item)
 	}
 
 	hasActiveTasks, err := h.documentService.HasActiveIngestionTasks(ctx, datasetID)
@@ -730,6 +827,10 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 		return opts, fmt.Sprintf("Invalid filter run status conditions: %s", strings.Join(invalidRunStatuses(queryValues(c, "run", "run_status", "ingestion_status")), ", "))
 	}
 
+	if parentPath, ok := c.GetQuery("parent_path"); ok {
+		trimmed := strings.Trim(strings.TrimSpace(parentPath), "/")
+		opts.ParentPath = &trimmed
+	}
 	opts.Name = c.Query("name")
 	docID := c.Query("id")
 	docIDs := queryValues(c, "ids")
@@ -764,7 +865,7 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 
 // applyDocumentMetadataFilter intersects metadata matches with the existing document scope.
 func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.DocumentListOptions) (dao.DocumentListOptions, string) {
-	// Mirror Python's metadata_condition query-param validation.
+	// Validate that metadata_condition, when provided, is a JSON object.
 	if raw := strings.TrimSpace(c.Query("metadata_condition")); raw != "" {
 		var mc interface{}
 		if err := json.Unmarshal([]byte(raw), &mc); err != nil {
@@ -975,7 +1076,7 @@ func normalizeRunStatusFilter(statuses []string) []string {
 }
 
 // invalidRunStatuses returns the raw filter values that do not map to a valid
-// run status, mirroring Python's "Invalid filter run status conditions: ...".
+// run status.
 func invalidRunStatuses(statuses []string) []string {
 	invalid := make([]string, 0)
 	for _, status := range statuses {
@@ -1054,8 +1155,7 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 	}
 
 	// Optional parser_config override — only the allow-listed table column keys.
-	// Python ignores malformed or non-object input here instead of failing the
-	// whole upload request.
+	// Ignore malformed or non-object input here instead of failing the whole upload.
 	var override map[string]interface{}
 	if raw := strings.TrimSpace(c.PostForm("parser_config")); raw != "" {
 		var parsed map[string]interface{}
@@ -1071,14 +1171,32 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			}
 		}
 	}
-	ctx := c.Request.Context()
-	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override)
-	if len(errMsgs) > 0 {
-		common.RespondError(c, common.CodeServerError, strings.Join(errMsgs, "\n"))
-		return
+	// Optional creation status: "0" (disabled) or "1" (enabled, the default). A
+	// caller that never sets it keeps the old behaviour; a caller that sets it to
+	// anything else is refused here rather than stored, because the column is a flag
+	// other components read, and a third value would be treated as "enabled" by every
+	// existing comparison while looking disabled in the row. GetPostForm
+	// distinguishes an omitted field (defaults to enabled) from an explicitly
+	// blank one: a staging caller that sends status= should not silently get an
+	// enabled upload it asked to keep quarantined.
+	status := ""
+	if raw, ok := c.GetPostForm("status"); ok {
+		switch strings.TrimSpace(raw) {
+		case "0", "1":
+			status = strings.TrimSpace(raw)
+		default:
+			common.RespondError(c, common.CodeArgumentError, `"status" must be "0" or "1".`)
+			return
+		}
 	}
+	ctx := c.Request.Context()
+	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override, status)
 	if len(data) == 0 {
-		common.RespondError(c, common.CodeDataError, "There seems to be an issue with your file format. please verify it is correct and not corrupted.")
+		if len(errMsgs) > 0 {
+			common.RespondError(c, common.CodeServerError, strings.Join(errMsgs, "\n"))
+		} else {
+			common.RespondError(c, common.CodeDataError, "There seems to be an issue with your file format. please verify it is correct and not corrupted.")
+		}
 		return
 	}
 
@@ -1089,15 +1207,18 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 		}
 	}
 	common.SetOperationResource(c, "result_ids", ids)
-	if strings.ToLower(c.DefaultQuery("return_raw_files", "false")) == "true" {
-		common.RespondSuccessList(c, data, "success")
+	if !strings.EqualFold(c.Query("return_raw_files"), "true") {
+		mapped := make([]map[string]interface{}, len(data))
+		for i, d := range data {
+			mapped[i] = mapDocKeysWithRunStatus(d)
+		}
+		data = mapped
+	}
+	if len(errMsgs) > 0 {
+		common.Respond(c, http.StatusOK, common.CodeServerError, data, strings.Join(errMsgs, "\n"))
 		return
 	}
-	mapped := make([]map[string]interface{}, len(data))
-	for i, d := range data {
-		mapped[i] = mapDocKeysWithRunStatus(d)
-	}
-	common.RespondSuccessList(c, mapped, "success")
+	common.RespondSuccessList(c, data, "success")
 }
 
 func (h *DocumentHandler) uploadEmptyDocument(c *gin.Context, kb *entity.Knowledgebase) {
@@ -1166,7 +1287,6 @@ func (h *DocumentHandler) uploadWebDocument(c *gin.Context, kb *entity.Knowledge
 // mapDocKeysWithRunStatus renames a freshly-created document's raw keys to the
 // public response shape (chunk_num→chunk_count, token_num→token_count,
 // kb_id→dataset_id) and sets ingestion_status to UNSTART.
-// Mirrors Python map_doc_keys_with_run_status / map_doc_keys.
 func mapDocKeysWithRunStatus(raw map[string]interface{}) map[string]interface{} {
 	ingestionStatus := "UNSTART"
 	if s, ok := raw["ingestion_status"].(string); ok && s != "" {
@@ -1187,7 +1307,7 @@ func mapDocKeysWithRunStatus(raw map[string]interface{}) map[string]interface{} 
 	return out
 }
 
-// isValidHTTPURL mirrors Python is_valid_url: requires an http/https scheme and a host.
+// isValidHTTPURL reports whether raw is a valid http or https URL with a non-empty host.
 func isValidHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -1271,6 +1391,7 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 	item := map[string]interface{}{
 		"id":                     doc.ID,
 		"dataset_id":             doc.KbID,
+		"user_id":                doc.UserID,
 		"name":                   stringValue(doc.Name),
 		"thumbnail":              stringValue(doc.Thumbnail),
 		"size":                   doc.Size,
@@ -1388,6 +1509,9 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		}
 	}
 	if code, err := h.documentService.Ingest(ctx, &req); err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}
@@ -1417,6 +1541,9 @@ func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 	}
 	parseResult, err = h.documentService.ListIngestionTasks(ctx, req.DatasetID, 0, 0)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -1456,13 +1583,15 @@ func (h *DocumentHandler) StartIngestionTask(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
 
 	parseResult, err := h.documentService.IngestDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -1494,6 +1623,9 @@ func (h *DocumentHandler) StopIngestionTasks(c *gin.Context) {
 	ctx := c.Request.Context()
 	parseResult, err := h.documentService.StopIngestionTasks(ctx, req.Tasks)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -1524,6 +1656,9 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 
 	deletedTasks, err := h.documentService.RemoveIngestionTasks(ctx, req.Tasks)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -1544,13 +1679,11 @@ func (h *DocumentHandler) ParseDocuments(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
-
 	parseResult, err := h.documentService.ParseDocuments(ctx, datasetID, req.Documents)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -1601,10 +1734,6 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRun); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
 
 	if req.CancelAll {
 		for _, s := range req.RunStatuses {
@@ -1615,6 +1744,9 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 		}
 		result, err := h.documentService.StopParseDocumentsAll(ctx, datasetID, req.RunStatuses)
 		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
 			common.RespondError(c, common.CodeExceptionError, err.Error())
 			return
 		}
@@ -1629,6 +1761,9 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 
 	result, err := h.documentService.StopParseDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -1713,13 +1848,12 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 	}
 	var req document.UpdateDatasetDocumentRequest
 	if err = json.Unmarshal(body, &req); err != nil {
-		// Mirror pydantic's "Field: <f> - Message: <m> - Value: <v>" format.
+		// Format type errors as "Field: <f> - Message: <m> - Value: <v>".
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
 			value := typeErr.Value
 			if rawValue, ok := raw[typeErr.Field]; ok {
-				// Render scalars the way Python's str() does: strings
-				// unquoted, other JSON values verbatim.
+				// Render strings unquoted and other JSON scalars verbatim.
 				var scalar interface{}
 				if jsonErr := json.Unmarshal(rawValue, &scalar); jsonErr == nil {
 					if str, isStr := scalar.(string); isStr {
@@ -1882,10 +2016,6 @@ func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationUpdate); err != nil {
-		respondPermissionError(c, err, false)
-		return
-	}
 
 	var rawBody map[string]interface{}
 	if err := c.ShouldBindJSON(&rawBody); err != nil {
@@ -1993,8 +2123,20 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if key == "" {
 			return nil, "Each update requires key and value."
 		}
-		value := m["value"]
-		updates = append(updates, document.MetadataUpdate{Key: key, Value: value})
+		// An explicit null clears the field; a missing "value" is a malformed
+		// update, not a clear. The two arrive as the same nil here, so the
+		// presence of the key is what tells them apart.
+		value, hasValue := m["value"]
+		if !hasValue {
+			return nil, `Each update requires key and value; send "value": null to clear the field.`
+		}
+		valueType, _ := m["value_type"].(string)
+		updates = append(updates, document.MetadataUpdate{
+			Key:       key,
+			Value:     value,
+			Match:     m["match"],
+			ValueType: valueType,
+		})
 	}
 	return updates, ""
 }
@@ -2017,7 +2159,7 @@ func parseMetadataDeletes(raw interface{}) ([]document.MetadataDelete, string) {
 		if key == "" {
 			return nil, "Each delete requires key."
 		}
-		deletes = append(deletes, document.MetadataDelete{Key: key})
+		deletes = append(deletes, document.MetadataDelete{Key: key, Value: m["value"]})
 	}
 	return deletes, ""
 }

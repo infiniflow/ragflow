@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -30,7 +46,7 @@ import (
 func TestExecuteMemoryTask_PanicDoesNotPropagate(t *testing.T) {
 	_ = testutil.SetupTestDB(t) // ensure DB helpers are initialized; not exercised here
 
-	ingestor := NewIngestor("test", 1, []string{"pdf"}, common.TierDefault, nil)
+	ingestor := NewIngestor("test", 1, common.TierDefault, nil)
 	// Real (non-nil) memory service so executeMemoryTask reaches the
 	// runMemoryTask dispatch path instead of early-Acking on nil service.
 	ingestor.SetMemoryMessageService(servicepkg.NewMemoryMessageService(servicepkg.NewMemoryService(dao.DB, engine.Get())))
@@ -70,7 +86,7 @@ func TestHandleAndExecute_SurvivesMemoryPanicAndKeepsServing(t *testing.T) {
 
 	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 
-	ingestor := NewIngestor("test", 1, []string{"pdf"}, common.TierDefault, nil)
+	ingestor := NewIngestor("test", 1, common.TierDefault, nil)
 	ingestor.SetMemoryMessageService(servicepkg.NewMemoryMessageService(servicepkg.NewMemoryService(dao.DB, engine.Get())))
 	ingestor.runMemoryTask = func(_ context.Context, _, _ string) (servicepkg.MemoryTaskDisposition, error) {
 		panic("simulated memory extraction panic")

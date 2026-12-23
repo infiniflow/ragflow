@@ -1,9 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -129,16 +147,14 @@ type HistoricalKNN interface {
 
 // WikiPageCandidate is one existing wiki page returned from the backing store.
 type WikiPageCandidate struct {
-	ID           string
-	Slug         string
-	Title        string
-	PageType     string
-	Topic        string
-	PlanGroup    string
-	Summary      string
-	ContentMD    string
-	ContentMDRaw string
-	EntityNames  []string
+	ID          string
+	Slug        string
+	Title       string
+	PageType    string
+	Topic       string
+	PlanGroup   string
+	Summary     string
+	EntityNames []string
 	// RoutedEntityNames is populated only when the topic route LLM explicitly
 	// returns a new membership set. An empty value means preserve the existing
 	// membership for backward-compatible direct-match routing.
@@ -153,8 +169,7 @@ type WikiPageCandidate struct {
 }
 
 // WikiPageStore is the read-only storage seam the wiki variant uses to
-// reconcile against existing artifact_page rows and to load the current page
-// body for UPDATE merges.
+// reconcile planned pages against existing dataset-level pages.
 type WikiPageStore interface {
 	FindSimilarPages(ctx context.Context, tenantID, datasetID string, queryVec []float32, k int) ([]WikiPageCandidate, error)
 	GetPageBySlug(ctx context.Context, tenantID, datasetID, slug string) (*WikiPageCandidate, error)
@@ -212,21 +227,29 @@ type RedisClient interface {
 	// Minimal lock surface; full API added in M8.
 }
 
+// MapCheckpointStore persists successful MAP batches until a memory task can
+// finish its ordered embedding and deduplication phases.
+type MapCheckpointStore interface {
+	Get(context.Context, string) (string, error)
+	Set(context.Context, string, string, time.Duration) bool
+}
+
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
-// internal/ingestion/task (see PORT_PLAN.md §4 dependency injection seam).
+// internal/ingestion/task.
 type Deps struct {
 	// Progress is the fraction budget allocated to this compilation template.
-	Progress      progress.Window
-	Chat          ChatInvoker
-	Embed         Embedder
-	Tokenizer     Tokenizer
-	HistoricalKNN HistoricalKNN // optional (wiki)
-	WikiPages     WikiPageStore // optional (wiki)
+	Progress             progress.Window
+	MapCheckpoints       MapCheckpointStore
+	MapCheckpointAttempt int
+	Chat                 ChatInvoker
+	Embed                Embedder
+	Tokenizer            Tokenizer
+	HistoricalKNN        HistoricalKNN // optional (wiki)
+	WikiPages            WikiPageStore // optional (wiki)
 	// WikiMapVersions requires BOTH TenantID and DatasetID on every access:
 	// the DocStore-backed store keys its rows ragflow_<tenant_id>/<kb_id> and
-	// fails loudly on an empty scope. Runs missing either scope (canvas debug
-	// dry-runs) take the cache-less MAP path instead of calling the store.
+	// fails loudly on an empty scope.
 	WikiMapVersions WikiMapVersionStore // optional (wiki version cache)
 	Redis           RedisClient         // optional (datasetnav)
 	TenantID        string
@@ -331,6 +354,12 @@ type TemplateInfo struct {
 	ID     string
 	Kind   string
 	Config map[string]any
+	// Version is the published version Config was resolved from; 0 means nothing
+	// has ever been published and the working config is in force. It is stamped
+	// on every compiled row because an edit takes effect on publish, not on
+	// save: rows outlive the version that wrote them, and without the stamp a
+	// reader cannot tell "this assertion is stale" from "the model says this".
+	Version int
 }
 
 var (
@@ -358,4 +387,48 @@ func ResolveTemplate(ctx context.Context, db *gorm.DB, tenantID, templateID stri
 		return TemplateInfo{}, fmt.Errorf("knowledge_compiler: compilation_template_id provided but no TemplateResolver installed (production wiring must call common.SetTemplateResolver)")
 	}
 	return r(ctx, db, tenantID, templateID)
+}
+
+// BuiltinCompilerResolver loads a compiler definition shipped with the product
+// by its id. It is deliberately narrower than TemplateResolver: it takes no db
+// and no tenant, because a built-in compiler must resolve to the same template
+// for every tenant. A built-in id that also names a tenant's template row must
+// not depend on which tenant happens to run the pipeline, otherwise the same
+// saved canvas would compile differently per tenant.
+type BuiltinCompilerResolver func(ctx context.Context, id string) (TemplateInfo, error)
+
+var (
+	builtinCompilerResolverMu sync.RWMutex
+	builtinCompilerResolver   BuiltinCompilerResolver
+)
+
+// SetBuiltinCompilerResolver installs the production (or test)
+// BuiltinCompilerResolver. Production wiring calls this from an init() in
+// internal/ingestion/task; tests may inject a stub.
+func SetBuiltinCompilerResolver(r BuiltinCompilerResolver) {
+	builtinCompilerResolverMu.Lock()
+	defer builtinCompilerResolverMu.Unlock()
+	builtinCompilerResolver = r
+}
+
+// ResolveBuiltinCompiler resolves a built-in compiler id to its template
+// definition. Returns an error when no resolver is installed (a
+// builtin_compiler_id was provided but the wiring is missing) rather than
+// falling through to the tenant table, so a misconfigured deployment fails
+// loudly instead of silently compiling from a possibly unrelated template.
+func ResolveBuiltinCompiler(ctx context.Context, id string) (TemplateInfo, error) {
+	builtinCompilerResolverMu.RLock()
+	r := builtinCompilerResolver
+	builtinCompilerResolverMu.RUnlock()
+	if r == nil {
+		return TemplateInfo{}, fmt.Errorf("knowledge_compiler: builtin_compiler_id provided but no BuiltinCompilerResolver installed (production wiring must call common.SetBuiltinCompilerResolver)")
+	}
+	info, err := r(ctx, id)
+	if err != nil {
+		return TemplateInfo{}, err
+	}
+	if strings.TrimSpace(info.ID) == "" {
+		info.ID = id
+	}
+	return info, nil
 }

@@ -104,6 +104,11 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 	return v
 }
 
+// GetRemoteFileDownloadTimeout returns the default HTTP timeout for remote file downloads.
+func GetRemoteFileDownloadTimeout() time.Duration {
+	return getEnvDuration(EnvRemoteFileDownloadTimeout, 60*time.Second)
+}
+
 // SandboxArtifactBucket is the object-storage bucket that holds
 // code-exec sandbox artifacts, served back through
 // /api/v1/documents/artifact/<name>.
@@ -139,7 +144,6 @@ func IsLLMDebugEnabled() bool {
 // environment variables
 const (
 	EnvTensorrtDLAServer                 = "TENSORRT_DLA_SVR"
-	EnvRAGFlowDevMode                    = "RAGFLOW_DEV_MODE"
 	EnvRAGFlowTTSCacheTTLSeconds         = "RAGFLOW_TTS_CACHE_TTL_SECONDS"
 	EnvRerankTokenLimitMode              = "RERANK_TOKEN_LIMIT_MODE"
 	EnvComponentExecTimeout              = "COMPONENT_EXEC_TIMEOUT"
@@ -149,6 +153,7 @@ const (
 	EnvMaxJSONContentLength              = "MAX_JSON_CONTENT_LENGTH"
 	EnvMaxMultipartContentLength         = "MAX_MULTIPART_CONTENT_LENGTH"
 	EnvMaxDocumentUploadSize             = "MAX_DOCUMENT_UPLOAD_SIZE"
+	EnvRemoteFileDownloadTimeout         = "REMOTE_FILE_DOWNLOAD_TIMEOUT"
 	EnvRAGFlowDictPath                   = "RAGFLOW_DICT_PATH"
 	EnvDefaultSuperuserEmail             = "DEFAULT_SUPERUSER_EMAIL"
 	EnvDefaultSuperuserNickname          = "DEFAULT_SUPERUSER_NICKNAME"
@@ -242,6 +247,7 @@ const (
 	EnvQueritAPIKey                      = "QUERIT_API_KEY"
 	EnvDeepLAPIKey                       = "DEEPL_API_KEY"
 	EnvQWeatherAPIKey                    = "QWEATHER_API_KEY"
+	EnvJin10APIKey                       = "JIN10_API_KEY"
 	EnvHome                              = "HOME"
 	EnvUserProfile                       = "USERPROFILE"
 	EnvHTTPProxy                         = "http_proxy"
@@ -280,6 +286,8 @@ const (
 	EnvMineruTimeout                     = "MINERU_TIMEOUT"
 	EnvMonkeyOCRv2ServerURL              = "MONKEYOCRV2_SERVER_URL"
 	EnvMonkeyOCRv2Timeout                = "MONKEYOCRV2_TIMEOUT"
+	EnvXiaomiOCRAPIServer                = "XIAOMI_OCR_APISERVER"
+	EnvXiaomiOCRServerURL                = "XIAOMI_OCR_SERVER_URL"
 	EnvMonkeyOCRAPIServer                = "MONKEYOCR_APISERVER"
 	EnvMonkeyOCROutputDir                = "MONKEYOCR_OUTPUT_DIR"
 	EnvMonkeyOCRServerURL                = "MONKEYOCR_SERVER_URL"
@@ -292,7 +300,7 @@ const (
 	EnvOpenDataLoaderAPIKey              = "OPENDATALOADER_API_KEY"
 	EnvPaddleOCRBaseUrl                  = "PADDLEOCR_BASE_URL"
 	EnvPaddleOCRAPIURL                   = "PADDLEOCR_API_URL"
-	EnvPaddleOCRAccessToken              = "PADDLEOCR_ACCESS_TOKEN"
+	EnvPaddleOCRTimeout                  = "PADDLEOCR_TIMEOUT"
 	EnvSOMarkBaseUrl                     = "SOMARK_BASE_URL"
 	EnvSOMarkAPIKey                      = "SOMARK_API_KEY"
 	EnvSOMarkImageFormat                 = "SOMARK_IMAGE_FORMAT"
@@ -306,6 +314,7 @@ const (
 	EnvSOMarkEnableTableImage            = "SOMARK_ENABLE_TABLE_IMAGE"
 	EnvSOMarkEnableImageUnderstanding    = "SOMARK_ENABLE_IMAGE_UNDERSTANDING"
 	EnvSOMarkKeepHeaderFooter            = "SOMARK_KEEP_HEADER_FOOTER"
+	EnvSOMarkPollTimeout                 = "SOMARK_POLL_TIMEOUT"
 	EnvTCADPAPIServerURL                 = "TCADP_APISERVER_URL"
 	EnvTCADPAPIKey                       = "TCADP_API_KEY"
 	EnvFirecrawlAPIKey                   = "FIRECRAWL_API_KEY"
@@ -319,6 +328,7 @@ const (
 	EnvDisablePasswordLogin              = "DISABLE_PASSWORD_LOGIN"
 	EnvMinioHost                         = "MINIO_HOST"
 	EnvMinioRegion                       = "MINIO_REGION"
+	EnvMinioHealthPath                   = "MINIO_HEALTH_PATH"
 	EnvLang                              = "LANG"
 	EnvLanguage                          = "LANGUAGE"
 	EnvChunkFeedbackEnabled              = "CHUNK_FEEDBACK_ENABLED"
@@ -338,7 +348,6 @@ const (
 	EnvBoxWebOAuthRedirectURI            = "BOX_WEB_OAUTH_REDIRECT_URI"
 	EnvGmailWebOAuthRedirectURI          = "GMAIL_WEB_OAUTH_REDIRECT_URI"
 	EnvGoogleDriveWebOAuthRedirectURI    = "GOOGLE_DRIVE_WEB_OAUTH_REDIRECT_URI"
-	EnvSpacyModelDir                     = "SPACY_MODEL_DIR"
 
 	// EnvExtractorConcurrency bounds concurrent chunk extraction jobs across
 	// all Extractor invocations in one process.
@@ -347,6 +356,11 @@ const (
 	// EnvExtractorChatTimeout sets the Extractor LLM call timeout in seconds,
 	// including retries and backoff. It does not apply to tag extraction.
 	EnvExtractorChatTimeout = "EXTRACTOR_CHAT_TIMEOUT"
+
+	// EnvVisionChatTimeout sets the per-image vision-model call timeout in
+	// seconds for parser media enhancement. Local inference endpoints can need
+	// far longer than the 30s default for one image.
+	EnvVisionChatTimeout = "VISION_CHAT_TIMEOUT"
 
 	// EnvDeepDocModelDir points the in-process (Go) DeepDoc backend at the
 	// model snapshot (see common.DeepDocModelFiles); mirrors
@@ -380,6 +394,16 @@ const (
 	// edition-specific: the community build accepts only the default lane, the
 	// enterprise build accepts its full high/medium/low set.
 	EnvIngestorTier = "RAGFLOW_INGESTOR_TIER"
+
+	// EnvIngestorHost / EnvIngestorPort configure the ingestor control HTTP
+	// endpoint. These live in the ingestor namespace, so no "control" prefix
+	// is needed. Port 0 disables the endpoint.
+	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
+	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
+
+	EnvFileSyncerHost = "RAGFLOW_SYNCER_HOST"
+	EnvFileSyncerPort = "RAGFLOW_SYNCER_PORT"
+
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
 	// ingestor.inference_cpu_cores config key and is itself overridden by the
@@ -413,6 +437,13 @@ const (
 	// only RAGFLOW_DECISION_DIR keeps filtering deep reads and nothing else.
 	EnvDecisionFilterDeepRead = "RAGFLOW_DECISION_FILTER_DEEP_READ"
 	EnvDecisionFilterSnippet  = "RAGFLOW_DECISION_FILTER_SNIPPET"
+	// EnvNavSearchChapters switches chapter-level matching in the dataset
+	// navigation tree search (GET /datasets/:id/navigation?keywords=...). On by
+	// default: a document is also a hit when one of its structure chapters
+	// matches. Off is the document-only search — one lexical query instead of
+	// two, and no chapter rows read — for a deployment whose chapters are too
+	// many for the extra query to stay cheap.
+	EnvNavSearchChapters = "RAGFLOW_NAV_SEARCH_CHAPTERS"
 	// EnvClaimSearch switches the claim-text retrieval leg: claim rows are searched
 	// by their own text and the hits are UNIONED onto the anchored page. Off means
 	// the page is the anchored claims only, which is the pre-existing behaviour.
@@ -467,16 +498,16 @@ const (
 	// SAME question shape (noul) and measured on the same 68 labelled passages:
 	// relevance@0.15 gives precision 0.80 / recall 0.71 against the head's
 	// 0.62 / 0.36, and unlike the head it reacts to a passage that says what is
-	// missing (0.01 vs 0.94). See plans/20261016-decision-model-judge-task.md §9.
+	// missing (0.01 vs 0.94).
 	//
 	// EnvDecisionBackend selects the judge: "decision-api" replaces the head
 	// everywhere the filter asks for a verdict. Empty keeps the default wording.
 	EnvDecisionBackend = "RAGFLOW_DECISION_BACKEND"
-	// EnvDecisionURL is the /v1/systemone endpoint.
+	// EnvDecisionURL is the explicit System One endpoint; it has no default.
 	EnvDecisionURL = "RAGFLOW_DECISION_URL"
 	// EnvDecisionKey is the API key, sent as "Authorization: Bearer <key>".
 	EnvDecisionKey = "RAGFLOW_DECISION_KEY"
-	// EnvDecisionModel is the model name the endpoint expects.
+	// EnvDecisionModel is the explicit model name; it has no default.
 	EnvDecisionModel = "RAGFLOW_DECISION_MODEL"
 	// EnvDecisionMinProb is the P(relevant) at or above which a passage is
 	// kept. The default is the point measured on the labelled set, not a round
@@ -586,17 +617,30 @@ const (
 	// web_search is NEVER in scope because its hits carry no corpus document with
 	// a source_chunk_ids linkage.
 	EnvCompiledServeScope = "RAGFLOW_COMPILED_SERVE_SCOPE"
+
+	// Adaptive chapter splitter settings for large PDF documents.
+	EnvEnableAdaptiveChapterSplit = "PARSER_ENABLE_ADAPTIVE_CHAPTER_SPLIT"
+	EnvChapterSplitThreshold      = "PARSER_CHAPTER_SPLIT_THRESHOLD"
+	EnvChapterMinPages            = "PARSER_CHAPTER_MIN_PAGES"
+	EnvChapterMaxPages            = "PARSER_CHAPTER_MAX_PAGES"
+	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
+
+	// EnvMemoryConsolidationMergeBatchSize overrides how many source rows one
+	// consolidation merge exchange carries. Unset or non-positive keeps the
+	// default (12); values above the pass load size (200) are clamped to it.
+	EnvMemoryConsolidationMergeBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE"
 )
 
 // EnvLLMHTTPResponseHeaderTimeout bounds how long an outbound provider call may
 // wait for response headers. An endpoint that accepts the connection and then
 // never answers otherwise blocks each retry attempt for the full client default
-// (20m on both shared clients), so retries consume wall time instead of
-// retrying. One override covers both shared clients because a hung endpoint is
-// indistinguishable to the caller; each client keeps its own default while the
-// override is unset.
-// The value is a Go duration ("45s", "5m"), read once when a client is first
-// built. Unset, malformed, or non-positive keeps the client default.
+// (20m), so retries consume wall time instead of retrying. It applies to the
+// shared provider clients: the SSRF client, the scheme-safe client, and the MWS
+// transport. Clients that set one overall timeout instead, such as the
+// MonkeyOCRv2 document-parser request, keep that timeout and do not read this
+// value.
+// The value is a Go duration ("45s", "5m"), read when a client is built.
+// Unset, malformed, or non-positive keeps the client default.
 const EnvLLMHTTPResponseHeaderTimeout = "LLM_HTTP_RESPONSE_HEADER_TIMEOUT"
 
 // DeepDocModelFiles is the single source of truth for the weights the
@@ -643,8 +687,11 @@ func HasModelFiles(dir string) bool {
 //  1. the explicit DEEPDOC_MODEL_DIR env, when set;
 //  2. the first MODEL_ASSETS_DIR candidate that actually contains the
 //     required weights (see HasModelFiles / DeepDocModelFiles);
-//  3. the repo-default internal/rag/res/deepdoc layout;
-//  4. as a last resort the canonical default, so a missing-weights error
+//  3. the directory a packaged app ships next to its executable — the only
+//     layout that exists when the app is launched from Finder, which has no
+//     useful working directory;
+//  4. the repo-default internal/rag/res/deepdoc layout;
+//  5. as a last resort the canonical default, so a missing-weights error
 //     message points at the conventional location.
 func DeepDocModelDir() string {
 	if v := strings.TrimSpace(GetEnv(EnvDeepDocModelDir)); v != "" {
@@ -652,6 +699,7 @@ func DeepDocModelDir() string {
 	}
 	wd, _ := os.Getwd()
 	candidates := append([]string(nil), ModelAssetCandidates("huggingface.co/InfiniFlow/deepdoc")...)
+	candidates = append(candidates, packagedDeepDocModelDirs()...)
 	candidates = append(candidates,
 		filepath.Join(wd, "internal", "rag", "res", "deepdoc"),
 		filepath.Join(wd, "huggingface.co", "InfiniFlow", "deepdoc"),
@@ -662,6 +710,23 @@ func DeepDocModelDir() string {
 		}
 	}
 	return filepath.Join(wd, "internal", "rag", "res", "deepdoc")
+}
+
+// packagedDeepDocModelDirs lists the model directories a packaged app ships,
+// resolved from the executable: beside it on Windows and Linux, or two levels up
+// inside a macOS bundle, where Contents/Resources/binaries/<engine> has the
+// weights at Contents/Resources/deepdoc.
+func packagedDeepDocModelDirs() []string {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	exeDir := filepath.Dir(exe)
+	return []string{
+		filepath.Join(exeDir, "deepdoc"),
+		filepath.Join(exeDir, "..", "deepdoc"),
+		filepath.Join(exeDir, "..", "..", "deepdoc"),
+	}
 }
 
 // DeepDocORTVersion is the onnxruntime native release the in-process (Go)
@@ -693,3 +758,18 @@ func DeepDocModelDir() string {
 //   - the onnxruntime== / onnxruntime-gpu== pins in pyproject.toml (Python side)
 //   - the onnxruntime_go binding minor in go.mod.
 const DeepDocORTVersion = "1.29.0"
+
+// EnvDeepDocEEModelDir is the sole source of the standalone DeepDoc server's
+// weight directory. It is intentionally edition-scoped (no RAGFLOW prefix) so
+// the standalone deployment is configured independently of the shared config.
+const EnvDeepDocEEModelDir = "DEEPDOC_EE_MODEL_DIR"
+
+// Adaptive-K tunables for the DeepDoc inference gate. Kept here so every
+// layer shares one definition of each key rather than duplicating env names.
+const (
+	EnvDeepDocKPerRunMB     = "RAGFLOW_DEEPDOC_K_VRAM_PER_RUN_MB"
+	EnvDeepDocKWeightsMB    = "RAGFLOW_DEEPDOC_K_WEIGHTS_MB"
+	EnvDeepDocKMax          = "RAGFLOW_DEEPDOC_K_MAX"
+	EnvDeepDocKMode         = "RAGFLOW_DEEPDOC_K_MODE"
+	EnvDeepDocGPUMemLimitMB = "RAGFLOW_DEEPDOC_GPU_MEM_LIMIT_MB"
+)

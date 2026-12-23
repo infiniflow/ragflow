@@ -82,6 +82,7 @@ type UserCanvasVersion struct {
 	Release      bool    `gorm:"column:release;not null;default:false;index" json:"release"`
 	DSL          JSONMap `gorm:"column:dsl;type:longtext" json:"dsl,omitempty"`
 	Alias        *string `gorm:"column:alias;size:255" json:"alias,omitempty"`
+
 	BaseModel
 }
 

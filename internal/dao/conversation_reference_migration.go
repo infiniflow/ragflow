@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dao
 
 import (
@@ -12,49 +28,14 @@ import (
 	"ragflow/internal/common"
 )
 
-const conversationReferenceTargetVersion = "v1.0.0-rc3.dev7"
-
-// migrateConversationReferences runs after the history split and all earlier
-// versioned migrations. Source tables are dropped only after both copies succeed.
-func migrateConversationReferences(ctx context.Context, db *gorm.DB) error {
-	version, err := GetDatabaseMigrationVersion(ctx, db)
-	if err != nil {
-		return err
-	}
-	if shouldSkipMigration(version, conversationReferenceTargetVersion) &&
-		!db.WithContext(ctx).Migrator().HasTable(conversationReferenceTable) &&
-		!db.WithContext(ctx).Migrator().HasTable(apiConversationReferenceTable) {
-		return nil
-	}
-	for _, tables := range [][2]string{
-		{conversationMessageTable, conversationReferenceTable},
-		{apiConversationMessageTable, apiConversationReferenceTable},
-	} {
-		if err := migrateMessageReferences(ctx, db, tables[0], tables[1]); err != nil {
-			return fmt.Errorf("migrate %s references: %w", tables[0], err)
-		}
-		if err := migrateMessageReferenceMetadata(ctx, db, tables[0]); err != nil {
-			return fmt.Errorf("migrate %s reference metadata: %w", tables[0], err)
-		}
-	}
-	for _, table := range []string{conversationReferenceTable, apiConversationReferenceTable} {
-		if db.WithContext(ctx).Migrator().HasTable(table) {
-			if err := db.WithContext(ctx).Migrator().DropTable(table); err != nil {
-				return fmt.Errorf("drop migrated table %s: %w", table, err)
-			}
-		}
-	}
-	if shouldSkipMigration(version, conversationReferenceTargetVersion) {
-		return nil
-	}
-	return setDatabaseMigrationVersion(ctx, db, conversationReferenceTargetVersion)
-}
+const (
+	conversationReferenceVersion  = "v1.0.0-rc3.dev7"
+	conversationReferenceTable    = "conversation_reference"
+	apiConversationReferenceTable = "api_4_conversation_reference"
+)
 
 func migrateMessageReferences(ctx context.Context, db *gorm.DB, messageTable, referenceTable string) error {
 	db = db.WithContext(ctx)
-	if !db.Migrator().HasTable(referenceTable) {
-		return nil
-	}
 	type referenceRow struct {
 		ConversationID string
 		Position       int

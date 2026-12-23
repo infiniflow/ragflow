@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import {
   AdminAuthorization,
   AdminToken,
@@ -23,6 +24,7 @@ import {
   Token,
   UserInfo,
 } from '@/constants/authorization';
+import { extraThinkingLevels } from '@/ee/hooks/use-thinking-levels';
 import { getSearchValue } from './common-util';
 
 type CredentialKeys = {
@@ -45,7 +47,7 @@ const AdminCredentialKeys: CredentialKeys = {
 
 type LoginCredentials = {
   authorization: string;
-  token: string;
+  token?: string;
   userInfo: string;
 };
 
@@ -61,7 +63,11 @@ const createCredentialStorage = (keys: CredentialKeys) => ({
   },
   saveLoginCredentials: (credentials: LoginCredentials) => {
     localStorage.setItem(keys.authorization, credentials.authorization);
-    localStorage.setItem(keys.token, credentials.token);
+    if (credentials.token === undefined) {
+      localStorage.removeItem(keys.token);
+    } else {
+      localStorage.setItem(keys.token, credentials.token);
+    }
     localStorage.setItem(keys.userInfo, credentials.userInfo);
   },
   removeAll: () => {
@@ -84,12 +90,20 @@ const storage = {
   setThinkingLevel: (level: string) => {
     localStorage.setItem(ThinkingLevel, level);
   },
-  // Only Naive (0) and Agentic (5) are offered; a level persisted by a
-  // since-removed option falls back to the Naive default rather than reaching
-  // the request as NaN.
+  // The selector offers the naive ('0') and react ('5') levels; the edition
+  // overlay may add more (e.g. mode 8). A level persisted by a since-removed
+  // option falls back to the naive default rather than reaching the request
+  // as NaN.
   getThinkingLevel: (): string => {
     const level = localStorage.getItem(ThinkingLevel);
-    return level === '0' || level === '5' ? level : '0';
+    if (
+      level === '0' ||
+      level === '5' ||
+      extraThinkingLevels.has(level ?? '')
+    ) {
+      return level ?? '0';
+    }
+    return '0';
   },
 };
 
@@ -106,6 +120,6 @@ export default storage;
 
 // Will not jump to the login page
 export function redirectToLogin() {
-  // const env = import.meta.env;
+  if (IS_DESKTOP_BUILD) return;
   window.location.href = location.origin + `/login`;
 }

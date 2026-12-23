@@ -14,24 +14,28 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	_ "net/http/pprof"
 
+	"ragflow/internal/agentic_rag"
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
 	"ragflow/internal/service"
 	"ragflow/internal/service/chunk"
 	"ragflow/internal/service/dataset"
+	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
+	serviceontology "ragflow/internal/service/ontology"
 	"strconv"
 	"strings"
 	"time"
@@ -47,26 +51,29 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
-func Run(ctx context.Context, serverName string, args *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs, agentServices *bootstrap.AgentServices) error {
 	if !kvrocks.IsEnabled() {
 		return fmt.Errorf("API requires Kvrocks for shared channel runtime status")
 	}
 
-	if err := startServer(ctx, serverName, args, services); err != nil {
-		return err
-	}
-
-	common.Info("Server exited")
-
-	return nil
-}
-
-// startServer owns the API listeners and background workers until ctx is canceled.
-func startServer(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs, agentServices *bootstrap.AgentServices) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	globalConfig := server.GetConfig()
+
+	// Install the mode-8 Codex configuration before any chat path reads it. A
+	// missing endpoint keeps mode 8 disabled (the engine degrades to the
+	// regular pipeline).
+	apiServerCfg := globalConfig.GetAPIServerConfig()
+	service.SetCodexConfig(&apiServerCfg.Codex)
+	// Bind the mode 8 MCP handle/binding store to the shared Kvrocks, so
+	// authorization survives across the processes that mint (API) and resolve
+	// (/mcp/codex).
+	service.InstallCodexKVStore()
+	// Install the bridge's web-search seam: the /mcp/codex handler rebuilds a
+	// conversation's provider callback on demand (only for turns that enabled
+	// web search), so the credentials never enter the shared KV.
+	service.InstallCodexWebSearchResolver()
 
 	// Initialize service layer
 	userService := service.NewUserService()
@@ -80,6 +87,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	chatChannelService := service.NewChatChannelService()
 	langfuseService := service.NewLangfuseService()
 	chatSessionService := service.NewChatSessionService()
+	chatSessionService.StartTurnControl(ctx)
 	openaiChatService := service.NewOpenAIChatService()
 	systemService := service.NewSystemService()
 	statsService := service.NewStatsService()
@@ -100,6 +108,23 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	tenantHandler := handler.NewTenantHandler(tenantService, userTenantService, datasetsService)
 	documentHandler := handler.NewDocumentHandler(documentService, datasetsService, fileService)
 	datasetsHandler := handler.NewDatasetsHandler(datasetsService, metadataService)
+	// One compiled-rows (ABox) retrieval service serves both entry points: its
+	// REST endpoint and the agent loop's knowledge-layer prefetch. Sharing the
+	// instance is what keeps the preview a person reads and the rows a turn
+	// searches narrowed by the same structure under the same model version.
+	ontologyABoxRetrieval := serviceontology.NewOntologyABoxRetrievalService(
+		docEngine,
+		documentDAO,
+		service.FetchChunksByIDs,
+		service.ValidateDatasetEmbeddingModels,
+		service.NewModelFactory().NewEmbeddingModel,
+	)
+	agentic_rag.SetOntologyService(serviceontology.NewOntologyAdapter(ontologyABoxRetrieval))
+	// The action layer's boundary. The agent reads a contract and asks for
+	// execution; every judgement (contract state, binding switches, the process
+	// switch) happens behind this interface, never in the prompt.
+	agentic_rag.SetActionService(serviceontology.NewOntologyActionAdapter(nil))
+	ontologyABoxRetrievalHandler := handler.NewOntologyABoxRetrievalHandler(ontologyABoxRetrieval)
 	systemHandler := handler.NewSystemHandler(systemService)
 	statsHandler := handler.NewStatsHandler(statsService)
 	chunkHandler := handler.NewChunkHandler(chunkService, userService)
@@ -114,9 +139,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	memoryHandler := handler.NewMemoryHandler(memoryService)
 	mcpHandler := handler.NewMCPHandler(mcpService)
 
-	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools
-	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
-	// external AI clients via JSON-RPC over HTTP.
+	// Expose RAGFlow tools to external MCP clients over HTTP.
 	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
@@ -142,7 +165,6 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	searchHandler.SetCompletionDependencies(modelFactory, askService)
 	pluginHandler := handler.NewPluginHandler(service.NewPluginService())
 	modelHandler := handler.NewModelHandler(service.NewModelProviderService())
-	fileCommitHandler := handler.NewFileCommitHandler(file.NewFileCommitService())
 
 	// Dify retrieval handler
 	retrievalService := nlp.NewRetrievalService(docEngine, documentDAO)
@@ -159,7 +181,8 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	pipelineHandler := handler.NewPipelineHandler()
 	compilationTemplateHandler := handler.NewCompilationTemplateHandler(service.NewCompilationTemplateService())
 	compilationTemplateGroupHandler := handler.NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
-	datasetArtifactHandler := handler.NewDatasetArtifactHandler(service.NewDatasetArtifactService(), datasetsService, file.NewFileCommitService())
+	ontologyModelHandler := handler.NewOntologyModelHandler(datasetartifact.NewCompilationTemplateGovernanceService(service.ValidateOntologyTemplate))
+	datasetArtifactHandler := handler.NewDatasetArtifactHandler(datasetartifact.NewDatasetArtifactService(), datasetsService)
 
 	// Initialize router
 	r := router.NewRouter(authHandler,
@@ -187,14 +210,15 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 		difyRetrievalHandler,
 		pluginHandler,
 		modelHandler,
-		fileCommitHandler,
 		openaiChatHandler,
 		botHandler,
 		componentsHandler,
 		pipelineHandler,
 		compilationTemplateHandler,
 		compilationTemplateGroupHandler,
-		datasetArtifactHandler)
+		ontologyModelHandler,
+		datasetArtifactHandler,
+		ontologyABoxRetrievalHandler)
 
 	// Create Gin engine
 	ginEngine := gin.New()
@@ -229,12 +253,15 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 
 	apiServerConfig := globalConfig.GetAPIServerConfig()
 
+	requestCtx, cancelRequests := newRequestContext(ctx)
+	defer cancelRequests()
+
 	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
-	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
+	addr := net.JoinHostPort(apiServerConfig.Host, strconv.Itoa(apiServerConfig.HTTPPort))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return requestCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		// WriteTimeout spans "request header read → response written", so it is a
@@ -256,12 +283,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	}
 	defer apiListener.Close()
 
-	serveErr := make(chan error, 2)
-	serve := func(name string, srv *http.Server, listener net.Listener) {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- fmt.Errorf("%s server failed: %w", name, err)
-		}
-	}
+	errorChannel := make(chan error, 2)
 
 	var mcpSrv *http.Server
 	var mcpCloser interface{ Close() error }
@@ -291,7 +313,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 			IdleTimeout:       120 * time.Second,
 		}
 		common.Info(fmt.Sprintf("MCP server starting on %s", mcpSrv.Addr))
-		go serve("MCP", mcpSrv, mcpListener)
+		go bootstrap.Serve("MCP", mcpSrv, mcpListener, errorChannel)
 	}
 
 	common.Info(
@@ -305,9 +327,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
 
 	// Start server in a goroutine
-	go func() {
-		serve(serverName, srv, apiListener)
-	}()
+	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)
 	// Start heartbeat reporter to admin server
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeAPI,
@@ -319,7 +339,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 		defer hb.Stop()
 	}
 	if arguments.Ready != nil {
-		if err := arguments.Ready(); err != nil {
+		if err = arguments.Ready(); err != nil {
 			srv.Close()
 			if mcpSrv != nil {
 				mcpSrv.Close()
@@ -333,7 +353,7 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 	select {
 	case <-ctx.Done():
 		common.Info("Received shutdown signal")
-	case err := <-serveErr:
+	case err = <-errorChannel:
 		runErr = err
 		common.Error("Server failed; shutting down", err)
 	}
@@ -355,6 +375,11 @@ func startServer(ctx context.Context, serverName string, arguments *bootstrap.Se
 			return err
 		}
 	}
+
+	if runErr == nil {
+		common.Info("Server exited successfully")
+	}
+
 	return runErr
 }
 

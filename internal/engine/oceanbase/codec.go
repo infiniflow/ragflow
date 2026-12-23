@@ -46,11 +46,12 @@ var arrayColumns = map[string]bool{
 	"doc_ids_kwd": true, "entity_names_kwd": true, "entity_names": true,
 	"outlinks_kwd": true, "related_kb_pages_kwd": true, "page_ids": true,
 	"rechunked_from_chunk_ids": true, "aliases": true, "children_kwd": true,
+	"contract_missing_kwd": true, "hyperedge_ids": true,
 }
 
 var jsonColumns = map[string]bool{
 	"tag_feas": true, "chunk_data": true, "metadata": true, "extra": true, "meta_fields": true,
-	"claims": true, "source_chunk_hashes": true,
+	"claims": true, "source_chunk_hashes": true, "attr": true, "contract": true,
 }
 
 var knownChunkColumns = func() map[string]bool {
@@ -63,12 +64,14 @@ var knownChunkColumns = func() map[string]bool {
 
 var memoryFieldToColumn = map[string]string{
 	"message_type": "message_type_kwd",
+	"fact_type":    "fact_type_kwd",
 	"status":       "status_int",
 	"content":      "content_ltks",
 }
 
 var memoryColumnToField = map[string]string{
 	"message_type_kwd": "message_type",
+	"fact_type_kwd":    "fact_type",
 	"status_int":       "status",
 	"content_ltks":     "content",
 }
@@ -370,6 +373,9 @@ func normalizeImportantKeywordFields(fields map[string]interface{}) map[string]i
 
 func encodeUpdateValue(kind, columnName string, value interface{}) (interface{}, error) {
 	if vectorColumnPattern.MatchString(columnName) {
+		if value == nil {
+			return nil, nil
+		}
 		return encodeVector(value)
 	}
 	if kind == "chunk" || kind == "metadata" {

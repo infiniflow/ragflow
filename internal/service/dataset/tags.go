@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -12,6 +28,7 @@ import (
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service"
 )
 
 func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string) ([]map[string]interface{}, common.ErrorCode, error) {
@@ -62,32 +79,35 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		orderedIDs = append(orderedIDs, datasetID)
 	}
 
-	// Authorize and load every dataset before reading any document config, so
-	// nothing belonging to an inaccessible dataset is fetched.
+	// Resolve readable documents first. This both authorizes each dataset and
+	// applies the document boundary, so loading datasets afterward must not
+	// repeat the same permission check.
+	readableDocumentIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, orderedIDs, nil)
+	if err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
+	loadedKBs, err := service.LoadKBsInOrder(ctx, dao.DB, d.kbDAO, orderedIDs)
+	if err != nil {
+		code, loadErr := permissionresponse.Normalize(err)
+		return nil, code, loadErr
+	}
 	type authorizedDataset struct {
 		id     string
 		tenant string
 	}
-	authorized := make([]authorizedDataset, 0, len(orderedIDs))
-	for _, datasetID := range orderedIDs {
-		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRead); err != nil {
-			code, permissionErr := permissionresponse.Normalize(err)
-			return nil, code, permissionErr
-		}
-		kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
-		if err != nil {
-			if dao.IsNotFoundErr(err) {
-				return nil, common.CodeDataError, fmt.Errorf("Invalid Dataset ID '%s'", datasetID)
-			}
-			return nil, common.CodeServerError, fmt.Errorf("Database operation failed: %w", err)
+	authorized := make([]authorizedDataset, 0, len(loadedKBs))
+	for i, kb := range loadedKBs {
+		if kb == nil {
+			return nil, common.CodeDataError, fmt.Errorf("Invalid Dataset ID '%s'", orderedIDs[i])
 		}
 		authorized = append(authorized, authorizedDataset{
-			id:     datasetID,
+			id:     orderedIDs[i],
 			tenant: kb.TenantID,
 		})
 	}
 
-	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs)
+	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs, readableDocumentIDs)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Database operation failed: %w", err)
 	}

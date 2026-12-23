@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { CompilationTemplateFormField } from '@/components/compilation-template-form-field';
 import {
   LlmSettingFieldItems,
@@ -26,13 +42,32 @@ import { buildOutputList } from '../../utils/build-output-list';
 import { FormWrapper } from '../components/form-wrapper';
 import { Output } from '../components/output';
 
+/**
+ * A compiler node is configured by exactly one of three selectors: a template
+ * group, a single compilation template, or a builtin compiler. The latter is
+ * resolved from the compilers shipped with the product, so a node can compile
+ * without any user-created template at all.
+ */
 export function buildCompilationFormSchema(t: TFunction) {
-  return z.object({
-    compilation_template_group_id: z
-      .string()
-      .min(1, t('knowledgeConfiguration.compilationTemplateRequired')),
-    ...LlmSettingSchema,
-  });
+  return z
+    .object({
+      compilation_template_group_id: z.string().optional(),
+      compilation_template_id: z.string().optional(),
+      builtin_compiler_id: z.string().optional(),
+      ...LlmSettingSchema,
+    })
+    .refine(
+      (values) =>
+        Boolean(
+          values.compilation_template_group_id ||
+          values.compilation_template_id ||
+          values.builtin_compiler_id,
+        ),
+      {
+        path: ['compilation_template_group_id'],
+        message: t('knowledgeConfiguration.compilationTemplateRequired'),
+      },
+    );
 }
 
 function useFormSchema() {
@@ -85,7 +120,11 @@ const CompilationForm = ({
   return (
     <Form {...form}>
       <FormWrapper>
-        <CompilationTemplateFormField name="compilation_template_group_id"></CompilationTemplateFormField>
+        <CompilationTemplateFormField
+          name="compilation_template_group_id"
+          builtinCompilerName="builtin_compiler_id"
+          templateIdName="compilation_template_id"
+        ></CompilationTemplateFormField>
         <LlmSettingFieldItems
           resourceTenantId={resourceTenantId}
         ></LlmSettingFieldItems>

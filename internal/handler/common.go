@@ -17,10 +17,13 @@
 package handler
 
 import (
+	"errors"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -45,6 +48,21 @@ func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool
 	}
 	respondPermissionError(c, err, hideResource)
 	return true
+}
+
+// respondCodedError writes a synchronous validation error with its application
+// code (e.g. 102 for bad input, 404 for a missing target). Permission errors
+// keep their usual handler; anything else is a server error.
+func respondCodedError(c *gin.Context, err error) {
+	if respondPermissionErrorIf(c, err, false) {
+		return
+	}
+	var coded service.ErrorCoder
+	if errors.As(err, &coded) {
+		common.RespondError(c, coded.Code(), err.Error())
+		return
+	}
+	common.RespondError(c, common.CodeServerError, err.Error())
 }
 
 func respondHTTPPermissionError(c *gin.Context, err error, hideResource bool) {

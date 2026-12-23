@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package permission provides shared permission contracts and edition policies.
 package permission
@@ -101,6 +102,8 @@ type ResourceRef struct {
 // Feature identifies a feature whose availability is edition-dependent.
 type Feature string
 
+const FeatureDataset Feature = "dataset"
+
 // Action identifies a feature-level action.
 type Action string
 
@@ -177,6 +180,10 @@ const (
 // independent facts: the resource tenant, creator, and permission owner need
 // not be the same identity.
 type Resource struct {
+	datasetID         string
+	rootFolder        bool
+	integrationItem   string
+	aclID             string // Optional resource ID used to look up grants.
 	Ref               ResourceRef
 	TenantID          string
 	CreatedBy         string
@@ -246,12 +253,13 @@ type ScopeQuery struct {
 	TenantID string
 	// OwnerUserID optionally intersects visibility with the resource owner's
 	// permissions. Policies may ignore it when owner-aware sharing is unsupported.
-	OwnerUserID string
-	Kind        ResourceKind
-	Parent      ResourceRef
-	Operation   Operation
-	Entry       *ResourceRef
-	EntryOp     Operation
+	OwnerUserID      string
+	Kind             ResourceKind
+	Parent           ResourceRef
+	Operation        Operation
+	Entry            *ResourceRef
+	EntryOp          Operation
+	PermissionFilter int32
 }
 
 // Source loads normalized permission facts. GetResources must return the
@@ -269,7 +277,9 @@ type policy interface {
 	CheckFeature(context.Context, Feature, Action) error
 	CheckTenant(context.Context, string, TenantRequirement) error
 	CheckResource(context.Context, ResourceRef, Operation) error
-	CheckDependency(context.Context, ResourceRef, ResourceRef, Operation, Operation) error
+	CheckResourcePermission(context.Context, ResourceRef, int32) error
+	CheckDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation) error
+	checkDependencies(context.Context, ResourceRef, []ResourceRef, Operation, Operation, bool) ([]ResourceRef, error)
 	ResolveAccess(context.Context, ResourceRef) (Access, error)
 	Scope(context.Context, ScopeQuery) (Scope, error)
 	FilterResources(context.Context, []ResourceRef, Operation) ([]ResourceRef, error)
@@ -287,13 +297,21 @@ type resourceOwnerGranter interface {
 	GrantResourceOwner(context.Context, ResourceRef) error
 }
 
+// documentManagementPolicy reports which of a set of documents the caller
+// cannot manage. Grants are stored per document and never cascade from the
+// dataset: a document with no grant row is invisible to the caller, not
+// inherited, so it counts as unmanaged here.
+type documentManagementPolicy interface {
+	UnmanageableDocuments(context.Context, []string) ([]string, error)
+}
+
 // Checker exposes edition-independent permission methods.
 type Checker struct {
 	policy policy
 }
 
-// NewChecker creates a checker backed by normalized membership and resource facts.
-func NewChecker(source Source) *Checker {
+// newChecker creates a checker backed by normalized membership and resource facts.
+func newChecker(source Source) *Checker {
 	if source == nil {
 		return &Checker{}
 	}
@@ -338,12 +356,49 @@ func (c *Checker) CheckResource(ctx context.Context, resource ResourceRef, opera
 	return c.policy.CheckResource(ctx, resource, operation)
 }
 
-// CheckDependency checks entry access and the caller's and entry owner's access to a dependency.
-func (c *Checker) CheckDependency(ctx context.Context, entry, dependency ResourceRef, entryOperation, dependencyOperation Operation) error {
+// CheckResourcePermission checks the resource grant independently of feature-role actions.
+// A resource owner grant satisfies every requested level; otherwise the levels are
+// hierarchical, so write implies read and manage implies write and read.
+func (c *Checker) CheckResourcePermission(ctx context.Context, resource ResourceRef, required int32) error {
 	if c == nil || c.policy == nil {
 		return ErrSourceUnavailable
 	}
-	return c.policy.CheckDependency(ctx, entry, dependency, entryOperation, dependencyOperation)
+	return c.policy.CheckResourcePermission(ctx, resource, required)
+}
+
+// UnmanageableDocuments returns, out of documentIDs, the documents the
+// authenticated identity cannot manage: no grant row, or a row below manage. The
+// caller names the set it is about to act on, so the answer follows the action
+// rather than the dataset's whole document set. Policies without per-document
+// grants report none, because a dataset grant is the whole story there.
+func (c *Checker) UnmanageableDocuments(ctx context.Context, documentIDs []string) ([]string, error) {
+	if c == nil || c.policy == nil {
+		return nil, ErrSourceUnavailable
+	}
+	manager, ok := c.policy.(documentManagementPolicy)
+	if !ok {
+		return nil, nil
+	}
+	return manager.UnmanageableDocuments(ctx, documentIDs)
+}
+
+// CheckDependencies checks entry access and both the caller's and the entry
+// owner's access to every dependency. A failed dependency check includes
+// the dependency reference in the returned error.
+func (c *Checker) CheckDependencies(ctx context.Context, entry ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) error {
+	if c == nil || c.policy == nil {
+		return ErrSourceUnavailable
+	}
+	return c.policy.CheckDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation)
+}
+
+// FilterDependencies returns the requested dependencies that both the caller
+// and the owner of the authorized entry can access.
+func (c *Checker) FilterDependencies(ctx context.Context, entry ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) ([]ResourceRef, error) {
+	if c == nil || c.policy == nil {
+		return nil, ErrSourceUnavailable
+	}
+	return c.policy.checkDependencies(ctx, entry, dependencies, entryOperation, dependencyOperation, true)
 }
 
 // ResolveAccess resolves the effective access for the authenticated identity in ctx.
@@ -415,27 +470,6 @@ func (c *Checker) ResolveAccesses(ctx context.Context, resources []ResourceRef) 
 			return nil, err
 		}
 		accesses[resource] = access
-	}
-	return accesses, nil
-}
-
-// FilterAccesses resolves permissions for a batch of resources and returns the
-// effective access for each resource that allows operation.
-func (c *Checker) FilterAccesses(ctx context.Context, resources []ResourceRef, operation Operation) (map[ResourceRef]Access, error) {
-	if c == nil || c.policy == nil {
-		return nil, ErrSourceUnavailable
-	}
-	if !validOperation(operation) {
-		return nil, ErrInvalidPermission
-	}
-	accesses, err := c.ResolveAccesses(ctx, resources)
-	if err != nil {
-		return nil, err
-	}
-	for ref, access := range accesses {
-		if !access.Allows(operation) {
-			delete(accesses, ref)
-		}
 	}
 	return accesses, nil
 }

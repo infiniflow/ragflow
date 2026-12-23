@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,7 +77,7 @@ func defaultSearXNGParams() searxngParams {
 	return searxngParams{TopN: defaultSearXNGTopN}
 }
 
-// NewSearXNGTool returns a SearXNG tool using Python's defaults.
+// NewSearXNGTool returns a SearXNG tool using the default configuration.
 func NewSearXNGTool() *SearXNGTool {
 	return newSearXNGToolWithDefaults(nil, defaultSearXNGParams())
 }
@@ -263,10 +264,7 @@ func buildSearXNGReferences(envelope map[string]any) ([]map[string]any, []map[st
 			continue
 		}
 		content = searxngDataImagePattern.ReplaceAllString(content, "")
-		runes := []rune(content)
-		if len(runes) > 10000 {
-			content = string(runes[:10000])
-		}
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

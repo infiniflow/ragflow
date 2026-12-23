@@ -26,6 +26,11 @@ const (
 	// SearchAfterBatchSize caps how many hits one Elasticsearch
 	// request can return per search_after iteration.
 	SearchAfterBatchSize = 1000
+	// DefaultMinioHealthPath is the unauthenticated liveness route the storage
+	// health check probes on the MinIO endpoint. S3-compatible stores that
+	// serve liveness elsewhere override it (minio.health_path /
+	// MINIO_HEALTH_PATH).
+	DefaultMinioHealthPath = "/minio/health/live"
 )
 
 // task status
@@ -101,10 +106,9 @@ func IsRunningOrStopping(status string) bool {
 	return status == RUNNING || status == STOPPING
 }
 
-// StatusDialogValid is the dialog.status value that gates public bot
-// access. Mirrors Python's StatusEnum.VALID.value at
-// api/common/constants.py (the string "1"). All chatbot/agentbot
-// authorization paths must use this constant instead of the literal.
+// StatusDialogValid is the dialog.status value ("1") that gates public bot
+// access. All chatbot/agentbot authorization paths must use this constant
+// instead of the literal.
 const StatusDialogValid = "1"
 
 // DialogStatus is a typed alias for dialog.status to avoid raw string
@@ -130,3 +134,11 @@ type DialogStatus string
 // across engines (Infinity integer, OceanBase INTEGER, Elasticsearch long), and
 // leaves room for a billion parent rows per document.
 const ParentChunkOrderBase = 1 << 30
+
+// MinIngestorWorkers / MaxIngestorWorkers are the inclusive bounds for the
+// ingestor task-worker count, shared by the startup config resolver and the
+// runtime resize path.
+const (
+	MinIngestorWorkers = 1
+	MaxIngestorWorkers = 256
+)

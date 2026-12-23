@@ -25,12 +25,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"golang.org/x/net/html"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
@@ -48,7 +48,7 @@ var googleScholarNewlinePattern = regexp.MustCompile(`\n+`)
 
 // googleScholarParams is the JSON shape the model sends into InvokableRun.
 // All fields come from the canvas node form; only query is exposed to
-// the LLM via Info() (matching Python's meta — the LLM only sees query).
+// the LLM via Info().
 // Patents uses *bool so the zero value (nil) means "not set" → default
 // true (include patents). False means explicitly exclude patents.
 type googleScholarParams struct {
@@ -116,9 +116,8 @@ func NewGoogleScholarToolWithDefaults(h *HTTPHelper, defaults googleScholarParam
 }
 
 // Info returns the tool's metadata for the chat model.
-// Only query is exposed — matching Python's meta which does not
-// include top_n / sort_by / year_low / year_high / patents.
-// Those are canvas-form-only parameters passed by the component wrapper.
+// Only query is exposed; top_n / sort_by / year_low / year_high / patents
+// are canvas-form-only parameters passed by the component wrapper.
 func (g *GoogleScholarTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return BuildToolInfo(googleScholarToolName, googleScholarToolDescription, googleScholarParams{})
 }
@@ -240,7 +239,7 @@ func buildGoogleScholarReferences(envelope map[string]any) ([]map[string]any, []
 			"Snippet: " + googleScholarText(paper["snippet"]),
 		}, "\n")
 		content = googleScholarDataImagePattern.ReplaceAllString(content, "")
-		content = truncateGoogleScholarRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}
@@ -293,13 +292,6 @@ func googleScholarText(value any) string {
 		return text
 	}
 	return fmt.Sprint(value)
-}
-
-func truncateGoogleScholarRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
 }
 
 func mergeGoogleScholarDefaults(defaults, p googleScholarParams) googleScholarParams {

@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/server"
 	"ragflow/internal/server/local"
+	"strings"
 	"time"
 
 	"ragflow/internal/service"
@@ -103,6 +104,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 	operationLog.UserID = user.ID
+	operationLog.Resources = map[string]any{"user_name": user.Email}
 
 	secretKey, err := server.GetSecretKey(ctx, kvrocks.Get())
 	if err != nil {
@@ -395,39 +397,6 @@ func (h *UserHandler) Setting(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// ChangePassword change user password
-// @Summary Change User Password
-// @Description Change current user's password
-// @Tags users
-// @Security ApiKeyAuth
-// @Param request body service.ChangePasswordRequest true "password change info"
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/user/setting/password [post]
-func (h *UserHandler) ChangePassword(c *gin.Context) {
-	ctx := c.Request.Context()
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
-
-	// Parse request
-	var req service.ChangePasswordRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.RespondError(c, common.CodeBadRequest, err.Error())
-		return
-	}
-
-	// Change password
-	code, err := h.userService.ChangePassword(ctx, user, &req)
-	if err != nil {
-		common.RespondError(c, code, err.Error())
-		return
-	}
-
-	common.RespondSuccess(c, nil, "password changed successfully")
-}
-
 // SetTenantInfo update tenant information
 // @Summary Set Tenant Info
 // @Description Update tenant model configuration
@@ -463,7 +432,7 @@ func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 		}
 	}
 	if len(missing) > 0 {
-		common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("required argument are missing: %s; ", joinStrings(missing)))
+		common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("required argument are missing: %s; ", strings.Join(missing, ",")))
 		return
 	}
 
@@ -497,15 +466,4 @@ func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 	}
 
 	common.RespondSuccess(c, nil, "success")
-}
-
-func joinStrings(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	result := values[0]
-	for i := 1; i < len(values); i++ {
-		result += "," + values[i]
-	}
-	return result
 }

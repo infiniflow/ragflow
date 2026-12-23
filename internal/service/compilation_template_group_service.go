@@ -20,23 +20,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/datasetartifact"
 
 	"gorm.io/gorm"
 )
-
-// timeStr formats a Unix-millisecond timestamp for the read-side JSON payloads.
-func timeStr(ms *int64) string {
-	if ms == nil {
-		return ""
-	}
-	return time.UnixMilli(*ms).UTC().Format("2006-01-02 15:04:05")
-}
 
 const (
 	groupScopeFile    = "file"
@@ -88,41 +80,9 @@ type GroupListItem struct {
 	Templates   []*TemplateListItem `json:"templates"`
 }
 
-// ListSaved returns the selected user's groups in the current tenant with
-// nested templates. total is derived from the full (unpaginated) result set.
+// ListSaved returns the selected groups with nested templates.
 func (s *CompilationTemplateGroupService) ListSaved(ctx context.Context, accessUserID, keywords, scope string, terms []dao.OrderTerm) ([]*GroupListItem, error) {
-	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
-	if userID == "" {
-		return nil, permission.ErrUnauthenticated
-	}
-	tenantID, err := requireCurrentTenantID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	accessUserID = strings.TrimSpace(accessUserID)
-	if accessUserID == "" {
-		accessUserID = userID
-	}
-	if accessUserID != userID {
-		scope, err := queryScopeForAccessUser(ctx, permission.NewDatabaseChecker(dao.DB), permission.ScopeQuery{
-			TenantID:  tenantID,
-			Kind:      permission.ResourceKindCanvas,
-			Operation: permission.OperationRead,
-		}, accessUserID)
-		if err != nil {
-			return nil, err
-		}
-		var accessibleCanvasID string
-		if err := scope.Apply(dao.DB.WithContext(ctx).Model(&entity.UserCanvas{})).
-			Where("user_canvas.user_id = ? AND user_canvas.tenant_id = ?", accessUserID, tenantID).
-			Limit(1).Pluck("user_canvas.id", &accessibleCanvasID).Error; err != nil {
-			return nil, fmt.Errorf("check compilation template group access: %w", err)
-		}
-		if accessibleCanvasID == "" {
-			return nil, permission.ErrPermissionDenied
-		}
-	}
-	groups, err := s.groupDAO.ListSaved(ctx, dao.DB, tenantID, accessUserID, keywords, scope, terms)
+	tenantID, groups, err := s.listSavedGroupsForAccessUser(ctx, accessUserID, keywords, scope, terms)
 	if err != nil {
 		return nil, err
 	}
@@ -144,13 +104,16 @@ func (s *CompilationTemplateGroupService) GetSaved(ctx context.Context, groupID 
 	if err != nil || group == nil {
 		return nil, err
 	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, group); err != nil {
+		return nil, err
+	}
 	return s.buildGroupItem(ctx, tenantID, group)
 }
 
-// CreateGroup creates a group plus its child templates. Mirrors Python
-// create_group(). It returns a GroupValidationError for payload/scope problems.
-// The group and all child writes are committed atomically so a mid-way failure
-// cannot leave a partially-populated group behind.
+// CreateGroup creates a group plus its child templates. It returns a
+// GroupValidationError for payload/scope problems. The group and all child
+// writes are committed atomically so a mid-way failure cannot leave a
+// partially-populated group behind.
 func (s *CompilationTemplateGroupService) CreateGroup(ctx context.Context, req *GroupRequest) (*GroupListItem, error) {
 	creatorID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if creatorID == "" {
@@ -197,8 +160,8 @@ func (s *CompilationTemplateGroupService) CreateGroup(ctx context.Context, req *
 }
 
 // UpdateGroup applies a partial update to a group and reconciles its child
-// templates. Mirrors Python update_group(). The field update and child
-// reconciliation are committed atomically.
+// templates. The field update and child reconciliation are committed
+// atomically.
 func (s *CompilationTemplateGroupService) UpdateGroup(ctx context.Context, groupID string, req *GroupRequest) (*GroupListItem, error) {
 	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if userID == "" {
@@ -214,6 +177,9 @@ func (s *CompilationTemplateGroupService) UpdateGroup(ctx context.Context, group
 	}
 	if existing == nil {
 		return nil, nil
+	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return nil, err
 	}
 
 	if err = validateGroupPayload(req, false); err != nil {
@@ -267,6 +233,9 @@ func (s *CompilationTemplateGroupService) DeleteGroup(ctx context.Context, group
 	}
 	if existing == nil {
 		return false, nil
+	}
+	if err := authorizeCompilationTemplateGroupOwner(userID, existing); err != nil {
+		return false, err
 	}
 	if err = s.templateDAO.UpdateStatusByGroup(ctx, dao.DB, groupID, string(entity.StatusInvalid)); err != nil {
 		return false, err
@@ -339,8 +308,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 			Description: derefString(c.Description),
 			Kind:        c.Kind,
 			Config:      fillConfigDefaultLLM(ctx, c.Config, tenantID),
-			CreateTime:  timeStr(c.CreateTime),
-			UpdateTime:  timeStr(c.UpdateTime),
+			CreateTime:  datasetartifact.TimeStr(c.CreateTime),
+			UpdateTime:  datasetartifact.TimeStr(c.UpdateTime),
 		})
 	}
 	return &GroupListItem{
@@ -348,14 +317,15 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 		Name:        group.Name,
 		Description: derefString(group.Description),
 		Scope:       group.Scope,
-		CreateTime:  timeStr(group.CreateTime),
-		UpdateTime:  timeStr(group.UpdateTime),
+		CreateTime:  datasetartifact.TimeStr(group.CreateTime),
+		UpdateTime:  datasetartifact.TimeStr(group.UpdateTime),
 		Templates:   items,
 	}, nil
 }
 
-// deriveScope mirrors Python _derive_scope: one wiki child => dataset scope,
-// otherwise file scope (with a wiki-combination guard and re-chunk tree guard).
+// deriveScope infers the group scope from its children: a single wiki child
+// yields dataset scope, otherwise file scope (with wiki-combination and
+// single re-chunk tree guards).
 func (s *CompilationTemplateGroupService) deriveScope(templates []*GroupTemplate) (string, error) {
 	if len(templates) == 0 {
 		return "", groupValidationErrorf("a template group must contain at least one template.")
@@ -378,7 +348,7 @@ func (s *CompilationTemplateGroupService) deriveScope(templates []*GroupTemplate
 	return groupScopeFile, nil
 }
 
-// enforceSingleRechunkTree mirrors Python _enforce_single_rechunk_tree.
+// enforceSingleRechunkTree ensures at most one tree template enables re-chunking.
 func (s *CompilationTemplateGroupService) enforceSingleRechunkTree(templates []*GroupTemplate) error {
 	rechunkTrees := 0
 	for _, t := range templates {
@@ -396,8 +366,7 @@ func (s *CompilationTemplateGroupService) enforceSingleRechunkTree(templates []*
 	return nil
 }
 
-// validateGroupPayload mirrors Python _validate_group_payload in the group
-// blueprint.
+// validateGroupPayload validates incoming group fields and child templates.
 func validateGroupPayload(req *GroupRequest, requireAll bool) error {
 	if requireAll {
 		if strings.TrimSpace(req.Name) == "" {
@@ -558,9 +527,9 @@ func (s *CompilationTemplateGroupService) reconcileChildren(ctx context.Context,
 		if err := s.templateDAO.UpdateStatusByID(ctx, db, c.ID, string(entity.StatusInvalid)); err != nil {
 			return err
 		}
-		// Mirror Python _purge_stale_invalid_children: permanently drop
-		// any stale invalid non-builtin template of the same name, scoped to
-		// this group so a same-named template in another group is untouched.
+		// Permanently drop any stale invalid non-builtin template of the same
+		// name, scoped to this group so a same-named template in another group
+		// is untouched.
 		if c.Name != "" && !c.IsBuiltin {
 			if err := s.templateDAO.HardDeleteOrphansByName(ctx, db, tenantID, groupID, c.Name); err != nil {
 				return err
@@ -581,6 +550,14 @@ func (s *CompilationTemplateGroupService) reconcileChildren(ctx context.Context,
 			}
 			if desc != "" {
 				updates["description"] = desc
+			}
+			// A save on a published model is an unpublished change. The values are
+			// not compared first: a semantically identical save (reordered keys, a
+			// reformatted guideline) would then leave a modified model still
+			// labelled published, and the safe direction to be wrong in is showing
+			// "unpublished changes" on a model that happens to match.
+			if status := strings.TrimSpace(item.target.PublishStatus); status == entity.PublishStatusPublished || status == entity.PublishStatusReview {
+				updates["publish_status"] = entity.PublishStatusDraft
 			}
 			if err := s.templateDAO.UpdateFields(ctx, db, item.target.ID, updates); err != nil {
 				return err

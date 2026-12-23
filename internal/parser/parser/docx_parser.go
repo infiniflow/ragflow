@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package parser
 
@@ -32,6 +33,7 @@ var docxExtract = deepdocoffice.OpenAndExtract
 // in cgo-free files (docx_ir.go, docx_postprocess.go, office_table_render.go)
 // so they compile and test without native libraries.
 type DOCXParser struct {
+	wordOptions        wordParserOptions
 	libType            string
 	textOnly           bool
 	RemoveTOC          bool
@@ -48,6 +50,7 @@ func (p *DOCXParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
+	p.wordOptions.configure(setup)
 	if v, ok := setup["remove_toc"].(bool); ok {
 		p.RemoveTOC = v
 	}
@@ -60,6 +63,9 @@ func (p *DOCXParser) ConfigureFromSetup(setup map[string]any) {
 // Embedded images are stored in the run media cache and emitted as media_ref;
 // text-only parsers skip them instead.
 func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := checkWPSLicense(ctx, filename); err != nil {
+		return ParseResult{Err: err}
+	}
 	irJSON, _, _, _, err := docxExtract(data, "docx")
 	if err != nil {
 		if errors.Is(err, deepdocoffice.ErrOfficeCGORequired) {
@@ -76,6 +82,7 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	var sink *officeMediaSink
 	if !p.textOnly {
 		sink = newOfficeMediaSink(ctx, officeMediaFormatDOCX)
+		sink.cellContext = true
 	}
 
 	// The result is built entirely from the structured IR, so an empty IR
@@ -87,31 +94,22 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 		return ParseResult{Err: fmt.Errorf("docx extract: empty IR, cannot build JSON output")}
 	}
 	// office_oxide 0.1.16 exposes the Word paragraph style name (e.g.
-	// "Caption") in the IR "style" field (yfedoseev/office_oxide#455); a
+	// "Caption") in the IR "style" field; a
 	// Caption-styled paragraph is attached to the table that follows it and is
 	// not emitted as a standalone text section. This replaces the temporary
 	// word/document.xml re-parse that the Go parser used before the field
 	// existed.
-	sections := buildDOCXJSONSections(irJSON, sink)
+	irJSON, _ = p.wordOptions.prepareIR(irJSON, data)
+	sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{
+		includeHeaderFooter: !p.RemoveHeaderFooter,
+		removeTOC:           p.RemoveTOC,
+		docxData:            data,
+	})
 	if sink != nil && sink.err != nil {
 		return ParseResult{Err: sink.err}
 	}
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
-	}
-	// remove_header_footer: drop sections whose normalized text
-	// matches a docx header/footer entry (mirrors Python
-	// parser.py:889-891 extract_docx_header_footer_texts +
-	// remove_header_footer_docx_sections).
-	if p.RemoveHeaderFooter {
-		hfTexts := extractDOCXHeaderFooterTexts(data)
-		sections = removeDOCXHeaderFooterSections(sections, hfTexts)
-	}
-	// remove_toc: filter TOC entries using heading outlines
-	// (mirrors Python parser.py:892-893 remove_toc_word).
-	if p.RemoveTOC {
-		outlines := extractDOCXOutlines(irJSON)
-		sections = removeTOCWord(sections, outlines, isEnglishItems(sections, ""))
 	}
 	if len(sections) == 0 {
 		sections = []map[string]any{{"text": "", "doc_type_kwd": "text"}}

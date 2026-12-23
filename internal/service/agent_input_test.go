@@ -1,15 +1,32 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-// SPDX-License-Identifier: Apache-2.0
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
 
 package service
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strconv"
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
@@ -58,16 +75,18 @@ func TestAgentbotCompletionPreservesBooleanBeginInput(t *testing.T) {
 		},
 		"path": []any{"begin", "message"},
 	}
-	makeCanvasWithDSL(t, "canvas-bool", "user-1", "tenant-1", "version-bool", dsl)
 	svc := NewBotService(NewAgentServiceWithOptions(nil, nil, nil))
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
 	for _, value := range []bool{true, false} {
 		t.Run(strconv.FormatBool(value), func(t *testing.T) {
+			canvasID := "canvas-bool-" + strconv.FormatBool(value)
+			makeCanvasWithDSL(t, canvasID, "user-1", "tenant-1", canvasID+"-version", dsl)
 			body := `{"stream":true,"running_hint_text":"正在运行中...🕞","openai-compatible":false,"query":"1","inputs":{"bool":{"name":"bool","optional":false,"options":[],"type":"boolean","value":` + strconv.FormatBool(value) + `}},"files":[],"session_id":null}`
 			var req AgentbotCompletionRequest
 			if err := json.Unmarshal([]byte(body), &req); err != nil {
 				t.Fatal(err)
 			}
-			events, code, err := svc.AgentbotCompletion(serviceTestContext(t, "user-1", "tenant-1"), "canvas-bool", req)
+			events, code, err := svc.AgentbotCompletion(ctx, canvasID, req)
 			if err != nil || code != common.CodeSuccess {
 				t.Fatalf("AgentbotCompletion = (%d, %v)", code, err)
 			}
@@ -78,6 +97,34 @@ func TestAgentbotCompletionPreservesBooleanBeginInput(t *testing.T) {
 			want := strconv.FormatBool(value) + "|1"
 			if len(messages) != 1 || messages[0].Content != want {
 				t.Fatalf("messages = %+v, want content %q", messages, want)
+			}
+			ids, err := dao.NewAPI4ConversationDAO().ListIDsByAgentID(ctx, db, canvasID)
+			if err != nil || len(ids) != 1 {
+				t.Fatalf("session IDs = (%v, %v), want one embed session", ids, err)
+			}
+			sessionID := ids[0]
+			stored, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(ctx, db, sessionID, canvasID)
+			if err != nil || stored == nil || botDerefStr(stored.Name) != "(embed web) 1" {
+				t.Fatalf("saved session = (%+v, %v), want a prefixed title", stored, err)
+			}
+			session, _, err := svc.agentService.GetAgentSession(ctx, canvasID, sessionID, false)
+			if err != nil || !session.IsEmbedWeb() || len(parseAgentSessionMessages(session.Message)) == 0 || botDerefStr(session.Name) != "(embed web) 1" {
+				t.Fatalf("GetAgentSession = (%+v, %v), want persisted embed session", session, err)
+			}
+			if _, err := svc.agentService.RunAgent(ctx, canvasID, sessionID, "", "normal run", nil); !errors.Is(err, errEmbedWebSessionReadOnly) {
+				t.Fatalf("RunAgent = %v, want read-only error", err)
+			}
+			if _, code, err := svc.agentService.DeleteAgentSessionItem(ctx, canvasID, sessionID); code != common.CodeForbidden || !errors.Is(err, errEmbedWebSessionReadOnly) {
+				t.Fatalf("DeleteAgentSessionItem = (%d, %v), want read-only error", code, err)
+			}
+			req.SessionID = sessionID
+			events, code, err = svc.AgentbotCompletion(ctx, canvasID, req)
+			if err != nil || code != common.CodeSuccess {
+				t.Fatalf("resume embed = (%d, %v)", code, err)
+			}
+			_, _, errs, _, done = drainAgentEvents(t, events)
+			if len(errs) != 0 || !done {
+				t.Fatalf("resume embed: errors=%+v done=%v", errs, done)
 			}
 		})
 	}

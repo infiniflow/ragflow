@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -7,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
@@ -405,7 +422,7 @@ func spreadsheetText(res ParseResult) string {
 }
 
 // spreadsheetHeaderText returns the leading <table> item's header labels
-// joined by "; " — the rendered <th> cells of its first <tr> — or "" when no
+// joined by "; " from its last header row, or "" when no
 // table item exists.
 func spreadsheetHeaderText(res ParseResult) string {
 	for _, item := range ItemsToMaps(res.JSON) {
@@ -413,7 +430,7 @@ func spreadsheetHeaderText(res ParseResult) string {
 		if !ok {
 			continue
 		}
-		text := tableutil.RenderTableHTML(td)
+		text := tableutil.RenderTableHTML(&entity.TableData{Grid: td.Grid[td.HeaderRows-1 : td.HeaderRows], HeaderRows: 1})
 		row := text
 		if i := strings.Index(row, "<tr>"); i >= 0 {
 			row = row[i+len("<tr>"):]
@@ -712,8 +729,7 @@ func TestXLSXParser_MergedHeaderDownIntoDataUntouched(t *testing.T) {
 }
 
 // TestXLSXParserHeaderBelowMergedTitle asserts a merged title that starts
-// above the detected header and crosses it is materialized into the header
-// cell instead of being lost after the header row is reordered to the front.
+// above the detected header retains its origin and span in worksheet order.
 func TestXLSXParserHeaderBelowMergedTitle(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "Title")
@@ -731,7 +747,7 @@ func TestXLSXParserHeaderBelowMergedTitle(t *testing.T) {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
 	text := spreadsheetText(res)
-	if !strings.Contains(text, "<th>Title</th><th>Name</th><th>Value</th>") {
+	if !strings.Contains(text, `<th rowspan="3">Title</th>`) || !strings.Contains(text, "<th>Name</th><th>Value</th>") {
 		t.Fatalf("merged title above the header was lost:\n%s", text)
 	}
 	td := res.JSON[0].ToMap()["table"].(*entity.TableData)
@@ -815,27 +831,6 @@ func TestXLSXParserHeaderSpanClampedPerSegment(t *testing.T) {
 	}
 }
 
-// TestMaterializeDetachedMergesCapsWidth asserts a crafted far merge that
-// crosses the header cannot allocate one cell per worksheet column.
-func TestMaterializeDetachedMergesCapsWidth(t *testing.T) {
-	rows := map[int][]string{
-		1: {"Title"},
-		2: {},
-		3: {"", "Name"},
-	}
-	ranges := []mergeRange{{sr: 1, sc: 1, er: 3, ec: 16384}}
-	kept := materializeDetachedMerges(rows, 3, ranges)
-	if len(kept) != 0 {
-		t.Fatalf("detached merge left geometry: %v", kept)
-	}
-	if len(rows[3]) != maxMergeExtentCols {
-		t.Fatalf("header width = %d, want capped at %d", len(rows[3]), maxMergeExtentCols)
-	}
-	if rows[3][0] != "Title" || rows[3][1] != "Name" {
-		t.Fatalf("header cells = %q, want Title/Name", rows[3][:2])
-	}
-}
-
 // TestXLSXParser_StripsInvisibleFormatChars asserts zero-width format
 // characters around cell text are removed, so labels wrapped in U+200C match
 // their clean form in search text.
@@ -857,6 +852,29 @@ func TestXLSXParser_StripsInvisibleFormatChars(t *testing.T) {
 	}
 	if !strings.Contains(text, "<tr><td>G1</td><td>x</td></tr>") {
 		t.Fatalf("want cleaned cell text, got:\n%s", text)
+	}
+}
+
+// Excel's built-in short date formats (numFmtId 14 and 22) follow the
+// reader's locale, and excelize falls back to "mm-dd-yy". A date cell must
+// reach the index with its four-digit year in an unambiguous order.
+func TestXLSXParser_BuiltInShortDateUsesISOOrder(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Invoice date")
+		mustSetCell(t, f, "Sheet1", "B1", "Posted")
+		mustSetCell(t, f, "Sheet1", "A2", time.Date(2024, 3, 5, 0, 0, 0, 0, time.UTC))
+		mustSetCell(t, f, "Sheet1", "B2", time.Date(2024, 3, 5, 13, 45, 0, 0, time.UTC))
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 14}))
+		mustSetCellStyle(t, f, "Sheet1", "B2", "B2", mustNewStyle(t, f, &excelize.Style{NumFmt: 22}))
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "t.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<tr><td>2024-03-05</td><td>2024-03-05 13:45</td></tr>") {
+		t.Fatalf("want ISO short dates, got:\n%s", text)
 	}
 }
 
@@ -975,7 +993,7 @@ func TestDetectHeaderRow_Lightweight(t *testing.T) {
 	if !strings.Contains(spreadsheetText(res), "<th>Item</th><th>Count</th>") {
 		t.Fatalf("want row-2 header detected, got:\n%s", spreadsheetText(res))
 	}
-	if strings.Contains(spreadsheetText(res), "<th>100</th><th>200</th>") {
+	if spreadsheetHeaderText(res) != "Item; Count" {
 		t.Fatalf("numeric row 1 must not be the header:\n%s", spreadsheetText(res))
 	}
 }
@@ -1253,7 +1271,7 @@ func TestDetectHeaderRow_FourColumnForm(t *testing.T) {
 	if !strings.Contains(text, "<th>Name</th><th>Unit</th><th>Qty</th><th>Cost</th>") {
 		t.Fatalf("four-column form must select row 5 header:\n%s", text)
 	}
-	if strings.Contains(text, "<th>Label</th><th>Value</th>") {
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Label; Value") {
 		t.Fatalf("narrow metadata row must not be promoted to header:\n%s", text)
 	}
 }
@@ -1294,7 +1312,7 @@ func TestDetectHeaderRow_ShortFormSheet(t *testing.T) {
 	if !strings.Contains(text, "<th>Kód</th><th>Popis</th><th>Množstvo</th><th>Cena</th>") {
 		t.Fatalf("short form must select the row-6 header:\n%s", text)
 	}
-	if strings.Contains(text, "<th>Label</th><th>Value</th>") {
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Label; Value") {
 		t.Fatalf("metadata row must not be promoted to header:\n%s", text)
 	}
 }
@@ -1338,7 +1356,7 @@ func TestDetectHeaderRow_RecoveryStartsAfterCandidate(t *testing.T) {
 	if !strings.Contains(text, "<th>Col1</th>") {
 		t.Fatalf("recovery must find the header below the deferred candidate:\n%s", text)
 	}
-	if strings.Contains(text, "<th>Section</th>") {
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Section;") {
 		t.Fatalf("title row above the deferred candidate must not be promoted:\n%s", text)
 	}
 }
@@ -1530,7 +1548,7 @@ func TestDetectHeaderRow_TitlePlusInvisibleFillHeader(t *testing.T) {
 	if !strings.Contains(text, "<th>Name</th><th>Category</th>") {
 		t.Fatalf("title stub must yield to the first text-majority row:\n%s", text)
 	}
-	if strings.Contains(text, "<th>Report Title</th>") {
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Report Title") {
 		t.Fatalf("a lone title cell must not be treated as the header:\n%s", text)
 	}
 }
@@ -1695,5 +1713,100 @@ func TestDetectHeaderRow_MergedHeaderBelowMetadata(t *testing.T) {
 				t.Fatalf("first data row must not be promoted to header:\n%s", text)
 			}
 		})
+	}
+}
+
+func TestAxisToRCAbsoluteReferences(t *testing.T) {
+	cases := []struct {
+		axis     string
+		row, col int
+	}{
+		{"A1", 1, 1},
+		{"$A$1", 1, 1},
+		{"$B2", 2, 2},
+		{"A$5", 5, 1},
+		{"$AA$10", 10, 27},
+		{"$XFD$1048576", 1_048_576, 16_384},
+	}
+	for _, tc := range cases {
+		row, col := axisToRC(tc.axis)
+		if row != tc.row || col != tc.col {
+			t.Errorf("axisToRC(%q) = (%d, %d), want (%d, %d)", tc.axis, row, col, tc.row, tc.col)
+		}
+	}
+	if got := rangeTopRow("$A$5:$D$20"); got != 5 {
+		t.Errorf("rangeTopRow(%q) = %d, want 5", "$A$5:$D$20", got)
+	}
+	for _, axis := range []string{
+		"A$$1",
+		"$A$$1",
+		"A$1$",
+		"$A1$",
+		"A $1",
+		"A0",
+		"$A$0",
+		"XFE2",
+		"A1048577",
+		"ZZZZZZZZZZZZZZZZZZZZ1",
+	} {
+		if row, col := axisToRC(axis); row != 0 || col != 0 {
+			t.Errorf("axisToRC(%q) = (%d, %d), want malformed", axis, row, col)
+		}
+	}
+}
+
+func TestXLSXParserPreservesTitleBeforeHeader(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "角色岗位对照表")
+		mustMergeCell(t, f, "Sheet1", "A1", "C1")
+		for i, value := range []string{"序号", "流程中角色", "对应岗位"} {
+			mustSetCell(t, f, "Sheet1", cellAxis(2, i+1), value)
+		}
+		mustSetCell(t, f, "Sheet1", "A3", "1")
+		mustSetCell(t, f, "Sheet1", "B3", "销售代表")
+		mustSetCell(t, f, "Sheet1", "C3", "销售经理")
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "roles.xlsx", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	item := res.JSON[0].ToMap()
+	td := item["table"].(*entity.TableData)
+	if td.Grid[0][0].Text != "角色岗位对照表" || td.Grid[1][0].Text != "序号" || td.Grid[2][1].Text != "销售代表" {
+		t.Fatalf("worksheet rows reordered: %+v", td.Grid)
+	}
+	if td.Grid[0][0].ColSpan != 3 {
+		t.Fatalf("title lost merge: %+v", td.Grid[0])
+	}
+	for i, pos := range item["positions"].([][]float64) {
+		if pos[1] != float64(i+1) {
+			t.Fatalf("position %d = %v", i, pos)
+		}
+	}
+}
+
+func TestDetectHeaderRow_TableRangeMustFitRows(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	records := [][]string{{"Name", "Count"}, {"Alice", "1"}, {"Bob", "2"}}
+	tables := []excelize.Table{{Range: "$A$2:$B$3"}}
+	if got := detectHeaderRow(f, "Sheet1", records, tables, nil); got != 2 {
+		t.Fatalf("valid table top row: got %d, want 2", got)
+	}
+
+	tables[0].Range = "$A$5:$B$8"
+	if got := detectHeaderRow(f, "Sheet1", records, tables, nil); got != 1 {
+		t.Fatalf("out-of-range table top row: got %d, want fallback 1", got)
+	}
+}
+
+func TestCanonicalTableCapsMergedTitleWidth(t *testing.T) {
+	td := buildCanonicalTable(3, []string{"", "Name"}, []spreadsheetSegmentRow{
+		{rowNum: 1, cells: []string{"Title"}},
+		{rowNum: 2},
+	}, []mergeRange{{sr: 1, sc: 1, er: 3, ec: 16384}}, "Sheet1")
+	if len(td.Grid[0]) > 1000 || td.Grid[0][0].Text != "Title" || td.Grid[0][0].RowSpan != 3 {
+		t.Fatalf("merged title lost geometry or exceeded HTML span limit: %+v", td.Grid[0])
 	}
 }

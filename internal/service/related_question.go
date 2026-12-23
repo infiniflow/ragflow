@@ -21,12 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/permission"
 	"ragflow/internal/rag/prompts"
 )
 
@@ -45,8 +46,8 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 			return nil, err
 		}
 	}
-	modelCtx := permission.WithTenantID(ctx, tenantID)
 	modelID, _ := searchConfig["chat_id"].(string)
+	chatRef := &ChatModelRef{TenantID: tenantID, Ref: strings.TrimSpace(modelID), Factory: modelFactory}
 	prompt, err := (prompts.EmbeddedPromptLoader{}).Load("related_question")
 	if err != nil {
 		return nil, err
@@ -55,20 +56,18 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 		{Role: "system", Content: prompt},
 		{Role: "user", Content: "\nKeywords: " + question + "\nRelated search terms:\n    "},
 	}
-	var chatModel *modelModule.ChatModel
-	if modelID == "" {
-		chatModel, err = modelFactory.NewDefaultChatModel(modelCtx)
+	// Group failover: a gp- reference whose member fails the generation call
+	// flips inactive and retries on the next member.
+	var response *modelModule.ChatResponse
+	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
+		response = r
+		return callErr
+	})
+	if err != nil {
 		if errors.Is(err, ErrNoDefaultModel) {
 			return nil, fmt.Errorf("no chat model configured")
 		}
-	} else {
-		chatModel, err = modelFactory.NewChatModel(modelCtx, modelID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	response, err := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
-	if err != nil {
 		return nil, err
 	}
 	if response != nil && response.Answer != nil {
@@ -165,34 +164,22 @@ func relatedQuestionsConfig(searchConfig map[string]interface{}) *modelModule.Ch
 }
 
 func intFromRelatedQuestionConfig(value interface{}) (int, bool) {
-	switch v := value.(type) {
-	case int:
-		return v, true
-	case int64:
-		return int(v), true
-	case float64:
-		return int(v), true
-	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			return int(n), true
-		}
+	if n, ok := value.(json.Number); ok {
+		v, err := n.Int64()
+		return int(v), err == nil
 	}
-	return 0, false
+	return common.ToIntNum(value)
 }
 
 func floatFromRelatedQuestionConfig(value interface{}) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case json.Number:
-		if n, err := v.Float64(); err == nil {
-			return n, true
+	// Keep the pre-convergence contract: native numeric kinds and json.Number
+	// only. common.ToFloat also parses strings, and non-finite values must not
+	// reach the LLM request body (json.Marshal rejects them).
+	switch value.(type) {
+	case float64, float32, int, int64, json.Number:
+		f, ok := common.ToFloat(value)
+		if ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
 		}
 	}
 	return 0, false

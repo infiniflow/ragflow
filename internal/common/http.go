@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
 const (
@@ -89,14 +88,15 @@ func getMaxConfiguredBytes(envName, fallbackEnvName string, defaultBytes int64) 
 }
 
 var (
-	ssrfHTTPClient       = sync.OnceValue(newSSRFHTTPClient)
-	schemeSafeHTTPClient = sync.OnceValue(newSchemeSafeHTTPClient)
+	ssrfHTTPClient               = sync.OnceValue(newSSRFHTTPClient)
+	schemeSafeHTTPClient         = sync.OnceValue(newSchemeSafeHTTPClient)
+	schemeSafeLongCallHTTPClient = sync.OnceValue(newSchemeSafeLongCallHTTPClient)
 )
 
-// llmHTTPResponseHeaderTimeout lets a deployment shorten the wait for response
+// ProviderResponseHeaderTimeout lets a deployment shorten the wait for response
 // headers, which is what a hung provider endpoint spends on every retry. Each
 // client keeps its own default while the override is unset.
-func llmHTTPResponseHeaderTimeout(def time.Duration) time.Duration {
+func ProviderResponseHeaderTimeout(def time.Duration) time.Duration {
 	return getEnvDuration(EnvLLMHTTPResponseHeaderTimeout, def)
 }
 
@@ -115,7 +115,7 @@ func newSSRFHTTPClient() *http.Client {
 	t.MaxIdleConnsPerHost = 10
 	t.IdleConnTimeout = 90 * time.Second
 	t.DisableCompression = false
-	t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
+	t.ResponseHeaderTimeout = ProviderResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
 	t.TLSHandshakeTimeout = 30 * time.Second
 
 	var rt http.RoundTripper = t
@@ -129,6 +129,22 @@ func GetSchemeSafeHTTPClient() *http.Client {
 }
 
 func newSchemeSafeHTTPClient() *http.Client {
+	return buildSchemeSafeHTTPClient(ProviderResponseHeaderTimeout(schemeSafeResponseHeaderTimeoutDefault))
+}
+
+// GetSchemeSafeLongCallHTTPClient returns the scheme-safe client for endpoints
+// that answer only when the work is done, such as a synchronous OCR parse. It
+// sets no response-header timeout and ignores LLM_HTTP_RESPONSE_HEADER_TIMEOUT,
+// so every request must carry a context deadline.
+func GetSchemeSafeLongCallHTTPClient() *http.Client {
+	return schemeSafeLongCallHTTPClient()
+}
+
+func newSchemeSafeLongCallHTTPClient() *http.Client {
+	return buildSchemeSafeHTTPClient(0)
+}
+
+func buildSchemeSafeHTTPClient(responseHeaderTimeout time.Duration) *http.Client {
 	var t *http.Transport
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		t = dt.Clone()
@@ -139,7 +155,7 @@ func newSchemeSafeHTTPClient() *http.Client {
 	t.MaxIdleConnsPerHost = 500
 	t.IdleConnTimeout = 90 * time.Second
 	t.DisableCompression = false
-	t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(schemeSafeResponseHeaderTimeoutDefault)
+	t.ResponseHeaderTimeout = responseHeaderTimeout
 	t.TLSHandshakeTimeout = 30 * time.Second
 
 	var rt http.RoundTripper = t
@@ -148,104 +164,52 @@ func newSchemeSafeHTTPClient() *http.Client {
 	return &http.Client{Transport: rt}
 }
 
-// providerStreamLogThreshold / providerCallLogThreshold are the durations past
-// which a provider call's timings are reported without LLM_DEBUG. A streaming
-// answer is reported earlier because it is the one the user waits on.
-const (
-	providerStreamLogThreshold = 5 * time.Second
-	providerCallLogThreshold   = 30 * time.Second
-)
-
-// NewProviderLoggingTransport wraps base with provider timing and LLM_DEBUG payload logging.
+// NewProviderLoggingTransport wraps base with provider payload and timing logging
+// when LLM_DEBUG is enabled. Otherwise it returns base directly.
 // A nil base uses http.DefaultTransport.
 func NewProviderLoggingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	// Always installed: LLM_DEBUG decides whether payloads are logged, not whether
-	// timings are collected — first-token only exists while the call is in flight.
-	return &providerLoggingTransport{base: base, now: time.Now, debug: IsLLMDebugEnabled()}
+	if !IsLLMDebugEnabled() {
+		return base
+	}
+	return &providerLoggingTransport{base: base, now: time.Now}
 }
 
 type providerLoggingTransport struct {
-	base  http.RoundTripper
-	now   func() time.Time
-	debug bool
+	base http.RoundTripper
+	now  func() time.Time
 }
 
 func (t *providerLoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	providerURL := redactProviderURL(req.URL)
-	logPayload := ""
-	if t.debug {
-		payload, err := readAndRestoreRequestBody(req)
-		if err != nil {
-			return nil, err
-		}
-		logPayload = redactProviderBody(payload)
+	payload, err := readAndRestoreRequestBody(req)
+	if err != nil {
+		return nil, err
 	}
+	logPayload := redactProviderBody(payload)
 
 	startedAt := t.now()
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		if t.debug {
-			logProviderCall(providerURL, logPayload, 0, "", t.now().Sub(startedAt), 0, err)
-		}
+		logProviderCall(providerURL, logPayload, 0, "", t.now().Sub(startedAt), 0, err)
 		return nil, err
 	}
 	if resp.Body == nil {
-		if t.debug {
-			logProviderCall(providerURL, logPayload, resp.StatusCode, "", t.now().Sub(startedAt), 0, nil)
-		}
+		logProviderCall(providerURL, logPayload, resp.StatusCode, "", t.now().Sub(startedAt), 0, nil)
 		return resp, nil
 	}
 
-	summary := providerCallTiming{
-		url:       providerURL,
-		status:    resp.StatusCode,
-		streaming: strings.Contains(resp.Header.Get("Content-Type"), "event-stream"),
-	}
 	resp.Body = &providerResponseBody{
 		ReadCloser: resp.Body,
 		startedAt:  startedAt,
 		now:        t.now,
-		capture:    t.debug,
 		log: func(body []byte, took, firstToken time.Duration) {
-			if t.debug {
-				logProviderCall(providerURL, logPayload, resp.StatusCode, redactProviderBody(body), took, firstToken, nil)
-				return
-			}
-			summary.report(took, firstToken)
+			logProviderCall(providerURL, logPayload, resp.StatusCode, redactProviderBody(body), took, firstToken, nil)
 		},
 	}
 	return resp, nil
-}
-
-// providerCallTiming describes one provider call worth reporting.
-type providerCallTiming struct {
-	url       string
-	status    int
-	streaming bool
-}
-
-// report logs the call once it is slow enough to be worth explaining. firstToken
-// is queueing, connection setup and prefill; the rest is generation — or a
-// consumer stalling the stream, which shows as a large took next to a small
-// firstToken.
-func (p providerCallTiming) report(took, firstToken time.Duration) {
-	limit := providerCallLogThreshold
-	if p.streaming {
-		limit = providerStreamLogThreshold
-	}
-	if took < limit {
-		return
-	}
-	Info("Provider call",
-		zap.String("url", p.url),
-		zap.Int("status", p.status),
-		zap.Bool("streaming", p.streaming),
-		zap.Duration("took", took),
-		zap.Duration("firstToken", firstToken),
-		zap.Duration("afterFirstToken", took-firstToken))
 }
 
 // providerResponseBody captures bytes while callers consume them, preserving
@@ -258,7 +222,6 @@ type providerResponseBody struct {
 	firstToken time.Duration
 	firstOnce  sync.Once
 	logOnce    sync.Once
-	capture    bool
 	log        func([]byte, time.Duration, time.Duration)
 }
 
@@ -268,9 +231,7 @@ func (b *providerResponseBody) Read(p []byte) (int, error) {
 		b.firstOnce.Do(func() {
 			b.firstToken = b.now().Sub(b.startedAt)
 		})
-		if b.capture {
-			_, _ = b.body.Write(p[:n])
-		}
+		_, _ = b.body.Write(p[:n])
 	}
 	if err == io.EOF {
 		b.writeLogOnce()
@@ -438,7 +399,7 @@ func logProviderCall(providerURL, payload string, statusCode int, responseBody s
 	if err != nil {
 		response += " error=" + err.Error()
 	}
-	LogRequestResponseInfo(request, response, err == nil && statusCode >= 200 && statusCode < 300)
+	logRequestResponseWarn(request, response, err == nil && statusCode >= 200 && statusCode < 300)
 }
 
 // schemeSafeTransport wraps an http.RoundTripper so every outgoing request is
@@ -508,6 +469,22 @@ var AssertURLSafe = func(rawURL string) (hostname, resolvedIP string, err error)
 	return assertURLSafe(rawURL, LookupHost)
 }
 
+// NonPublicAddressError is the guard's refusal of a URL that resolves to an
+// address which is not publicly routable.
+//
+// It is a type rather than only a message because the caller's advice differs
+// by cause: a rejected private address means the deployment forbids dialling it
+// (nothing is wrong with the endpoint), while any other failure means the
+// endpoint itself did not answer. Matching on message text made that
+// distinction depend on wording.
+type NonPublicAddressError struct {
+	Address string
+}
+
+func (e *NonPublicAddressError) Error() string {
+	return fmt.Sprintf("URL resolves to a non-public address (%s), which is not allowed", e.Address)
+}
+
 // AssertURLSafeWithContext validates every resolved address while allowing
 // cancellation and deadlines to interrupt DNS resolution.
 var AssertURLSafeWithContext = func(ctx context.Context, rawURL string) (hostname, resolvedIP string, err error) {
@@ -548,8 +525,8 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 		if ip == nil {
 			return "", "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
 		}
-		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
-			return "", "", fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
+		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
+			return "", "", &NonPublicAddressError{Address: ip.String()}
 		}
 		if resolvedIP == "" {
 			resolvedIP = ip.String()
@@ -567,8 +544,7 @@ func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostna
 // to an internal address between validation and the TCP connect.
 //
 // Used by host-based data sources (IMAP/MySQL/PostgreSQL) and by the ExeSQL /
-// test_db_connection host guards, mirroring common/ssrf_guard.py:
-// assert_host_is_safe.
+// test_db_connection host guards.
 var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -577,7 +553,7 @@ var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 
 	allowAny := allowAnyHost()
 	if ip := net.ParseIP(host); ip != nil {
-		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
+		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
 			return "", fmt.Errorf("host is not a public address (%s), which is not allowed", ip.String())
 		}
 		return ip.String(), nil
@@ -596,7 +572,7 @@ var AssertHostSafe = func(host string) (resolvedIP string, err error) {
 		if ip == nil {
 			return "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, host)
 		}
-		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
+		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
 			return "", fmt.Errorf("hostname '%s' resolves to a non-public address (%s), which is not allowed", host, ip.String())
 		}
 		if resolvedIP == "" {
@@ -616,11 +592,11 @@ func effectiveIP(ip net.IP) net.IP {
 	return ip
 }
 
-// isGlobalIP mirrors Python's ipaddress.IPv*Address.is_global: an address is
-// global if it is none of {unspecified, loopback, multicast, link-local,
+// IsGlobalIP reports address routability without consulting ALLOW_ANY_HOST.
+// An address is global if it is none of {unspecified, loopback, multicast, link-local,
 // private (including CGNAT and IPv6 ULA), benchmarking, documentation,
 // reserved}.
-func isGlobalIP(ip net.IP) bool {
+func IsGlobalIP(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsPrivate() {
 		return false
 	}
@@ -668,7 +644,7 @@ func isGlobalIP(ip net.IP) bool {
 		// an arbitrary IPv4 address that none of the checks above look at. Unwrap
 		// and re-check it so 2002:7f00:1::1 is treated as 127.0.0.1.
 		for _, inner := range embeddedIPv4(v6) {
-			if !isGlobalIP(inner) {
+			if !IsGlobalIP(inner) {
 				return false
 			}
 		}
@@ -731,7 +707,7 @@ func ParseRequestIntPositive(c *gin.Context, parameter, parameterName string, de
 	}
 
 	if parameterInt < 0 {
-		return defaultValue, fmt.Errorf("%w: %s must be a positive integer or zero", err, parameterName)
+		return defaultValue, fmt.Errorf("%s must be a positive integer or zero", parameterName)
 	}
 	return parameterInt, nil
 }

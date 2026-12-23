@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package mindmap implements the "mindmap" variant of KnowledgeCompiler,
 // mirroring MindMapExtractor: the source chunks are packed into
 // token-budget batches; each batch gets one LLM call (system = the rendered
@@ -6,8 +22,8 @@
 // and shaped into the {"id","children"} mind-map tree. The tree emits as one
 // product per node with parent links.
 //
-// Per PORT_PLAN.md the Markdown source is the LLM's reply, NOT the source
-// document Markdown, so the Parser component is not reused.
+// The Markdown source is the LLM's reply, not the source document Markdown,
+// so the Parser component is not reused.
 package mindmap
 
 import (
@@ -17,6 +33,7 @@ import (
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/utility"
 )
@@ -70,7 +87,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	batches := packMindmapBatches(inputs.Chunks, deps.Tokenizer)
 	results := make([]mindmapBatchResult, len(batches))
 	jobs := make([]func() error, 0, len(batches))
-	generated := deps.Progress.Sub(0, 3).Counter(ctx, len(batches))
+	generated := deps.Progress.Sub(0, 3).WithPhase("batch:generate").Counter(ctx, len(batches))
 	for i, batch := range batches {
 		i, batch := i, batch
 		jobs = append(jobs, func() error {
@@ -148,8 +165,8 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 }
 
 // treeToProducts flattens the shaped mind-map tree into entity/relation Products
-// so mindmap participates in dataset-level merge exactly like graph (plan §1.2,
-// aligning with dataset_structure_merger which merges
+// so mindmap participates in dataset-level merge exactly like graph (aligning
+// with dataset_structure_merger, which merges
 // knowledge_graph_kwd IN {entity,relation} rows for structure_mindmap too).
 //
 // Mapping:
@@ -163,7 +180,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 //
 // The entity/relation discriminator is carried in Meta["kind"] so the consumer's
 // mergeStructureDataset buckets entities by (name,type) and relations by
-// (from,type,to), matching graph/timeline.
+// (from,type,to), matching graph.
 func treeToProducts(tenantID, docID string, root *utility.Node, fallbackSourceChunkIDs []string) []common.Product {
 	var out []common.Product
 	if root == nil || root.ID == "" {
@@ -399,19 +416,8 @@ func mergeMindmapBatchResults(results []mindmapBatchResult) *utility.Node {
 }
 
 func mergeMindmapIDs(left, right []string) []string {
-	seen := make(map[string]struct{}, len(left)+len(right))
-	merged := make([]string, 0, len(left)+len(right))
-	for _, ids := range [][]string{left, right} {
-		for _, id := range ids {
-			if id != "" {
-				if _, ok := seen[id]; !ok {
-					seen[id] = struct{}{}
-					merged = append(merged, id)
-				}
-			}
-		}
-	}
-	return merged
+	merged := appcommon.AppendUnique(make([]string, 0, len(left)+len(right)), left)
+	return appcommon.AppendUnique(merged, right)
 }
 
 // payloadJSON serializes the graph payload stored in content_with_weight.

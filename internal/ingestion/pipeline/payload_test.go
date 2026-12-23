@@ -31,13 +31,6 @@ func TestExtractPayload(t *testing.T) {
 		want    map[string]any
 	}{
 		{
-			name:   "output_format key present → return output as-is",
-			dsl:    `{}`,
-			output: map[string]any{"output_format": "x", "data": 1},
-			wantOK: true,
-			want:   map[string]any{"output_format": "x", "data": 1},
-		},
-		{
 			name:   "nil output → nil, nil",
 			dsl:    `{}`,
 			wantOK: true,
@@ -93,13 +86,6 @@ func TestExtractPayload(t *testing.T) {
 			dsl:     `{"components":{"c1":{"downstream":null}}}`,
 			output:  map[string]any{"c1": "not-a-map"},
 			wantErr: "missing terminal payload",
-		},
-		{
-			name:   "output_format takes priority over terminal extraction",
-			dsl:    `{"components":{"c1":{"downstream":null}}}`,
-			output: map[string]any{"output_format": "markdown", "text": "content"},
-			wantOK: true,
-			want:   map[string]any{"output_format": "markdown", "text": "content"},
 		},
 	}
 

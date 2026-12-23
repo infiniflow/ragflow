@@ -37,6 +37,10 @@ func RegisterEEProtectedRouter(_ *gin.RouterGroup, _ *Router) {}
 // edition.
 func RegisterEEAuthRouter(_ *gin.RouterGroup, _ *Router) {}
 
+// RegisterEEMonitorRouter registers no monitoring routes in the community
+// edition.
+func RegisterEEMonitorRouter(_ *gin.Engine, _ *Router) {}
+
 // allowAll is the community gate for a feature toggle: every request passes.
 func allowAll() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -50,3 +54,7 @@ func ToggleSearch() gin.HandlerFunc  { return allowAll() }
 func ToggleFile() gin.HandlerFunc    { return allowAll() }
 func ToggleMemory() gin.HandlerFunc  { return allowAll() }
 func ToggleModel() gin.HandlerFunc   { return allowAll() }
+
+// registerWikiPageVersionRoutesEE registers no wiki page history routes in the
+// community edition: the feature is enterprise-only.
+func registerWikiPageVersionRoutesEE(_ *gin.RouterGroup) {}

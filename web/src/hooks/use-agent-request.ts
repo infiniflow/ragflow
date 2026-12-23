@@ -18,9 +18,12 @@ import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
 import { AgentCategory, AgentGlobals } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
+import { builtinParserOptions } from '@/hooks/use-parser-options';
 import {
   AgentListItem,
   DSL,
@@ -35,10 +38,12 @@ import {
   ITraceData,
   IWebhookTrace,
 } from '@/interfaces/database/agent';
+
 import { IAgentWebhookTraceRequest } from '@/interfaces/request/agent';
 import i18n from '@/locales/config';
 import { IInputs } from '@/pages/agent/interface';
 import { useGetSharedChatSearchParams } from '@/pages/next-chats/hooks/use-send-shared-message';
+
 import agentService, {
   createAgentSession,
   deleteAgentSession,
@@ -56,11 +61,18 @@ import agentService, {
   uploadAgentFile,
 } from '@/services/agent-service';
 import { buildMessageListWithUuid } from '@/utils/chat';
+import { normalizeAgentTemplates } from '@/utils/agent-template';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { get, isEmpty, set } from 'lodash';
-import { useCallback, useState } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
+import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { useParams, useSearchParams } from 'react-router';
 import {
   useGetPaginationWithRouter,
@@ -92,7 +104,6 @@ export const enum AgentApiAction {
   FetchExternalAgentInputs = 'fetchExternalAgentInputs',
   SetAgentSetting = 'setAgentSetting',
   FetchPrompt = 'fetchPrompt',
-  CancelDataflow = 'cancelDataflow',
   CancelCanvas = 'cancelCanvas',
   FetchWebhookTrace = 'fetchWebhookTrace',
   CreateWebhookCredential = 'createWebhookCredential',
@@ -128,6 +139,12 @@ export const AgentKeys = {
       ? ([AgentApiAction.FetchAgentListByPage] as const)
       : ([AgentApiAction.FetchAgentListByPage, params] as const),
   all: () => [AgentApiAction.FetchAllAgentList] as const,
+  // Paginated picker list; shares the list/detail prefixes so the existing
+  // invalidations refresh it.
+  listPage: (keywords: string) =>
+    [AgentApiAction.FetchAgentListByPage, 'page', keywords] as const,
+  selectDetail: (agentId?: string) =>
+    [AgentApiAction.FetchAgentDetail, 'select', agentId] as const,
   listAll: (canvasCategory?: string) =>
     [AgentApiAction.FetchAgentList, canvasCategory] as const,
   filters: (canvasCategory?: string) =>
@@ -151,17 +168,17 @@ export const AgentKeys = {
 };
 
 export const useFetchAgentTemplates = () => {
-  const { data } = useQuery<IFlowTemplate[]>({
+  const { data, isFetching: loading } = useQuery<IFlowTemplate[]>({
     queryKey: AgentKeys.templates(),
     initialData: [],
     queryFn: async () => {
       const { data } = await agentService.listAgentTemplate();
 
-      return data.data;
+      return normalizeAgentTemplates(data.data);
     },
   });
 
-  return data;
+  return { data, loading };
 };
 
 const buildAgentListParams = ({
@@ -171,6 +188,7 @@ const buildAgentListParams = ({
   canvasCategory,
   ownerIds,
   tags,
+  permissions,
 }: {
   page: number;
   pageSize: number;
@@ -178,6 +196,7 @@ const buildAgentListParams = ({
   canvasCategory?: string;
   ownerIds?: string[];
   tags?: string[];
+  permissions?: string;
 }) => {
   const params: Record<string, unknown> = {
     page,
@@ -196,9 +215,14 @@ const buildAgentListParams = ({
   if (Array.isArray(tags) && tags.length > 0) {
     params.tags = tags.join(',');
   }
+  if (permissions) {
+    params.permissions = permissions;
+  }
 
   return params;
 };
+
+const PickerPageSize = 30;
 
 export const useFetchAgentListByPage = (canvasCategory?: string) => {
   const { searchString, setSearchString, handleInputChange } =
@@ -217,6 +241,7 @@ export const useFetchAgentListByPage = (canvasCategory?: string) => {
     canvasCategory,
     ownerIds: Array.isArray(owner) ? owner : undefined,
     tags,
+    permissions: getPermissionListParams(filterValue).permissions,
   });
 
   const { data, isFetching: loading } = useQuery<{
@@ -307,6 +332,79 @@ export function useFetchAllAgentList() {
   return { data, loading };
 }
 
+// Agents for pickers and other scroll-loaded views: only agent canvases, one
+// page at a time. Builtin pipelines and compilation groups never appear.
+export const useFetchAgentListInfinite = (keywords: string) => {
+  const { data, fetchNextPage, hasNextPage, isFetching } = useInfiniteQuery<{
+    agents: IFlow[];
+    total: number;
+  }>({
+    queryKey: AgentKeys.listPage(keywords),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const page = pageParam as number;
+      const { data } = await agentService.listAgents(
+        {
+          params: buildAgentListParams({
+            page,
+            pageSize: PickerPageSize,
+            keywords: keywords || undefined,
+            canvasCategory: AgentCategory.AgentCanvas,
+          }),
+        },
+        true,
+      );
+      const canvas = (data?.data?.canvas ?? []) as AgentListItem[];
+      return {
+        agents: canvas.filter((item): item is IFlow => 'title' in item),
+        total: data?.data?.total ?? 0,
+      };
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce(
+        (count, page) => count + page.agents.length,
+        0,
+      );
+      return loaded < lastPage.total ? allPages.length + 1 : undefined;
+    },
+  });
+
+  const agents = useMemo(
+    () => data?.pages.flatMap((page) => page.agents) ?? [],
+    [data],
+  );
+
+  return {
+    agents,
+    total: data?.pages[data.pages.length - 1]?.total ?? 0,
+    hasNextPage,
+    fetchNextPage,
+    isFetching,
+  };
+};
+
+// Resolve an agent by id for callers that only have a stored reference (e.g. a
+// selected value whose list page hasn't loaded).
+export const useFetchAgentById = (id?: string) => {
+  const { data, isFetching } = useQuery<IFlow | undefined>({
+    queryKey: AgentKeys.selectDetail(id),
+    enabled: !!id,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!id) {
+        return undefined;
+      }
+      const { data } = await agentService.getAgent(id);
+      return data?.data;
+    },
+  });
+
+  return { data, isFetching };
+};
+
 export const useUpdateAgentSetting = () => {
   const queryClient = useQueryClient();
 
@@ -381,6 +479,7 @@ export const useFetchAgentTags = (canvasCategory?: string) => {
     queryKey: AgentKeys.tags(canvasCategory),
     initialData: [],
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgentTags(
         {
@@ -821,7 +920,7 @@ export const useFetchCanvasVersionList = (canvasId?: string) => {
   } = useQuery({
     ...canvasVersionListQuery(canvasId),
     gcTime: 0,
-    enabled: !!canvasId,
+    enabled: !IS_DESKTOP_BUILD && !!canvasId,
   });
 
   return { data, loading, isError };
@@ -939,7 +1038,7 @@ export const useUpdateVersion = () => {
 };
 
 // Shared query options for a single canvas version's detail (IFlow, dsl
-// included). Both useFetchVersion (canvas version dialog) and
+// included). Both useFetchVersion (canvas version history page) and
 // useFetchPipelineDslByPipelineId (operator tabs) must cache the same shape
 // under AgentKeys.version so they can share the entry safely.
 const canvasVersionQuery = (agentId?: string, versionId?: string) => ({
@@ -1034,11 +1133,9 @@ export const useFetchSessionsByCanvasId = () => {
     enabled:
       !!canvasId && !isEmpty(tenantInfo) && operatorPermission !== undefined,
     fetchPage: async (params) => {
-      const shouldListAllSessions = operatorPermission !== Permission.Read;
       const { data } = await fetchAgentLogsByCanvasId(canvasId!, {
         ...params,
         include_history: false,
-        ...(shouldListAllSessions ? {} : { exp_user_id: tenantInfo.tenant_id }),
       });
 
       return { total: data?.total ?? 0, items: data?.data ?? [] };
@@ -1125,17 +1222,27 @@ export interface IAgentCategoryFilter {
   count: number;
 }
 
+export interface IAgentPermissionFilter {
+  id: string;
+  count: number;
+}
+
 export const useFetchAgentFilters = (canvasCategory?: string) => {
   const { data, isFetching: loading } = useQuery<{
     filter: {
       owner: IAgentOwnerFilter[];
       canvas_category: IAgentCategoryFilter[];
+      permission?: IAgentPermissionFilter[];
     };
     total: number;
   }>({
     queryKey: AgentKeys.filters(canvasCategory),
-    initialData: { filter: { owner: [], canvas_category: [] }, total: 0 },
+    initialData: {
+      filter: { owner: [], canvas_category: [], permission: [] },
+      total: 0,
+    },
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgents(
         {
@@ -1147,66 +1254,63 @@ export const useFetchAgentFilters = (canvasCategory?: string) => {
         true,
       );
       return (
-        data?.data ?? { filter: { owner: [], canvas_category: [] }, total: 0 }
+        data?.data ?? {
+          filter: { owner: [], canvas_category: [], permission: [] },
+          total: 0,
+        }
       );
     },
   });
 
   return {
-    data: data?.filter ?? { owner: [], canvas_category: [] },
+    data: data?.filter ?? {
+      owner: [],
+      canvas_category: [],
+      permission: [],
+    },
     loading,
   };
 };
 
 export const BuiltinPipelineKeys = {
-  list: (type: string) =>
-    [AgentApiAction.FetchBuiltinPipelineList, type] as const,
+  list: (type: string, accessUserId?: string | null) =>
+    [AgentApiAction.FetchBuiltinPipelineList, type, accessUserId] as const,
   detail: (id: string) =>
     [AgentApiAction.FetchBuiltinPipelineDetail, id] as const,
 };
 
-export const useFetchBuiltinPipelines = () => {
-  const { data, isFetching: loading } = useQuery<IBuiltinPipelineListResponse>({
-    queryKey: BuiltinPipelineKeys.list('builtin'),
+export const useFetchBuiltinPipelines = (requestedAccessUserId?: string) => {
+  const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
+  const accessUserId = requestedAccessUserId ?? contextAccessUserId;
+  const {
+    data,
+    isFetching: loading,
+    isError,
+  } = useQuery<IBuiltinPipelineListResponse>({
+    queryKey: BuiltinPipelineKeys.list('builtin', accessUserId),
+    enabled: accessUserId !== null && accessUserId !== '',
     initialData: { canvas: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
       const { data } = await agentService.listBuiltinPipelines(
-        { params: { type: 'builtin' } },
+        {
+          params: {
+            type: 'builtin',
+            ...(accessUserId ? { access_user_id: accessUserId } : {}),
+          },
+        },
         true,
       );
       return data?.data ?? { canvas: [], total: 0 };
     },
   });
 
-  const options =
-    data?.canvas?.map((item) => ({
-      label: item.title,
-      value: item.id,
-    })) ?? [];
+  // options feeds the parser pickers, so it keeps the parsing family only; the
+  // catalog itself (data.canvas) also lists memory pipelines, which are canvases
+  // a user can open but never a parsing method.
+  const options = builtinParserOptions(data?.canvas);
 
-  return { data, loading, options };
-};
-
-export const useCancelDataflow = () => {
-  const {
-    data,
-    isPending: loading,
-    mutateAsync,
-  } = useMutation({
-    mutationKey: [AgentApiAction.CancelDataflow],
-    mutationFn: async (taskId: string) => {
-      const ret = await agentService.cancelDataflow(taskId);
-      if (ret?.data?.code === 0) {
-        message.success('success');
-      } else {
-        message.error(ret?.data?.message);
-      }
-      return ret?.data?.code;
-    },
-  });
-
-  return { data, loading, cancelDataflow: mutateAsync };
+  return { data, loading, isError, options };
 };
 
 // export const useFetchKnowledgeList = () => {
@@ -1453,6 +1557,7 @@ export function useFetchSessionManually() {
       const { data } = await fetchAgentLogsById(canvasId, sessionId, {
         include_reference: true,
         include_prompt: true,
+        include_dsl: true,
       });
 
       return data?.data;

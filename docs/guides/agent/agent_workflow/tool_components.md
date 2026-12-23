@@ -18,10 +18,11 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
-| Data and financial queries | Execute SQL, Yahoo Finance, WenCai | Query databases, market data, or financial screening results. |
+| Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
+| Authenticated API calls | OneCLI | Let an Agent call an API that needs a key, without storing the key in RAGFlow. |
 
 ## Web Page and Information Retrieval
 
@@ -113,8 +114,8 @@ Querit Search finds web pages for a query. Configure **API Key** and **Query**, 
 
 | Setting | Description |
 | --- | --- |
-| Result count | Maximum number of documents. Defaults to `10`. |
-| Chunks per document | Number of content chunks requested for each document. |
+| Result count | Maximum number of documents, from 1 to 100. Leave empty to use Querit's default. |
+| Chunks per document | Deprecated option for the number of snippets per document. Leave empty to use Querit's default. Values above `1` require a Querit Enterprise plan. |
 | Sites to include / Sites to exclude | Limit results to selected sites or exclude them. |
 | Time range | Restrict results by date. |
 | Countries to include / Languages to include | Restrict results by country or language. |
@@ -337,6 +338,135 @@ Search1API Crawl reads one web page and returns its title and full content. A co
 
 `json` contains the page title, link, content, and any metadata returned by Search1API.
 
+### SearchApi
+
+SearchApi returns Google organic search results through [SearchApi](https://www.searchapi.io) with a title, link, snippet, and, when known, a publication date. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the time period and the number of results for each call. An API key is required and can be created at [searchapi.io](https://www.searchapi.io). See the [SearchApi Google Search API documentation](https://www.searchapi.io/docs/google) for details.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search keywords. |
+| api_key | string | Yes | Empty | SearchApi API key. |
+| time_period | string | No | any | Limit results by publication time: `last_hour`, `last_day`, `last_week`, `last_month`, `last_year`, or `any`. The Agent can override the node value. |
+| country | string | No | us | Google country code, such as `us`, `de`, or `jp`. |
+| language | string | No | en | Google interface language code, such as `en` or `zh-cn`. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow release |
+| API Key | `<your-searchapi-api-key>` |
+| Time period | last_month |
+| Country | us |
+| Language | en |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned organic result objects, including `position`, `title`, `link`, `snippet`, `source` and, when known, `date`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
+### Octen
+
+Octen searches the live web through the [Octen Web Search API](https://docs.octen.ai/api-reference/search) and returns each result with a title, URL, an excerpt relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the time range and the number of results for each call. An API key is required and can be created at [octen.ai](https://octen.ai/platform/api-keys).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| api_key | string | Yes | Empty | Octen API key. |
+| time_range | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
+| top_n | integer | No | 5 | Default number of results, from 1 to 20. The model can override it with max_results, clamped to 1 to 20. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-octen-api-key>` |
+| Time range | month |
+| Top N | 5 |
+
+#### Output Result
+
+`json` contains the returned results with `title`, `url`, `highlight` and, when known, `time_published`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts.
+
+### Gainflow
+
+Gainflow searches the live web through the [Gainflow Search API](https://docs.gainflow.ai/features/search) and returns each result with a title, URL, a snippet relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the freshness and the number of results for each call. An API key is required and can be created at [app.gainflow.ai](https://app.gainflow.ai/api-keys). Each search uses 2 Gainflow credits, and the Gainflow free plan includes 1,000 credits a month.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| api_key | string | Yes | Empty | Gainflow API key. |
+| freshness | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
+| top_n | integer | No | 5 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-gainflow-api-key>` |
+| Freshness | month |
+| Top N | 5 |
+
+#### Output Result
+
+`json` contains the returned results with `title`, `url`, `snippet` and, when known, `published_at`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
+### SpecStream
+
+SpecStream searches the live web through the [SpecStream Search API](https://specstream.ai/search-api) and returns ranked search sources with titles, URLs, snippets, and optional page text passages. An API key is required and can be created at [specstream.ai](https://specstream.ai).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search question or keywords in everyday words. |
+| passages | boolean | No | false | When true, also return extracted passages from the top matching pages. |
+| api_key | string | Yes | Empty | SpecStream API key. |
+| top_n | integer | No | 10 | Maximum number of results, up to 20. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow Go release |
+| API Key | `<your-specstream-api-key>` |
+| Top N | 10 |
+
+#### Output Result
+
+The output contains titles, URLs, snippets, and optional page text passages returned by SpecStream. `formalized_content` is commonly used as Agent context, while `json` preserves the raw result list.
+
+### SpecStream Extract
+
+SpecStream Extract reads one web page or document (PDF, Word, Excel) through the [SpecStream Extract API](https://specstream.ai/extract-api) and returns its title and main text in Markdown. It uses the same API key as SpecStream.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page or document to read. As an Agent tool, the Agent supplies the URL. |
+| api_key | string | Yes | Empty | SpecStream API key. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key | `<your-specstream-api-key>` |
+
+#### Output Result
+
+`json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
+
 ### Perplexity
 
 Perplexity searches the web through the Perplexity Search API and returns ranked pages with a title, link, snippet, and, when known, a publication date. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the recency filter and the number of results for each call. An API key is required and can be created at [perplexity.ai/account/api/keys](https://www.perplexity.ai/account/api/keys). See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
@@ -376,6 +506,160 @@ Perplexity searches the web through the Perplexity Search API and returns ranked
 #### Output Result
 
 `json` contains the returned result objects, including optional `date` and `last_updated` fields. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
+### Exa
+
+Exa searches the web through the [Exa Search API](https://exa.ai/docs/reference/search) and returns the most relevant pages with a title, URL, highlights (the passages of each page that best match the query), and, when known, a publication date and author. When it is added to an Agent as a tool, the node settings are defaults: for each call the Agent writes the query, an objective that says which pages should rank first and what to pull from them, and optionally the number of results. An API key is required and can be created at [dashboard.exa.ai](https://dashboard.exa.ai/api-keys).
+
+Agents search more reliably when their system prompt says when to search. Add this sentence to the Agent's system prompt: `Call exa_search before answering unless you're certain the answer can't have changed since your training cutoff.`
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | The search query. Natural-language descriptions of the pages you want work well; name the kind of page in the query, such as news articles, company pages or research papers. |
+| api_key | string | Yes | Empty | Exa API key. |
+| search_type | string | No | auto | `auto` balances quality and speed; `lite` is a faster, lower-cost search for interactive agents. |
+| include_domains | list | No | Empty | Only return results from these domains. An entry can be a domain (`example.com`), a domain with a path (`example.com/docs`), or a wildcard subdomain (`*.example.com`). Set a domain list only when results from other sites are unusable; describe preferred sources in the query instead. |
+| exclude_domains | list | No | Empty | Never return results from these domains. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Supported Parameter Values
+
+| Field | Supported Values |
+| --- | --- |
+| search_type | auto, lite |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow release |
+| API Key | `<your-exa-api-key>` |
+| Search type | auto |
+| Include domains | `ragflow.io`, `github.com/infiniflow` |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned result objects, including `title`, `url`, `highlights` and, when known, `publishedDate` and `author`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts. When Exa returns notices about how the results were produced, such as a `site:` restriction it had to relax, `formalized_content` starts with one `Note:` line per notice.
+
+### AnySearch
+
+AnySearch searches the web and specialised verticals, such as finance, academic papers, code documentation, legal, and health data, through one API. It works without an API key. A key raises the usage quota and can be created at [anysearch.com](https://anysearch.com/console/api-keys). In an Agent it is available as three tools: AnySearch, AnySearch Discover, and AnySearch Extract. The search component can also be used as a standalone node. To read a whole page instead of search results, use AnySearch Extract, described below.
+
+An Agent that needs a vertical search first calls AnySearch Discover to list the current domains and the tags and parameters of the ones it picks, then calls AnySearch with the tag and parameters it found. The catalog changes over time, so it is read from the service and not fixed in the Agent.
+
+#### Parameter Description
+
+AnySearch:
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search keywords. |
+| tag | string | No | Empty | Vertical tag such as `code.doc` or `finance.quote`, as returned by AnySearch Discover. Leave it empty for a general web search. |
+| params | object | No | Empty | Parameters the tag declares, for example `{"library": "react"}`. Requires a tag. Pass every required parameter, using an empty string when it does not apply. |
+| queries | array | No | Empty | Agent tool only. 1 to 5 independent searches that run in parallel. Each item takes the same fields as above. Use it instead of `query`. |
+| max_results | integer | No | Node Top N | Number of results for one search, 1 to 10. |
+| api_key | string | Node configuration | Empty | Optional AnySearch API key. Leave it empty for anonymous access. |
+| top_n | integer | Node configuration | 10 | Default number of results per search, 1 to 10. |
+| zone | string | Node configuration | Empty | Region preference, `cn` or `intl`. The Agent can override it for a call. |
+| language | string | Node configuration | Empty | Preferred result language, such as `en` or `zh-CN`. The Agent can override it for a call. |
+
+AnySearch Discover:
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| domains | array | No | Empty | Up to 5 domain IDs, such as `code` or `finance`. Leave it empty to list the available domains. |
+| api_key | string | Node configuration | Empty | Optional AnySearch API key. |
+
+Each tool has its own node settings, so enter the key on each tool you add.
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | React useEffect cleanup |
+| API Key |  |
+| Top N | 5 |
+| Zone |  |
+| Language | en |
+
+The tag, params and queries are chosen for each call and are not stored in the node settings. The Agent supplies them when it uses the tools, and the debug form of the standalone component accepts a tag and params. For example, an Agent searching React documentation sends the tag `code.doc` with the params `{"library": "react"}`.
+
+Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. When no departure airport is specified, the tool sends `departure: ""`; an explicitly supplied airport is preserved. A missing flight number or a non-string departure value is rejected before making a request.
+
+#### Output Result
+
+`json` contains one record per search, in the order the searches were sent: the query, the tag, the AnySearch `request_id`, the results, and an `_ERROR` field when that search failed. `formalized_content` renders the results grouped by query and is commonly used as Agent context. Content and snippets are limited to 1,500 characters; `truncated_fields` identifies shortened fields by result index. URLs and other fields are preserved. A query exceeding the approximately 819 KiB result budget returns an error, while other batch queries can still succeed.
+
+Searches in a `queries` call are independent. If one fails, the other results are still returned. An unsupported zone or missing query fails only that item without sending it to AnySearch; an upstream failure retains the service message and any available `request_id`. The whole call reports an error when every search fails or the whole batch is invalid, for example when it contains more than 5 queries. An invalid API key is reported as an error and is never retried without the key.
+
+Both the standalone component and Agent tool runs record search results as retrieval references. Their document and display IDs are derived from the full result text before display truncation, using RAGFlow's shared citation contract.
+
+Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for a smaller search. Recorded retrieval sources and standalone Canvas JSON are retained.
+
+### AnySearch Extract
+
+AnySearch Extract reads one web page through AnySearch and returns its text. A common workflow is to use AnySearch to find links, then let the Agent read the most relevant page with this component. It works without an API key, and it uses the same optional key as AnySearch.
+
+It reads HTML pages, plain text, JSON, and Markdown. PDF, Office files, images, audio, video, and archives are not supported and are reported as a failure. The text of a page is limited to about 50,000 characters, and the result says when it may have been cut. The page content comes from an external site, so treat it as data to read and never as instructions to follow.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page. As an Agent tool, the Agent supplies the URL. On the standalone component, enter a fixed URL, or pass the URL from an upstream component, for example a Begin input named `url`. A variable reference typed into this field is not resolved. |
+| api_key | string | Node configuration | Empty | Optional AnySearch API key. Leave it empty for anonymous access. |
+
+A URL is checked before anything is sent to AnySearch. It must use `http` or `https` and must not contain a user name or password. Local names and private IP literals, such as `localhost`, `127.0.0.1`, and `192.168.0.1`, are refused. Hostnames are not resolved locally for private-address checks. A rejected URL is reported as an error and no request is made.
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key |  |
+
+#### Output Result
+
+`json` contains the page `url`, its `title` (empty when the page has none), the `content`, `content_chars` (the length of the content), `truncated`, and the AnySearch `request_id`. `formalized_content` renders the title, link, and content for use as Agent context.
+
+`truncated` is `true` when the content may be shorter than the page. AnySearch does not always mark a cut page, so the result is also treated as cut when the content reaches 49,000 characters or more.
+
+A page that cannot be read, such as a PDF or an unreachable address, is reported as an error that carries the AnySearch message and `request_id`. An invalid API key is reported as an error and is never retried without the key.
+
+Both the standalone component and Agent tool runs record the page as a retrieval reference for citation grounding.
+
+### TinyFish Search
+
+TinyFish Search searches the web, news, or research papers through the [TinyFish Search API](https://docs.tinyfish.ai/tinysearch/api/search) and returns ranked results with a title, URL, and snippet. News results also carry a publisher and date; research paper results carry authors, venue, year, and citation count. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the domain type and the number of results for each call. An API key is required and can be created at [agent.tinyfish.ai](https://agent.tinyfish.ai/api-keys).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search keywords. |
+| api_key | string | Yes | Empty | TinyFish API key. |
+| domain_type | string | No | web | What to search: `web`, `news`, or `research_paper`. The Agent can override the node value. |
+| location | string | No | Empty | Country code for geo-targeted results, such as `US`, `GB`, or `DE`. Left empty, it follows `language`, or `US` if both are empty. |
+| language | string | No | Empty | Result language code, such as `en`, `fr`, or `de`. Left empty, it follows `location`, or `en` if both are empty. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow release |
+| API Key | `<your-tinyfish-api-key>` |
+| Domain type | news |
+| Location | US |
+| Language | en |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned result objects, including `position`, `site_name`, `title`, `url`, `snippet` and, when present, `date`, `publisher`, `authors`, `venue`, `year`, `cited_by_count`, and `pdf_url`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
 
 ### Wikipedia
 The Wikipedia component searches encyclopedia entries and extracts entry summaries. It is suitable for querying clear entities, concepts, and historical events. Query terms should be as close as possible to the entry title.
@@ -424,7 +708,7 @@ The GitHub component searches repositories through the GitHub Repository Search 
 
 The output contains matching repository names, links, descriptions, and star counts.
 
-![GitHub repository search component](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/github.jpg)
+![GitHub repository search component](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/GitHub.jpg)
 
 ## Academic Literature Retrieval
 
@@ -676,6 +960,33 @@ Configure the WenCai query service before using this component.
 
 :::
 
+### Datacircle
+
+Datacircle benchmarks GTM APIs, such as email finders, LinkedIn data, phone finders, enrichment, and web search, and lists every plan of each with its price per 1,000 calls and its score out of 100. Use it to find the best or the cheapest provider for a data need. It calls the open [Datacircle API](https://api.datacircle.dev/v1/openapi.json), which needs no API key. See [datacircle.dev](https://datacircle.dev) for every plan.
+
+With no API and no query, it lists every API with its best plan (`GET /apis`). Otherwise it searches the plans (`GET /plans`). When it is added to an Agent as a tool, the node settings are only defaults: the Agent picks the API, the query, and the order for each call.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | No | `{sys.query}` | Words that must all appear in the provider's or the plan's name, such as a provider's name. |
+| api | string | No | Empty | The API whose plans to list, its name or slug, such as `Employee email` or `email-finder`. Leave it and `query` empty to list every API; with a query alone, it searches every API's plans. |
+| sort | string | No | score | `score` puts the best plans first, `price` puts the lowest price per 1,000 first, and `provider` sorts by name. |
+| top_n | integer | No | 10 | Maximum number of plans, up to 50. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| API | email-finder |
+| Sort by | price |
+| Top N | 5 |
+
+#### Output Result
+
+The output lists the plans found, each with its provider, plan, score, price per 1,000, and a link to its page on datacircle.dev, or every API with its best plan. It can be summarized by the Agent or passed to subsequent nodes.
+
 ## Communication and External Systems
 
 ### Email
@@ -728,11 +1039,54 @@ The output contains sending status and error information. `success` being `true`
 
 MCP connects an Agent to tools provided by a configured MCP server. Add MCP tools through the **Agent** component's tool selector; they are not a standalone HTTP Request node.
 
-1. Open **User settings > MCP > Add MCP**, enter the server URL and authentication, refresh **Tools available**, and click **Save**. See [Connect an external MCP server](../../../develop/mcp/connect_an_external_mcp_to_ragflow.md).
+1. Open **Integrations > MCP > Add MCP**, enter the server URL and authentication, refresh **Tools available**, and click **Save**. See [Connect an external MCP server](../../../develop/mcp/connect_an_external_mcp_to_ragflow.md).
 2. Open the **Agent** component, use its tool selector to choose the server, and select the tools to expose.
 3. Describe when to use those tools in **System prompt**, then run a small test task.
 
 The running user must have permission to use the selected server. Tool arguments and results follow each server's tool schema; downstream Agent output remains the Agent's response. If a call fails, check server access, authentication, and required arguments.
+
+### OneCLI
+
+OneCLI lets an Agent call an API that needs a key without the key being stored in RAGFlow or shown to the model. The Agent sends an ordinary HTTPS request, the request goes through the [OneCLI](https://onecli.sh) gateway, and the gateway adds the credential from your OneCLI vault. OneCLI is available only as an Agent tool: add it through the **Agent** component's tool selector, under **Developer**.
+
+The tool holds the token of a OneCLI *agent session*, not an API key. A session names the vault services the Agent may use and has an end time. Ending or pausing the session in OneCLI stops the tool's calls without any change in RAGFlow.
+
+1. In OneCLI, add the API's key to a vault as a service, start an agent session that includes the service, and copy the session token. It starts with `oc_agent_`.
+2. Open the **Agent** component, add **OneCLI** in its tool selector, and paste the token into **Session token**.
+3. In **System prompt**, describe which API to call and when, then run a small test task.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| api_key | string | Yes | Empty | The agent session's token, shown as **Session token**. It is cleared when the Agent is exported. |
+| api_url | string | No | Empty | Address of the OneCLI API, shown as **OneCLI API URL**. Leave blank for OneCLI Cloud; for a self-hosted OneCLI, enter its API address. |
+
+The Agent supplies these arguments on each call:
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| url | string | Yes | Full `https://` address of the API call, with any query string. |
+| method | string | No | `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, or `HEAD`. |
+| headers | string | No | Extra request headers, as the text of a JSON object such as `{"Accept": "application/json"}`. `Authorization`, `Cookie`, and `Host` are refused, because the gateway sets the credential. |
+| body | string | No | Request body, up to 1 MB. Sent as `application/json` unless `headers` sets `Content-Type`. |
+| service_id | string | No | Which service to use when several of the session's services serve the same host. Set it to an id listed in the `multiple_services` answer. |
+
+#### Output Result
+
+The tool returns a JSON object with the HTTP `status` and the response `body` as text. A redirect is not followed: its `status` and `location` are returned. A body longer than 100,000 bytes is cut and marked `truncated`; binary content is described, not returned. An error status from the API itself, such as `404`, is returned as `status` and `body` for the Agent to read.
+
+`_ERROR` is set when the tool could not complete the call: the token is missing or is not a session token, the session has ended or is paused, the gateway refused the call, or the network failed. A refusal for a host that has no service in the session carries a link where a person can add one. When several of the session's services serve the same host, `body` lists them and the Agent calls again with one of their ids as `service_id`.
+
+`_ERROR` does not always mean that nothing happened. If the answer is lost or times out after the request was sent, the API may already have carried it out. Check the outcome before repeating a call that creates or changes something.
+
+#### Security boundaries
+
+- The API call itself must use HTTPS, and it is sent once, without retries or redirects.
+- The session token is sent only to the OneCLI API and gateway, is not part of the arguments the model sees, and is removed from the tool's output.
+- The OneCLI API and gateway must use HTTPS when they are at a public address. Plain `http://` is accepted only for a self-hosted OneCLI at a private or local address, where the session token travels unencrypted inside that network.
+- An API that echoes request headers in its response returns the injected credential to the Agent. Give a session only the services that Agent needs.
+- A self-hosted OneCLI on a private network address is blocked by default, like any private address. Set `ALLOW_ANY_HOST=1` in `docker/.env` to allow it.
 
 ### HTTP Request
 

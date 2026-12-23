@@ -19,6 +19,8 @@ package runtime
 import (
 	"encoding/json"
 	"testing"
+
+	"ragflow/internal/entity"
 )
 
 // TestCanvasState_MarshalUnmarshalJSON pins the JSON wire shape
@@ -63,6 +65,100 @@ func TestCanvasState_MarshalUnmarshalJSON(t *testing.T) {
 	}
 	if len(dst.Path) != 2 || dst.Path[0] != "begin_0" || dst.Path[1] != "message_0" {
 		t.Errorf("Path = %v, want [begin_0 message_0]", dst.Path)
+	}
+}
+
+func TestCanvasState_RestoreKeepsExactLargeIntegerToolIDs(t *testing.T) {
+	t.Parallel()
+
+	// The Querit tool returns JSON numbers, including IDs larger than int64.
+	// After an interrupt, downstream nodes must see the same numeric IDs.
+	const largeID = json.Number("11099848653006015581")
+	const negativeID = json.Number("-9007199254740993")
+	src := NewCanvasState("run-1", "session-1")
+	src.SetVar("search_0", "result", map[string]any{
+		"records": []any{map[string]any{"id": largeID}, map[string]any{"id": negativeID}},
+		"count":   2,
+		"score":   0.25,
+	})
+	wire, err := json.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dst CanvasState
+	if err := json.Unmarshal(wire, &dst); err != nil {
+		t.Fatal(err)
+	}
+	result, err := dst.GetVar("search_0@result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(map[string]any)
+	records := got["records"].([]any)
+	for i, want := range []json.Number{largeID, negativeID} {
+		if id := records[i].(map[string]any)["id"]; id != want {
+			t.Errorf("record %d ID = %v (%T), want %s (json.Number)", i, id, id, want)
+		}
+	}
+	if got["count"] != float64(2) || got["score"] != float64(0.25) {
+		t.Errorf("ordinary restored numbers changed type or value: count=%v (%T), score=%v (%T)",
+			got["count"], got["count"], got["score"], got["score"])
+	}
+}
+
+func TestCanvasState_RestoreNumberTypesAtSafeIntegerBoundary(t *testing.T) {
+	t.Parallel()
+
+	var state CanvasState
+	// Raw JSON also covers old checkpoint payloads and both typed slice fields.
+	const wire = `{"history":[{"values":[9007199254740991,-9007199254740991,9007199254740992,-9007199254740992]}],"memory":[{"values":[1.25,1e3]}]}`
+	if err := json.Unmarshal([]byte(wire), &state); err != nil {
+		t.Fatal(err)
+	}
+	checks := []struct {
+		got  []any
+		want []any
+	}{
+		{state.History[0]["values"].([]any), []any{float64(9007199254740991), float64(-9007199254740991), json.Number("9007199254740992"), json.Number("-9007199254740992")}},
+		{state.Memory[0]["values"].([]any), []any{float64(1.25), float64(1000)}},
+	}
+	for _, check := range checks {
+		for i, want := range check.want {
+			if got := check.got[i]; got != want {
+				t.Errorf("value %d = %v (%T), want %v (%T)", i, got, got, want, want)
+			}
+		}
+	}
+}
+
+func TestCanvasState_RestoreRejectsInvalidPayloadWithoutChangingState(t *testing.T) {
+	t.Parallel()
+
+	// 1e400 is a syntactically valid JSON number whose magnitude exceeds
+	// float64's range: since the out-of-range fix it is PRESERVED (as a
+	// json.Number), not rejected — so the invalid-payload case here is the
+	// trailing-data one, which a decoder refuses outright.
+	for _, wire := range []string{`{"run_id":"new"} {}`} {
+		state := NewCanvasState("old", "session")
+		state.SetEnv("kept", "value")
+		if err := state.UnmarshalJSON([]byte(wire)); err == nil {
+			t.Fatalf("UnmarshalJSON accepted %s", wire)
+		}
+		if state.RunID != "old" || state.Env["kept"] != "value" {
+			t.Fatalf("invalid checkpoint changed state: run=%q, env=%#v", state.RunID, state.Env)
+		}
+	}
+	// The out-of-range exponent must not corrupt the restore either: it stays
+	// a json.Number and the rest of the payload still lands.
+	state := NewCanvasState("old", "session")
+	if err := state.UnmarshalJSON([]byte(`{"run_id":"new","env":{"overflow":1e400}}`)); err != nil {
+		t.Fatalf("UnmarshalJSON rejected an out-of-range exponent: %v", err)
+	}
+	if state.RunID != "new" {
+		t.Fatalf("exponent restore = run=%q, env=%#v", state.RunID, state.Env)
+	}
+	if overflow, ok := state.Env["overflow"].(json.Number); !ok || overflow.String() != "1e400" {
+		t.Fatalf("overflow = %#v (%T), want the preserved json.Number", state.Env["overflow"], state.Env["overflow"])
 	}
 }
 
@@ -419,6 +515,31 @@ func TestCanvasState_SetRetrievalReferencesMergesCalls(t *testing.T) {
 	}
 	if _, ok := docAggs[""]; ok {
 		t.Error("doc_aggs retained an empty document name")
+	}
+}
+
+func TestCanvasState_SetRetrievalReferencesMergesImageRanks(t *testing.T) {
+	state := NewCanvasState("run-1", "task-1")
+	state.SetRetrievalReferences([]map[string]any{{
+		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-a", "match_rank": 2}},
+	}}, nil)
+	chunks := state.GetRetrievalChunks()
+	reference := state.GetRetrievalReference()
+	state.SetRetrievalReferences([]map[string]any{{
+		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-b", "match_rank": 1}, {"image_id": "image-a", "match_rank": 1}},
+	}}, nil)
+	refs := entity.DecodeChunkImageRefs(state.GetRetrievalChunks()[0])
+	if len(refs) != 2 || refs[0].MatchRank != 1 || refs[1].ImageID != "image-b" {
+		t.Fatalf("merged image refs = %#v", refs)
+	}
+	for name, chunk := range map[string]map[string]any{
+		"chunks":    chunks[0],
+		"reference": reference["chunks"].([]any)[0].(map[string]any),
+	} {
+		original := entity.DecodeChunkImageRefs(chunk)
+		if len(original) != 1 || original[0].ImageID != "image-a" || original[0].MatchRank != 2 {
+			t.Errorf("%s snapshot changed after merge: %#v", name, original)
+		}
 	}
 }
 

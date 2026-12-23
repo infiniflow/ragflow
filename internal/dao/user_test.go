@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // userID is a real RAGFlow user id: a 32-char hex UUID string produced by
@@ -33,7 +34,7 @@ const userIDHex = "0a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 func newUserTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -98,5 +99,33 @@ func TestUserDAODeleteAcceptsString(t *testing.T) {
 	_, err := NewUserDAO().GetByID(t.Context(), db, userIDHex)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("after Delete, GetByIDString(%q) error = %v, want ErrRecordNotFound", userIDHex, err)
+	}
+}
+
+func TestUserDAOEmailLookupIsCaseInsensitiveAndNormalizesWrites(t *testing.T) {
+	db := newUserTestDB(t)
+	userDAO := NewUserDAO()
+	legacy := &entity.User{ID: userIDHex, Email: "Alice.Example@Example.COM", Nickname: "alice"}
+	if err := db.Create(legacy).Error; err != nil {
+		t.Fatalf("create legacy user: %v", err)
+	}
+	got, err := userDAO.GetByEmail(t.Context(), db, "  ALICE.EXAMPLE@example.com ")
+	if err != nil {
+		t.Fatalf("case-insensitive GetByEmail: %v", err)
+	}
+	if got.ID != userIDHex {
+		t.Fatalf("GetByEmail().ID = %q, want %q", got.ID, userIDHex)
+	}
+
+	created := &entity.User{ID: "1b2c3d4e5f60718293a4b5c6d7e8f901", Email: "  Bob@Example.COM  ", Nickname: "bob"}
+	if err := userDAO.Create(t.Context(), db, created); err != nil {
+		t.Fatalf("create user through UserDAO: %v", err)
+	}
+	if created.Email != "bob@example.com" {
+		t.Fatalf("UserDAO.Create email = %q, want normalized value", created.Email)
+	}
+	listed, err := userDAO.ListByEmail(t.Context(), db, "BOB@example.com")
+	if err != nil || len(listed) != 1 || listed[0].ID != created.ID {
+		t.Fatalf("case-insensitive ListByEmail = (%+v, %v), want created user", listed, err)
 	}
 }

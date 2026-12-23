@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -23,6 +39,7 @@ export default {
       next: 'Suivant',
       create: 'Créer',
       edit: 'Modifier',
+      configuration: 'Configuration',
       upload: 'Télécharger',
       english: 'Anglais',
       portugueseBr: 'Portugais (Brésil)',
@@ -348,7 +365,6 @@ export default {
       },
       sideBar: {
         messages: 'Messages',
-        configuration: 'Configuration',
       },
     },
     knowledgeList: {
@@ -368,9 +384,8 @@ export default {
       reselectParserAfterUploadHint:
         'Poursuivez le téléversement ; le système basculera automatiquement ces fichiers vers une configuration d’analyse intégrée compatible.',
       dataset: 'Ensemble de données',
-      testing: 'Test de récupération',
+      testing: 'Récupération',
       files: 'Fichiers',
-      configuration: 'Configuration',
       knowledgeGraph: 'Graphe de connaissances',
       name: 'Nom',
       namePlaceholder: 'Veuillez saisir un nom !',
@@ -395,7 +410,7 @@ export default {
       processDuration: 'Durée',
       progressMsg: 'Progression',
       testingDescription:
-        'Effectuez un test de récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM. Si vous avez modifié les paramètres par défaut, comme le poids de similarité ou le seuil de similarité, ces changements ne seront pas automatiquement sauvegardés. Vous devez les appliquer dans les paramètres de votre assistant de chat ou dans le composant agent de récupération.',
+        'Effectuez une récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM. Si vous avez modifié les paramètres par défaut, comme le poids de similarité ou le seuil de similarité, ces changements ne seront pas automatiquement sauvegardés. Vous devez les appliquer dans les paramètres de votre assistant de chat ou dans le composant agent de récupération.',
       similarityThreshold: 'Seuil de similarité',
       similarityThresholdTip:
         'Lors de la récupération, RAGFlow utilise soit une combinaison de similarité pondérée par mots-clés et de similarité cosinus vectorielle pondérée, soit, lorsqu’un modèle de reranking est sélectionné, une combinaison de similarité pondérée par mots-clés et de score de reranking pondéré. Ce paramètre définit le seuil de similarité entre la requête de l’utilisateur et les segments. Tout segment dont le score de similarité est inférieur à ce seuil sera exclu des résultats. Par défaut, le seuil est défini sur 20. Cela signifie que seuls les segments dont le score de similarité hybride est supérieur ou égal à 20 seront récupérés. Si le poids de la similarité vectorielle est défini sur 0, ce seuil ne s’applique pas.',
@@ -562,9 +577,9 @@ export default {
       chunkMethodTab: 'Méthode de segmentation',
       testResults: 'Résultats',
       testSetting: 'Paramètres',
-      retrievalTesting: 'Test de récupération',
+      retrievalTesting: 'Récupération',
       retrievalTestingDescription:
-        'Effectuez un test de récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM.',
+        'Effectuez une récupération pour vérifier si RAGFlow peut retrouver le contenu pertinent pour le LLM.',
       Parse: 'Analyser',
       noTestResultsForRuned:
         "Aucun résultat pertinent trouvé. Essayez d'ajuster votre requête ou les paramètres.",
@@ -1053,9 +1068,6 @@ Applicable lorsque vous avez besoin que le LLM résume le document entier.
       howUseId: "Comment utiliser l'ID de discussion ?",
       description: "Description de l'assistant",
       descriptionPlaceholder: 'ex. Un assistant de chat pour CV.',
-      useKnowledgeGraph: 'Utiliser le graphe de connaissances',
-      useKnowledgeGraphTip:
-        'Utiliser les graphes de connaissances dans les bases sélectionnées lors de la récupération pour les questions multi-sauts. Cela implique des recherches itératives sur entités, relations, et rapports communautaires, augmentant fortement le temps de récupération.',
       keyword: 'Analyse de mots-clés',
       keywordTip: `Utiliser le LLM pour analyser les questions utilisateur, extraire des mots-clés qui seront mis en avant lors du calcul de pertinence. Fonctionne bien avec les requêtes longues mais augmente le temps de réponse.`,
       languageTip:
@@ -1385,8 +1397,6 @@ Applicable lorsque vous avez besoin que le LLM résume le document entier.
       modelsToBeAddedTooltip:
         'Si votre fournisseur de modèle n\\\'est pas listé mais prétend être "compatible OpenAI", sélectionnez la carte compatible OpenAI-API pour ajouter le(s) modèle(s) pertinent(s).',
       mcp: 'MCP',
-      dingtalkAITableDescription:
-        "Connectez-vous à Dingtalk AI Table et synchronisez les enregistrements d'une table spécifiée.",
       Verify: 'Vérifier',
       keyValid: 'Votre clé API est valide.',
       keyInvalid: 'Votre clé API est invalide.',
@@ -1472,6 +1482,18 @@ Exemple : Virtual Hosted Style`,
         "Adresse e-mail disposant d'un accès au contenu Drive à synchroniser",
       zendeskDescription:
         'Connectez votre Zendesk pour synchroniser les tickets, articles et autres contenus.',
+      maydayDescription:
+        'Connectez votre base de connaissances Mayday pour synchroniser les articles et collections du service client.',
+      dataSourceFieldMaydayClientId: 'Identifiant client (Client ID)',
+      dataSourceFieldMaydayClientSecret: 'Secret client (Client secret)',
+      dataSourceFieldMaydayBaseUrl: "URL de base de l'API",
+      dataSourceFieldMaydayTokenUrl: 'URL du jeton OAuth',
+      dataSourceFieldMaydayCollections: 'Collections',
+      dataSourceFieldMaydayCollectionsTip:
+        'Facultatif. Identifiants ou noms de collections séparés par des virgules ; les sous-collections sont incluses. Laissez vide pour synchroniser toutes les collections.',
+      dataSourceFieldMaydayLanguages: 'Langues',
+      dataSourceFieldMaydayLanguagesTip:
+        'Facultatif. Langues Mayday séparées par des virgules, par exemple fr-fr ou en-gb. Laissez vide pour synchroniser toutes les langues ayant des articles publiés.',
       google_driveMyDriveEmailsTip:
         'E-mails séparés par des virgules dont le contenu "Mon Drive" doit être indexé (inclure l\'administrateur principal).',
       google_driveSharedFoldersTip:
@@ -1820,7 +1842,7 @@ Exemple : Virtual Hosted Style`,
         rerank: 'Rerank',
         sequence2text: 'ASR',
         tts: 'TTS',
-        image2text: 'OCR',
+        image2text: 'VLM',
         speech2text: 'ASR',
         decision: 'Decision',
       },
@@ -2404,7 +2426,7 @@ Exemple : Virtual Hosted Style`,
       }`,
       datatype: 'Type MIME de la requête HTTP',
       insertVariableTip: `Entrer / Insérer des variables`,
-      historyVersion: 'Historique des versions',
+      historyVersion: 'Versions',
       version: {
         created: 'Créé',
         details: 'Détails de la version',
@@ -2624,7 +2646,6 @@ Idéal pour : les documents avec un contenu fluide et contextuellement lié — 
       parserDescription:
         'Extrait le texte brut et la structure des fichiers pour le traitement en aval.',
       tokenizer: 'Indexeur',
-      tokenizerRequired: "Veuillez d'abord ajouter le nœud Indexeur",
       tokenizerDescription:
         "Transforme le texte en structure de données requise (ex. : vecteurs d'embedding pour la recherche vectorielle) selon la méthode de recherche choisie.",
       tokenChunker: 'Découpeur par tokens',
@@ -2633,7 +2654,7 @@ Idéal pour : les documents avec un contenu fluide et contextuellement lié — 
       titleChunkerDescription:
         'Divise les documents en sections par hiérarchie de titres. Définissez les niveaux de titre avec des règles regex, puis choisissez le mode Hiérarchie ou Groupe pour contrôler la structure des blocs.',
       titleChunker: 'Découpeur par titres',
-      extractor: 'Transformateur',
+      extractor: 'Extracteur',
       extractorDescription:
         'Utilise un LLM pour extraire des informations structurées des blocs de document — telles que des résumés, classifications, etc.',
       outputFormat: 'Format de sortie',
@@ -2669,8 +2690,6 @@ L'indexeur stockera le contenu dans les structures de données correspondantes p
       markdownImageResponseType: "Type de réponse d'image Markdown",
       systemPromptPlaceholder:
         "Saisissez l'invite système pour l'analyse d'image ; si vide, la valeur système par défaut sera utilisée",
-      exportJson: 'Exporter JSON',
-      viewResult: 'Voir le résultat',
       running: 'En cours',
       summary: 'Résumé',
       keywords: 'Mots-clés',

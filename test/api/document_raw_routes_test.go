@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package api
@@ -8,6 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/png"
@@ -211,14 +228,20 @@ func TestRESTDocumentIndexedImageIntegrity(t *testing.T) {
 	})
 	id := object(t, docs[0])["id"].(string)
 	otherID := object(t, docs[1])["id"].(string)
-	data := object(t, restOK(t, restCall(t, TestConfig, http.MethodPost, "/datasets/"+datasetID+"/documents/"+id+"/chunks", apiObject{
-		"content":      "A red pixel in an image used to test document ownership.",
+	imageContent := "A red pixel in an image used to test document ownership."
+	restOK(t, restCall(t, TestConfig, http.MethodPost, "/datasets/"+datasetID+"/documents/"+id+"/chunks", apiObject{
+		"content":      imageContent,
 		"image_base64": base64.StdEncoding.EncodeToString(file.Content),
-	}, nil))["data"])
-	chunk := object(t, data["chunk"])
+	}, nil))
+	chunk := waitForRESTChunk(t, "/datasets/"+datasetID+"/documents/"+id+"/chunks", imageContent)
+	// An image ID names its object storage key: "<dataset id>-<chunk id>-<content
+	// hash>". The key is content addressed so a later picture never overwrites the
+	// object an older chunk version still refers to (see chunkImageObjectKey).
+	sum := sha256.Sum256(file.Content)
+	wantImageID := datasetID + "-" + chunk["id"].(string) + "-" + hex.EncodeToString(sum[:8])
 	imageID, ok := chunk["image_id"].(string)
-	if !ok || imageID != datasetID+"-"+chunk["id"].(string) {
-		t.Fatalf("chunk image ID=%v", chunk["image_id"])
+	if !ok || imageID != wantImageID {
+		t.Fatalf("chunk image ID=%v want=%s", chunk["image_id"], wantImageID)
 	}
 	paths := []string{"/documents/images/" + imageID, "/documents/" + id + "/images/" + imageID}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

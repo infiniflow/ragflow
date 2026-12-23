@@ -76,3 +76,18 @@ func (t shengsuanyunTitleTransport) RoundTrip(request *http.Request) (*http.Resp
 	requestWithTitle.Header.Set("X-Title", "ragflow")
 	return t.base.RoundTrip(requestWithTitle)
 }
+
+// Decide evaluates typed questions through Shengsuanyun's decisions endpoint.
+func (m *ShengsuanyunModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
+	base := m.VllmModel.baseModel
+	base.AllowEmptyAPIKey = false
+	return base.decideMap(ctx, modelName, request, apiConfig, modelUsage, "decisions", false, MaxDecisionQuestions)
+}
+
+func (m *ShengsuanyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	listed, err := m.OpenAIAPICompatibleModel.ListModels(ctx, apiConfig)
+	if err != nil {
+		return nil, err
+	}
+	return decisionCatalogTypes(m.Name(), listed), nil
+}

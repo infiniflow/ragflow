@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import DocumentPreview from '@/components/document-preview';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -69,8 +85,15 @@ export default function DocumentViewSwitch({
     }
   }, [onChunkIdsChange, viewMode]);
 
-  // The template dropdown doubles as the representations tab: picking a
-  // template switches the left column to that representation.
+  // From the preview, the select first acts as a pill that opens the current
+  // representation. Once that view is active, clicking it opens the dropdown.
+  const handleRepresentationClick = useCallback(() => {
+    if (viewMode === ViewMode.Preview && selectedTemplateId) {
+      setViewMode(ViewMode.Representations);
+      return false;
+    }
+  }, [selectedTemplateId, viewMode]);
+
   const handleTemplatePillChange = useCallback(
     (templateId: string) => {
       handleTemplateChange(templateId);
@@ -98,6 +121,7 @@ export default function DocumentViewSwitch({
             templates={templates}
             value={selectedTemplateId}
             onChange={handleTemplatePillChange}
+            onTriggerClick={handleRepresentationClick}
             triggerClassName={cn(
               viewMode === ViewMode.Representations && ActivePillClass,
             )}

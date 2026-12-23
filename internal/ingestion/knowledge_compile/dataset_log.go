@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -20,7 +21,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,20 +34,16 @@ import (
 	"gorm.io/gorm"
 )
 
-var allDatasetTaskTypes = []string{
+var allDatasetTaskTypes = slices.Concat([]string{
 	kccommon.TaskTypeWiki,
 	kccommon.TaskTypeTree,
 	kccommon.TaskTypeGraph,
 	kccommon.TaskTypeMindmap,
-	kccommon.TaskTypeTimeline,
-	kccommon.TaskTypePageIndex,
-}
+}, additionalStructureTaskTypes, []string{kccommon.TaskTypePageIndex})
 
-var structureTaskTypes = []string{
+var structureTaskTypes = slices.Concat([]string{
 	kccommon.TaskTypeGraph,
-	kccommon.TaskTypeTimeline,
-	kccommon.TaskTypePageIndex,
-}
+}, additionalStructureTaskTypes, []string{kccommon.TaskTypePageIndex})
 
 // Dataset ingestion logs use the status values exposed by the API and
 // consumed by the shared frontend. The Go scheduler uses a different set of
@@ -81,7 +79,7 @@ func taskTypesForVariants(variants []string) []string {
 			taskType = kccommon.TaskTypeMindmap
 		case "structure":
 			// Legacy structure events predate the task-type field and cannot
-			// distinguish graph, timeline, and page-index products.
+			// distinguish individual structure products.
 			for _, structureTaskType := range structureTaskTypes {
 				seen[structureTaskType] = struct{}{}
 			}
@@ -127,11 +125,14 @@ func normalizeTaskType(taskType string) string {
 		return kccommon.TaskTypeGraph
 	case "mindmap", "mind_map":
 		return kccommon.TaskTypeMindmap
-	case "timeline":
-		return kccommon.TaskTypeTimeline
 	case "pageindex", "page_index":
 		return kccommon.TaskTypePageIndex
 	default:
+		for _, additional := range additionalStructureTaskTypes {
+			if strings.EqualFold(strings.TrimSpace(taskType), additional) {
+				return additional
+			}
+		}
 		return ""
 	}
 }
@@ -157,12 +158,10 @@ func taskTypesForEntries(entries []BacklogEntry) []string {
 }
 
 func sortedTaskTypes(seen map[string]struct{}) []string {
-	taskTypes := make([]string, 0, len(seen))
-	for taskType := range seen {
-		taskTypes = append(taskTypes, taskType)
+	if len(seen) == 0 {
+		return []string{}
 	}
-	sort.Strings(taskTypes)
-	return taskTypes
+	return slices.Sorted(maps.Keys(seen))
 }
 
 func (c *Consumer) startDatasetCompileLog(ctx context.Context, tenantID, datasetID, claimToken string, entries []BacklogEntry) error {

@@ -494,6 +494,49 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 	}, []string{"id", "_id"}, "terms")
 }
 
+// TestMemoryIndexMessageIDFilterKeepsNumericTerms pins the graph arm's id read.
+// message_id is a long on the memory mapping and the arm hands over int64 ids,
+// so the terms values must stay numbers (a quoted string would not match) and
+// the field must not be renamed by the memory mapping.
+func TestMemoryIndexMessageIDFilterKeepsNumericTerms(t *testing.T) {
+	query := buildBoolQueryFromCondition(map[string]interface{}{
+		"memory_id":  []string{"mem-1"},
+		"message_id": []interface{}{int64(11), int64(12)},
+	}, nil, false, true)
+	boolQuery, ok := query["bool"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("query = %#v, want a bool query", query)
+	}
+	clauses, ok := boolQuery["filter"].([]interface{})
+	if !ok {
+		t.Fatalf("filter = %#v", boolQuery["filter"])
+	}
+	found := false
+	for _, clause := range clauses {
+		terms := clause.(map[string]interface{})["terms"]
+		termsMap, ok := terms.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		values, ok := termsMap["message_id"].([]interface{})
+		if !ok {
+			continue
+		}
+		found = true
+		if len(values) != 2 {
+			t.Fatalf("message_id terms = %v", values)
+		}
+		for index, want := range []int64{11, 12} {
+			if got, ok := values[index].(int64); !ok || got != want {
+				t.Fatalf("message_id terms[%d] = %#v, want int64 %d", index, values[index], want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no terms clause on message_id: %#v", clauses)
+	}
+}
+
 // TestRankFeatureDoesNotWidenChunkIDScope pins why id must be a filter clause:
 // Search appends rank_feature queries to bool.should, so an id restriction
 // living in that slot is satisfied by the rank feature alone once
@@ -591,21 +634,6 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 		t.Fatalf("formatOrderedTagFeas output mismatch:\ngot:  %s\nwant: %s", string(raw), expectedJSON)
 	}
 
-	// Test json.Number and float rounding support
-	tagFeasWithJSONNumber := map[string]any{
-		"LowTag":  json.Number("3.2"),
-		"HighTag": json.Number("8.7"),
-		"MidTag":  float64(5.6),
-	}
-	rawNum, okNum := esoscommon.FormatOrderedTagFeas(tagFeasWithJSONNumber)
-	if !okNum {
-		t.Fatal("expected formatOrderedTagFeas with json.Number to succeed")
-	}
-	expectedNumJSON := `{"HighTag":9,"MidTag":6,"LowTag":3}`
-	if string(rawNum) != expectedNumJSON {
-		t.Fatalf("formatOrderedTagFeas with json.Number mismatch:\ngot:  %s\nwant: %s", string(rawNum), expectedNumJSON)
-	}
-
 	// Verify that jsonIterator preserves the raw byte order inside docCopy
 	docCopy := map[string]any{
 		"doc_id":   "doc-1",
@@ -643,4 +671,77 @@ func TestBuildQueryStringQueryMinimumShouldMatchHalfUp(t *testing.T) {
 			t.Errorf("buildQueryStringQuery minimum_should_match for %g = %q, want %q", tc.fraction, got, tc.want)
 		}
 	}
+}
+
+// TestConvertESResponseMergesHitFields covers ES 9.x, where dense_vector
+// values live in the hit's `fields` projection instead of _source. Without
+// the merge, FetchChunkVectors reads no vector and citations score as zeros.
+func TestConvertESResponseMergesHitFields(t *testing.T) {
+	resp := makeResponse(1, 0, 1)
+	resp.Hits.Hits[0].Source = map[string]interface{}{"content_with_weight": "body"}
+	resp.Hits.Hits[0].Fields = map[string]interface{}{
+		"q_3_vec":  []interface{}{[]interface{}{0.1, 0.2, 0.3}},
+		"name_kwd": []interface{}{"guide.md"},
+	}
+
+	chunks := convertESResponse(&resp, "")
+
+	assertEqual(t, chunks[0]["q_3_vec"], []interface{}{0.1, 0.2, 0.3})
+	// A one-element scalar list keeps its list shape; only the extra
+	// array level around a vector is unwrapped.
+	assertEqual(t, chunks[0]["name_kwd"], []interface{}{"guide.md"})
+	assertEqual(t, chunks[0]["content_with_weight"], "body")
+	assertEqual(t, chunks[0]["id"], "h-0")
+}
+
+func TestConvertESResponseSourceWinsOverHitFields(t *testing.T) {
+	resp := makeResponse(1, 0, 1)
+	resp.Hits.Hits[0].Source = map[string]interface{}{
+		"q_3_vec": []interface{}{9.0, 8.0},
+	}
+	resp.Hits.Hits[0].Fields = map[string]interface{}{
+		"q_3_vec": []interface{}{[]interface{}{0.1, 0.2}},
+	}
+
+	chunks := convertESResponse(&resp, "")
+
+	assertEqual(t, chunks[0]["q_3_vec"], []interface{}{9.0, 8.0})
+}
+
+func TestConvertESResponseWithoutHitFieldsIsUnchanged(t *testing.T) {
+	resp := makeResponse(1, 7, 1)
+	resp.Hits.Hits[0].Source = map[string]interface{}{"content_with_weight": "body"}
+
+	chunks := convertESResponse(&resp, "")
+
+	if len(chunks) != 1 {
+		t.Fatalf("len(chunks) = %d, want 1", len(chunks))
+	}
+	assertEqual(t, chunks[0]["content_with_weight"], "body")
+	assertEqual(t, chunks[0]["_id"], "h-7")
+	assertEqual(t, chunks[0]["id"], "h-7")
+	assertEqual(t, chunks[0]["_score"], float64(0))
+	if _, ok := chunks[0]["fields"]; ok {
+		t.Fatalf("chunk gained a fields key: %#v", chunks[0])
+	}
+}
+
+// TestSearchAfterPaginateMergesHitFields keeps the deep-pagination path in
+// sync with convertESResponse: it has its own hit conversion, so a vector
+// search past the result window must not silently drop the vector either.
+func TestSearchAfterPaginateMergesHitFields(t *testing.T) {
+	resp := makeResponse(1, 0, 1)
+	resp.Hits.Hits[0].Fields = map[string]interface{}{
+		"q_3_vec": []interface{}{[]interface{}{0.5, 0.25}},
+	}
+	m := &mockFetcher{scripted: []SearchResponse{resp}, scriptedTotal: 1}
+
+	got, _, err := searchAfterPaginate(t.Context(), map[string]interface{}{}, 0, 1, m.fetch)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len(hits) = %d, want 1", len(got))
+	}
+	assertEqual(t, got[0]["q_3_vec"], []interface{}{0.5, 0.25})
 }

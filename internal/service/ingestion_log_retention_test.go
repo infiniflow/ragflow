@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -158,6 +174,7 @@ func TestFoldIngestionRunSkipsWhenProtectedRowsReachLimit(t *testing.T) {
 func TestRecordTerminalFoldsTerminalRunAfterWritingEvent(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
 	for i := 0; i < 8; i++ {
 		insertFoldEvent(t, db, "run-1", "task-1", dao.EventTypeMessage, 0, "", "detail")
@@ -196,6 +213,7 @@ func TestRecordTerminalFoldsTerminalRunAfterWritingEvent(t *testing.T) {
 func TestRecordTerminalDropsOldTerminalRunsOverDocumentCap(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
 	insertFoldPipelineLog(t, db, "run-2", entity.TaskStatusDone, 2)
 	for i := 0; i < 5; i++ {

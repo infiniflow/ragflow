@@ -17,6 +17,7 @@
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -51,6 +52,9 @@ export function RenameDialog({
           <DialogTitle className="truncate">
             {title || t('common.rename')}
           </DialogTitle>
+          <DialogDescription className="sr-only">
+            {t('common.renameDescription')}
+          </DialogDescription>
         </DialogHeader>
         <RenameForm
           initialName={initialName}

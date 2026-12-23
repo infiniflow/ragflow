@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { act, render } from '@testing-library/react';
 import { ParserTreeSelect } from './index';
 import { filterTreeNodes } from '../tree-select-utils';
@@ -21,9 +37,10 @@ jest.mock('react-i18next', () => ({
 const VersionList = [{ id: 'v1', name: 'v1 title', alias: 'jin' }];
 let mockCatalog: any[] = [];
 let mockCatalogLoading = false;
+let mockBuiltinOptions = [{ label: 'General', value: 'general' }];
 jest.mock('@/hooks/use-agent-request', () => ({
   useFetchBuiltinPipelines: () => ({
-    options: [{ label: 'General', value: 'general' }],
+    options: mockBuiltinOptions,
     loading: false,
   }),
 }));
@@ -41,9 +58,31 @@ beforeEach(() => {
     { id: 'pipe-2', name: 'Empty Flow', versions: [] },
   ];
   mockCatalogLoading = false;
+  mockBuiltinOptions = [{ label: 'General', value: 'general' }];
 });
 
 describe('ParserTreeSelect', () => {
+  it.each(['outline', 'summary', 'enriched'])(
+    'selects %s directly as a built-in parsing mode',
+    (id) => {
+      const { title } = require(
+        `../../../../internal/ingestion/pipeline/template/ingestion_pipeline_${id}.json`,
+      );
+      mockBuiltinOptions.push({ label: title.en, value: id });
+      const onChange = jest.fn();
+      render(<ParserTreeSelect value={`builtin:${id}`} onChange={onChange} />);
+
+      const option = mockTreeProps.data.find(
+        (node: any) => node.id === `builtin:${id}`,
+      );
+      expect(option.title).toBe(title.en);
+      expect(option.children).toBeUndefined();
+      expect(mockTreeProps.renderSelected(option)).toBe(option.label);
+      act(() => mockTreeProps.onChange(option.id));
+      expect(onChange).toHaveBeenCalledWith('builtin', id, undefined);
+    },
+  );
+
   it('builds pipeline branches with version leaves and builtin root leaves', () => {
     render(
       <ParserTreeSelect value="pipeline:pipe-1:v1" onChange={jest.fn()} />,

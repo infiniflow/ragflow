@@ -35,7 +35,7 @@ The message alone does not establish that disk space is the cause. Check the fre
 
 After resolving any storage issues, upload the missing file again and retry parsing. Retrying parsing alone does not restore a missing file.
 
-## What Should I Do If Retrieval Testing Cannot Retrieve Content?
+## What Should I Do If Retrieval Cannot Retrieve Content?
 
 It is recommended to troubleshoot in the order of **document status -> chunk -> metadata -> retrieval parameters**. First confirm that the document has been parsed successfully and generated usable chunks. Then check whether metadata has filter conditions that exclude related chunks. Finally, check retrieval parameters such as **Similarity threshold**, **Keyword similarity weight**, and **Top N**.
 
@@ -45,20 +45,20 @@ Common causes include documents not yet parsed, no usable chunks generated, meta
 
 Artifacts are related to knowledge compilation results. If the dataset has no usable chunks or knowledge compilation has not been completed, expected artifacts may not appear. First confirm that documents have been parsed successfully, then refer to **Knowledge Compilation** to generate or update artifacts.
 
-## Run Retrieval Testing
+## Run Retrieval
 
-Run retrieval testing on your dataset to check whether the expected chunks can be retrieved.
+Run retrieval on your dataset to check whether the expected chunks can be retrieved.
 
-After files are uploaded and parsed, it is recommended to run retrieval testing before configuring a chat assistant. Running retrieval testing is never unnecessary or redundant. Like fine-tuning a precision instrument, RAGFlow requires careful adjustment to deliver the best Q&A performance. Your dataset settings, chat assistant configuration, and specified small and large models all significantly affect the final result. Running retrieval testing can verify whether expected chunks can be retrieved, allowing you to quickly identify areas that need improvement or locate issues that need to be resolved. For example, when debugging a Q&A system, if you know that the correct chunks can be retrieved, you can focus elsewhere. In issue #5627, the issue was found to be caused by LLM limitations.
+After files are uploaded and parsed, it is recommended to run retrieval before configuring a chat assistant. Running retrieval is never unnecessary or redundant. Like fine-tuning a precision instrument, RAGFlow requires careful adjustment to deliver the best Q&A performance. Your dataset settings, chat assistant configuration, and specified small and large models all significantly affect the final result. Running retrieval can verify whether expected chunks can be retrieved, allowing you to quickly identify areas that need improvement or locate issues that need to be resolved. For example, when debugging a Q&A system, if you know that the correct chunks can be retrieved, you can focus elsewhere. In issue #5627, the issue was found to be caused by LLM limitations.
 
-During retrieval testing, hybrid search is used to retrieve chunks created by the chunking method you specified. This search combines weighted keyword similarity with weighted vector cosine similarity or weighted rerank score, depending on your settings:
+During retrieval, hybrid search is used to retrieve chunks created by the chunking method you specified. This search combines weighted keyword similarity with weighted vector cosine similarity or weighted rerank score, depending on your settings:
 
 - If no rerank model is selected, weighted keyword similarity is combined with weighted vector cosine similarity.
 - If a rerank model is selected, weighted keyword similarity is combined with weighted vector rerank score.
 
 ### Prerequisites
 
-- Your files have been uploaded and successfully parsed before running retrieval testing.
+- Your files have been uploaded and successfully parsed before running retrieval.
 
 ### Configuration
 
@@ -77,11 +77,9 @@ This setting controls the keyword similarity weight in hybrid retrieval. The def
 
 > Important: Using a rerank model significantly increases the time required to receive a response.
 
-#### Use Knowledge Graph
+#### Knowledge Compilation
 
-In dataset retrieval testing, **Use Knowledge Graph** (`use_kg`) does not currently enable graph-based retrieval. Setting `use_kg` to `true` does not add graph traversal, entity or relationship retrieval, or community-report retrieval. The request continues through the ordinary hybrid retrieval path.
-
-Knowledge graph generation and viewing are separate capabilities. You can still generate and view graph artifacts through Knowledge Compilation. Searchable compilation chunks may participate in ordinary retrieval according to the knowledge-compilation inclusion and scope settings; `use_kg` does not control their inclusion. See the [retrieval API reference](../../references/http_api_reference.md#retrieve-chunks) for these settings.
+Knowledge Compilation generates graph artifacts you can view in the dataset. The retrieval API uses `include_knowledge_compilation` and `knowledge_compilation_scope` to control which searchable compilation chunks are eligible for hybrid retrieval. [Retrieval API reference](../../references/http_api_reference.md#retrieve-chunks)
 
 #### Cross-Language Search
 
@@ -95,7 +93,7 @@ This field is used to enter your test query.
 
 ### Operation Steps
 
-1. Navigate to the dataset's **Retrieval Testing** page, enter your query in **Test text**, and click **Test** to run the test.
+1. Navigate to the dataset's **Retrieval** page, enter your query in **Test text**, and click **Test** to run the test.
 2. If the results are unsatisfactory, adjust the options listed in the configuration section and run the test again.
 
 For example, hybrid retrieval combines weighted keyword similarity and weighted vector cosine similarity. A term similarity score of `25.17` multiplied by `0.7` plus a vector similarity score of `36.49` multiplied by `0.3` gives an overall score of approximately `28.57`.
@@ -103,10 +101,6 @@ For example, hybrid retrieval combines weighted keyword similarity and weighted 
 > Warning: If you adjusted default settings, such as keyword similarity weight or similarity threshold, to obtain the best results, note that these changes are not saved automatically. You must apply them to your chat assistant settings or the **Retrieval Agent** component settings.
 
 ### FAQ
-
-#### Is an LLM Used When the Use Knowledge Graph Switch Is Enabled?
-
-In dataset retrieval testing, `use_kg` does not trigger graph retrieval or additional LLM calls for that step, even when set to `true`. Other enabled features, such as cross-language search or keyword extraction, may still call an LLM independently.
 
 #### Why does it take longer for RAGFlow to parse a document than LangChain?
 
@@ -119,7 +113,6 @@ A checklist for accelerating document parsing and indexing.
 
 Please note that some of your settings may consume a large amount of time. If you often find document parsing time-consuming, use the following checklist:
 
-- On the dataset configuration page, turn off **Use RAPTOR to enhance retrieval**.
-- Extracting the knowledge graph (GraphRAG) is time-consuming.
-- On the dataset configuration page, disable **Auto keyword** and **Auto question**, because both depend on the LLM.
-- v0.17.0+: If all PDFs in your dataset are pure text and do not require compute-intensive processing such as OCR (optical character recognition), TSR (table structure recognition), or DLA (document layout analysis), select **Naive** instead of **DeepDoc** or other time-consuming large model options in the **Document parser** drop-down menu. This significantly reduces document parsing time. In the RAGFlow open-source 1.0 release, DeepDoc performs these operations with CPU inference.
+- For parsing only, use a pipeline without **Compiler**. Knowledge compilation adds processing time.
+- In **Extractor**, disable keyword, question, summary, or metadata generation you do not need.
+- For text-based PDFs, use **Parser > PDF > Parser** to select **Naive** for simple text extraction when layout and OCR are unnecessary.

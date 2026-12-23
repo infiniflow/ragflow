@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 
+	"ragflow/internal/common"
+
 	"github.com/spf13/viper"
 )
 
@@ -72,6 +74,7 @@ type MinioConfig struct {
 	Secure     bool   `mapstructure:"secure"`      // Use HTTPS
 	Verify     bool   `mapstructure:"verify"`      // Verify SSL certificates
 	Region     string `mapstructure:"region"`      // optional
+	HealthPath string `mapstructure:"health_path"` // Liveness probe path; MinIO default, other S3-compatible stores may differ
 }
 
 func (c *Config) parseMinioConfig(v *viper.Viper) {
@@ -84,6 +87,13 @@ func (c *Config) parseMinioConfig(v *viper.Viper) {
 	c.storageEngine.Minio.Secure = false
 	c.storageEngine.Minio.Verify = false
 	c.storageEngine.Minio.Region = ""
+	c.storageEngine.Minio.HealthPath = common.DefaultMinioHealthPath
+	// Read MINIO_HEALTH_PATH outside the optional minio section so native
+	// (non-Docker) deployments can override the probe path without a YAML
+	// health_path entry; the early returns below must not bypass it.
+	if envPath := common.GetEnv(common.EnvMinioHealthPath); envPath != "" {
+		c.storageEngine.Minio.HealthPath = envPath
+	}
 
 	if !v.IsSet("minio") {
 		return
@@ -123,6 +133,10 @@ func (c *Config) parseMinioConfig(v *viper.Viper) {
 
 	if sub.IsSet("region") {
 		c.storageEngine.Minio.Region = sub.GetString("region")
+	}
+
+	if sub.IsSet("health_path") {
+		c.storageEngine.Minio.HealthPath = sub.GetString("health_path")
 	}
 }
 
@@ -303,6 +317,23 @@ func (c *Config) GetMinioConfig() MinioConfig {
 	return c.storageEngine.Minio
 }
 
+// SetMinioEndpoint replaces the object-store endpoint and credentials. The
+// desktop build uses it to point the process at the in-process S3 gateway,
+// which speaks plain HTTP on loopback.
+func (c *Config) SetMinioEndpoint(host, user, password string) {
+	c.storageEngine.Minio.Host = host
+	c.storageEngine.Minio.User = user
+	c.storageEngine.Minio.Password = password
+	c.storageEngine.Minio.Secure = false
+}
+
+// SetMinioHealthPath overrides the storage health check's liveness route.
+// The desktop build uses it to point the probe at the in-process S3
+// gateway's own health endpoint.
+func (c *Config) SetMinioHealthPath(path string) {
+	c.storageEngine.Minio.HealthPath = path
+}
+
 func (m MinioConfig) ExportConfigs() map[string]interface{} {
 	var minioConfigs map[string]interface{}
 	minioConfigs = make(map[string]interface{})
@@ -314,6 +345,7 @@ func (m MinioConfig) ExportConfigs() map[string]interface{} {
 	minioConfigs["secure"] = m.Secure
 	minioConfigs["verify"] = m.Verify
 	minioConfigs["region"] = m.Region
+	minioConfigs["health_path"] = m.HealthPath
 	return minioConfigs
 }
 

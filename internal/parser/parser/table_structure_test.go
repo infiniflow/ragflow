@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -69,7 +85,30 @@ func TestMarkdownParserPreservesWideTableWithInlineHeaderAndReference(t *testing
 	if res.Err != nil || len(res.JSON) != 1 {
 		t.Fatalf("result=%+v", res)
 	}
-	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"Field", "Value", ""}, {"Owner", "team", "TAIL"}})
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"Field", "Value", ""}, {"Owner", "team (https://example.org)", "TAIL"}})
+}
+
+func TestMarkdownParserPreservesLinkDestinationsInTableCells(t *testing.T) {
+	p, _ := NewMarkdownParser(GoMarkdown)
+	md := "| [**Product** catalog](https://example.org/products?lang=en&sort=id) | Contact |\n" +
+		"| --- | --- |\n" +
+		"| [](/guide#setup) | [Email support](mailto:support@example.org) |\n" +
+		"| <https://example.org> | <support@example.org> |\n" +
+		"| [Download](https://example.org/?a=1&copy=2) | [Search](https://example.org/?q=&amp;copy;) |\n" +
+		"| [Guide](&#32;https://example.org/guide&#32;) | [https://example.org/?a=1&b=2](https://example.org/?a=1&amp;b=2) |\n" +
+		"| [inline file](data:text/plain;base64,SGVsbG8=) | [encoded file](d&#97;ta:text/plain;base64,SGVsbG8=) |"
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result=%+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), [][]string{
+		{"Product catalog (https://example.org/products?lang=en&sort=id)", "Contact"},
+		{"/guide#setup", "Email support (mailto:support@example.org)"},
+		{"https://example.org", "support@example.org"},
+		{"Download (https://example.org/?a=1&copy=2)", "Search (https://example.org/?q=&copy;)"},
+		{"Guide (https://example.org/guide)", "https://example.org/?a=1&b=2"},
+		{"inline file", "encoded file"},
+	})
 }
 
 func TestMarkdownParserPreservesEscapedPipesInHTMLAttributes(t *testing.T) {

@@ -32,31 +32,58 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"ragflow/internal/common"
+	"ragflow/internal/utility"
 )
 
 // Template is one agent configuration: its identity plus the tunables that were
 // previously hardcoded — the system prompt (content) and the ordered tool set.
-// Putting these in a file lets operators experiment with different prompts
+// Putting these in a JSON file lets operators experiment with different prompts
 // and tool subsets without recompiling (or even restarting) RAGFlow.
 type Template struct {
 	ID          string `json:"id" yaml:"id"`
 	Name        string `json:"name" yaml:"name"`
 	Description string `json:"description" yaml:"description"`
 	// Temperature pins the sampling temperature of the model this agent runs
-	// on. A producer's declaration is the operator's reasoning-strategy choice
-	// for that template - smart-reasoning pins 0.5 after the un-pinned
-	// model-default runs proved noisier than the exploration its sampling
-	// buys. An undeclared template leaves the field unset: the model's own
-	// default applies.
-	Temperature   *float64 `json:"temperature" yaml:"temperature"`
-	Tools         []string `json:"tools" yaml:"tools"`
-	Content       string   `json:"content" yaml:"content"`
-	strictTools   bool
+	// on: the operator's reasoning-strategy choice for that template -
+	// smart-reasoning pins 0.5 after the un-pinned model-default runs proved
+	// noisier than the exploration its sampling buys. An undeclared template
+	// leaves the field unset: the model's own default applies.
+	Temperature *float64 `json:"temperature" yaml:"temperature"`
+	Tools       []string `json:"tools" yaml:"tools"`
+	Content     string   `json:"content" yaml:"content"`
+	// Ontology is the template-level fallback for the knowledge-layer model
+	// and scope. It sits between the per-request kwarg and the assistant's
+	// persisted setting: a request that names a model wins, then this, then
+	// the assistant. A template that declares nothing runs without the
+	// knowledge layer, which is what keeps an unconfigured deployment
+	// byte-identical to one without this feature.
+	Ontology *TemplateOntology `json:"ontology" yaml:"ontology"`
+	// strictTools marks a template whose tool list is complete: it opts out of
+	// the compiled-knowledge injection, so the set the file names is the set the
+	// model sees.
+	strictTools bool
+	// customContent marks a template whose content came from an override rather
+	// than from the shipped file, so a caller can tell an operator-edited prompt
+	// from the built-in one.
 	customContent bool
 }
 
+// TemplateOntology is a template's declared knowledge-layer binding.
+type TemplateOntology struct {
+	// ModelID names the published ontology (compilation) model. It is an id,
+	// never a name: a rename must not silently repoint retrieval.
+	ModelID string `json:"model_id" yaml:"model_id"`
+	// ModelVersion pins a snapshot; zero means the model's current published
+	// version.
+	ModelVersion int `json:"model_version" yaml:"model_version"`
+	// KnowledgeDatasetIDs is the knowledge scope. It is a different set from
+	// the conversation's document datasets, and it is what makes the
+	// knowledge layer its own governance boundary.
+	KnowledgeDatasetIDs []string `json:"knowledge_dataset_ids" yaml:"knowledge_dataset_ids"`
+}
+
 // configFile is the on-disk shape: a plain list of templates. Which template
-// runs is decided solely by each request's agent_mode (see resolveTemplateFor).
+// runs is decided by the caller, which names an id (see resolveTemplateFor).
 // The yaml tags are required: without them yaml.v3 matches field names
 // case-insensitively rather than via snake_case keys.
 type configFile struct {
@@ -70,21 +97,20 @@ type toolFactory func(tenantID string, datasetIDs []string) tool.BaseTool
 
 // toolRegistry maps every supported tool name to its constructor. Keeping this
 // here means adding a new tool is a one-line registration, and the config drives
-// which subset is actually loaded. web_search is NOT in this map and must not
-// appear in a template's tools list: toolsFor adds it when the conversation
-// has a search provider.
+// which subset is actually loaded. web_search is NOT in this map: toolsFor adds
+// it when the conversation has a search provider.
 func toolRegistry() map[string]toolFactory {
 	return map[string]toolFactory{
 		"think":              func(_ string, _ []string) tool.BaseTool { return NewThinkTool() },
 		"todo_write":         func(_ string, _ []string) tool.BaseTool { return NewTodoWriteTool() },
 		"run_javascript":     func(_ string, _ []string) tool.BaseTool { return NewRunJavascriptTool() },
-		"grep_chunks":        func(t string, d []string) tool.BaseTool { return NewGrepChunksTool(t, d) },
+		"grep_chunks":        func(_ string, d []string) tool.BaseTool { return NewGrepChunksTool(d) },
 		"search_chunks":      func(t string, d []string) tool.BaseTool { return NewSearchChunksTool(t, d) },
-		"search_bm25_chunks": func(t string, d []string) tool.BaseTool { return NewSearchBm25ChunksTool(t, d) },
+		"search_bm25_chunks": func(_ string, d []string) tool.BaseTool { return NewSearchBm25ChunksTool(d) },
 		// The pure-vector leg: same payload as search_chunks, no keyword leg at
 		// all (see tool_search_semantic_chunks.go).
 		"search_semantic_chunks": func(t string, d []string) tool.BaseTool { return NewSearchSemanticChunksTool(t, d) },
-		"list_chunks":            func(t string, d []string) tool.BaseTool { return NewListChunksTool(t, d) },
+		"list_chunks":            func(_ string, d []string) tool.BaseTool { return NewListChunksTool(d) },
 		"search_metadata":        func(t string, d []string) tool.BaseTool { return NewMetadataSearchTool(t, d) },
 		// The compiled-knowledge-graph walk. Registered always; a template that
 		// omits it simply never offers it to the model.
@@ -97,12 +123,27 @@ func toolRegistry() map[string]toolFactory {
 		// The compiled-navigation-tree router. Registered always; a template that
 		// omits it simply never offers it to the model (same pattern as
 		// graph_explore).
-		"navigate_tree": func(t string, d []string) tool.BaseTool { return NewNavigateTreeTool(t, d) },
+		"navigate_tree": func(_ string, d []string) tool.BaseTool { return NewNavigateTreeTool(d) },
 		// The compiled-structure drilldown: given a doc_id (from navigate_tree),
 		// reads that document's compiled entity/relation outline and returns a
 		// query-focused TOC the model feeds to list_chunks. Registered always; a
 		// template that omits it never offers it to the model.
 		"navigate_structure": func(t string, d []string) tool.BaseTool { return NewNavigateStructureTool(t, d) },
+		// The knowledge layer's own tool. Its binding (unreached from here: it
+		// carries the model and knowledge scope, which only the run knows) is
+		// taken from the run's context, never from a parameter: the model
+		// chooses WHAT to look at, not WHICH model to look under. One tool
+		// serves both the drill-down and, in the direct-answer mode, the
+		// primary lookup - which of the two a call is, is decided by its
+		// arguments (typed constraints narrow, none retrieve), not by a mode
+		// flag.
+		"search_ontology": func(_ string, _ []string) tool.BaseTool { return NewSearchOntologyTool() },
+		// The typed walk. Registered beside the lookup because the two answer
+		// different shapes of question: the lookup ranks assertions against the
+		// question's words, the walk follows declared properties out to the entity
+		// the question never names. Binding comes from the run's context for the
+		// same reason: the model chooses where to walk, not under which model.
+		"traverse_ontology": func(_ string, _ []string) tool.BaseTool { return NewTraverseOntologyTool() },
 	}
 }
 
@@ -113,7 +154,7 @@ func defaultConfigPath() string {
 	if p := os.Getenv("AGENTIC_RAG_CONFIG"); p != "" {
 		return p
 	}
-	return "conf/agentic_rag.yaml"
+	return filepath.Join(utility.ConfDir(), "agentic_rag.yaml")
 }
 
 // cachedConfig reloads the config file when its mtime changes, so editing the file
@@ -181,14 +222,14 @@ func GetConfigFile() *configFile {
 	return cachedFile
 }
 
-// resolveTemplateFor returns the template whose id was explicitly requested
-// (from the request's agent_mode). There is intentionally no default_id, env
-// override, or first-template fallback: if the request does not name an id
-// that exists in conf/agentic_rag.yaml, this is a hard error so misconfiguration
-// surfaces loudly instead of silently running a different agent.
+// resolveTemplateFor returns the template with the requested id. There is
+// intentionally no default_id, env override, or first-template fallback: a caller
+// that names an id conf/agentic_rag.yaml does not carry is a hard error, so a
+// renaming or a deletion surfaces loudly instead of silently running a different
+// agent.
 func resolveTemplateFor(id string) (Template, error) {
 	if id == "" {
-		return Template{}, errors.New("agentic_rag: no template requested (empty agent_mode)")
+		return Template{}, errors.New("agentic_rag: empty agent_mode (no template requested; empty template id)")
 	}
 	if f := GetConfigFile(); f != nil {
 		for _, t := range f.Templates {

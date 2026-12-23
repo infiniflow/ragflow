@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package api
@@ -275,13 +291,10 @@ func TestDatasetEmbeddingUpdatePreservesExistingChunks(t *testing.T) {
 	document := object(t, uploadRESTDocuments(t, TestConfig, id, []documentUpload{{Name: "embedding.txt", Content: []byte("existing embedding chunk")}})[0])
 	path := "/datasets/" + id + "/documents/" + document["id"].(string) + "/chunks"
 	content := "Dataset embedding roundtrip must preserve this existing chunk."
-	added := object(t, restOK(t, restCall(t, TestConfig, http.MethodPost, path, apiObject{"content": content}, nil))["data"])
-	chunk := object(t, added["chunk"])
+	restOK(t, restCall(t, TestConfig, http.MethodPost, path, apiObject{"content": content}, nil))
+	chunk := waitForRESTChunk(t, path, content)
 	chunkID := chunk["id"].(string)
-	persisted := getRESTDataset(t, id)
-	if count, ok := persisted["chunk_count"].(float64); !ok || count < 1 {
-		t.Fatalf("fixture has no persisted chunks: %v", persisted)
-	}
+	persisted := waitForRESTDatasetChunkCount(t, id, 1)
 	restOK(t, restCall(t, TestConfig, http.MethodPut, "/datasets/"+id, apiObject{"embedding_model": dataset["embedding_model"]}, nil))
 	requireDatasetFields(t, id, apiObject{"embedding_model": dataset["embedding_model"], "chunk_count": persisted["chunk_count"]})
 	data := object(t, restOK(t, restCall(t, TestConfig, http.MethodGet, path, nil, nil))["data"])
@@ -290,7 +303,7 @@ func TestDatasetEmbeddingUpdatePreservesExistingChunks(t *testing.T) {
 		t.Fatalf("embedding update changed document chunks: %v", chunks)
 	}
 	actual := object(t, chunks[0])
-	if actual["chunk_id"] != chunkID || actual["content_with_weight"] != content {
+	if actual["chunk_id"] != chunkID || actual["content"] != content {
 		t.Fatalf("embedding update corrupted existing chunk: %v", actual)
 	}
 }

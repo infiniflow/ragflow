@@ -20,20 +20,27 @@ import memoryService from '@/services/memory-service';
 import { useQuery } from '@tanstack/react-query';
 import { useContext } from 'react';
 
-export const enum MemoryApiAction {
+export const enum MemoryListApiAction {
   FetchMemoryList = 'fetchMemoryList',
 }
 
 export const MemoryKeys = {
   list: (accessUserId?: string) =>
-    [MemoryApiAction.FetchMemoryList, accessUserId] as const,
+    [MemoryListApiAction.FetchMemoryList, accessUserId] as const,
 };
 
-export const useFetchAllMemoryList = (accessUserId?: string) => {
+export const useFetchAllMemoryList = (accessUserId?: string | null) => {
   const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
-  const resourceAccessUserId = accessUserId ?? contextAccessUserId;
+  const waitingForAccessUser =
+    accessUserId === null ||
+    (accessUserId === undefined && contextAccessUserId === null);
+  const resourceAccessUserId =
+    accessUserId === undefined
+      ? (contextAccessUserId ?? undefined)
+      : (accessUserId ?? undefined);
   const { data, isLoading, isError, refetch } = useQuery<IMemory[], Error>({
     queryKey: MemoryKeys.list(resourceAccessUserId),
+    enabled: !waitingForAccessUser,
     queryFn: async () => {
       const { data: response } = await memoryService.getMemoryList(
         {

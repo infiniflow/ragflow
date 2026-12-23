@@ -1,7 +1,24 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,7 +26,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { AgentDropdownGuard } from '@/ee/pages/agents/agent-dropdown-guard';
+import {
+  AgentDropdownGuard,
+  shouldShowAgentDropdown,
+} from '@/ee/pages/agents/agent-dropdown-guard';
 import { useDeleteAgent } from '@/hooks/use-agent-request';
 import { IFlow } from '@/interfaces/database/agent';
 import { PenLine, Tag, Trash2 } from 'lucide-react';
@@ -55,6 +75,10 @@ export function AgentDropdown({
     deleteAgent(agent.id);
   }, [agent.id, deleteAgent]);
 
+  if (!shouldShowAgentDropdown(agent)) {
+    return null;
+  }
+
   return (
     <>
       <DropdownMenu>
@@ -65,11 +89,17 @@ export function AgentDropdown({
             showPrivilegeModal={showPrivilegeModal}
             manageItems={
               <>
-                <DropdownMenuItem onClick={handleShowAgentRenameModal}>
-                  {t('common.rename')} <PenLine />
+                <DropdownMenuItem
+                  justifyBetween={false}
+                  onClick={handleShowAgentRenameModal}
+                >
+                  <PenLine /> {t('common.rename')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleEditTags}>
-                  {t('flow.editTags')} <Tag />
+                <DropdownMenuItem
+                  justifyBetween={false}
+                  onClick={handleEditTags}
+                >
+                  <Tag /> {t('flow.editTags')}
                 </DropdownMenuItem>
               </>
             }
@@ -88,8 +118,8 @@ export function AgentDropdown({
                     ),
                   }}
                 >
-                  <DropdownMenuItem
-                    className="text-state-error"
+                  <DeleteDropdownMenuItem
+                    justifyBetween={false}
                     onSelect={(e) => {
                       e.preventDefault();
                     }}
@@ -97,8 +127,8 @@ export function AgentDropdown({
                       e.stopPropagation();
                     }}
                   >
-                    {t('common.delete')} <Trash2 />
-                  </DropdownMenuItem>
+                    <Trash2 /> {t('common.delete')}
+                  </DeleteDropdownMenuItem>
                 </ConfirmDeleteDialog>
               </>
             }

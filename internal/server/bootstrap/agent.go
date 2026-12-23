@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package bootstrap
 
 import (
@@ -82,6 +84,10 @@ func NewAgentServices() *AgentServices {
 	component.InstallDefaultChatInvoker()
 	navService := nlp.NewNavService(service.NewNavEmbedder(services.ModelFactory, ""))
 	navService.SetNavMergeLLM(service.NewNavMergeLLM(services.ModelFactory, ""))
+	// Chapter-level nav search is on unless the deployment turns it off; a
+	// document-only search is the fallback when the extra lexical query over the
+	// chapter rows is too expensive for the corpus.
+	navService.SetSearchChapters(common.GetEnvBool(common.EnvNavSearchChapters, true))
 	nav.SetNavService(navService)
 	wikisearch.SetService(wikisearch.NewEngineService(engine.Get()))
 	return services

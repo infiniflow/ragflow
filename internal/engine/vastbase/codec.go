@@ -47,12 +47,14 @@ var jsonTextColumns = map[string]bool{
 
 var memoryFieldToColumn = map[string]string{
 	"message_type": "message_type_kwd",
+	"fact_type":    "fact_type_kwd",
 	"status":       "status_int",
 	"content":      "content_ltks",
 }
 
 var memoryColumnToField = map[string]string{
 	"message_type_kwd": "message_type",
+	"fact_type_kwd":    "fact_type",
 	"status_int":       "status",
 	"content_ltks":     "content",
 }
@@ -278,6 +280,9 @@ func normalizeSkill(document map[string]interface{}, documentID string) (map[str
 // bools, JSON maps).
 func encodeUpdateValue(kind, columnName string, value interface{}) (interface{}, error) {
 	if vectorColumnPattern.MatchString(columnName) {
+		if value == nil {
+			return nil, nil
+		}
 		return encodeVector(value)
 	}
 	if kind == "memory" {
@@ -382,26 +387,7 @@ func floatSlice(value interface{}) ([]float64, bool) {
 // numberToFloat coerces the numeric kinds database/sql and JSON decode to
 // into a float64.
 func numberToFloat(value interface{}) (float64, bool) {
-	switch number := value.(type) {
-	case float64:
-		return number, true
-	case float32:
-		return float64(number), true
-	case int:
-		return float64(number), true
-	case int32:
-		return float64(number), true
-	case int64:
-		return float64(number), true
-	case json.Number:
-		parsed, err := number.Float64()
-		return parsed, err == nil
-	case string:
-		parsed, err := strconv.ParseFloat(number, 64)
-		return parsed, err == nil
-	default:
-		return 0, false
-	}
+	return common.ToFloat(value)
 }
 
 // numberToInt64 coerces the numeric kinds database/sql and JSON decode to

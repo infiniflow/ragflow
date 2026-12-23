@@ -44,7 +44,6 @@ const {
   fetchAgentSessions,
   fetchExternalAgentInputs,
   prompt,
-  cancelDataflow,
   cancelCanvas,
   listBuiltinPipelines,
   getBuiltinPipeline,
@@ -150,10 +149,6 @@ const methods = {
     url: prompt,
     method: 'get',
   },
-  cancelDataflow: {
-    url: cancelDataflow,
-    method: 'post',
-  },
   cancelCanvas: {
     url: cancelCanvas,
     method: 'post',
@@ -258,7 +253,10 @@ export const fetchAgentLogsByCanvasId = (
 export const fetchAgentLogsById = (
   canvasId: string,
   sessionId: string,
-  params?: Pick<IAgentLogsRequest, 'include_reference' | 'include_prompt'>,
+  params?: Pick<
+    IAgentLogsRequest,
+    'include_reference' | 'include_prompt' | 'include_dsl'
+  >,
 ) => {
   return request.get(api.fetchAgentSessionById(canvasId, sessionId), {
     params,
