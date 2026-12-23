@@ -22,14 +22,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/chunk"
 	"ragflow/internal/parser/tableutil"
-	"ragflow/internal/tokenizer"
 )
 
 // compileTokenDelimPattern compiles only backtick entries in custom mode so
@@ -232,110 +230,6 @@ func assignSplitTableFigures(figures []schema.ChunkFigure, parts []schema.ChunkD
 		fig.Offset = visibleLength(parts[targetIdx].Text)
 		parts[targetIdx].Figures = append(parts[targetIdx].Figures, fig)
 	}
-}
-
-func attachTokenMediaContext(chunks []schema.ChunkDoc, tableCtx, imageCtx int, primaryPattern *regexp.Regexp, customDelim bool) []schema.ChunkDoc {
-	if tableCtx <= 0 && imageCtx <= 0 {
-		return chunks
-	}
-	pattern := contextSentencePattern
-	if primaryPattern != nil {
-		pattern = regexp.MustCompile("(?:" + primaryPattern.String() + ")|(?:" + pattern.String() + ")")
-	}
-	for i, ck := range chunks {
-		docType := itemDocType(ck)
-		if docType != "table" && docType != "image" {
-			continue
-		}
-		budget := imageCtx
-		if docType == "table" {
-			budget = tableCtx
-		}
-		if budget <= 0 {
-			continue
-		}
-		if _, localImage := chunks[i].Extra[entity.DOCXCellContextKey]; docType == "image" && localImage {
-			local, _ := chunks[i].GetExtraString(entity.DOCXCellContextKey)
-			chunks[i].ContextAbove, chunks[i].ContextBelow = "", ""
-			if local != "" {
-				if snippet := tokenizer.TrimContentToTokenLimit(local, budget); snippet != "" {
-					chunks[i].ContextAbove = snippet + "\n"
-				}
-			}
-			continue
-		}
-		chunks[i].ContextAbove = collectTokenContext(chunks, i, budget, true, pattern, customDelim)
-		chunks[i].ContextBelow = collectTokenContext(chunks, i, budget, false, pattern, customDelim)
-	}
-	return chunks
-}
-
-type tokenContextPart struct {
-	text  string
-	table bool
-}
-
-func collectTokenContext(chunks []schema.ChunkDoc, i, ctxTokens int, above bool, pattern *regexp.Regexp, customDelim bool) string {
-	var parts []tokenContextPart
-	remain := ctxTokens
-	step := -1
-	if !above {
-		step = 1
-	}
-	for pos := i + step; pos >= 0 && pos < len(chunks) && remain > 0; pos += step {
-		if generalMediaContextCrossesSpreadsheetBoundary(chunks[i], chunks[pos]) {
-			break
-		}
-		txt, ok := generalContextSourceText(chunks[pos])
-		if !ok || strings.TrimSpace(txt) == "" {
-			continue
-		}
-		txt = normalizeGeneralNewlines(txt)
-		isTable := itemDocType(chunks[pos]) == "table"
-		tk := intValue(chunks[pos].TKNums)
-		if isTable || tk <= 0 {
-			tk = tokenizeStr(txt)
-		}
-		if tk >= remain {
-			piece := tokenContextPart{text: takeContextSentences(txt, remain, above, pattern), table: isTable}
-			if above {
-				parts = append([]tokenContextPart{piece}, parts...)
-			} else {
-				parts = append(parts, piece)
-			}
-			break
-		}
-		part := tokenContextPart{text: txt, table: isTable}
-		if above {
-			parts = append([]tokenContextPart{part}, parts...)
-		} else {
-			parts = append(parts, part)
-		}
-		remain -= tk
-	}
-	return joinTokenContextParts(parts, customDelim)
-}
-
-func joinTokenContextParts(parts []tokenContextPart, customDelim bool) string {
-	if len(parts) == 0 {
-		return ""
-	}
-	if len(parts) == 1 {
-		return parts[0].text
-	}
-	var b strings.Builder
-	b.WriteString(parts[0].text)
-	for i := 1; i < len(parts); i++ {
-		prev, cur := parts[i-1], parts[i]
-		if (customDelim || prev.table || cur.table) &&
-			prev.text != "" && cur.text != "" &&
-			strings.TrimRightFunc(prev.text, unicode.IsSpace) == prev.text &&
-			strings.TrimLeftFunc(cur.text, unicode.IsSpace) == cur.text {
-			b.WriteByte('\n')
-		}
-		b.WriteString(cur.text)
-	}
-	return b.String()
 }
 
 func visibleSourceText(text string) string {

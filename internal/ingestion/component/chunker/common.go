@@ -462,8 +462,8 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 // The body goes through setChunkText, so TKNums keeps describing the body the
 // chunk carries now instead of the bare payload it replaced.
 //
-// Only media chunks carry context (attachTokenMediaContext and
-// attachGeneralMediaContext write it), so text chunks pass through untouched.
+// Only media chunks carry context (attachSharedMediaContext writes it), so text
+// chunks pass through untouched.
 func materializeMediaContext(ck schema.ChunkDoc) schema.ChunkDoc {
 	if ck.ContextAbove == "" && ck.ContextBelow == "" {
 		return ck

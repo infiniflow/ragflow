@@ -1054,6 +1054,54 @@ func TestTokenChunkerNamedSheetTableUsesSpreadsheetPositionSlicing(t *testing.T)
 	}
 }
 
+func TestTokenChunkerSpreadsheetTextPositionsNotSlicedByPDFRatio(t *testing.T) {
+	wantPos := [][]float64{{0, 2, 2, 1, 4}}
+	cases := []struct {
+		name   string
+		params map[string]any
+		text   string
+	}{
+		{
+			name:   "delimiter split",
+			params: map[string]any{"chunk_token_size": 512, "delimiters": []string{"`---`"}},
+			text:   "first cell---second cell",
+		},
+		{
+			name:   "oversized hard split",
+			params: map[string]any{"chunk_token_size": 10, "delimiters": []string{"\n"}},
+			text:   strings.Repeat("word ", 25),
+		},
+		{
+			name:   "children delimiter split",
+			params: map[string]any{"chunk_token_size": 512, "delimiters": []string{"\n"}, "children_delimiters": []string{"#"}},
+			text:   "part1#part2#part3",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := invokeTokenChunks(t, tc.params, map[string]any{
+				"name":          "sheet.xlsx",
+				"output_format": "json",
+				"json": []map[string]any{{
+					"doc_type_kwd": "text",
+					"text":         tc.text,
+					"sheet":        "Sheet1",
+					"sheet_index":  0,
+					"positions":    wantPos,
+				}},
+			})
+			if len(chunks) < 2 {
+				t.Fatalf("chunks = %d, want >= 2", len(chunks))
+			}
+			for i, ck := range chunks {
+				if got := decodeChunkMatrix(t, ck["positions"]); !reflect.DeepEqual(got, wantPos) {
+					t.Fatalf("chunk[%d] positions = %v, want intact spreadsheet tuple %v", i, got, wantPos)
+				}
+			}
+		})
+	}
+}
+
 func decodeChunkMatrix(t *testing.T, v any) [][]float64 {
 	t.Helper()
 	raw, err := json.Marshal(v)

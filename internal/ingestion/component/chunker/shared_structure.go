@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
@@ -140,7 +141,20 @@ func attachPDFOutline(chunks []schema.ChunkDoc, file *schema.ChunkerFileMeta) {
 	chunks[0].Extra["__outline__"] = encoded
 }
 
-func attachGeneralMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens int, primaryPattern *regexp.Regexp) {
+type mediaContextJoinMode uint8
+
+const (
+	mediaJoinAlwaysNewline mediaContextJoinMode = iota
+	mediaJoinCustomDelim
+	mediaJoinLossless
+)
+
+type mediaContextPart struct {
+	text  string
+	table bool
+}
+
+func attachSharedMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens int, primaryPattern *regexp.Regexp, mode mediaContextJoinMode) {
 	if tableTokens <= 0 && imageTokens <= 0 {
 		return
 	}
@@ -170,13 +184,21 @@ func attachGeneralMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens
 			}
 			continue
 		}
-		units[i].ContextAbove = collectGeneralMediaContext(units, i, budget, true, pattern)
-		units[i].ContextBelow = collectGeneralMediaContext(units, i, budget, false, pattern)
+		units[i].ContextAbove = collectMediaContext(units, i, budget, true, pattern, mode)
+		units[i].ContextBelow = collectMediaContext(units, i, budget, false, pattern, mode)
 	}
 }
 
+func attachGeneralMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens int, primaryPattern *regexp.Regexp) {
+	attachSharedMediaContext(units, tableTokens, imageTokens, primaryPattern, mediaJoinAlwaysNewline)
+}
+
 func collectGeneralMediaContext(units []schema.ChunkDoc, index, budget int, above bool, pattern *regexp.Regexp) string {
-	var parts []string
+	return collectMediaContext(units, index, budget, above, pattern, mediaJoinAlwaysNewline)
+}
+
+func collectMediaContext(units []schema.ChunkDoc, index, budget int, above bool, pattern *regexp.Regexp, mode mediaContextJoinMode) string {
+	var parts []mediaContextPart
 	remaining := budget
 	step := -1
 	if !above {
@@ -191,24 +213,56 @@ func collectGeneralMediaContext(units []schema.ChunkDoc, index, budget int, abov
 			continue
 		}
 		text = normalizeGeneralNewlines(text)
-		tokens := tokenizeStr(text)
+		isTable := itemDocType(units[cursor]) == "table"
+		tokens := 0
+		if mode != mediaJoinAlwaysNewline && !isTable {
+			tokens = intValue(units[cursor].TKNums)
+		}
+		if tokens <= 0 {
+			tokens = tokenizeStr(text)
+		}
 		if tokens >= remaining {
-			piece := takeContextSentences(text, remaining, above, pattern)
+			piece := mediaContextPart{text: takeContextSentences(text, remaining, above, pattern), table: isTable}
 			if above {
-				parts = append([]string{piece}, parts...)
+				parts = append([]mediaContextPart{piece}, parts...)
 			} else {
 				parts = append(parts, piece)
 			}
 			break
 		}
+		part := mediaContextPart{text: text, table: isTable}
 		if above {
-			parts = append([]string{text}, parts...)
+			parts = append([]mediaContextPart{part}, parts...)
 		} else {
-			parts = append(parts, text)
+			parts = append(parts, part)
 		}
 		remaining -= tokens
 	}
-	return strings.Join(parts, "\n")
+	return joinMediaContextParts(parts, mode)
+}
+
+func joinMediaContextParts(parts []mediaContextPart, mode mediaContextJoinMode) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) == 1 {
+		return parts[0].text
+	}
+	var b strings.Builder
+	b.WriteString(parts[0].text)
+	for i := 1; i < len(parts); i++ {
+		prev, cur := parts[i-1], parts[i]
+		if mode == mediaJoinAlwaysNewline {
+			b.WriteByte('\n')
+		} else if (mode == mediaJoinCustomDelim || prev.table || cur.table) &&
+			prev.text != "" && cur.text != "" &&
+			strings.TrimRightFunc(prev.text, unicode.IsSpace) == prev.text &&
+			strings.TrimLeftFunc(cur.text, unicode.IsSpace) == cur.text {
+			b.WriteByte('\n')
+		}
+		b.WriteString(cur.text)
+	}
+	return b.String()
 }
 
 // generalContextSourceText returns text body or spreadsheet data-row cells for
