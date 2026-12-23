@@ -253,6 +253,24 @@ func TestDecodeToUTF8_HTMLMetaCharset_SevenBitEscapeEncodings(t *testing.T) {
 			},
 		},
 		{
+			name:    "unknown meta skipped before iso-2022-jp",
+			source:  `<html><head><meta charset="bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
+			name:    "unknown http-equiv meta skipped before iso-2022-jp",
+			source:  `<html><head><meta http-equiv="Content-Type" content="text/html; charset=bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			charset: "iso-2022-jp",
+			label:   "iso2022jp",
+			encode: func(b []byte) ([]byte, error) {
+				return japanese.ISO2022JP.NewEncoder().Bytes(b)
+			},
+		},
+		{
 			name:    "hz-gb-2312 meta charset",
 			source:  `<html><head><meta charset="hz-gb-2312"></head><body>中文测试</body></html>`,
 			charset: "hz-gb-2312",
@@ -378,6 +396,36 @@ func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
 			hint: "text/html",
 		},
 		{
+			name: "HZ meta with trailing shift-in leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{",
+			hint: "text/html",
+		},
+		{
+			name: "unknown meta skipped before UTF-8 precedence barrier",
+			src:  "<meta charset=\"bogus\"><meta charset=\"utf-8\"><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html",
+		},
+		{
+			name: "quoted unrelated content parameter is not a charset",
+			src:  `<meta http-equiv="content-type" content='text/html; name="charset=hz-gb-2312; x"'><meta charset="utf-8"><p>~{VPND2bJT~}</p>`,
+			hint: "text/html",
+		},
+		{
+			name: "declaration-free XHTML keeps UTF-8 over HZ meta",
+			src:  `<meta charset="hz-gb-2312"><p>~{VPND2bJT~}</p>`,
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "declaration-free XHTML keeps UTF-8 over ISO-2022-JP meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "XML declaration in text/html blocks escape meta",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html",
+		},
+		{
 			name: "XML UTF-8 declaration blocks escape meta",
 			src:  "<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
 			hint: "application/xhtml+xml",
@@ -409,6 +457,8 @@ func TestExtractCharsetHint(t *testing.T) {
 		{"text/plain; CHARSET=cp949; name=x", "cp949"},
 		{"text/html; charset = iso-2022-jp", "iso-2022-jp"},
 		{"text/html; charset=gbk; foo", "gbk"},
+		{"text/plain; name=charset; charset=iso-2022-jp; foo", "iso-2022-jp"},
+		{"text/plain; charset=; charset=gbk; foo", "gbk"},
 	}
 	for _, tc := range cases {
 		if got := extractCharsetHint(tc.hint); got != tc.want {
@@ -423,7 +473,11 @@ func TestDecodeToUTF8_SpacedNonUTf8HintStillDecodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, hint := range []string{"text/plain; charset = iso-2022-jp", "text/plain; charset='iso-2022-jp'"} {
+	for _, hint := range []string{
+		"text/plain; charset = iso-2022-jp",
+		"text/plain; charset='iso-2022-jp'",
+		"text/plain; name=charset; charset=iso-2022-jp; foo",
+	} {
 		out, label := DecodeToUTF8(raw, hint)
 		if string(out) != src || label != "iso2022jp" {
 			t.Errorf("hint %q: got (%q, %q), want source decoded as iso2022jp", hint, out, label)

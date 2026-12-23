@@ -239,7 +239,7 @@ func isHTMLContentType(hint string) bool {
 	if i := strings.IndexByte(media, ';'); i >= 0 {
 		media = strings.TrimSpace(media[:i])
 	}
-	return media == "text/html" || media == "application/xhtml+xml"
+	return media == "text/html"
 }
 
 func sevenBitEscapeLabel(label string) (decodeLabel, resultLabel string, ok bool) {
@@ -263,49 +263,57 @@ func asciiLower(s string) string {
 }
 
 func charsetFromMetaContent(content string) string {
-	lower := asciiLower(content)
-	pos := 0
-	for {
-		i := strings.Index(lower[pos:], "charset")
-		if i < 0 {
-			return ""
+	for start, quote := 0, byte(0); ; {
+		end := len(content)
+		for i := start; i < len(content); i++ {
+			c := content[i]
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				continue
+			}
+			if c == ';' {
+				end = i
+				break
+			}
 		}
-		i += pos
-		if i > 0 && !strings.ContainsRune("; \t\n\f\r\"'", rune(lower[i-1])) {
-			pos = i + len("charset")
-			continue
-		}
-		rest := content[i+len("charset"):]
-		rest = strings.TrimLeft(rest, " \t\n\f\r")
-		if !strings.HasPrefix(rest, "=") {
-			pos = i + len("charset")
-			continue
-		}
-		rest = strings.TrimLeft(rest[1:], " \t\n\f\r")
-		if rest == "" {
-			return ""
-		}
-		if q := rest[0]; q == '"' || q == '\'' {
-			rest = rest[1:]
-			end := strings.IndexByte(rest, q)
-			if end < 0 {
+		param := strings.TrimSpace(content[start:end])
+		if eq := strings.IndexByte(param, '='); eq >= 0 &&
+			strings.EqualFold(strings.TrimSpace(param[:eq]), "charset") {
+			rest := strings.TrimSpace(param[eq+1:])
+			if rest == "" {
 				return ""
 			}
-			return rest[:end]
+			if q := rest[0]; q == '"' || q == '\'' {
+				rest = rest[1:]
+				cut := strings.IndexByte(rest, q)
+				if cut < 0 {
+					return ""
+				}
+				return rest[:cut]
+			}
+			if cut := strings.IndexAny(rest, " \t\n\f\r"); cut >= 0 {
+				return rest[:cut]
+			}
+			return rest
 		}
-		end := strings.IndexAny(rest, "; \t\n\f\r")
-		if end < 0 {
-			end = len(rest)
+		if end == len(content) {
+			return ""
 		}
-		return rest[:end]
+		start = end + 1
 	}
 }
 
 // firstHTMLMetaCharset returns the charset declared by the first valid HTML
-// <meta> charset declaration, or "" when none is present. It tokenizes actual
-// markup so comments, scripts, and attributes other than charset/content-type
-// do not count, and an earlier declaration (including utf-8) wins over later
-// ones.
+// <meta> charset declaration with a recognized label, or "" when none is
+// present. It tokenizes actual markup so comments, scripts, and attributes
+// other than charset/content-type do not count, unknown labels are skipped,
+// and an earlier recognized declaration (including utf-8) wins over later ones.
 func firstHTMLMetaCharset(data []byte) string {
 	sample := data
 	if len(sample) > 1024 {
@@ -345,11 +353,11 @@ func firstHTMLMetaCharset(data []byte) string {
 					content = string(val)
 				}
 			}
-			if charset != "" {
+			if charset != "" && isRecognizedCharset(charset) {
 				return charset
 			}
 			if hasPragma {
-				if label := charsetFromMetaContent(content); label != "" {
+				if label := charsetFromMetaContent(content); label != "" && isRecognizedCharset(label) {
 					return label
 				}
 			}
@@ -373,7 +381,12 @@ func extractCharsetHint(hint string) string {
 	// Fallback for media types Go's MIME parser rejects (for example a
 	// malformed trailing parameter): still accept charset with spaces around '='.
 	lower := strings.ToLower(hint)
-	if idx := strings.Index(lower, "charset"); idx != -1 {
+	for pos := 0; ; {
+		idx := strings.Index(lower[pos:], "charset")
+		if idx < 0 {
+			return ""
+		}
+		idx += pos
 		rest := strings.TrimLeft(hint[idx+len("charset"):], " \t")
 		if strings.HasPrefix(rest, "=") {
 			cs := strings.TrimLeft(rest[1:], " \t")
@@ -381,17 +394,39 @@ func extractCharsetHint(hint string) string {
 			if end := strings.IndexAny(cs, "; \t\r\n"); end != -1 {
 				cs = cs[:end]
 			}
-			return cs
+			if cs != "" {
+				return cs
+			}
 		}
+		pos = idx + len("charset")
 	}
-	return ""
+}
+
+// hasHZShiftedText reports whether data contains a complete ~{...~} HZ-GB-2312
+// shift sequence; a lone shift-in marker is not encoded text.
+func hasHZShiftedText(data []byte) bool {
+	for start := 0; ; {
+		i := bytes.Index(data[start:], []byte("~{"))
+		if i < 0 {
+			return false
+		}
+		i += start
+		if bytes.Index(data[i+2:], []byte("~}")) > 0 {
+			return true
+		}
+		start = i + 2
+	}
 }
 
 // utf8BOM is the byte-order mark as it appears once the payload is UTF-8.
 var utf8BOM = []byte("\ufeff")
 
 // DecodeToUTF8 converts arbitrary data bytes into UTF-8.
-// If data is already valid UTF-8, it returns data untouched with encoding "utf-8".
+// If data is already valid UTF-8, it returns data untouched with encoding "utf-8",
+// except text/html documents whose first recognized meta charset declares a
+// 7-bit escape encoding (ISO-2022-JP or HZ-GB-2312): their escape bytes are
+// valid UTF-8 but are decoded to UTF-8 before the fast path. application/xhtml+xml
+// follows XML rules (BOM/declaration, UTF-8 default) and never uses HTML meta.
 // A leading byte-order mark is dropped on every path so it never leaks into
 // the first heading, CSV header, or JSON token.
 // hint can be:
@@ -445,12 +480,13 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 3b. HTML meta charset for 7-bit escape encodings (ISO-2022-JP, HZ-GB-2312).
 	// Their bytes are valid UTF-8, so honor the first HTML meta declaration before
-	// the fast path, but only for HTML/XHTML documents with no explicit hint and
-	// no XML declaration at all.
+	// the fast path, but only for text/html documents with no explicit hint and
+	// no XML declaration at all. XHTML keeps XML's UTF-8 default, so EPUB
+	// chapters are not reinterpreted by an HTML meta tag.
 	if hintCharset == "" && !hasXMLDeclaration(data) && isHTMLContentType(hint) {
 		if htmlEnc := firstHTMLMetaCharset(data); htmlEnc != "" {
 			if decodeLabel, resultLabel, ok := sevenBitEscapeLabel(htmlEnc); ok &&
-				(resultLabel != "hzgb2312" || bytes.Contains(data, []byte("~{"))) {
+				(resultLabel != "hzgb2312" || hasHZShiftedText(data)) {
 				if decoded, err := decodeWithCharset(data, decodeLabel); err == nil {
 					return []byte(decoded), resultLabel
 				}
