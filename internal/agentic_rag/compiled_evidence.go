@@ -375,8 +375,8 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 	cands := make([]candidate, 0, len(raw))
 	matched, dropped := 0, 0
 	for _, h := range raw {
-		// Match against EVERY source chunk, and attribute the claim to the
-		// best-ranked one that matched. A claim with no source chunk in the page
+		// Match against every attributable source chunk, and attribute the claim
+		// to the best-ranked one that matched. A claim with no source chunk in the page
 		// is not the compiled artifact of anything the search returned, so it is
 		// dropped rather than appended: the whole point of the anchor is that the
 		// compiled leg cannot speak about a document the retrieval rejected.
@@ -408,7 +408,10 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 		}
 		seen[key] = struct{}{}
 		matched++
-		h.chunkID = bestID
+		if h.chunkID != bestID {
+			h.chunkID = bestID
+			h.quote = h.evidenceQuotes[bestID]
+		}
 		cands = append(cands, candidate{hit: h, rank: best, coverage: claimCoverage(questionTokens, h)})
 	}
 	common.DebugCtx(ctx, "agentic_rag: chunk-anchored claim lookup",
@@ -1014,21 +1017,16 @@ const (
 )
 
 // claimHit is one recalled claim row: an atomic proposition plus its verbatim
-// evidence. chunkID is the FIRST source chunk id — the pointer the model feeds
-// to list_chunks when it needs the surrounding passage. docID names the document
-// the claim was compiled from, which is what makes document diversity checkable.
+// evidence. chunkID and quote identify the same passage for display and raw reads.
 type claimHit struct {
 	docID string
-	// chunkID is the chunk this claim is ATTRIBUTED to: the source chunk the
-	// caller matched it by, which is not necessarily sourceChunkIDs[0] — a claim
-	// compiled from a multi-chunk passage names several. Rendering and citation
-	// handles use this one.
+	// chunkID is the attributable source chunk the caller matched. Rendering and
+	// citation handles use this one.
 	chunkID string
-	// sourceChunkIDs is every chunk the claim was compiled from, as stored. A
-	// chunk-anchored lookup must match against ALL of them: matching only the
-	// first would drop a claim whose first source chunk is not in the retrieved
-	// page while its second is.
+	// sourceChunkIDs contains the stored source chunks that can carry the claim.
+	// For claims with evidence, each of these must have its own evidence quote.
 	sourceChunkIDs []string
+	evidenceQuotes map[string]string
 	name           string
 	description    string
 	quote          string
@@ -1054,6 +1052,23 @@ func parseClaimHit(row map[string]interface{}) (claimHit, bool) {
 	if len(ids) == 0 {
 		return claimHit{}, false
 	}
+	evidence, _ := payload["evidence"].([]any)
+	quotes := evidenceQuotesByChunk(evidence)
+	if len(evidence) > 0 {
+		// Only publish references to stored source chunks with matching evidence.
+		// An old row whose evidence belongs entirely to other chunks is unusable
+		// as a compiled claim; the retrieved source can still be read as raw text.
+		var grounded []string
+		for _, id := range ids {
+			if quotes[id] != "" {
+				grounded = append(grounded, id)
+			}
+		}
+		ids = grounded
+		if len(ids) == 0 {
+			return claimHit{}, false
+		}
+	}
 	docID := strings.TrimSpace(fmt.Sprint(row["doc_id"]))
 	if docID == "<nil>" {
 		docID = ""
@@ -1062,9 +1077,10 @@ func parseClaimHit(row map[string]interface{}) (claimHit, bool) {
 		docID:          docID,
 		chunkID:        ids[0],
 		sourceChunkIDs: ids,
+		evidenceQuotes: quotes,
 		name:           name,
 		description:    strings.TrimSpace(stringFromAny(payload["description"])),
-		quote:          firstEvidenceQuote(payload["evidence"]),
+		quote:          quotes[ids[0]],
 		score:          floatFromMap(row, "_score"),
 	}, true
 }
@@ -1119,20 +1135,22 @@ func claimCoverage(question map[string]struct{}, c claimHit) float64 {
 	return float64(matched) / float64(len(question))
 }
 
-// firstEvidenceQuote returns the first non-empty verbatim quote of a claim's
-// evidence list.
-func firstEvidenceQuote(v any) string {
-	list, _ := v.([]any)
-	for _, item := range list {
+// evidenceQuotesByChunk retains the first non-empty quote for each source so
+// changing the claim's anchor also changes the displayed quote.
+func evidenceQuotesByChunk(evidence []any) map[string]string {
+	quotes := make(map[string]string, len(evidence))
+	for _, item := range evidence {
 		ev, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if q := strings.TrimSpace(stringFromAny(ev["quote"])); q != "" {
-			return q
+		id := strings.TrimSpace(stringFromAny(ev["chunk_id"]))
+		q := strings.TrimSpace(stringFromAny(ev["quote"]))
+		if id != "" && q != "" && quotes[id] == "" {
+			quotes[id] = q
 		}
 	}
-	return ""
+	return quotes
 }
 
 // stringFromAny reads a scalar as a trimmed string, tolerating the numeric
