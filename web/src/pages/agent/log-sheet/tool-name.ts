@@ -44,6 +44,9 @@ export function getToolOperatorName(toolName?: string | null) {
   if (normalizedName === Operator.GainflowSearch.toLowerCase()) {
     return Operator.GainflowSearch;
   }
+  if (normalizedName === Operator.BattleTraining.toLowerCase()) {
+    return Operator.BattleTraining;
+  }
   if (normalizedName === Operator.OctenSearch.toLowerCase()) {
     return Operator.OctenSearch;
   }
