@@ -55,6 +55,7 @@ const Menus = [
       Operator.OctenSearch,
       Operator.ExaSearch,
       Operator.GainflowSearch,
+      Operator.BattleTraining,
       Operator.SpecStreamSearch,
       Operator.SpecStreamExtract,
       Operator.AnySearchSearch,
