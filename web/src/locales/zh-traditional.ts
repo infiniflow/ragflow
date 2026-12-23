@@ -108,7 +108,8 @@ export default {
       },
       mcp: {
         namePlaceholder: '我的 MCP 伺服器',
-        nameRequired: '長度須為 1–64 個字元，只能包含英文字母、數字、連字號和底線。',
+        nameRequired:
+          '長度須為 1–64 個字元，只能包含英文字母、數字、連字號和底線。',
         urlPlaceholder: 'https://api.example.com/v1/mcp',
         tokenPlaceholder: '例如 eyJhbGciOiJIUzI1Ni...',
       },
@@ -181,14 +182,16 @@ export default {
       pickFolder: '選擇…',
       pickFolderUnavailable: '這裡無法開啟資料夾選擇視窗，請直接輸入絕對路徑。',
       folderBrowserTitle: '選擇資料夾',
-      folderBrowserHint: '瀏覽執行桌面版後端的電腦，選擇要就地建立索引的資料夾。',
+      folderBrowserHint:
+        '瀏覽執行桌面版後端的電腦，選擇要就地建立索引的資料夾。',
       folderBrowserRoots: '磁碟區',
       folderBrowserUp: '上一層',
       folderBrowserSelect: '選擇這個資料夾',
       folderBrowserEmpty: '沒有子資料夾',
       folderBrowserLoading: '正在讀取資料夾…',
       folderBrowserFailed: '無法讀取這個資料夾。',
-      attachFolderFailed: '知識庫已建立，但無法連結資料夾；請開啟知識庫重新新增來源。',
+      attachFolderFailed:
+        '知識庫已建立，但無法連結資料夾；請開啟知識庫重新新增來源。',
       folderPathRequired: '請先選擇本機資料夾',
     },
     knowledgeDetails: {
@@ -1803,7 +1806,8 @@ export default {
       createFirstSession: '建立您的第一個對話',
       deleteSelectedConfirm: '確定要刪除 {{count}} 個對話嗎？',
       batchDeleteSessions: '刪除對話',
-      beginParametersRequired: '這個智能體需要先填寫 {{count}} 個參數才能執行。',
+      beginParametersRequired:
+        '這個智能體需要先填寫 {{count}} 個參數才能執行。',
       fillBeginParameters: '填寫',
       beginParameters: '參數',
     },
