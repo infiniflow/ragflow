@@ -69,6 +69,8 @@ func TestParseMemoryStatedWindow(t *testing.T) {
 		{"不晚于4月1日", "", ""},
 		{"到期2026年4月19日", "", ""},
 		{"2026年4月19日到期", "", ""},
+		{"2026年4月19日为止", "", ""},
+		{"3月1日截止", "", ""},
 		{"之前2026年4月19日", "", ""},
 		{"以前2026年4月19日", "", ""},
 		{"2026年3月", "", ""},
@@ -117,6 +119,40 @@ func TestParseMemoryStatedWindowLateYearAndExplicitRange(t *testing.T) {
 		{"2026年3月14日至4月2日！", "2026-03-14 00:00:00", "2026-04-02 00:00:00", true},
 		{"March 14, 2026 to April 2", "2026-03-14 00:00:00", "2026-04-02 00:00:00", true},
 		{"December 16, 2024–December 10, 2024", "", "", false},
+	}
+	for _, tc := range cases {
+		start, end, ok := parseMemoryStatedWindow(tc.when, at)
+		if ok != tc.ok || start != tc.start || end != tc.end {
+			t.Fatalf("%q: got (%q, %q, ok=%v), want (%q, %q, ok=%v)",
+				tc.when, start, end, ok, tc.start, tc.end, tc.ok)
+		}
+	}
+}
+
+func TestParseMemoryStatedWindowEnglishHyphenRanges(t *testing.T) {
+	at := time.Date(2026, time.December, 23, 0, 0, 0, 0, time.Local)
+	cases := []struct {
+		when  string
+		start string
+		end   string
+		ok    bool
+	}{
+		{"May 21-25, 2024", "2024-05-21 00:00:00", "2024-05-25 00:00:00", true},
+		{"February 16-April 15, 2024", "2024-02-16 00:00:00", "2024-04-15 00:00:00", true},
+		{"December 28-January 3, 2025", "2024-12-28 00:00:00", "2025-01-03 00:00:00", true},
+		{"May 21-25", "2027-05-21 00:00:00", "2027-05-25 00:00:00", true},
+		{"May 21 - 25", "2027-05-21 00:00:00", "2027-05-25 00:00:00", true},
+		{"February 28-30, 2024", "", "", false},
+		{"February 16-April 31, 2024", "", "", false},
+		{"February 30-March 1, 2024", "", "", false},
+		{"May 21, 2024 - June 31", "", "", false},
+		{"May 21, 2024-June 15, 2024", "2024-05-21 00:00:00", "2024-06-15 00:00:00", true},
+		{"February 16, 2024-April 31, 2024", "", "", false},
+		{"February 29-29, 2024", "2024-02-29 00:00:00", "2024-02-29 00:00:00", true},
+		{"December 31-31, 2023", "2023-12-31 00:00:00", "2023-12-31 00:00:00", true},
+		{"January 1-1, 2025", "2025-01-01 00:00:00", "2025-01-01 00:00:00", true},
+		{"December 31-January 1, 2024", "2023-12-31 00:00:00", "2024-01-01 00:00:00", true},
+		{"2024-05-03", "2024-05-03 00:00:00", "2024-05-03 00:00:00", true},
 	}
 	for _, tc := range cases {
 		start, end, ok := parseMemoryStatedWindow(tc.when, at)

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
 )
 
@@ -129,6 +130,91 @@ func TestUpdateMemoryTypeRerendersSystemPrompt(t *testing.T) {
 	}
 	if got := strings.Join(resolveMemoryCompileKinds([]string{"raw"}), ","); got != "" {
 		t.Fatalf("resolveMemoryCompileKinds([raw]) = %q, want no pipeline", got)
+	}
+}
+
+func TestUpdateMemoryPreservesCustomSystemPrompt(t *testing.T) {
+	const tenantID = "prompt-tenant"
+	assembler := PromptAssembler{}
+	rawDefaultPrompt := assembler.AssembleSystemPrompt(dao.GetMemoryTypeHuman(int64(dao.MemoryTypeRaw)))
+	factsDefaultPrompt := assembler.AssembleSystemPrompt(dao.GetMemoryTypeHuman(int64(dao.MemoryTypeRaw | dao.MemoryTypeFacts)))
+	if rawDefaultPrompt == factsDefaultPrompt {
+		t.Fatalf("raw and facts default prompts are equal: %q", rawDefaultPrompt)
+	}
+	ptr := func(value string) *string { return &value }
+
+	seed := func(t *testing.T, memoryType int64, prompt string) (*MemoryService, string) {
+		t.Helper()
+		setupMemoryMessageTestDB(t)
+		if err := dao.DB.Create(&entity.Memory{
+			ID: "mem-prompt", Name: "prompt", UserID: tenantID, TenantID: tenantID,
+			MemoryType: memoryType, StorageType: "table", Permissions: "me",
+			MemorySize: MemorySizeLimit, LLMID: "llm", EmbdID: "embd",
+			SystemPrompt: ptr(prompt),
+		}).Error; err != nil {
+			t.Fatalf("seed memory: %v", err)
+		}
+		svc := NewMemoryService(dao.DB, &cascadeRecordingDocEngine{rows: map[string]map[string]any{}})
+		return svc, tenantID
+	}
+
+	cases := []struct {
+		name          string
+		initialType   int64
+		initialPrompt string
+		req           UpdateMemoryRequest
+		wantPrompt    string
+	}{
+		{
+			name:          "type change preserves custom prompt",
+			initialType:   dao.MemoryTypeRaw,
+			initialPrompt: "custom prompt",
+			req:           UpdateMemoryRequest{MemoryType: []string{"memory_facts"}},
+			wantPrompt:    "custom prompt",
+		},
+		{
+			name:          "same type preserves custom prompt",
+			initialType:   dao.MemoryTypeRaw | dao.MemoryTypeFacts,
+			initialPrompt: "custom prompt",
+			req:           UpdateMemoryRequest{MemoryType: []string{"memory_facts"}},
+			wantPrompt:    "custom prompt",
+		},
+		{
+			name:          "default prompt regenerates when type changes",
+			initialType:   dao.MemoryTypeRaw,
+			initialPrompt: rawDefaultPrompt,
+			req:           UpdateMemoryRequest{MemoryType: []string{"memory_facts"}},
+			wantPrompt:    factsDefaultPrompt,
+		},
+		{
+			name:          "default prompt stays when type is unchanged",
+			initialType:   dao.MemoryTypeRaw | dao.MemoryTypeFacts,
+			initialPrompt: factsDefaultPrompt,
+			req:           UpdateMemoryRequest{MemoryType: []string{"memory_facts"}},
+			wantPrompt:    factsDefaultPrompt,
+		},
+		{
+			name:          "explicit prompt wins over regeneration",
+			initialType:   dao.MemoryTypeRaw,
+			initialPrompt: "custom prompt",
+			req:           UpdateMemoryRequest{MemoryType: []string{"memory_facts"}, SystemPrompt: ptr("explicit prompt")},
+			wantPrompt:    "explicit prompt",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, tenant := seed(t, tc.initialType, tc.initialPrompt)
+			resp, err := svc.UpdateMemory(serviceTestContext(t, tenant, tenant), "mem-prompt", &tc.req)
+			if err != nil {
+				t.Fatalf("UpdateMemory: %v", err)
+			}
+			if resp == nil || resp.SystemPrompt == nil {
+				t.Fatalf("UpdateMemory response has no system_prompt: %+v", resp)
+			}
+			if *resp.SystemPrompt != tc.wantPrompt {
+				t.Fatalf("system_prompt = %q, want %q", *resp.SystemPrompt, tc.wantPrompt)
+			}
+		})
 	}
 }
 

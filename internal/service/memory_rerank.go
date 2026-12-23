@@ -580,8 +580,8 @@ func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusi
 // time, and summarization/abstention/knowledge_update lost 7 questions between
 // them while page-head evidence density rose 41%. The page therefore keeps the
 // rows relevance chose, groups them by session and day, orders the groups by
-// their best fused score (so the most relevant session still leads) and the rows
-// inside a group by time.
+// their best rerank score when they were reranked (else best fused score), and
+// the rows inside a group by time.
 func groupMemoryPageByChronology(rows []*memoryFusionScore, limit int) []*memoryFusionScore {
 	if limit < 2 || len(rows) < 2 {
 		return rows
@@ -590,29 +590,47 @@ func groupMemoryPageByChronology(rows []*memoryFusionScore, limit int) []*memory
 		limit = len(rows)
 	}
 	page := rows[:limit]
-	buckets := make(map[string][]*memoryFusionScore, len(page))
+	type chronologyBucket struct {
+		rows     []*memoryFusionScore
+		reranked bool
+		score    float64
+	}
+	buckets := make(map[string]*chronologyBucket, len(page))
 	order := make([]string, 0, len(page))
-	best := make(map[string]float64, len(page))
 	for _, row := range page {
 		key := memoryRowChronologyKey(row.Row)
-		if _, ok := buckets[key]; !ok {
+		bucket, ok := buckets[key]
+		if !ok {
+			bucket = &chronologyBucket{score: row.Score}
+			if row.Reranked {
+				bucket.reranked = true
+				bucket.score = row.RerankScore
+			}
 			order = append(order, key)
-			best[key] = row.Score
+			buckets[key] = bucket
+		} else if row.Reranked {
+			if !bucket.reranked || row.RerankScore > bucket.score {
+				bucket.reranked = true
+				bucket.score = row.RerankScore
+			}
+		} else if !bucket.reranked && row.Score > bucket.score {
+			bucket.score = row.Score
 		}
-		if row.Score > best[key] {
-			best[key] = row.Score
-		}
-		buckets[key] = append(buckets[key], row)
+		bucket.rows = append(bucket.rows, row)
 	}
 	sort.SliceStable(order, func(i, j int) bool {
-		if best[order[i]] != best[order[j]] {
-			return best[order[i]] > best[order[j]]
+		left, right := buckets[order[i]], buckets[order[j]]
+		if left.reranked != right.reranked {
+			return left.reranked
+		}
+		if left.score != right.score {
+			return left.score > right.score
 		}
 		return order[i] < order[j]
 	})
 	grouped := make([]*memoryFusionScore, 0, len(page))
 	for _, key := range order {
-		bucket := buckets[key]
+		bucket := buckets[key].rows
 		sort.SliceStable(bucket, func(i, j int) bool {
 			return memoryRowSortKey(bucket[i].Row) < memoryRowSortKey(bucket[j].Row)
 		})

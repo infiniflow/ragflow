@@ -353,6 +353,15 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	if strings.HasPrefix(fullIndexName, "memory_") {
+		// Consolidation groups rows by metadata, often leaving just one ID.
+		// Direct updates bypass query filters, so require a scoped message ID.
+		if ids, ok := condition["id"].([]string); ok && len(ids) == 1 && len(condition) == 1 && datasetID != "" {
+			if suffix, scoped := strings.CutPrefix(ids[0], datasetID+"_"); scoped {
+				if n, err := strconv.ParseInt(suffix, 10, 64); err == nil && n > 0 {
+					return e.updateSingleMemoryMessage(ctx, fullIndexName, ids[0], newValue)
+				}
+			}
+		}
 		condition["memory_id"] = datasetID
 		if messageDocID, ok := condition["id"].(string); ok {
 			return e.updateSingleMemoryMessage(ctx, fullIndexName, messageDocID, newValue)

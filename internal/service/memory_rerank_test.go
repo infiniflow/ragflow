@@ -133,6 +133,76 @@ func TestOrderMemoryRerankNeverEmptiesThePage(t *testing.T) {
 	}
 }
 
+func chronologyTestRow(id, session, validAt, content string, score float64, reranked bool, rerankScore float64) *memoryFusionScore {
+	return &memoryFusionScore{
+		Row: map[string]interface{}{
+			"id":         id,
+			"session_id": session,
+			"valid_at":   validAt,
+			"content":    content,
+		},
+		Score:       score,
+		Reranked:    reranked,
+		RerankScore: rerankScore,
+	}
+}
+
+func TestGroupMemoryPageByChronologyPrefersRerankedBuckets(t *testing.T) {
+	rows := []*memoryFusionScore{
+		chronologyTestRow("a-late", "session-a", "2024-04-25 10:00:00", "a-late", 0.2, true, 0.85),
+		chronologyTestRow("b", "session-b", "2024-04-25 10:00:00", "b", 0.3, true, 0.91),
+		chronologyTestRow("c", "session-c", "2024-04-25 10:00:00", "c", 1.0, false, 0),
+		chronologyTestRow("a-early", "session-a", "2024-04-25 09:00:00", "a-early", 0.99, false, 0),
+	}
+	grouped := groupMemoryPageByChronology(rows, len(rows))
+	got := make([]string, 0, len(grouped))
+	for _, row := range grouped {
+		got = append(got, row.Row["content"].(string))
+	}
+	want := []string{"b", "a-early", "a-late", "c"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func TestGroupMemoryPageByChronologyOrdersNegativeRerankScores(t *testing.T) {
+	rows := []*memoryFusionScore{
+		chronologyTestRow("n1-low", "session-n1", "2024-04-25 09:00:00", "n1-low", 0.1, true, -0.8),
+		chronologyTestRow("n2", "session-n2", "2024-04-25 09:00:00", "n2", 0.2, true, -0.5),
+		chronologyTestRow("unreranked", "session-u", "2024-04-25 09:00:00", "unreranked", 1.0, false, 0),
+		chronologyTestRow("n1-high", "session-n1", "2024-04-25 10:00:00", "n1-high", 0.3, true, -0.2),
+		chronologyTestRow("tail", "session-t", "2024-04-25 11:00:00", "tail", 2.0, false, 0),
+	}
+	grouped := groupMemoryPageByChronology(rows, len(rows)-1)
+	got := make([]string, 0, len(grouped))
+	for _, row := range grouped {
+		got = append(got, row.Row["content"].(string))
+	}
+	want := []string{"n1-low", "n1-high", "n2", "unreranked", "tail"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func TestGroupMemoryPageByChronologyKeepsFusedScoreWhenUnreranked(t *testing.T) {
+	rows := []*memoryFusionScore{
+		chronologyTestRow("low", "session-a", "2024-04-25 09:00:00", "low", 0.4, false, 0),
+		chronologyTestRow("high", "session-b", "2024-04-25 09:00:00", "high", 1.0, false, 0),
+		chronologyTestRow("tie-b", "session-b2", "2024-04-25 09:00:00", "tie-b", 0.9, false, 0),
+		chronologyTestRow("tie-a", "session-a2", "2024-04-25 09:00:00", "tie-a", 0.9, false, 0),
+	}
+	grouped := groupMemoryPageByChronology(rows, len(rows))
+	got := make([]string, 0, len(grouped))
+	for _, row := range grouped {
+		got = append(got, row.Row["content"].(string))
+	}
+	// The two 0.9 buckets tie on fused score and keep the bucket-key order.
+	want := []string{"high", "tie-a", "tie-b", "low"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
 // datedRerankRows builds rows on the given days, in the given order, so a page
 // composition can be asserted by day.
 func datedRerankRows(days ...string) []*memoryFusionScore {

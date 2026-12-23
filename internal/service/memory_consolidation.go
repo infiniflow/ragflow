@@ -699,6 +699,13 @@ func (s *MemoryService) hasUnconsolidatedRows(ctx context.Context, mem *CreateMe
 // loadObservations reads the observations of one merge group the model may
 // rewrite. The group is what keeps the partitions apart: a world-fact batch
 // never sees an experience observation, so it cannot restate or rewrite one.
+// memoryObservationInvalidated reports whether a stored row carries an
+// invalid_at mark that removes it from the current observation set.
+func memoryObservationInvalidated(row map[string]interface{}) bool {
+	invalidAt := strings.TrimSpace(memoryStringParam(row["invalid_at"]))
+	return invalidAt != "" && invalidAt != memoryOpenEndText
+}
+
 func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryResponse, group string) ([]consolidationObservation, error) {
 	if s == nil || s.docEngine == nil {
 		return nil, errors.New("message store is not initialized")
@@ -707,15 +714,16 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	req := &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.docEngine),
 		Limit:        cfg.ObservationScan,
-		SelectFields: []string{"id", "valid_at", "meta", "content"},
+		SelectFields: []string{"id", "valid_at", "invalid_at", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
 			"status":       1,
-			// A forgotten observation is gone: it must not be offered as a merge
-			// target nor rewritten back into the page.
+			// A forgotten or invalidated observation is gone: it must not be
+			// offered as a merge target nor rewritten back into the page.
 			"must_not": []interface{}{
 				map[string]interface{}{"exists": "forget_at"},
+				map[string]interface{}{"exists": "invalid_at"},
 			},
 		},
 		MatchExprs: []interface{}{},
@@ -730,6 +738,9 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 	}
 	observations := make([]consolidationObservation, 0, min(len(result.Chunks), cfg.ObservationLimit))
 	for _, chunk := range result.Chunks {
+		if memoryObservationInvalidated(chunk) {
+			continue
+		}
 		meta := decodeMemoryRowMeta(chunk["meta"])
 		if meta.MergeGroup != group {
 			continue
@@ -829,14 +840,17 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 	}
 	// Exclude recent observations before selecting the nearest candidates so
 	// they cannot use up the supplemental recall budget.
-	exclusions := []map[string]interface{}{{"exists": "forget_at"}}
+	exclusions := []map[string]interface{}{
+		{"exists": "forget_at"},
+		{"exists": "invalid_at"},
+	}
 	if len(excludedIDs) != 0 {
 		exclusions = append(exclusions, map[string]interface{}{"id": excludedIDs})
 	}
 	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
 		Limit:        limit * 4,
-		SelectFields: []string{"id", "valid_at", "meta", "content"},
+		SelectFields: []string{"id", "valid_at", "invalid_at", "meta", "content"},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
@@ -854,6 +868,9 @@ func (s *MemoryMessageService) recallObservationCandidates(ctx context.Context, 
 	}
 	candidates := make([]consolidationObservation, 0, limit)
 	for _, chunk := range result.Chunks {
+		if memoryObservationInvalidated(chunk) {
+			continue
+		}
 		meta := decodeMemoryRowMeta(chunk["meta"])
 		if meta.MergeGroup != group {
 			continue
@@ -909,6 +926,47 @@ func (s *MemoryMessageService) verifyMerge(ctx context.Context, mem *CreateMemor
 	return nil, nil
 }
 
+// normalizeObservationHistory keeps the history deduplicated and bounded by the
+// same rule the written meta uses, so a batch's in-memory state matches storage.
+func normalizeObservationHistory(history []string) []string {
+	history = stripDuplicates(history)
+	if len(history) > memoryConsolidationHistoryLimit {
+		history = history[len(history)-memoryConsolidationHistoryLimit:]
+	}
+	return history
+}
+
+// observationAfterRewrite mirrors one successful observation write into the
+// batch's current state for later actions that address the same observation.
+func observationAfterRewrite(target consolidationObservation, text string, sourceMessages []int64, history []string) consolidationObservation {
+	target.Text = text
+	target.SourceMessageIDs = sourceMessages
+	target.ProofCount = len(sourceMessages)
+	target.History = normalizeObservationHistory(history)
+	return target
+}
+
+// refineConsolidationCandidates replaces freshly recalled observation snapshots
+// with the batch's latest state and drops observations deleted earlier in the
+// same batch, so verifyMerge judges the current statement rather than a stale
+// stored copy.
+func refineConsolidationCandidates(candidates []consolidationObservation, observationByID map[string]consolidationObservation, deletedIDs map[string]struct{}) []consolidationObservation {
+	if len(candidates) == 0 {
+		return candidates
+	}
+	refined := make([]consolidationObservation, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, deleted := deletedIDs[candidate.ID]; deleted {
+			continue
+		}
+		if latest, ok := observationByID[candidate.ID]; ok {
+			candidate = latest
+		}
+		refined = append(refined, candidate)
+	}
+	return refined
+}
+
 // applyConsolidation writes one batch's actions and stamps the rows they were
 // built from. Both halves are idempotent: an action addresses an observation by
 // id, and a row's consolidated_at is written once.
@@ -927,17 +985,46 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 	for _, row := range rows {
 		rowByDocID[row.ID] = row
 	}
+	// Observation state is keyed by ID; keys point at that same state so an
+	// action by id and an action by key see each other's writes in this batch.
 	observationByID := make(map[string]consolidationObservation, len(observations))
-	observationByKey := make(map[string]consolidationObservation, len(observations))
+	observationIDByKey := make(map[string]string, len(observations))
 	for _, observation := range observations {
 		observationByID[observation.ID] = observation
-		observationByKey[normalizeObservationKey(observation.Key)] = observation
+		if key := normalizeObservationKey(observation.Key); key != "" {
+			observationIDByKey[key] = observation.ID
+		}
+	}
+	deletedObservationIDs := make(map[string]struct{})
+	resolveTarget := func(target string) (consolidationObservation, bool) {
+		target = strings.TrimSpace(target)
+		if target == "" {
+			return consolidationObservation{}, false
+		}
+		if observation, ok := observationByID[target]; ok {
+			return observation, true
+		}
+		id, ok := observationIDByKey[normalizeObservationKey(target)]
+		if !ok {
+			return consolidationObservation{}, false
+		}
+		if _, deleted := deletedObservationIDs[id]; deleted {
+			return consolidationObservation{}, false
+		}
+		observation, ok := observationByID[id]
+		return observation, ok
+	}
+	rememberObservation := func(observation consolidationObservation) {
+		observationByID[observation.ID] = observation
+		if key := normalizeObservationKey(observation.Key); key != "" {
+			observationIDByKey[key] = observation.ID
+		}
 	}
 	group := rows[0].MergeGroup
 	batchContext := consolidationRowsContext(rows)
 
 	assigned := make(map[string]string, len(rows)) // source doc id -> observation doc id
-	skipped := make(map[string]struct{})           // rows an explicit skip action disposed of
+	skipped := make(map[string]struct{})           // rows an explicit skip/delete action disposed of
 	applied := 0
 	var verificationErr error
 applyActions:
@@ -964,6 +1051,7 @@ applyActions:
 				verificationErr = err
 				break applyActions
 			}
+			candidates = refineConsolidationCandidates(candidates, observationByID, deletedObservationIDs)
 			target, err := s.verifyMerge(ctx, mem, text, candidates)
 			if leaseErr := memoryTaskContextError(ctx); leaseErr != nil {
 				return applied, leaseErr
@@ -973,19 +1061,26 @@ applyActions:
 				break applyActions
 			}
 			if target != nil {
-				if target.Context == "" {
+				mergedTarget := *target
+				if latest, ok := observationByID[mergedTarget.ID]; ok {
+					mergedTarget = latest
+				}
+				if mergedTarget.Context == "" {
 					// An observation written before rows carried a scope inherits
 					// the batch's on its next rewrite.
-					target.Context = batchContext
+					mergedTarget.Context = batchContext
 				}
-				merged := mergeMessageIDs(target.SourceMessageIDs, sourceMessages)
-				history := appendSlices(target.History, target.Text)
-				if err := s.rewriteObservation(ctx, mem, indexName, *target, target.Text,
-					merged, history, latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
+				merged := mergeMessageIDs(mergedTarget.SourceMessageIDs, sourceMessages)
+				// A restatement adds evidence and leaves both the wording and
+				// history alone: appending the unchanged current text to history
+				// would only duplicate it.
+				if err := s.rewriteObservation(ctx, mem, indexName, mergedTarget, mergedTarget.Text,
+					merged, mergedTarget.History, latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
 					return applied, err
 				}
+				rememberObservation(observationAfterRewrite(mergedTarget, mergedTarget.Text, merged, mergedTarget.History))
 				for _, docID := range sourceDocIDs {
-					assigned[docID] = target.ID
+					assigned[docID] = mergedTarget.ID
 				}
 				applied++
 				continue
@@ -1006,7 +1101,7 @@ applyActions:
 			applied++
 
 		case consolidationActionUpdate:
-			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
+			target, ok := resolveTarget(action.TargetObservationID)
 			if !ok || len(sourceDocIDs) == 0 {
 				continue
 			}
@@ -1037,16 +1132,26 @@ applyActions:
 				if len(sourceMessages) > 0 {
 					supersededBy = sourceMessages[0]
 				}
-				s.invalidateSupersededRows(ctx, mem, indexName,
+				closedMeta := s.invalidateSupersededRows(ctx, mem, indexName,
 					messageIDsWithout(target.SourceMessageIDs, sourceMessages), supersededBy, stamp)
+				// Keep the metadata written to a batch row here so the final
+				// stamp does not overwrite SupersededBy with the row's stale
+				// pre-pass meta.
+				for docID, meta := range closedMeta {
+					if row, ok := rowByDocID[docID]; ok {
+						row.Meta = meta
+						rowByDocID[docID] = row
+					}
+				}
 			}
+			rememberObservation(observationAfterRewrite(target, text, merged, history))
 			for _, docID := range sourceDocIDs {
 				assigned[docID] = target.ID
 			}
 			applied++
 
 		case consolidationActionMerge:
-			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
+			target, ok := resolveTarget(action.TargetObservationID)
 			if !ok || len(sourceDocIDs) == 0 {
 				continue
 			}
@@ -1060,18 +1165,29 @@ applyActions:
 				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), stamp); err != nil {
 				return applied, err
 			}
+			rememberObservation(observationAfterRewrite(target, target.Text, merged, target.History))
 			for _, docID := range sourceDocIDs {
 				assigned[docID] = target.ID
 			}
 			applied++
 
 		case consolidationActionDelete:
-			target, ok := resolveObservationTarget(action.TargetObservationID, observationByID, observationByKey)
+			target, ok := resolveTarget(action.TargetObservationID)
 			if !ok {
 				continue
 			}
 			if err := s.invalidateObservation(ctx, mem, indexName, target, stamp); err != nil {
 				return applied, err
+			}
+			delete(observationByID, target.ID)
+			if key := normalizeObservationKey(target.Key); key != "" && observationIDByKey[key] == target.ID {
+				delete(observationIDByKey, key)
+			}
+			deletedObservationIDs[target.ID] = struct{}{}
+			// The delete's own source rows are consumed by the invalidation:
+			// stamp them below so they do not enter the next consolidation pass.
+			for _, docID := range sourceDocIDs {
+				skipped[docID] = struct{}{}
 			}
 			applied++
 
@@ -1127,22 +1243,6 @@ func resolveActionRows(messageIDs []int64, rowByDocID map[string]consolidationSo
 		}
 	}
 	return docIDs, resolved
-}
-
-// resolveObservationTarget finds the observation an action addresses, by id or
-// by the key the model quoted.
-func resolveObservationTarget(target string, byID map[string]consolidationObservation, byKey map[string]consolidationObservation) (consolidationObservation, bool) {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return consolidationObservation{}, false
-	}
-	if observation, ok := byID[target]; ok {
-		return observation, true
-	}
-	if observation, ok := byKey[normalizeObservationKey(target)]; ok {
-		return observation, true
-	}
-	return consolidationObservation{}, false
 }
 
 // latestSourceValidAt is when the merged statement became true: the newest of
@@ -1240,10 +1340,7 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 
 // rewriteObservation stores the current wording and evidence of an observation.
 func (s *MemoryMessageService) rewriteObservation(ctx context.Context, mem *CreateMemoryResponse, indexName string, target consolidationObservation, text string, sourceMessages []int64, history []string, mentionedAt, stamp string) error {
-	history = stripDuplicates(history)
-	if len(history) > memoryConsolidationHistoryLimit {
-		history = history[len(history)-memoryConsolidationHistoryLimit:]
-	}
+	history = normalizeObservationHistory(history)
 	meta := observationMeta(target.Key, target.MergeGroup, sourceMessages, history)
 	meta.Context = target.Context
 	updates := map[string]interface{}{
@@ -1322,9 +1419,9 @@ func (s *MemoryMessageService) stampObservationRows(ctx context.Context, mem *Cr
 // sees the observation it is rewriting and the rows that arrived. The rows are
 // selected by the message ids the observation recorded as its sources, which is
 // exact — no verbatim quoting and no text matching.
-func (s *MemoryMessageService) invalidateSupersededRows(ctx context.Context, mem *CreateMemoryResponse, indexName string, messageIDs []int64, supersededBy int64, stamp string) {
+func (s *MemoryMessageService) invalidateSupersededRows(ctx context.Context, mem *CreateMemoryResponse, indexName string, messageIDs []int64, supersededBy int64, stamp string) map[string]memoryRowMeta {
 	if len(messageIDs) == 0 || s == nil || s.memories == nil || s.memories.docEngine == nil || mem == nil {
-		return
+		return nil
 	}
 	scope := memoryScopeWithMessageIDs(map[string]interface{}{"memory_id": []string{mem.ID}}, messageIDs)
 	searchResult, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
@@ -1337,15 +1434,16 @@ func (s *MemoryMessageService) invalidateSupersededRows(ctx context.Context, mem
 		if err != nil {
 			common.Warn(fmt.Sprintf("memory: could not read the rows superseded in memory %s: %v", mem.ID, err))
 		}
-		return
+		return nil
 	}
 	closed := 0
+	updatedMetas := make(map[string]memoryRowMeta)
 	for _, chunk := range searchResult.Chunks {
 		docID := memoryStringParam(chunk["id"])
 		if docID == "" {
 			continue
 		}
-		if invalidAt := strings.TrimSpace(memoryStringParam(chunk["invalid_at"])); invalidAt != "" && invalidAt != memoryOpenEndText {
+		if memoryObservationInvalidated(chunk) {
 			continue
 		}
 		meta := decodeMemoryRowMeta(memoryStringParam(chunk["meta"]))
@@ -1360,16 +1458,18 @@ func (s *MemoryMessageService) invalidateSupersededRows(ctx context.Context, mem
 		if updateErr := s.updateConsolidationRows(ctx,
 			map[string]interface{}{"id": docID}, updates, indexName, mem.ID); updateErr != nil {
 			if memoryTaskContextError(ctx) != nil {
-				return
+				return updatedMetas
 			}
 			common.Warn(fmt.Sprintf("memory: could not close the superseded row '%s' in memory %s: %v", docID, mem.ID, updateErr))
 			continue
 		}
+		updatedMetas[docID] = meta
 		closed++
 	}
 	if closed > 0 {
 		common.Info(fmt.Sprintf("memory: %d row(s) closed by a merge update (memory %s)", closed, mem.ID))
 	}
+	return updatedMetas
 }
 
 // messageIDsWithout returns the ids in base that are not in remove, which is how

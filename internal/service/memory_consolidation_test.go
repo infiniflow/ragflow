@@ -691,6 +691,93 @@ func runConsolidationPass(t *testing.T, svc *MemoryMessageService, db *gorm.DB, 
 	}
 }
 
+// batchConsolidationDocEngine applies the message-id filter a real store would
+// use when reading superseded rows, so a batch test can inspect which rows were
+// closed without changing the older unfiltered fake.
+type batchConsolidationDocEngine struct {
+	consolidationDocEngine
+}
+
+func (e *batchConsolidationDocEngine) Search(ctx context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	if rawIDs, ok := req.Filter["message_id"].([]interface{}); ok {
+		wanted := make(map[int64]struct{}, len(rawIDs))
+		for _, raw := range rawIDs {
+			wanted[memoryInt64Param(raw)] = struct{}{}
+		}
+		chunks := make([]map[string]interface{}, 0)
+		for _, row := range e.rows {
+			if _, ok := wanted[memoryInt64Param(row["message_id"])]; ok {
+				chunks = append(chunks, row)
+			}
+		}
+		return &enginetypes.SearchResult{Chunks: chunks, Total: int64(len(chunks))}, nil
+	}
+	return e.consolidationDocEngine.Search(ctx, req)
+}
+
+func TestConsolidationExcludesInvalidObservations(t *testing.T) {
+	var searched *enginetypes.SearchRequest
+	engine := &armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			searched = req
+			validMeta := encodeMemoryRowMeta(observationMeta("alice-employer", "world:statement", []int64{1}, nil))
+			invalidMeta := encodeMemoryRowMeta(observationMeta("old-employer", "world:statement", []int64{2}, nil))
+			return []map[string]interface{}{
+				{"id": "obs-valid", "content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00", "meta": validMeta},
+				{"id": "obs-invalid", "content": "Alice works at Initech.", "valid_at": "2026-10-01 00:00:00", "invalid_at": "2026-11-01 00:00:00", "meta": invalidMeta},
+			}, nil
+		},
+	}
+	svc := NewMemoryService(nil, engine)
+	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-invalid", TenantID: "tenant-1"}}
+	got, err := svc.loadObservations(t.Context(), mem, "world:statement")
+	if err != nil {
+		t.Fatalf("loadObservations: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "obs-valid" {
+		t.Fatalf("loadObservations = %+v, want only the valid observation", got)
+	}
+	if searched == nil {
+		t.Fatal("loadObservations did not query the store")
+	}
+	exclusions := enginetypes.FilterExclusions(searched.Filter["must_not"])
+	hasForget, hasInvalid := false, false
+	for _, exclusion := range exclusions {
+		switch exclusion["exists"] {
+		case "forget_at":
+			hasForget = true
+		case "invalid_at":
+			hasInvalid = true
+		}
+	}
+	if !hasForget || !hasInvalid {
+		t.Fatalf("observation query must exclude forget_at and invalid_at, got %#v", searched.Filter["must_not"])
+	}
+}
+
+func TestRefineConsolidationCandidatesUsesBatchState(t *testing.T) {
+	latest := consolidationObservation{
+		ID: "obs-1", Key: "alice-employer", Text: "Alice works at Acme.", SourceMessageIDs: []int64{1, 2},
+	}
+	states := map[string]consolidationObservation{"obs-1": latest}
+	deleted := map[string]struct{}{"obs-deleted": {}}
+	recalled := []consolidationObservation{
+		{ID: "obs-1", Key: "alice-employer", Text: "Alice works at Initech.", SourceMessageIDs: []int64{1}},
+		{ID: "obs-deleted", Key: "old-office", Text: "Office in Chengdu."},
+		{ID: "obs-other", Key: "other", Text: "Other statement."},
+	}
+	refined := refineConsolidationCandidates(recalled, states, deleted)
+	if len(refined) != 2 {
+		t.Fatalf("refineConsolidationCandidates returned %+v, want updated and other candidates", refined)
+	}
+	if refined[0].Text != latest.Text || len(refined[0].SourceMessageIDs) != 2 {
+		t.Fatalf("stale candidate was not replaced by batch state: %+v", refined[0])
+	}
+	if refined[1].ID != "obs-other" {
+		t.Fatalf("unrelated candidate changed or deleted candidate leaked: %+v", refined)
+	}
+}
+
 // TestConsolidationPassWritesObservationAndStampsRows is one full worker pass: a
 // create action writes the observation, the skip action stamps its row, every
 // source row is accounted for, and both the state row and the task complete.
@@ -949,18 +1036,231 @@ func TestConsolidationDeleteInvalidatesObservation(t *testing.T) {
 	}
 	runConsolidationPass(t, svc, db, "task-delete")
 
-	var invalidated bool
+	var invalidated, stampedSource bool
 	for _, update := range docEngine.updates {
-		if update.condition["id"] != "mem-1_90" {
-			continue
+		if update.condition["id"] == "mem-1_90" {
+			invalidated = true
+			if update.value["invalid_at"] != now.Format(memoryTimeLayout) {
+				t.Fatalf("invalid_at = %v, want the pass stamp", update.value["invalid_at"])
+			}
 		}
-		invalidated = true
-		if update.value["invalid_at"] != now.Format(memoryTimeLayout) {
-			t.Fatalf("invalid_at = %v, want the pass stamp", update.value["invalid_at"])
+		if ids, ok := update.condition["id"].([]string); ok && len(ids) == 1 && ids[0] == "mem-1_11" {
+			if update.value["consolidated_at"] == now.Format(memoryTimeLayout) {
+				stampedSource = true
+			}
 		}
 	}
 	if !invalidated {
 		t.Fatalf("observation was not invalidated: %+v", docEngine.updates)
+	}
+	if !stampedSource {
+		t.Fatalf("delete source row was not stamped consolidated: %+v", docEngine.updates)
+	}
+}
+
+func TestConsolidationBatchUpdateThenMergeByKeyUsesLatestState(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &batchConsolidationDocEngine{consolidationDocEngine: consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00",
+				"meta": encodeMemoryRowMeta(memoryRowMeta{Context: "scope-1"})},
+			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-02 00:00:00",
+				"meta": encodeMemoryRowMeta(memoryRowMeta{Context: "scope-1"})},
+		},
+		observations: []map[string]interface{}{
+			{
+				"id": "mem-1_90", "content": "Alice works at Initech.",
+				"meta": encodeMemoryRowMeta(observationMeta("alice-employer", "world:statement", []int64{9}, nil)),
+			},
+		},
+	}}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[
+			{"action":"update","target_observation_id":"mem-1_90","text":"Alice works at Acme.","source_message_ids":[11]},
+			{"action":"merge","target_observation_id":"alice-employer","source_message_ids":[12]}
+		]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-batch-merge")
+
+	var observationUpdates []consolidationUpdate
+	for _, update := range docEngine.updates {
+		if update.condition["id"] == "mem-1_90" {
+			observationUpdates = append(observationUpdates, update)
+		}
+	}
+	if len(observationUpdates) != 2 {
+		t.Fatalf("observation updates = %d, want update and merge writes", len(observationUpdates))
+	}
+	last := observationUpdates[len(observationUpdates)-1]
+	if last.value["content"] != "Alice works at Acme." {
+		t.Fatalf("merge by key used a stale text: %v", last.value["content"])
+	}
+	meta := decodeMemoryRowMeta(last.value["meta"])
+	if len(meta.SourceMessageIDs) != 3 || meta.SourceMessageIDs[0] != 9 || meta.SourceMessageIDs[1] != 11 || meta.SourceMessageIDs[2] != 12 {
+		t.Fatalf("merged sources = %v, want [9 11 12]", meta.SourceMessageIDs)
+	}
+	if len(meta.History) != 1 || meta.History[0] != "Alice works at Initech." {
+		t.Fatalf("history = %v, want [Alice works at Initech.]", meta.History)
+	}
+	if meta.Context != "scope-1" {
+		t.Fatalf("context = %q, want scope-1", meta.Context)
+	}
+	stamped := make(map[string]bool)
+	for _, update := range docEngine.updates {
+		ids, _ := update.condition["id"].([]string)
+		for _, id := range ids {
+			if update.value["consolidated_at"] == now.Format(memoryTimeLayout) {
+				stamped[id] = true
+			}
+		}
+	}
+	if !stamped["mem-1_11"] || !stamped["mem-1_12"] {
+		t.Fatalf("batch rows stamped = %v, want both source rows", stamped)
+	}
+}
+
+func TestConsolidationBatchPreservesSupersededMetadataOnStamp(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &batchConsolidationDocEngine{consolidationDocEngine: consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "Alice works at Acme.", "valid_at": "2026-11-01 00:00:00"},
+			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_facts",
+				"content": "Alice works at Globex.", "valid_at": "2026-11-02 00:00:00"},
+		},
+		observations: []map[string]interface{}{
+			{
+				"id": "mem-1_90", "content": "Alice works at Initech.",
+				"meta": encodeMemoryRowMeta(observationMeta("alice-employer", "world:statement", []int64{9}, nil)),
+			},
+		},
+	}}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[
+			{"action":"update","target_observation_id":"mem-1_90","text":"Alice works at Acme.","source_message_ids":[11]},
+			{"action":"update","target_observation_id":"alice-employer","text":"Alice works at Globex.","source_message_ids":[12]}
+		]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-batch-supersede")
+
+	var closed, stampedRow bool
+	for _, update := range docEngine.updates {
+		if update.condition["id"] == "mem-1_11" {
+			if update.value["invalid_at"] == now.Format(memoryTimeLayout) {
+				closed = true
+				meta := decodeMemoryRowMeta(update.value["meta"])
+				if meta.SupersededBy != "12" {
+					t.Fatalf("superseded meta = %+v, want SupersededBy 12", meta)
+				}
+			}
+		}
+		if ids, ok := update.condition["id"].([]string); ok && len(ids) == 1 && ids[0] == "mem-1_11" &&
+			update.value["consolidated_at"] == now.Format(memoryTimeLayout) {
+			stampedRow = true
+			meta := decodeMemoryRowMeta(update.value["meta"])
+			if meta.SupersededBy != "12" || meta.ObservationID != "mem-1_90" {
+				t.Fatalf("batch stamp lost metadata: %+v", meta)
+			}
+		}
+		if update.condition["id"] == "mem-1_90" {
+			meta := decodeMemoryRowMeta(update.value["meta"])
+			if update.value["content"] == "Alice works at Globex." {
+				if len(meta.History) != 2 || meta.History[0] != "Alice works at Initech." || meta.History[1] != "Alice works at Acme." {
+					t.Fatalf("history = %v, want both rewrites", meta.History)
+				}
+				if len(meta.SourceMessageIDs) != 3 {
+					t.Fatalf("sources = %v, want [9 11 12]", meta.SourceMessageIDs)
+				}
+			}
+		}
+	}
+	if !closed || !stampedRow {
+		t.Fatalf("superseded row metadata checks failed (closed=%v stamped=%v): %+v", closed, stampedRow, docEngine.updates)
+	}
+}
+
+func TestConsolidationBatchDeleteSkipsLaterActionsOnTarget(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	pinMemoryNow(t, now)
+	db := setupConsolidationTestDB(t)
+
+	docEngine := &batchConsolidationDocEngine{consolidationDocEngine: consolidationDocEngine{
+		rows: []map[string]interface{}{
+			{"id": "mem-1_11", "message_id": int64(11), "message_type": "memory_facts",
+				"content": "The office is in Chengdu.", "valid_at": "2026-11-01 00:00:00"},
+			{"id": "mem-1_12", "message_id": int64(12), "message_type": "memory_facts",
+				"content": "The office is in Beijing.", "valid_at": "2026-11-02 00:00:00"},
+		},
+		observations: []map[string]interface{}{
+			{
+				"id": "mem-1_90", "content": "The office is in Chengdu.",
+				"meta": encodeMemoryRowMeta(observationMeta("office-city", "world:statement", []int64{9}, nil)),
+			},
+		},
+	}}
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine))
+	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+		docEngine.inserted = append(docEngine.inserted, messages...)
+		return nil
+	}
+	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+		return `{"actions":[
+			{"action":"delete","target_observation_id":"mem-1_90","source_message_ids":[11]},
+			{"action":"update","target_observation_id":"mem-1_90","text":"The office is in Beijing.","source_message_ids":[12]}
+		]}`, nil
+	}
+	if err := dao.NewMemoryConsolidationDAO().Request(t.Context(), db, "mem-1", now); err != nil {
+		t.Fatalf("seed consolidation state: %v", err)
+	}
+	runConsolidationPass(t, svc, db, "task-delete-skip")
+
+	var invalidated, deleteStamped bool
+	for _, update := range docEngine.updates {
+		if update.condition["id"] == "mem-1_90" {
+			if update.value["invalid_at"] == now.Format(memoryTimeLayout) {
+				invalidated = true
+			}
+			if update.value["content"] == "The office is in Beijing." {
+				t.Fatalf("update after delete was applied: %+v", update)
+			}
+		}
+		if ids, ok := update.condition["id"].([]string); ok {
+			for _, id := range ids {
+				if id == "mem-1_11" && update.value["consolidated_at"] == now.Format(memoryTimeLayout) {
+					deleteStamped = true
+				}
+				if id == "mem-1_12" && update.value["consolidated_at"] == now.Format(memoryTimeLayout) {
+					t.Fatalf("skipped update row was stamped consolidated: %+v", update)
+				}
+			}
+		}
+	}
+	if !invalidated || !deleteStamped {
+		t.Fatalf("delete outcome missing (invalidated=%v stamped=%v): %+v", invalidated, deleteStamped, docEngine.updates)
 	}
 }
 

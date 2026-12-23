@@ -64,6 +64,10 @@ var (
 	// memoryChineseHyphenRangePattern splits unspaced hyphen ranges whose left side ends in 日/号
 	// (such as "2026年3月14日-18日") without touching ISO dates like "2026-03-14".
 	memoryChineseHyphenRangePattern = regexp.MustCompile(`^(.+[日号])\s*-\s*(.+)$`)
+	// memoryEnglishHyphenRangePattern splits unspaced ASCII hyphen ranges whose left side is a month
+	// and day (such as "May 21-25, 2024" or "February 16-April 15, 2024"), with an optional year
+	// on either side.
+	memoryEnglishHyphenRangePattern = regexp.MustCompile(`(?i)^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?\s*-\s*(?:([a-z]{3,9})\.?\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\z`)
 	// memoryMonthPrefixes maps the first three letters of a month name.
 	memoryMonthPrefixes = map[string]time.Month{
 		"jan": time.January,
@@ -95,7 +99,7 @@ var (
 	// memoryChineseDeadlinePrefixes name a Chinese due date or upper bound.
 	memoryChineseDeadlinePrefixes = []string{"截至", "截止", "之前", "以前", "不晚于", "到期"}
 	// memoryChineseDeadlineSuffixes mark a trailing Chinese upper bound such as "2026年4月19日之前".
-	memoryChineseDeadlineSuffixes = []string{"之前", "以前", "前", "到期"}
+	memoryChineseDeadlineSuffixes = []string{"之前", "以前", "前", "到期", "截止", "为止"}
 )
 
 // parseMemoryStatedWindow reads a start (and end) from a fact's own `when`
@@ -167,23 +171,32 @@ func parseMemoryStatedWindow(value string, at time.Time) (start, end string, ok 
 func parseMemoryStatedRange(text string, at time.Time) (start, end time.Time, ok, invalid bool) {
 	parts := memoryRangePattern.Split(text, 2)
 	if len(parts) != 2 {
-		match := memoryChineseHyphenRangePattern.FindStringSubmatch(text)
-		if match == nil {
-			return time.Time{}, time.Time{}, false, false
+		if left, right, found := splitMemoryEnglishHyphenRange(text); found {
+			parts = []string{left, right}
+		} else {
+			match := memoryChineseHyphenRangePattern.FindStringSubmatch(text)
+			if match == nil {
+				return time.Time{}, time.Time{}, false, false
+			}
+			parts = []string{match[1], match[2]}
 		}
-		parts = []string{match[1], match[2]}
 	}
 	left := strings.TrimSpace(parts[0])
 	right := strings.TrimSpace(parts[1])
 	if match := memoryDayOnlyPattern.FindStringSubmatch(right); match != nil {
-		start, ok = parseMemoryStatedDate(left, at)
-		if !ok {
-			return time.Time{}, time.Time{}, false, false
-		}
 		day, _ := strconv.Atoi(match[1])
-		year := start.Year()
+		year := 0
 		if match[2] != "" {
 			year, _ = strconv.Atoi(match[2])
+			start, ok = parseMemoryStatedDateInYear(left, year, at)
+		} else {
+			start, ok = parseMemoryStatedDate(left, at)
+			if ok {
+				year = start.Year()
+			}
+		}
+		if !ok {
+			return time.Time{}, time.Time{}, false, memoryStatedDateLike(left)
 		}
 		end, ok = memoryStatedDate(year, start.Month(), day, at)
 		if !ok || end.Before(start) {
@@ -194,7 +207,7 @@ func parseMemoryStatedRange(text string, at time.Time) (start, end time.Time, ok
 	if match := memoryChineseDayOnlyPattern.FindStringSubmatch(right); match != nil {
 		start, ok = parseMemoryStatedDate(left, at)
 		if !ok {
-			return time.Time{}, time.Time{}, false, false
+			return time.Time{}, time.Time{}, false, memoryStatedDateLike(left)
 		}
 		day, _ := strconv.Atoi(match[1])
 		end, ok = memoryStatedDate(start.Year(), start.Month(), day, at)
@@ -210,11 +223,11 @@ func parseMemoryStatedRange(text string, at time.Time) (start, end time.Time, ok
 	if leftHasYear && !rightHasYear {
 		start, ok = parseMemoryStatedDate(left, at)
 		if !ok {
-			return time.Time{}, time.Time{}, false, false
+			return time.Time{}, time.Time{}, false, memoryStatedDateLike(left)
 		}
 		end, ok = parseMemoryStatedDate(right, start)
 		if !ok {
-			return time.Time{}, time.Time{}, false, memoryChineseDatePattern.MatchString(right) || memoryISODatePattern.MatchString(right)
+			return time.Time{}, time.Time{}, false, memoryStatedDateLike(right)
 		}
 		if end.Before(start) {
 			end, ok = memoryStatedDate(end.Year()+1, end.Month(), end.Day(), at)
@@ -226,11 +239,11 @@ func parseMemoryStatedRange(text string, at time.Time) (start, end time.Time, ok
 	}
 	end, ok = parseMemoryStatedDate(right, at)
 	if !ok {
-		return time.Time{}, time.Time{}, false, memoryChineseDatePattern.MatchString(right) || memoryISODatePattern.MatchString(right)
+		return time.Time{}, time.Time{}, false, memoryStatedDateLike(right)
 	}
 	start, ok = parseMemoryStatedDate(left, end)
 	if !ok {
-		return time.Time{}, time.Time{}, false, false
+		return time.Time{}, time.Time{}, false, memoryStatedDateLike(left)
 	}
 	if start.After(end) {
 		// Never rewrite explicit years to make an inverted range fit.
@@ -243,6 +256,70 @@ func parseMemoryStatedRange(text string, at time.Time) (start, end time.Time, ok
 		return time.Time{}, time.Time{}, false, true
 	}
 	return start, end, true, false
+}
+
+// memoryStatedDateLike reports whether a range endpoint has the shape of a
+// stated date (Chinese, ISO, or English month/day). A failed parse of such an
+// endpoint is an invalid range, not a missing range to fall back from.
+func memoryStatedDateLike(value string) bool {
+	return memoryChineseDatePattern.MatchString(value) ||
+		memoryISODatePattern.MatchString(value) ||
+		memoryMonthDayPattern.MatchString(value) ||
+		memoryDayMonthPattern.MatchString(value)
+}
+
+// parseMemoryStatedDateInYear reads a month/day endpoint in the explicitly named
+// year, avoiding nearest-year inference that can move a year-end day into the
+// adjacent year.
+func parseMemoryStatedDateInYear(value string, year int, at time.Time) (time.Time, bool) {
+	if year < 1 || year > 9999 {
+		return time.Time{}, false
+	}
+	text := strings.ToLower(strings.TrimSpace(value))
+	text = strings.TrimSuffix(text, ".")
+	if match := memoryMonthDayPattern.FindStringSubmatch(text); match != nil {
+		month, ok := memoryMonthFromName(match[1])
+		if !ok {
+			return time.Time{}, false
+		}
+		day, _ := strconv.Atoi(match[2])
+		return memoryStatedDate(year, month, day, at)
+	}
+	if match := memoryDayMonthPattern.FindStringSubmatch(text); match != nil {
+		month, ok := memoryMonthFromName(match[2])
+		if !ok {
+			return time.Time{}, false
+		}
+		day, _ := strconv.Atoi(match[1])
+		return memoryStatedDate(year, month, day, at)
+	}
+	parsed, ok := parseMemoryStatedDate(value, at)
+	if !ok {
+		return time.Time{}, false
+	}
+	return memoryStatedDate(year, parsed.Month(), parsed.Day(), at)
+}
+
+// splitMemoryEnglishHyphenRange splits an unspaced ASCII hyphen date range into
+// its two endpoint texts after validating the month/day shape, so ISO dates and
+// already-spaced hyphen ranges are left to the other parsers.
+func splitMemoryEnglishHyphenRange(text string) (string, string, bool) {
+	match := memoryEnglishHyphenRangePattern.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil {
+		return "", "", false
+	}
+	left := match[1] + " " + match[2]
+	if match[3] != "" {
+		left += ", " + match[3]
+	}
+	right := match[5]
+	if match[4] != "" {
+		right = match[4] + " " + right
+	}
+	if match[6] != "" {
+		right += ", " + match[6]
+	}
+	return left, right, true
 }
 
 // parseMemoryStatedDate reads one absolute date. at anchors a year-less date:

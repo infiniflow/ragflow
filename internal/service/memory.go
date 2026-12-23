@@ -843,13 +843,6 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 			uniqueMemoryTypes = append(uniqueMemoryTypes, mt)
 		}
 		updateDict["memory_type"] = uniqueMemoryTypes
-		// The stored prompt is the concatenation of the selected pipelines'
-		// prompts, so changing the selection must re-render it; otherwise the
-		// memory would show one pipeline's prompt while another runs. An
-		// explicit system_prompt in the same request still wins.
-		if req.SystemPrompt == nil {
-			updateDict["system_prompt"] = PromptAssembler{}.AssembleSystemPrompt(uniqueMemoryTypes)
-		}
 	}
 
 	if req.MemorySize != nil {
