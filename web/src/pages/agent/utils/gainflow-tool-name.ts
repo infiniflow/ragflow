@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { embeddedToolName } from './perplexity-tool-name';
+import { embeddedToolName, isSubAgentRecord } from './perplexity-tool-name';
 import { agentToolFunctionName, goAgentToolNames } from './tinyfish-tool-name';
 
 // The backend registers the Gainflow tool as `gainflow` with the canvas alias
@@ -30,10 +30,10 @@ export function isGainflowOperator(value: unknown): boolean {
 
 // BuildByName prefers a registered component over the function name.
 export function isGainflowToolRecord(tool: unknown): boolean {
-  const componentName = embeddedToolName(tool);
-  if (componentName?.toLowerCase() === 'agent') {
+  if (isSubAgentRecord(tool)) {
     return false;
   }
+  const componentName = embeddedToolName(tool);
   if (isGainflowOperator(componentName)) {
     return true;
   }

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { isExaOperator } from './exa-tool-name';
+import { isExaOperator, isExaToolRecord } from './exa-tool-name';
 
 describe('isExaOperator', () => {
   it.each(['ExaSearch', 'exasearch', 'exa', ' exa_search ', 'EXA'])(
@@ -30,4 +30,18 @@ describe('isExaOperator', () => {
       expect(isExaOperator(name)).toBe(false);
     },
   );
+});
+
+describe('isExaToolRecord', () => {
+  it.each([
+    [{ component_name: 'ExaSearch' }, true],
+    [{ component_name: 'CustomSearch', function_name: 'exa' }, true],
+    [{ component_name: 'Agent', function_name: 'exa' }, false],
+    [{ component_name: ' agent ', function_name: 'exa' }, false],
+    [{ tool_name: 'Agent', function_name: 'exa' }, true],
+    [{ name: 'Agent', function_name: 'exa' }, true],
+    [{ component_name: 'Retrieval', function_name: 'exa' }, false],
+  ])('%j -> %s', (tool, expected) => {
+    expect(isExaToolRecord(tool)).toBe(expected);
+  });
 });
