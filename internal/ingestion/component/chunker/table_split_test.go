@@ -469,11 +469,12 @@ func TestSplitLargeHTMLTableWithOnlyRowHeaders(t *testing.T) {
 	}
 }
 
-// TestSplitLargeHTMLTableRowgroupHeaderStaysWithItsData covers the case where a
+// TestSplitLargeHTMLTableRowgroupLabelIsDataRow covers the case where a
 // rowgroup <th> labels several following rows. The label is row-scoped, so it
-// must stay a data row (not become a repeated column header), and it must not
-// be lost when a split boundary falls inside the group.
-func TestSplitLargeHTMLTableRowgroupHeaderStaysWithItsData(t *testing.T) {
+// stays a data row (not a repeated column header) and appears exactly once
+// after splitting. Propagating the rowgroup label into later split parts is
+// not implemented; see ParseTableHTML's documented limitation.
+func TestSplitLargeHTMLTableRowgroupLabelIsDataRow(t *testing.T) {
 	table, err := tableutil.ParseTableHTML(`<table>
 		<tr><th scope="col">Region</th><th scope="col">Orders</th></tr>
 		<tr><th scope="rowgroup">South</th><td>10</td></tr>
