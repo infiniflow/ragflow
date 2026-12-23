@@ -16,14 +16,16 @@
 
 package models
 
+import "ragflow/internal/common"
+
 type GMICloudModel struct {
 	*OpenAIAPICompatibleModel
 }
 
 func NewGMICloudModel(baseURL map[string]string, urlSuffix URLSuffix) *GMICloudModel {
-	return &GMICloudModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
-	}
+	compatible := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	compatible.VllmModel.baseModel.httpClient = common.GetSSRFHTTPClient()
+	return &GMICloudModel{OpenAIAPICompatibleModel: compatible}
 }
 
 func (m *GMICloudModel) Name() string {

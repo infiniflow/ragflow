@@ -22,6 +22,8 @@ import (
 	"net/http/httptest"
 	"ragflow/internal/common"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -179,5 +181,25 @@ func TestGMICloudListModelsAndCheckConnection(t *testing.T) {
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+}
+
+func TestGMICloudRejectsPrivateBaseURL(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"deepseek-ai/DeepSeek-V3.2","object":"model"}]}`))
+	}))
+	defer srv.Close()
+
+	model := newGMICloudForTest("https://api.gmi-serving.com/v1").NewInstance(map[string]string{"default": srv.URL})
+	_, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err == nil || !strings.Contains(err.Error(), "non-public address") {
+		t.Fatalf("expected a loopback base_url to be rejected, got %v", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("loopback server received %d requests without %s", n, common.EnvAllowAnyHost)
 	}
 }
