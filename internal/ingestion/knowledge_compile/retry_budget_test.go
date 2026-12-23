@@ -196,3 +196,32 @@ func TestConsumerFailureUsesFailClaimRetryBudget(t *testing.T) {
 		t.Fatal("terminal failed dataset was claimed again")
 	}
 }
+
+func TestFakeSchedulerPublishPreservesLiveLeaseAfterFailure(t *testing.T) {
+	ctx := context.Background()
+	f := NewFakeScheduler()
+	expires := time.Now().Add(time.Hour)
+	f.mu.Lock()
+	f.rows["kb"] = &fakeRow{
+		tenant: "tenant", state: DatasetStateFailed, retryCount: 2, errorMsg: "exhausted",
+		expires: &expires, owner: RestoreLeaseOwnerPrefix + "token", token: "token",
+	}
+	f.mu.Unlock()
+
+	if err := f.Publish(ctx, "tenant", "kb", "doc", string(EventTypeCompleted), []string{"wiki"}, nil); err != nil {
+		t.Fatalf("Publish after failure: %v", err)
+	}
+	f.mu.Lock()
+	row := f.rows["kb"]
+	state, retryCount, errMsg, gotExpires := row.state, row.retryCount, row.errorMsg, row.expires
+	f.mu.Unlock()
+	if state != DatasetStatePending || retryCount != 0 || errMsg != "" {
+		t.Fatalf("published row = state=%q retry=%d error=%q, want pending/0/empty", state, retryCount, errMsg)
+	}
+	if gotExpires == nil || !gotExpires.Equal(expires) {
+		t.Fatalf("published row expiry = %v, want preserved %v", gotExpires, expires)
+	}
+	if _, ok, err := f.Claim(ctx, "kb"); err != nil || ok {
+		t.Fatalf("Claim under preserved lease = ok=%v err=%v, want skipped", ok, err)
+	}
+}

@@ -1382,32 +1382,43 @@ func (p *wikiPipeline) expandTopicNeighborCandidates(page wikiPlanPage, candidat
 			if _, exists := seen[slug]; exists {
 				continue
 			}
-			var neighbor *common.WikiPageCandidate
+			var neighbor common.WikiPageCandidate
+			found := false
 			p.neighborMu.Lock()
 			cached, ok := p.neighborCache[slug]
 			p.neighborMu.Unlock()
 			if ok {
-				neighbor = cached
+				if cached != nil {
+					neighbor = *cached
+					found = true
+				}
 			} else {
 				loaded, err := p.deps.WikiPages.GetPageBySlug(p.ctx, p.tenantID, p.datasetID, slug)
-				p.neighborMu.Lock()
 				if err != nil {
+					p.neighborMu.Lock()
 					p.neighborCache[slug] = nil
-				} else {
-					p.neighborCache[slug] = loaded
-				}
-				p.neighborMu.Unlock()
-				if err != nil {
+					p.neighborMu.Unlock()
 					continue
 				}
-				neighbor = loaded
+				if loaded != nil {
+					neighbor = *loaded
+					snapshot := neighbor
+					p.neighborMu.Lock()
+					p.neighborCache[slug] = &snapshot
+					p.neighborMu.Unlock()
+					found = true
+				} else {
+					p.neighborMu.Lock()
+					p.neighborCache[slug] = nil
+					p.neighborMu.Unlock()
+				}
 			}
-			if neighbor == nil {
+			if !found {
 				continue
 			}
 			seen[neighbor.Slug] = struct{}{}
 			neighbor.Score = candidate.Score * 0.95
-			out = append(out, *neighbor)
+			out = append(out, neighbor)
 		}
 	}
 	if store, ok := p.deps.WikiPages.(common.WikiPageCooccurrenceStore); ok {

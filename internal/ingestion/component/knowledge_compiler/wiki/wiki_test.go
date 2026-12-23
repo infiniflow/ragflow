@@ -811,3 +811,72 @@ func TestReconcilePlanUsesBatchSubmitter(t *testing.T) {
 		t.Fatalf("reconciled beta page = %+v, want UPDATE with existing title", beta)
 	}
 }
+
+func TestExpandTopicNeighborCandidatesCopiesCachedCandidateBeforeScoring(t *testing.T) {
+	cached := &common.WikiPageCandidate{Slug: "entity/neighbor", Title: "Neighbor", Score: 0.7}
+	p := &wikiPipeline{
+		ctx:           context.Background(),
+		tenantID:      "t1",
+		datasetID:     "kb1",
+		deps:          common.Deps{WikiPages: wikiStoreStub{}},
+		neighborCache: map[string]*common.WikiPageCandidate{"entity/neighbor": cached},
+	}
+	got := p.expandTopicNeighborCandidates(wikiPlanPage{Slug: "entity/page"}, []common.WikiPageCandidate{
+		{Slug: "entity/page", Score: 0.8, RelatedKBPages: []string{"entity/neighbor"}},
+	})
+	var neighbor *common.WikiPageCandidate
+	for i := range got {
+		if got[i].Slug == "entity/neighbor" {
+			neighbor = &got[i]
+		}
+	}
+	if neighbor == nil {
+		t.Fatal("cached neighbor was not expanded")
+	}
+	if want := 0.8 * 0.95; neighbor.Score != want {
+		t.Fatalf("neighbor score = %v, want %v", neighbor.Score, want)
+	}
+	if cached.Score != 0.7 {
+		t.Fatalf("cached candidate mutated in place: score = %v, want 0.7", cached.Score)
+	}
+}
+
+func TestExpandTopicNeighborCandidatesCachesLoadedSnapshotBeforeScoring(t *testing.T) {
+	loaded := &common.WikiPageCandidate{Slug: "entity/neighbor", Title: "Neighbor", Score: 0.6}
+	p := &wikiPipeline{
+		ctx:       context.Background(),
+		tenantID:  "t1",
+		datasetID: "kb1",
+		deps:      common.Deps{WikiPages: wikiStoreStub{slugHit: loaded}},
+	}
+	findNeighbor := func(pages []common.WikiPageCandidate) *common.WikiPageCandidate {
+		for i := range pages {
+			if pages[i].Slug == "entity/neighbor" {
+				return &pages[i]
+			}
+		}
+		return nil
+	}
+	first := findNeighbor(p.expandTopicNeighborCandidates(wikiPlanPage{Slug: "entity/page"}, []common.WikiPageCandidate{
+		{Slug: "entity/page", Score: 0.8, RelatedKBPages: []string{"entity/neighbor"}},
+	}))
+	if first == nil || first.Score != 0.8*0.95 {
+		t.Fatalf("first expansion neighbor = %#v, want score %v", first, 0.8*0.95)
+	}
+	if loaded.Score != 0.6 {
+		t.Fatalf("loaded candidate mutated in place: score = %v, want 0.6", loaded.Score)
+	}
+	stored := p.neighborCache["entity/neighbor"]
+	if stored == nil || stored == loaded || stored.Score != 0.6 {
+		t.Fatalf("neighborCache stored %#v, want an unmodified snapshot", stored)
+	}
+	second := findNeighbor(p.expandTopicNeighborCandidates(wikiPlanPage{Slug: "entity/page-2"}, []common.WikiPageCandidate{
+		{Slug: "entity/page-2", Score: 0.4, RelatedKBPages: []string{"entity/neighbor"}},
+	}))
+	if second == nil || second.Score != 0.4*0.95 {
+		t.Fatalf("second expansion neighbor = %#v, want score %v", second, 0.4*0.95)
+	}
+	if stored.Score != 0.6 || loaded.Score != 0.6 {
+		t.Fatalf("cached/loaded scores changed: cached=%v loaded=%v", stored.Score, loaded.Score)
+	}
+}

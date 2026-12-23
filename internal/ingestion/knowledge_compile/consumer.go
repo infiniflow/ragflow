@@ -1213,7 +1213,10 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	mergedFinal := make([]kccommon.Product, 0, len(newMerged)+len(unmatched))
 	mergedFinal = append(mergedFinal, newMerged...)
 	mergedFinal = append(mergedFinal, unmatched...)
-	mergedFinal, staleTopicIDs := mergeTopicProducts(tenant, kb, mergedFinal)
+	mergedFinal, staleTopicIDs, mergeErr := mergeTopicProducts(tenant, kb, mergedFinal)
+	if mergeErr != nil {
+		return mergeErr
+	}
 	mergedFinal = refreshWikiProductVectors(ctx, c.db, tenant, mergedFinal)
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.90, "writing_products", fmt.Sprintf("Writing %d merged products", len(mergedFinal)))
 	if err := c.withWriteLock(ctx, kb, token, func() error {
@@ -1344,12 +1347,14 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 	}
 
 	merged := make([]kccommon.Product, 0, len(order))
+	truncated := make([]bool, 0, len(order))
 	rewriteIndexes := make([]int, 0, len(order))
 	for _, key := range order {
 		group := groups[key]
 		topic := selectMergedWikiTopicPath(group)
 		var current kccommon.Product
 		exists := false
+		groupTruncated := false
 		for _, candidate := range group {
 			candidate.Merged = true
 			candidate.DocID = kb
@@ -1358,11 +1363,13 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 				exists = true
 				continue
 			}
+			var mergedTruncated bool
 			if strings.EqualFold(strings.TrimSpace(kccommon.MetaString(current.Meta, "page_type")), "topic") {
-				current = mergeTopicPage(current, candidate)
+				current, mergedTruncated = mergeTopicPage(current, candidate)
 			} else {
-				current = wikiEntityMerge(current, candidate)
+				current, mergedTruncated = wikiEntityMerge(current, candidate)
 			}
+			groupTruncated = groupTruncated || mergedTruncated
 		}
 		if current.ID != "" {
 			current.Meta = copyMeta(current.Meta)
@@ -1370,12 +1377,13 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 			current.Merged = true
 			current.DocID = kb
 			merged = append(merged, current)
+			truncated = append(truncated, groupTruncated)
 			if len(group) > 1 {
 				rewriteIndexes = append(rewriteIndexes, len(merged)-1)
 			}
 		}
 	}
-	if err := rewriteMergedWikiPages(ctx, c.db, tenant, merged, rewriteIndexes); err != nil {
+	if err := rewriteMergedWikiPages(ctx, c.db, tenant, merged, rewriteIndexes, truncated); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -1401,7 +1409,8 @@ func wikiTemplateModelRefs(ctx context.Context, db *gorm.DB, products []kccommon
 	}
 	var llmID, embeddingModel string
 	visit := func(page kccommon.Product) bool {
-		for _, templateID := range kccommon.MetaStringSlice(page.Meta, "compilation_template_ids") {
+		ids := append([]string{page.TemplateID}, kccommon.MetaStringSlice(page.Meta, "compilation_template_ids")...)
+		for _, templateID := range ids {
 			templateID = strings.TrimSpace(templateID)
 			if templateID == "" {
 				continue
@@ -1442,9 +1451,19 @@ func wikiTemplateModelRefs(ctx context.Context, db *gorm.DB, products []kccommon
 	return llmID, embeddingModel
 }
 
-func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pages []kccommon.Product, indexes []int) error {
+func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pages []kccommon.Product, indexes []int, truncated []bool) error {
 	if len(indexes) == 0 {
 		return nil
+	}
+	pageTruncated := func(idx int) bool {
+		return idx >= 0 && idx < len(truncated) && truncated[idx]
+	}
+	anyTruncated := false
+	for _, idx := range indexes {
+		if pageTruncated(idx) {
+			anyTruncated = true
+			break
+		}
 	}
 	llmID, embeddingModel := wikiTemplateModelRefs(ctx, db, pages, indexes)
 	if llmID == "" {
@@ -1455,6 +1474,9 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 	}
 	deps, err := kccommon.ResolveDeps(ctx, tenant, llmID, embeddingModel)
 	if err != nil || deps.Chat == nil {
+		if anyTruncated {
+			return errWikiMarkdownTruncated
+		}
 		common.Warn("knowledge_compile: Wiki page rewrite unavailable; keeping deterministic evidence merge",
 			zap.String("tenant_id", tenant), zap.Error(err))
 		return nil
@@ -1472,6 +1494,9 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 	}
 	inputBudget := contextLen - outputReserve - 64
 	if inputBudget < 256 {
+		if anyTruncated {
+			return errWikiMarkdownTruncated
+		}
 		common.Warn("knowledge_compile: Wiki page rewrite input budget unavailable; keeping deterministic evidence merge",
 			zap.String("tenant_id", tenant), zap.Int("context_window", contextLen), zap.Int("output_reserve", outputReserve))
 		return nil
@@ -1490,6 +1515,9 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 				kccommon.MetaString(page.Meta, "summary"),
 				page.Content)
 			if kccommon.EstimateTokens(wikiPageRewriteSystemPrompt+"\n"+prompt) > inputBudget {
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
 				common.Warn("knowledge_compile: Wiki page rewrite prompt exceeds model budget; keeping deterministic evidence merge",
 					zap.String("tenant_id", tenant), zap.String("slug", slug),
 					zap.Int("estimated_tokens", kccommon.EstimateTokens(wikiPageRewriteSystemPrompt+"\n"+prompt)),
@@ -1503,17 +1531,26 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 				Temperature:  floatPtr(0.1),
 			})
 			if err != nil {
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
 				common.Warn("knowledge_compile: Wiki page rewrite failed; keeping deterministic evidence merge",
 					zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
 				return nil
 			}
 			if response == nil {
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
 				common.Warn("knowledge_compile: Wiki page rewrite returned no response; keeping deterministic evidence merge",
 					zap.String("tenant_id", tenant), zap.String("slug", slug))
 				return nil
 			}
 			content := kccommon.DeduplicateMarkdownBlocks(response.Content)
 			if content == "" {
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
 				common.Warn("knowledge_compile: Wiki page rewrite returned empty content; keeping deterministic evidence merge",
 					zap.String("tenant_id", tenant), zap.String("slug", slug))
 				return nil

@@ -286,7 +286,6 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		}
 		if row.State == DatasetStateFailed {
 			row.RetryCount = 0
-			row.ClaimExpiresAt = nil
 			row.ErrorMsg = ""
 		}
 		if err := appendQueueEntries(tx, (entity.KnowledgeCompileBacklog{}).TableName(), datasetID,
@@ -930,7 +929,6 @@ func (f *FakeScheduler) publishEntry(tenantID, datasetID string, entry BacklogEn
 	r.backlog = append(r.backlog, entry)
 	if r.state == DatasetStateFailed {
 		r.retryCount = 0
-		r.expires = nil
 		r.errorMsg = ""
 	}
 	// Mirror the MySQL scheduler: surface pending unless a worker is running.
