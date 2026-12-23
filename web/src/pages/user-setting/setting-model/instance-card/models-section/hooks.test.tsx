@@ -338,11 +338,13 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     );
   });
 
-  it.each(['RAGcon'])(
+  it.each([
+    ['RAGcon', 'https://api.ragcon.ai/v1'],
+    ['GMI Cloud', 'https://api.gmi-serving.com/v1'],
+  ])(
     'defers the %s draft auto-fetch without an API key',
-    async (providerName) => {
+    async (providerName, baseUrl) => {
       let apiKey = '';
-      const baseUrl = 'https://api.ragcon.ai/v1';
       const resolveCreds = () => ({ apiKey, baseUrl });
 
       const { rerender } = renderHook(
@@ -360,6 +362,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
       );
 
       // base_url alone must not trigger the fetch — the key gate still applies.
+      await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
       expect(mockListProviderModels).not.toHaveBeenCalled();
 
       apiKey = 'draft-key';
