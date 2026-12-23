@@ -197,19 +197,34 @@ func boundRunSQL(sqlText string, limit int) (string, error) {
 			}
 		}
 	}
-	if limit > 0 && !runSQLHasLimit(tokens) {
-		txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
+	if limit > 0 {
+		if idx := runSQLTopLevelLimitIndex(tokens); idx < 0 {
+			txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
+		} else if idx+1 < len(tokens) && tokens[idx+1].word &&
+			(tokens[idx+1].text == "ALL" || tokens[idx+1].text == "NULL") {
+			next := tokens[idx+1]
+			txt = fmt.Sprintf("%sLIMIT %d%s", txt[:tokens[idx].start], limit, txt[next.start+len(next.text):])
+		}
 	}
 	return txt, nil
 }
 
-func runSQLHasLimit(tokens []runSQLToken) bool {
-	for _, token := range tokens {
-		if token.word && token.text == "LIMIT" {
-			return true
+func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
+	depth := 0
+	for i, token := range tokens {
+		if token.word && token.text == "LIMIT" && depth == 0 {
+			return i
+		}
+		switch token.text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
 		}
 	}
-	return false
+	return -1
 }
 
 // RunSQL executes a text-to-SQL query directly against SereneDB and returns the

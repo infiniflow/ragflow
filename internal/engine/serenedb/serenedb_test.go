@@ -420,6 +420,25 @@ func TestBoundRunSQL(t *testing.T) {
 	if got, err := boundRunSQL("SELECT * FROM t -- trailing comment", 1024); err != nil || got != "SELECT * FROM t -- trailing comment\nLIMIT 1024" {
 		t.Errorf("limit should follow a trailing line comment: %q, error = %v", got, err)
 	}
+	for _, query := range []string{
+		"SELECT * FROM (SELECT * FROM t LIMIT 5) sub",
+		"WITH x AS (SELECT * FROM t LIMIT 5) SELECT * FROM x",
+		"SELECT * FROM t WHERE id IN (SELECT id FROM u LIMIT 5)",
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("nested LIMIT must not suppress outer bound: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	if got, err := boundRunSQL("SELECT * FROM t LIMIT ALL", 1024); err != nil || got != "SELECT * FROM t LIMIT 1024" {
+		t.Errorf("LIMIT ALL must be bounded: %q, error = %v", got, err)
+	}
+	if got, err := boundRunSQL("SELECT * FROM t LIMIT NULL OFFSET 5", 1024); err != nil || got != "SELECT * FROM t LIMIT 1024 OFFSET 5" {
+		t.Errorf("LIMIT NULL must be bounded while keeping OFFSET: %q, error = %v", got, err)
+	}
+	if got, err := boundRunSQL("SELECT 'LIMIT 5' FROM t", 1024); err != nil || got != "SELECT 'LIMIT 5' FROM t\nLIMIT 1024" {
+		t.Errorf("quoted LIMIT text must not suppress outer bound: %q, error = %v", got, err)
+	}
 }
 
 func TestRunSQLRejectsMutationStatementsBeforeExecution(t *testing.T) {
