@@ -310,6 +310,11 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 			return nil, nil, false
 		}
 	}
+	if c.Request != nil {
+		if traceID := strings.TrimSpace(c.GetHeader(memoryFactTraceHeader)); traceID != "" {
+			params["fact_trace_id"] = traceID
+		}
+	}
 	return filterDict, params, true
 }
 

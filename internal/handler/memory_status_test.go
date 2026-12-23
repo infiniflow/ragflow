@@ -18,6 +18,7 @@ package handler
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -373,5 +374,32 @@ func TestMemoryRetrieveParamsValidatesCanonicalTypesAndQuotaConflicts(t *testing
 				t.Fatalf("want code 101, got %s", rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestMemoryRetrieveParamsKeepsFactTraceHeader(t *testing.T) {
+	for _, internal := range []bool{false, true} {
+		for _, tc := range []struct {
+			name   string
+			header string
+			want   interface{}
+		}{
+			{name: "omitted", header: "", want: nil},
+			{name: "blank", header: "   ", want: nil},
+			{name: "trimmed", header: " trace-123_abc ", want: "trace-123_abc"},
+		} {
+			c, _ := retrieveContext(t)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			if tc.header != "" {
+				c.Request.Header.Set(memoryFactTraceHeader, tc.header)
+			}
+			_, params, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q"}, internal)
+			if !ok {
+				t.Fatalf("internal=%v %s: rejected unexpectedly", internal, tc.name)
+			}
+			if params["fact_trace_id"] != tc.want {
+				t.Errorf("internal=%v %s: fact_trace_id = %v, want %v", internal, tc.name, params["fact_trace_id"], tc.want)
+			}
+		}
 	}
 }

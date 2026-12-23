@@ -6949,6 +6949,7 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 - Headers:
   - `'Authorization: Bearer <YOUR_API_KEY>'`
   - `'Content-Type: application/json'`
+  - `'X-RAGFlow-Fact-Trace: <trace-id>'` (*Optional*, writes a retrieval trace when `RAGFLOW_MEMORY_TRACE_DIR` is set, the ID matches `^[A-Za-z0-9_-]{1,100}$`, and recall runs on the four-arm RRF path; supported on both public and internal retrieve endpoints)
 
 ##### Body
 
