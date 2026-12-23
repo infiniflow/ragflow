@@ -18,7 +18,9 @@ package chunker
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -55,7 +57,53 @@ func decodeChunkerFromUpstreamRaw(inputs map[string]any) (schema.ChunkerFromUpst
 	if err := validateUpstreamMediaRefs(out.Chunks); err != nil {
 		return out, err
 	}
+	if err := validateUpstreamTables(out.JSONResult); err != nil {
+		return out, err
+	}
+	if err := validateUpstreamTables(out.Chunks); err != nil {
+		return out, err
+	}
 	return out, nil
+}
+
+func validateUpstreamTables(docs []schema.ChunkDoc) error {
+	for i, d := range docs {
+		if d.TableData != nil && d.TableData.HeaderRows < 0 {
+			return fmt.Errorf("item %d: negative table header_rows %d", i, d.TableData.HeaderRows)
+		}
+	}
+	return nil
+}
+
+// normalizeTextItemNewlines normalizes CRLF/CR line endings on a text item and
+// projects attached figure offsets onto the normalized visible text.
+func normalizeTextItemNewlines(item *schema.ChunkDoc) {
+	if !strings.ContainsRune(item.Text, '\r') {
+		return
+	}
+	if len(item.Figures) > 0 {
+		visible := []rune(removeTag(item.Text))
+		figs := slices.Clone(item.Figures)
+		for i := range figs {
+			figs[i].Offset = projectNormalizedNewlineOffset(visible, figs[i].Offset)
+		}
+		item.Figures = figs
+	}
+	item.Text = normalizeGeneralNewlines(item.Text)
+}
+
+func projectNormalizedNewlineOffset(visible []rune, offset int) int {
+	if offset <= 0 {
+		return 0
+	}
+	limit := min(offset, len(visible))
+	dropped := 0
+	for i := 0; i < limit; i++ {
+		if visible[i] == '\r' && i+1 < len(visible) && visible[i+1] == '\n' {
+			dropped++
+		}
+	}
+	return max(0, offset-dropped)
 }
 
 // hasPDFGeometry reports whether items carry PDF/layout position boxes rather
@@ -81,9 +129,10 @@ func splitTokenTable(unit schema.ChunkDoc, maxTokens int, docID string) []schema
 		return []schema.ChunkDoc{ck}
 	}
 
+	isSpreadsheet := hasSpreadsheetIdentity(unit)
 	var matrix [][]float64
 	alignedSpreadsheet := false
-	if unit.SheetIndex != nil && json.Unmarshal(unit.Positions, &matrix) == nil && len(matrix) == len(td.Grid) {
+	if isSpreadsheet && json.Unmarshal(unit.Positions, &matrix) == nil && len(matrix) == len(td.Grid) {
 		alignedSpreadsheet = true
 		for _, tuple := range matrix {
 			if len(tuple) != 5 {
@@ -111,7 +160,7 @@ func splitTokenTable(unit schema.ChunkDoc, maxTokens int, docID string) []schema
 	}
 
 	var pdfSliced, posSliced []json.RawMessage
-	if unit.SheetIndex == nil && (len(unit.PDFPositions) > 0 || len(unit.Positions) > 0) {
+	if !isSpreadsheet && (len(unit.PDFPositions) > 0 || len(unit.Positions) > 0) {
 		counts := make([]int, len(parts))
 		for i, part := range parts {
 			counts[i] = tableDataPartWeight(part, headerRows, ranges[i])
@@ -125,7 +174,7 @@ func splitTokenTable(unit schema.ChunkDoc, maxTokens int, docID string) []schema
 		html := tableutil.RenderTableHTML(&part)
 		piece := buildChunkDoc(unit, "table", html, "", "")
 		piece.TableData = &part
-		if unit.SheetIndex != nil {
+		if isSpreadsheet {
 			piece.Positions = nil
 			lo := headerRows + ranges[i][0]
 			hi := headerRows + ranges[i][1]

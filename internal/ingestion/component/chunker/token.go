@@ -434,6 +434,11 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 	if hasPDFGeometry(items) {
 		items = sortPDFUnits(items)
 	}
+	for i := range items {
+		if itemDocType(items[i]) == "text" && tableDataOf(items[i]) == nil {
+			normalizeTextItemNewlines(&items[i])
+		}
+	}
 
 	workers := min(4, len(items))
 	lanes := partition(len(items), workers)
