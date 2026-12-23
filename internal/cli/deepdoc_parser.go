@@ -20,41 +20,6 @@ import (
 	"fmt"
 )
 
-// Command parsers
-func (p *Parser) parseDeepDocLoginUser() (*Command, error) {
-	cmd := NewCommand("deepdoc_login_user")
-
-	p.nextToken() // consume LOGIN
-	if p.curToken.Type != TokenAdmin {
-		return nil, fmt.Errorf("expected ADMIN after LOGIN")
-	}
-
-	p.nextToken()
-	email, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Params["email"] = email
-	p.nextToken()
-
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-
-	return cmd, nil
-}
-
-func (p *Parser) parseDeepDocLogout() (*Command, error) {
-	cmd := NewCommand("deepdoc_logout")
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
 func (p *Parser) parseDeepDocPingServer() (*Command, error) {
 	cmd := NewCommand("deepdoc_ping_server")
 	p.nextToken()
@@ -508,5 +473,302 @@ func (p *Parser) parseDeepDocUseAdmin() (*Command, error) {
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
+	return cmd, nil
+}
+
+func (p *Parser) parseDeepDocAddCommand() (*Command, error) {
+	p.nextToken() // consume ADD
+	switch p.curToken.Type {
+	case TokenAdmin:
+		return p.parseDeepDocAddAdmin()
+	case TokenAPI:
+		return p.parseDeepDocAddAPI()
+	case TokenIngestor:
+		return p.parseDeepDocAddIngestor()
+	case TokenSyncer:
+		return p.parseDeepDocAddSyncer()
+	case TokenDeepDoc:
+		return p.parseDeepDocAddDeepDoc()
+	default:
+		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
+	}
+}
+
+// syntax: add admin host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseDeepDocAddAdmin() (*Command, error) {
+	p.nextToken() // consume ADMIN
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("deepdoc_add_admin_client")
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: ADD API 'abc' HOST '127.0.0.1:9333';
+func (p *Parser) parseDeepDocAddAPI() (*Command, error) {
+	p.nextToken() // consume API
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("deepdoc_add_api_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: add ingestor 'abc' host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseDeepDocAddIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("deepdoc_add_ingestor_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: add syncer 'abc' host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseDeepDocAddSyncer() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("deepdoc_add_syncer_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+// syntax: add deepdoc 'abc' host '127.0.0.1:9333' user 'ccc' password 'ppp'
+func (p *Parser) parseDeepDocAddDeepDoc() (*Command, error) {
+	p.nextToken() // consume DEEPDOC
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("deepdoc_add_deepdoc_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
+func (p *Parser) parseDeepDocDeleteCommands() (*Command, error) {
+	p.nextToken() // consume DELETE
+	switch p.curToken.Type {
+	case TokenAdmin:
+		return p.parseDeepDocAddAdmin()
+	case TokenAPI:
+		return p.parseDeepDocDeleteAPI()
+	case TokenIngestor:
+		return p.parseDeepDocDeleteIngestor()
+	case TokenSyncer:
+		return p.parseDeepDocDeleteSyncer()
+	case TokenDeepDoc:
+		return p.parseDeepDocDeleteDeepDoc()
+	default:
+		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
+	}
+}
+
+// syntax: delete admin server 'abc'
+func (p *Parser) parseDeepDocDeleteAdmin() (*Command, error) {
+	p.nextToken() // consume ADMIN
+
+	cmd := NewCommand("deepdoc_delete_admin_client")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete api 'abc'
+func (p *Parser) parseDeepDocDeleteAPI() (*Command, error) {
+	p.nextToken() // consume API
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("deepdoc_delete_api_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete ingestor 'abc'
+func (p *Parser) parseDeepDocDeleteIngestor() (*Command, error) {
+	p.nextToken() // consume INGESTOR
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("deepdoc_delete_ingestor_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete syncer 'abc'
+func (p *Parser) parseDeepDocDeleteSyncer() (*Command, error) {
+	p.nextToken() // consume SYNCER
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("deepdoc_delete_syncer_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete deepdoc 'abc'
+func (p *Parser) parseDeepDocDeleteDeepDoc() (*Command, error) {
+	p.nextToken() // consume DEEPDOC
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("deepdoc_delete_deepdoc_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
 	return cmd, nil
 }
