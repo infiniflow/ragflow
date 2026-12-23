@@ -629,6 +629,19 @@ describe('clearSensitiveFields', () => {
     },
   );
 
+  it('clears a tool key next to a property literally named params.api_key', () => {
+    const tool = {
+      component_name: 'ExaSearch',
+      'params.api_key': 'literal',
+      params: { api_key: 'secret', top_n: 5 },
+    };
+
+    expect(clearSensitiveFields(tool).params).toEqual({
+      api_key: '',
+      top_n: 5,
+    });
+  });
+
   it('clears Gainflow keys in tool_params, including custom function names', () => {
     const dsl = {
       tools: [

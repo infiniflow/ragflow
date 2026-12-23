@@ -259,7 +259,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isGainflowToolRecord(value) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
-      get(value, 'params.api_key')
+      value.params?.api_key
     ) {
       // cloneDeepWith does not visit a returned value, so sanitize the rest here.
       return clearSensitiveFields({
