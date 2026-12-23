@@ -60,6 +60,8 @@ type battleTrainingEnvelope struct {
 	Error     string          `json:"_ERROR,omitempty"`
 }
 
+var _ ToolComponent = (*BattleTrainingTool)(nil)
+
 // BattleTrainingTool reads the public battle.training arena API.
 type BattleTrainingTool struct {
 	helper   *HTTPHelper
@@ -86,6 +88,36 @@ func newBattleTrainingTool(helper *HTTPHelper, defaults battleTrainingDefaults) 
 // Info returns the tool's metadata for the chat model.
 func (b *BattleTrainingTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return BuildToolInfo(battleTrainingToolName, battleTrainingToolDescription, battleTrainingParams{})
+}
+
+// ComponentSpec returns the BattleTraining Canvas surface.
+func (b *BattleTrainingTool) ComponentSpec() ComponentSpec {
+	spec := BuildComponentSpec(battleTrainingParams{})
+	spec.Outputs = map[string]string{
+		"formalized_content": "battle.training result as JSON text for downstream prompts.",
+		"json":               "battle.training result object (ladder, bot, matches, or live).",
+	}
+	spec.InputForm = map[string]any{
+		"query":     map[string]any{"name": "Query", "type": "line"},
+		"operation": map[string]any{"name": "Operation", "type": "options", "value": "ladder", "options": battleTrainingOperations},
+		"bot_name":  map[string]any{"name": "Bot name", "type": "line"},
+		"top_n":     map[string]any{"name": "Top N", "type": "number", "value": battleTrainingDefaultLimit},
+	}
+	return spec
+}
+
+// BuildComponentOutputs converts the tool envelope into Canvas outputs.
+// API failures stay visible as formalized_content instead of failing the node.
+func (b *BattleTrainingTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	if msg, ok := envelope["_ERROR"].(string); ok && msg != "" {
+		return map[string]any{"formalized_content": msg, "json": map[string]any{"_ERROR": msg}}
+	}
+	items := envelope["items"]
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		encoded = []byte("{}")
+	}
+	return map[string]any{"formalized_content": string(encoded), "json": items}
 }
 
 // InvokableRun dispatches one read-only battle.training API call.
@@ -259,7 +291,9 @@ func battleTrainingMarshal(value any) (json.RawMessage, error) {
 	return encoded, nil
 }
 
+// battleTrainingErrJSON returns a model-visible error envelope with a nil
+// Go error, so the agent can react instead of the run failing (Gainflow pattern).
 func battleTrainingErrJSON(err error) (string, error) {
 	output, _ := json.Marshal(battleTrainingEnvelope{Error: err.Error()})
-	return string(output), err
+	return string(output), nil
 }

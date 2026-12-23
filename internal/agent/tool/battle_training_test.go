@@ -92,7 +92,7 @@ func TestBattleTraining_Operations(t *testing.T) {
 		want string
 	}{
 		{"ladder default", `{}`, `"bot":"alpha"`},
-		{"ladder limit", `{"operation":"ladder","limit":1}`, `"total":2`},
+		{"ladder limit", `{"operation":"ladder","limit":1}`, `"ladder":[{"bot":"alpha"`},
 		{"bot", `{"operation":"bot","bot_name":"alpha"}`, `"versions":2`},
 		{"matches", `{"operation":"matches","limit":5,"bot_name":"alpha"}`, `"id":"m1"`},
 		{"live", `{"operation":"live"}`, `"status":"running"`},
@@ -105,6 +105,17 @@ func TestBattleTraining_Operations(t *testing.T) {
 			}
 			if !strings.Contains(out, tc.want) {
 				t.Errorf("output %s does not contain %s", out, tc.want)
+			}
+			if tc.name == "ladder limit" {
+				var env struct {
+					Items struct {
+						Ladder []any `json:"ladder"`
+						Total  int   `json:"total"`
+					} `json:"items"`
+				}
+				if err := json.Unmarshal([]byte(out), &env); err != nil || len(env.Items.Ladder) != 1 || env.Items.Total != 2 {
+					t.Errorf("ladder limit: len=%d total=%d err=%v, want 1/2", len(env.Items.Ladder), env.Items.Total, err)
+				}
 			}
 			if strings.Contains(out, "secret") {
 				t.Errorf("output leaked untrimmed field: %s", out)
@@ -125,8 +136,8 @@ func TestBattleTraining_RejectsBadInput(t *testing.T) {
 		`{"operation":"bot"}`,
 	} {
 		out, err := tool.InvokableRun(t.Context(), args)
-		if err == nil {
-			t.Errorf("args %s: expected error, got %s", args, out)
+		if err != nil {
+			t.Errorf("args %s: model-visible error must be nil Go error, got %v", args, err)
 		}
 		var envelope battleTrainingEnvelope
 		if decodeErr := json.Unmarshal([]byte(out), &envelope); decodeErr != nil || envelope.Error == "" {
@@ -138,8 +149,8 @@ func TestBattleTraining_RejectsBadInput(t *testing.T) {
 func TestBattleTraining_NotFound(t *testing.T) {
 	tool, _ := battleTrainingStub(t)
 	out, err := tool.InvokableRun(t.Context(), `{"operation":"bot","bot_name":"missing"}`)
-	if err == nil || !strings.Contains(err.Error(), "404") {
-		t.Fatalf("error = %v, want 404 (output %s)", err, out)
+	if err != nil || !strings.Contains(out, "404") {
+		t.Fatalf("err=%v output=%s, want nil error + 404 envelope", err, out)
 	}
 }
 
@@ -155,4 +166,19 @@ func TestBuildBattleTrainingRequest_ClampsLimit(t *testing.T) {
 		!strings.Contains(endpoint, "limit=100") {
 		t.Errorf("endpoint=%s operation=%s limit=%d", endpoint, operation, limit)
 	}
+}
+
+func TestBattleTraining_CanvasAdapter(t *testing.T) {
+	tool := NewBattleTrainingTool()
+	spec := tool.ComponentSpec()
+	for _, k := range []string{"operation", "bot_name", "limit"} {
+		if _, ok := spec.Inputs[k]; !ok { t.Errorf("spec missing input %s", k) }
+	}
+	for _, k := range []string{"formalized_content", "json"} {
+		if _, ok := spec.Outputs[k]; !ok { t.Errorf("spec missing output %s", k) }
+	}
+	out := tool.BuildComponentOutputs(map[string]any{"operation": "ladder", "items": map[string]any{"ladder": []any{}, "total": 0}})
+	if out["formalized_content"] == "" || out["json"] == nil { t.Errorf("outputs=%v", out) }
+	errOut := tool.BuildComponentOutputs(map[string]any{"_ERROR": "battle_training: not found (404). Check the bot name."})
+	if !strings.Contains(errOut["formalized_content"].(string), "404") { t.Errorf("err outputs=%v", errOut) }
 }
