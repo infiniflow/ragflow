@@ -39,7 +39,6 @@ import (
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
-	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
 
 	"github.com/cenkalti/backoff/v5"
@@ -721,10 +720,17 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		return
 	}
 
+	taskRootCtx = dao.WithIngestionRun(taskRootCtx, taskMessage.TaskID, taskMessage.RunID)
 	task, err := e.ingestionTaskSvc.TransitionTaskToRunning(taskRootCtx, taskMessage.TaskID)
 	if err != nil {
-		if errors.Is(err, common.ErrTaskNotFound) {
-			common.Warn(fmt.Sprintf("task %s not found, skipping", taskMessage.TaskID))
+		if errors.Is(err, dao.ErrStaleIngestionRun) || errors.Is(err, common.ErrTaskNotFound) {
+			// A replacement (or deletion) may have retired a run that
+			// already changed the index. Never execute the new binding.
+			if handoffErr := knowledge_compile.ResumeHandoff(taskRootCtx, e.ingestionDB(), taskMessage.TaskID, taskMessage.RunID); handoffErr != nil {
+				common.Error("resume ingestion compile handoff", handoffErr)
+				e.nackHandle(hb, handle, taskMessage.TaskID)
+				return
+			}
 			e.ackHandle(hb, handle, taskMessage.TaskID)
 			return
 		}
@@ -738,6 +744,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		return
 	}
 
+	if taskMessage.RunID == "" && task.PipelineLogID != nil {
+		taskRootCtx = dao.WithIngestionRun(taskRootCtx, task.ID, *task.PipelineLogID)
+	}
+
 	// Carries the worker's attempt identity for RUNNING executions; other
 	// branches settle the message without starting a progress window.
 	runCtx := taskRootCtx
@@ -749,6 +759,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	case common.RUNNING:
 		validatedTask, validateErr := e.ingestionTaskSvc.ReloadAndValidateRunIdentity(taskRootCtx, task.ID)
 		if validateErr != nil {
+			if errors.Is(validateErr, dao.ErrStaleIngestionRun) {
+				e.ackHandle(hb, handle, task.ID)
+				return
+			}
 			var identityErr *servicepkg.InvalidRunIdentityError
 			if errors.As(validateErr, &identityErr) {
 				common.Error(fmt.Sprintf("task %s has permanent run identity error: %s", task.ID, identityErr.Reason), validateErr)
@@ -1050,6 +1064,7 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 		cancelByUser()
 	}
 
+	defer e.clearPendingCompileEvent(task.ID)
 	e.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool {
 		return e.runTask(ctx, task)
 	})
@@ -1151,6 +1166,15 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	}
 
 	settled, err := e.completeTask(ctx, task.ID)
+	if errors.Is(err, dao.ErrStaleIngestionRun) {
+		// A replacement cannot rediscover a removed variant. Let the
+		// broker retry a failed append instead of holding this worker.
+		if err := e.handoffSupersededRun(task); err != nil {
+			common.Error("handoff superseded ingestion run", err)
+			return false
+		}
+		return true
+	}
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
 		return false
@@ -1160,7 +1184,10 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	// status that was actually persisted, not an unconditional DONE.
 	e.recordTerminalPipelineLog(ctx, task, string(settled), "Task completed.")
 	e.markProgressTerminal(ctx, task, string(settled))
-	e.publishPendingCompileEvent(ctx, task)
+	if err := e.publishPendingCompileEvent(ctx, task); err != nil {
+		// A normal completion preserves its existing best-effort publish.
+		e.clearPendingCompileEvent(task.ID)
+	}
 
 	common.Info(fmt.Sprintf("Task %s completed", task.ID))
 	return true
@@ -1175,9 +1202,7 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
 	defer cancel()
-	if err := documentpkg.NewDocumentService().UpdateRunState(ctx, task.DocumentID, -1); err != nil {
-		common.Warn(fmt.Sprintf("mark terminal progress for document %s: %v", task.DocumentID, err))
-	}
+	e.ingestionTaskSvc.ResetTerminalProgress(ctx, task)
 }
 
 // completeTask persists the task's terminal status after a successful pipeline.
@@ -1191,6 +1216,9 @@ func (e *Ingestor) completeTask(ctx context.Context, taskID string) (entity.Task
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		var retryErr error
 		settled, retryErr = e.completeOrSettle(ctx, taskID)
+		if errors.Is(retryErr, dao.ErrStaleIngestionRun) {
+			return struct{}{}, backoff.Permanent(retryErr)
+		}
 		return struct{}{}, retryErr
 	}, backoff.WithMaxTries(3))
 	return settled, err
@@ -1284,6 +1312,9 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 						common.Error(fmt.Sprintf("task %s: failure handler panicked: %v", taskID, r2), fmt.Errorf("%v", r2))
 					}
 				}()
+				if _, err := e.ingestionTaskSvc.GetTask(ctx, taskID); errors.Is(err, dao.ErrStaleIngestionRun) {
+					return
+				}
 				common.Error(fmt.Sprintf("task %s panicked: %v", taskID, r), fmt.Errorf("%v", r))
 				cause := fmt.Errorf("%v", r)
 				if panicErr, ok := r.(error); ok {
@@ -1322,6 +1353,13 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID string) (terminal bool, ok bool) {
 	defer func() { recover() }()
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
+	if errors.Is(err, dao.ErrStaleIngestionRun) {
+		// A replacement does not settle an interrupted compile handoff.
+		e.compileEventsMu.Lock()
+		_, pending := e.pendingCompileEvents[taskID]
+		e.compileEventsMu.Unlock()
+		return !pending, true
+	}
 	if err != nil {
 		return false, false
 	}
@@ -1619,20 +1657,50 @@ func (e *Ingestor) clearPendingCompileEvent(taskID string) {
 	e.compileEventsMu.Unlock()
 }
 
-func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.IngestionTask) {
+func (e *Ingestor) handoffSupersededRun(task *entity.IngestionTask) error {
+	e.compileEventsMu.Lock()
+	event, ok := e.pendingCompileEvents[task.ID]
+	e.compileEventsMu.Unlock()
+	if !ok {
+		return nil
+	}
+	if task.PipelineLogID == nil || *task.PipelineLogID == "" || e.ingestionDB() == nil {
+		return errors.New("missing run identity or database for compile handoff")
+	}
+	h := knowledge_compile.CompileHandoff{
+		RunID: *task.PipelineLogID, TenantID: event.tenantID, DatasetID: task.DatasetID,
+		DocID: task.DocumentID, Variants: event.variants, TaskTypes: event.taskTypes,
+	}
+	// Finish the short durable write even if shutdown has begun. Once it
+	// commits, any worker can retry by run ID without re-running the task.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+	defer cancel()
+	if err := knowledge_compile.SaveHandoff(ctx, e.ingestionDB(), task.ID, h); err != nil {
+		return err
+	}
+	if err := knowledge_compile.ResumeHandoff(e.ctx, e.ingestionDB(), task.ID, h.RunID); err != nil {
+		return err
+	}
+	e.clearPendingCompileEvent(task.ID)
+	return nil
+}
+
+func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.IngestionTask) error {
 	if task == nil {
-		return
+		return nil
 	}
 	e.compileEventsMu.Lock()
 	event, ok := e.pendingCompileEvents[task.ID]
-	delete(e.pendingCompileEvents, task.ID)
 	e.compileEventsMu.Unlock()
 	if !ok || len(event.variants) == 0 {
-		return
+		return nil
 	}
 	if err := knowledge_compile.PublishCompleted(ctx, event.tenantID, task.DatasetID, task.DocumentID, event.variants, event.taskTypes); err != nil {
-		common.Logger.Warn(fmt.Sprintf("knowledge_compile: publish doc_completed for %s failed: %v", task.DocumentID, err))
+		common.Warn(fmt.Sprintf("knowledge_compile: publish doc_completed for %s failed: %v", task.DocumentID, err))
+		return err
 	}
+	e.clearPendingCompileEvent(task.ID)
+	return nil
 }
 
 func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) {

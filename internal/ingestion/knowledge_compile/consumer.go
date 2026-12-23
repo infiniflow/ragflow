@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 
 	"ragflow/internal/service/nav"
@@ -587,11 +588,76 @@ func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product 
 	return filtered
 }
 
+// A superseded run has already changed the index, but is no longer
+// authoritative for visibility. Resolve its durable entries at consumption
+// time. A read failure leaves the original claim available for replay.
+func (c *Consumer) resolveReconciliations(ctx context.Context, kb string, entries []BacklogEntry) ([]BacklogEntry, error) {
+	var ids []string
+	for _, entry := range entries {
+		if entry.EventType == string(eventTypeReconcile) {
+			ids = append(ids, entry.DocID)
+		}
+	}
+	if len(ids) == 0 {
+		return entries, nil
+	}
+	if c.db == nil {
+		return nil, errors.New("knowledge_compile: cannot resolve document availability without a database")
+	}
+
+	var docs []entity.Document
+	if err := c.db.WithContext(ctx).Select("id", "status").
+		Where("kb_id = ? AND id IN ?", kb, ids).Find(&docs).Error; err != nil {
+		return nil, fmt.Errorf("knowledge_compile: read document availability: %w", err)
+	}
+	available := make(map[string]bool, len(docs))
+	for _, doc := range docs {
+		available[doc.ID] = doc.Status == nil || *doc.Status != "0"
+	}
+
+	// Ack uses the original event type. Only classify a copy, and never
+	// undo a queued deletion just because the document row still exists.
+	resolved := slices.Clone(entries)
+	prior := make(map[string]BacklogEntry, len(ids))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, entry := range entries {
+		id := entry.DocID
+		if entry.EventType != string(eventTypeReconcile) {
+			prior[id] = entry
+			continue
+		}
+		active, exists := available[id]
+		previous, seen := prior[id]
+		last := EventType(previous.EventType)
+		switch {
+		case !exists || last == EventTypeDeleted || (!seen && c.tombs[kb][id] != 0):
+			resolved[i].EventType = string(EventTypeDeleted)
+		case !active || last == EventTypeDisabled:
+			resolved[i].EventType = string(EventTypeDisabled)
+		case last == EventTypeCompleted || last == EventTypeEnabled:
+			// A replacement in this batch owns the exact routing.
+			resolved[i] = previous
+		default:
+			// The replacement may already have been consumed. Reconcile
+			// against all current products: an old wiki-only filter must
+			// not discard a newer tree from the navigation merge.
+			resolved[i].EventType = string(EventTypeCompleted)
+			resolved[i].Variants = nil
+		}
+	}
+	return resolved, nil
+}
+
 // processBatch applies out-of-order / tombstone handling, then recomputes and
 // writes the dataset-level merged products for the claimed closed batch. It
 // returns an error if any reader/dedup/writer step fails so the caller can
 // leave the batch for reclamation instead of acking dropped work.
 func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) error {
+	entries, err := c.resolveReconciliations(ctx, kb, entries)
+	if err != nil {
+		return err
+	}
 	// Every page this batch writes or retracts belongs to one regeneration, and a
 	// reader restoring the version it leaves must get all of them together: the
 	// accumulator collects them across the writer calls below and the deferred

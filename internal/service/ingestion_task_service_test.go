@@ -2184,7 +2184,8 @@ func TestIngestionTaskServiceRetryAllocatesNextRunCount(t *testing.T) {
 	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
 
 	svc := NewIngestionTaskService()
-	svc.taskPublisher = &recordingTaskPublisher{}
+	publisher := &recordingTaskPublisher{}
+	svc.taskPublisher = publisher
 	first, err := svc.CreateAndEnqueue(t.Context(), &entity.IngestionTask{
 		DocumentID: "doc-1", UserID: "user-1", DatasetID: "kb-1", Status: common.CREATED,
 	})
@@ -2205,12 +2206,74 @@ func TestIngestionTaskServiceRetryAllocatesNextRunCount(t *testing.T) {
 	if second.PipelineLogID == nil || *second.PipelineLogID == *first.PipelineLogID {
 		t.Fatalf("second run id = %v, want a new run", second.PipelineLogID)
 	}
+	if len(publisher.messages) != 2 || first.ID != second.ID {
+		t.Fatalf("expected two deliveries of the same task, got %+v", publisher.messages)
+	}
+	for i, task := range []*entity.IngestionTask{first, second} {
+		got := publisher.messages[i]
+		if got.TaskID != task.ID || got.RunID != *task.PipelineLogID {
+			t.Fatalf("delivery %d = %+v, want task %s run %s", i, got, task.ID, *task.PipelineLogID)
+		}
+	}
 	var secondLog entity.PipelineOperationLog
 	if err := db.First(&secondLog, "id = ?", *second.PipelineLogID).Error; err != nil {
 		t.Fatalf("load second run: %v", err)
 	}
 	if secondLog.RunCount == nil || *secondLog.RunCount != 2 {
 		t.Fatalf("second run_count = %v, want 2", secondLog.RunCount)
+	}
+}
+
+// Simulate a retry between the worker's first read and its row lock. Both
+// runs are SCHEDULED, so a status-only comparison would claim the new run.
+func TestIngestionRunReboundBeforeLock(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.SCHEDULED)
+
+	svc := NewIngestionTaskService()
+	ctx := dao.WithIngestionRun(t.Context(), "task-1", "original")
+	if err := svc.ingestionTaskDAO.UpdatePipelineLogID(ctx, db, "task-1", "original"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := svc.GetTask(ctx, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ingestionTaskDAO.UpdatePipelineLogID(ctx, db, snapshot.ID, "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := svc.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, snapshot.ID)
+		return err
+	}); !errors.Is(err, dao.ErrStaleIngestionRun) {
+		t.Fatalf("locked a replacement as the original run: %v", err)
+	}
+	updated, err := svc.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, db, snapshot.ID, []string{common.SCHEDULED}, common.RUNNING)
+	if err != nil || updated {
+		t.Fatalf("stale status update: updated=%v, err=%v", updated, err)
+	}
+	if _, err := svc.ReloadAndValidateRunIdentity(ctx, snapshot.ID); !errors.Is(err, dao.ErrStaleIngestionRun) {
+		t.Fatalf("validated the replacement's log: %v", err)
+	}
+	svc.settlePublishFailure(t.Context(), snapshot)
+	current, err := svc.GetTask(t.Context(), snapshot.ID)
+	if err != nil || current.Status != common.SCHEDULED {
+		t.Fatalf("replacement changed: %+v, err=%v", current, err)
+	}
+
+	// A late publish confirmation must not schedule the retry either.
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", snapshot.ID).Update("status", common.CREATED).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.markScheduledAfterPublish(t.Context(), snapshot); !errors.Is(err, dao.ErrStaleIngestionRun) {
+		t.Fatalf("stale publish confirmation: %v", err)
+	}
+	current, err = svc.GetTask(t.Context(), snapshot.ID)
+	if err != nil || current.Status != common.CREATED {
+		t.Fatalf("stale confirmation scheduled replacement: %+v, err=%v", current, err)
 	}
 }
 
@@ -2302,6 +2365,9 @@ func TestIngestionTaskServiceOpensPreTerminalLogBeforePublish(t *testing.T) {
 		t.Fatal("publish did not observe a bound open log row")
 	}
 	open := loadOpenPipelineLog(t, t.Context(), db, "doc-1")
+	if len(publisher.messages) != 1 || publisher.messages[0].RunID != logIDAtPublish {
+		t.Fatalf("published %v, want run %q", publisher.messages, logIDAtPublish)
+	}
 	if open.ID != logIDAtPublish {
 		t.Fatalf("open row = %q, want the row bound before publish %q", open.ID, logIDAtPublish)
 	}

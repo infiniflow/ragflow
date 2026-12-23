@@ -90,6 +90,8 @@ const (
 type TaskMessage struct {
 	TaskID   string `json:"task_id" binding:"required"`
 	TaskType string `json:"task_type" binding:"required"`
+	// A document retry reuses TaskID but opens a new pipeline operation log.
+	RunID string `json:"run_id,omitempty"`
 }
 
 // TaskHandle controls settlement and heartbeat for a received task message.

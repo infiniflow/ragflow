@@ -120,6 +120,60 @@ func TestPublishTaskDeliversRepeatedTaskIDs(t *testing.T) {
 	}
 }
 
+// JetStream counts deliveries per stream message. Exhaust the old message's
+// budget and publish a replacement with the same task ID before acknowledging it.
+func TestIngestionRetryHasItsOwnDeliveryBudget(t *testing.T) {
+	queue := newTaskQueue(t)
+	defer queue.Close()
+	publish := func(runID string) {
+		t.Helper()
+		payload, err := json.Marshal(common.TaskMessage{
+			TaskID: "reused-task", TaskType: common.TaskTypeIngestionTask, RunID: runID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.PublishTask(common.DefaultTierSubject(), payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := func(runID string, attempt int) *NatsMessageHandle {
+		t.Helper()
+		msg, err := queue.consumer.Next(jetstream.FetchMaxWait(5 * time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle := NewNatsMessageHandle(msg)
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := handle.GetMessage(); got.RunID != runID || meta.NumDelivered != uint64(attempt) {
+			t.Fatalf("got %q delivery %d, want %q delivery %d", got.RunID, meta.NumDelivered, runID, attempt)
+		}
+		return handle
+	}
+
+	publish("first")
+	limit := queue.consumer.CachedInfo().Config.MaxDeliver
+	if limit < 2 {
+		t.Fatalf("expected a bounded redelivery policy, got MaxDeliver=%d", limit)
+	}
+	for i := 1; i < limit; i++ {
+		if err := next("first", i).Nack(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := next("first", limit)
+	publish("replacement")
+	if err := last.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	if err := next("replacement", 1).Ack(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestInitMigratesLegacyStreamConfig: the primary tier stream created by an
 // older deployment (1MB MaxBytes, server-default Duplicates) must be migrated
 // in place by Init instead of being left stale behind an "already exists" error.

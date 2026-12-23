@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 
@@ -225,6 +226,10 @@ func requeueInflight(tx *gorm.DB, datasetID string) (int64, error) {
 	return res.RowsAffected, nil
 }
 
+// Internal queue marker. It is kept through claim, cancellation and replay
+// so a stale run never asserts that a document is currently available.
+const eventTypeReconcile EventType = "doc_reconcile"
+
 // Publish appends one doc event to the dataset's durable backlog and wakes idle
 // workers. The append is transactional (concurrent publishers do not clobber
 // each other's backlog), and the notify is always paired with the append so a
@@ -254,40 +259,8 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 	if s.db == nil {
 		return nil
 	}
-	// KnowledgeCompileDataset.dataset_id is the PRIMARY KEY, so the SELECT ... FOR
-	// UPDATE below also takes an InnoDB gap lock for a not-yet-existing dataset;
-	// concurrent publishers for the same dataset serialize on that lock and the
-	// loser observes the row already present. FirstOrCreate then reliably finds
-	// or inserts exactly one row, and the append below runs under the same row
-	// lock so concurrent appends from different publishers cannot interleave.
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Set the key/tenant fields on the struct itself (not only via a string
-		// Where) so the inserted row is fully populated and later queries by
-		// dataset_id find it (M19: a raw-string Where alone leaves DatasetID
-		// blank on the created row).
-		row := entity.KnowledgeCompileDataset{
-			DatasetID: datasetID,
-			TenantID:  tenantID,
-		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", datasetID).
-			FirstOrCreate(&row).Error; err != nil {
-			return err
-		}
-		if row.TenantID == "" {
-			row.TenantID = tenantID
-		}
-		if err := appendQueueEntries(tx, (entity.KnowledgeCompileBacklog{}).TableName(), datasetID,
-			[]entity.KnowledgeCompileEntry{{DocID: entry.DocID, EventType: entry.EventType, Variants: entry.Variants, TaskTypes: entry.TaskTypes}}); err != nil {
-			return err
-		}
-		// Surface a pending state unless a worker is already running (a live lease
-		// means the consumer is mid-merge on this KB; a pending transition would
-		// wrongly hide that). completed -> pending when new work arrives.
-		if row.State != DatasetStateRunning {
-			row.State = DatasetStatePending
-		}
-		return tx.Save(&row).Error
+		return appendBacklog(tx, tenantID, datasetID, entry)
 	})
 	if err != nil {
 		return fmt.Errorf("knowledge_compile: publish backlog %s: %w", datasetID, err)
@@ -298,6 +271,130 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		zap.String("doc_id", entry.DocID),
 		zap.String("event_type", entry.EventType))
 	return s.notify(ctx, datasetID)
+}
+
+func appendBacklog(tx *gorm.DB, tenantID, datasetID string, entry BacklogEntry) error {
+	// KnowledgeCompileDataset.dataset_id is the PRIMARY KEY, so the SELECT ... FOR
+	// UPDATE below also takes an InnoDB gap lock for a not-yet-existing dataset;
+	// concurrent publishers for the same dataset serialize on that lock and the
+	// loser observes the row already present. FirstOrCreate then reliably finds
+	// or inserts exactly one row, and the append below runs under the same row
+	// lock so concurrent appends from different publishers cannot interleave.
+	// Set the key/tenant fields on the struct itself (not only via a string
+	// Where) so the inserted row is fully populated and later queries by
+	// dataset_id find it (M19: a raw-string Where alone leaves DatasetID
+	// blank on the created row).
+	row := entity.KnowledgeCompileDataset{
+		DatasetID: datasetID,
+		TenantID:  tenantID,
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("dataset_id = ?", datasetID).
+		FirstOrCreate(&row).Error; err != nil {
+		return err
+	}
+	if row.TenantID == "" {
+		row.TenantID = tenantID
+	}
+	if err := appendQueueEntries(tx, (entity.KnowledgeCompileBacklog{}).TableName(), datasetID,
+		[]entity.KnowledgeCompileEntry{{DocID: entry.DocID, EventType: entry.EventType, Variants: entry.Variants, TaskTypes: entry.TaskTypes}}); err != nil {
+		return err
+	}
+	// Surface a pending state unless a worker is already running (a live lease
+	// means the consumer is mid-merge on this KB; a pending transition would
+	// wrongly hide that). completed -> pending when new work arrives.
+	if row.State != DatasetStateRunning {
+		row.State = DatasetStatePending
+	}
+	return tx.Save(&row).Error
+}
+
+// CompileHandoff keeps the products a superseded run already changed.
+// A reparse cannot rediscover removed products by reading the index.
+type CompileHandoff struct {
+	RunID     string   `json:"run_id"`
+	TenantID  string   `json:"tenant_id"`
+	DatasetID string   `json:"dataset_id"`
+	DocID     string   `json:"doc_id"`
+	Variants  []string `json:"variants"`
+	TaskTypes []string `json:"task_types"`
+}
+
+// A task checkpoint has no pipeline_log_id. It is not part of a run's
+// immutable event stream and must survive folding and trimming that history.
+// The existing (task_id, component) lookup distinguishes concurrent retries.
+// Type 4 is reserved for legacy log rows.
+const compileCheckpointType = 5
+
+type compileCheckpoint struct {
+	ID         int `gorm:"primaryKey"`
+	TaskID     string
+	Component  string
+	EventType  int
+	Checkpoint CompileHandoff `gorm:"serializer:json"`
+	entity.BaseModel
+}
+
+func (compileCheckpoint) TableName() string { return (entity.IngestionTaskLog{}).TableName() }
+
+func handoffForRun(db *gorm.DB, taskID, runID string) *gorm.DB {
+	return db.Where("task_id = ? AND component = ? AND event_type = ? AND pipeline_log_id IS NULL", taskID, "knowledge_compile/"+runID, compileCheckpointType)
+}
+
+// SaveHandoff serializes staging with task deletion and duplicate deliveries.
+func SaveHandoff(ctx context.Context, db *gorm.DB, taskID string, h CompileHandoff) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := dao.NewIngestionTaskDAO().LockForRunEvent(ctx, tx, taskID, h.RunID); err != nil {
+			return err
+		}
+		row := compileCheckpoint{TaskID: taskID, Component: "knowledge_compile/" + h.RunID, EventType: compileCheckpointType, Checkpoint: h}
+		return handoffForRun(tx, taskID, h.RunID).FirstOrCreate(&row).Error
+	})
+}
+
+// ResumeHandoff moves a superseded run's intent into the scheduler queue.
+// Losing the ACK after commit is harmless: a second delivery finds no row.
+func ResumeHandoff(ctx context.Context, db *gorm.DB, taskID, runID string) error {
+	if db == nil || taskID == "" || runID == "" {
+		return nil
+	}
+	publisher := DefaultPublisher()
+	scheduler, sqlQueue := publisher.(*mysqlScheduler)
+	var datasetID string
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row compileCheckpoint
+		result := handoffForRun(tx, taskID, runID).Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&row)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		h := row.Checkpoint
+		if h.RunID != runID || h.DatasetID == "" || h.DocID == "" || h.TenantID == "" || len(h.Variants) == 0 {
+			return errors.New("knowledge_compile: invalid compile checkpoint")
+		}
+		if publisher == nil {
+			return errors.New("knowledge_compile: no publisher for pending handoff")
+		}
+		entry := BacklogEntry{DocID: h.DocID, EventType: string(eventTypeReconcile), Variants: h.Variants, TaskTypes: h.TaskTypes}
+		if sqlQueue {
+			// Dequeue and enqueue must commit together. Do not notify
+			// workers until the new backlog row is visible.
+			if err := appendBacklog(tx, h.TenantID, h.DatasetID, entry); err != nil {
+				return err
+			}
+			datasetID = h.DatasetID
+		} else if err := publisher.Publish(ctx, h.TenantID, h.DatasetID, h.DocID, entry.EventType, h.Variants, h.TaskTypes); err != nil {
+			return err
+		}
+		return tx.Delete(&row).Error
+	})
+	if err != nil {
+		return fmt.Errorf("knowledge_compile: resume handoff %s: %w", runID, err)
+	}
+	if datasetID != "" {
+		// The poller also discovers committed entries if the wake-up fails.
+		_ = scheduler.notify(ctx, datasetID)
+	}
+	return nil
 }
 
 // WithDatasetLock executes fn under an exclusive per-dataset row lock. It locks
