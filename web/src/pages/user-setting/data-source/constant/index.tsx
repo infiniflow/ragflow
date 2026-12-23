@@ -58,6 +58,7 @@ export enum DataSourceKey {
   GITHUB = 'github',
   MOODLE = 'moodle',
   DISCORD = 'discord',
+  TENSORUST = 'tensorust',
   XQUIK = 'xquik',
   ZENDESK = 'zendesk',
   ZOTERO = 'zotero',
@@ -186,7 +187,12 @@ export const DataSourceCategoryGroups: Array<{
   },
   {
     category: DataSourceCategory.WebAndSocial,
-    sources: [DataSourceKey.SITEMAP, DataSourceKey.RSS, DataSourceKey.XQUIK],
+    sources: [
+      DataSourceKey.SITEMAP,
+      DataSourceKey.RSS,
+      DataSourceKey.TENSORUST,
+      DataSourceKey.XQUIK,
+    ],
   },
 ];
 
@@ -383,6 +389,11 @@ export const generateDataSourceInfo = (t: TFunction) => {
       name: 'Discord',
       description: t(`setting.${DataSourceKey.DISCORD}Description`),
       icon: <SvgIcon name={'data-source/discord'} width={38} />,
+    },
+    [DataSourceKey.TENSORUST]: {
+      name: 'Tensorust',
+      description: t('setting.tensorustDescription'),
+      icon: <Search className="text-text-primary" size={22} />,
     },
     [DataSourceKey.XQUIK]: {
       name: 'Xquik',
@@ -1075,6 +1086,44 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Tag,
       required: false,
       placeholder: 'general',
+    },
+  ],
+  [DataSourceKey.TENSORUST]: [
+    {
+      label: t('setting.tensorustProduct'),
+      name: 'config.product',
+      type: FormFieldType.Select,
+      required: true,
+      options: [
+        { label: t('setting.tensorustJobs'), value: 'linkedin-jobs' },
+        { label: t('setting.tensorustPosts'), value: 'instagram-posts' },
+      ],
+      defaultValue: 'linkedin-jobs',
+    },
+    {
+      label: t('setting.tensorustQuery'),
+      name: 'config.query',
+      type: FormFieldType.Text,
+      required: true,
+      tooltip: t('setting.tensorustQueryTip'),
+    },
+    {
+      label: t('setting.tensorustMarket'),
+      name: 'config.location',
+      type: FormFieldType.Text,
+      required: true,
+      placeholder: 'Berlin',
+      shouldRender: (values: DataSourceFormValues) =>
+        values?.config?.product === 'linkedin-jobs',
+    },
+    {
+      label: t('setting.tensorustLink'),
+      tooltip: t('setting.tensorustLinkTip'),
+      name: 'config.browser_link',
+      type: FormFieldType.Switch,
+      defaultValue: false,
+      horizontal: true,
+      valueClassName: 'items-end',
     },
   ],
   [DataSourceKey.XQUIK]: [
@@ -2672,6 +2721,16 @@ export const DataSourceFormDefaultValues = {
       credentials: {
         discord_bot_token: '',
       },
+    },
+  },
+  [DataSourceKey.TENSORUST]: {
+    name: '',
+    source: DataSourceKey.TENSORUST,
+    config: {
+      product: 'linkedin-jobs',
+      query: '',
+      location: '',
+      browser_link: false,
     },
   },
   [DataSourceKey.XQUIK]: {

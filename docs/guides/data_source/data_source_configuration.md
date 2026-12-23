@@ -664,6 +664,17 @@ Click **Test connection** to check the completed settings, then **Confirm** to c
 
 ![REST API](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/REST_API.jpg)
 
+## Tensorust
+
+Select **Web and social → Tensorust** to add one public search to a Dataset. Each scheduled sync sends the configured public inputs to `tools.tensorust.com`. The connector uses no account keys, browser cookies, or paid operations.
+
+- **LinkedIn jobs**: enter job keywords and a market, for example `data analyst` and `Berlin`. Each run reads up to ten listings, including company, posting date, salary text if available, and the original job URL.
+- **Instagram posts**: enter one public username, for example `nasa`. Each run reads up to twelve public post links, dates, and visible like and comment counts. Hidden counts are omitted. Photos and videos are not downloaded.
+
+**Test** performs a real lookup. After saving, attach the source to a Dataset and set its sync interval. Use public inputs you are authorized to process. Denied or incomplete requests fail the sync. A job ID or post shortcode identifies each document, so updated public counts can refresh an existing record. Disappearing from a sample does not prove deletion. This source does not support pruning.
+
+**Include comparison link in document metadata** is off by default. When enabled, the `comparison_url` includes the public search terms so a reader can open the search manually. Browser comparisons across markets or profiles require a separate $4.99 seven-day pass per tool. The connector never initiates checkout.
+
 ## Xquik
 
 The Xquik data source searches public X posts and syncs each matching post into a RAGFlow Dataset. Use it to retrieve posts by keyword, hashtag, author, language, or another supported X search operator.

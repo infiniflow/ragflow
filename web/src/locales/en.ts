@@ -2337,6 +2337,18 @@ Example: Virtual Hosted Style`,
         'Optional per-query job timeout in milliseconds.',
       rest_apiDescription:
         'Connect any REST API endpoint as a data source using a flexible, configuration-driven connector.',
+      tensorustDescription:
+        'Sync public LinkedIn listings or Instagram post metadata. Public inputs are sent to Tensorust each run. No API key required.',
+      tensorustProduct: 'Public source',
+      tensorustJobs: 'LinkedIn jobs',
+      tensorustPosts: 'Instagram posts',
+      tensorustQuery: 'Job keywords or public username',
+      tensorustQueryTip:
+        'Enter one job search or one public Instagram username. Do not include credentials, private data, or URLs.',
+      tensorustMarket: 'Job location',
+      tensorustLink: 'Include comparison link in document metadata',
+      tensorustLinkTip:
+        'The link includes your search inputs. Comparing multiple markets or profiles in a browser requires a separate seven-day pass. Sync stays free.',
       xquikDescription:
         'Search X posts with Xquik and sync matching posts into a knowledge base.',
       xquikApiKeyTip:

@@ -472,3 +472,27 @@ describe.each([
     });
   });
 });
+
+describe('Tensorust public data source', () => {
+  it('uses a keyless job search by default and hides the market for Instagram', () => {
+    const source = DataSourceKey.TENSORUST;
+    expect(generateDataSourceInfo(translate)[source].name).toBe('Tensorust');
+    expect(DataSourceFormDefaultValues[source].config).toEqual({
+      product: 'linkedin-jobs',
+      query: '',
+      location: '',
+      browser_link: false,
+    });
+    const fields = getDataSourceFieldsWithExtras(translate, source) as Array<{
+      name: string;
+      shouldRender?: (values: { config: { product: string } }) => boolean;
+    }>;
+    const market = fields.find((field) => field.name === 'config.location');
+    expect(
+      market?.shouldRender?.({ config: { product: 'linkedin-jobs' } }),
+    ).toBe(true);
+    expect(
+      market?.shouldRender?.({ config: { product: 'instagram-posts' } }),
+    ).toBe(false);
+  });
+});
