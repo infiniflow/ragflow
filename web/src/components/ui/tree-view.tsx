@@ -338,10 +338,15 @@ const TreeNode = ({
               onClick={handleSelect}
             >
               <AccordionPrimitive.Trigger
-                className="mr-1 shrink-0 data-[state=open]:[&>svg]:rotate-90"
+                className="mr-1 shrink-0"
                 onClick={handleChevronClick}
               >
-                <ChevronRight className="h-4 w-4 transition-transform duration-200 text-accent-foreground/50" />
+                <ChevronRight
+                  className={cn(
+                    'h-4 w-4 text-accent-foreground/50 transition-transform duration-200 ease-out motion-reduce:transition-none',
+                    isOpen ? 'rotate-90' : 'rotate-0',
+                  )}
+                />
               </AccordionPrimitive.Trigger>
               <TreeIcon
                 item={item}
