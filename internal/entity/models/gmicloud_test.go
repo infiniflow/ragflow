@@ -79,7 +79,7 @@ func TestGMICloudProviderConfig(t *testing.T) {
 		"deepseek-ai/DeepSeek-V4-Pro":   {"chat"},
 		"deepseek-ai/DeepSeek-V4-Flash": {"chat"},
 		"Qwen/Qwen3.8-Flash":            {"chat", "vlm"},
-		"moonshotai/Kimi-K2.6":          {"chat"},
+		"moonshotai/kimi-k3":            {"chat", "vlm"},
 		"zai-org/GLM-5.2-FP8":           {"chat"},
 		"MiniMaxAI/MiniMax-M3":          {"chat", "vlm"},
 	}

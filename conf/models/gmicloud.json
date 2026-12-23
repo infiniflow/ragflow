@@ -44,11 +44,12 @@
       }
     },
     {
-      "name": "moonshotai/Kimi-K2.6",
-      "context_length": 65536,
-      "max_output": 65536,
+      "name": "moonshotai/kimi-k3",
+      "context_length": 1048576,
+      "max_output": 131072,
       "model_types": [
-        "chat"
+        "chat",
+        "vision"
       ],
       "tools": {
         "support": true
@@ -56,7 +57,7 @@
     },
     {
       "name": "zai-org/GLM-5.2-FP8",
-      "context_length": 1000000,
+      "context_length": 1048576,
       "max_output": 131072,
       "model_types": [
         "chat"
