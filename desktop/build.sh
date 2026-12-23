@@ -7,6 +7,8 @@
 #   bash desktop/build.sh --bundles app    # anything unrecognised goes to
 #                                          # `cargo tauri build`
 #   bash desktop/build.sh --no-engine      # reuse ../bin/ragflow-desktop as is
+#   bash desktop/build.sh --release-size   # build the Go binaries via the
+#                                          # smaller release profile
 #   bash desktop/build.sh --dev            # tauri dev instead of build
 #   bash desktop/build.sh --icons          # only regenerate icons from
 #                                          # app-icon.png
@@ -21,15 +23,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/.." && pwd)"
 
 usage() {
-  sed -n '3,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 engine=on
 mode=build
+release_size=""
 extra=()
 for arg in "$@"; do
   case "$arg" in
     --no-engine) engine=off ;;
+    --release-size) release_size="--release-size" ;;
     --dev) mode=dev ;;
     --icons) mode=icons ;;
     --help|-h) usage; exit 0 ;;
@@ -147,7 +151,7 @@ fi
 
 if [ "$engine" = on ]; then
   echo "=== engine ==="
-  bash "$repo_root/build.sh" --desktop
+  bash "$repo_root/build.sh" --desktop ${release_size:+"$release_size"}
 fi
 
 echo "=== staging bundle inputs ==="

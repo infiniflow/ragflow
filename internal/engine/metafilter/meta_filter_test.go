@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package metafilter
 
@@ -420,5 +421,32 @@ func TestESContainsNumericListMatchesNumericAndStringMembers(t *testing.T) {
 	}
 	if _, ok := notContains.MustNot[0]["bool"]; !ok {
 		t.Fatalf("not contains must negate the same clause, got %v", notContains.MustNot[0])
+	}
+}
+
+func TestExtractDocIDsDistinguishesEmptyFromUnusable(t *testing.T) {
+	empty := map[string]interface{}{
+		"hits": map[string]interface{}{
+			"total": map[string]interface{}{"value": float64(0)},
+			"hits":  []interface{}{},
+		},
+	}
+	got := ExtractDocIDs(empty)
+	if got == nil {
+		t.Fatal("well-formed zero-hit response = nil, want non-nil empty slice")
+	}
+	if len(got) != 0 {
+		t.Fatalf("well-formed zero-hit response = %v, want empty slice", got)
+	}
+
+	for name, resp := range map[string]map[string]interface{}{
+		"missing hits":           {},
+		"missing hits array":     {"hits": map[string]interface{}{}},
+		"hits array wrong type":  {"hits": map[string]interface{}{"hits": "nope"}},
+		"nonempty unusable hits": {"hits": map[string]interface{}{"hits": []interface{}{nil, map[string]interface{}{"_source": map[string]interface{}{"other": "not an ID"}}}}},
+	} {
+		if got := ExtractDocIDs(resp); got != nil {
+			t.Errorf("%s: ExtractDocIDs = %v, want nil for an unusable response", name, got)
+		}
 	}
 }

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -528,6 +528,55 @@ func TestEmailParser_MsgTextOutputExcludesMetadata(t *testing.T) {
 		if strings.Contains(joined, leaked) {
 			t.Errorf("json item text must not contain %q, got %q", leaked, joined)
 		}
+	}
+}
+
+func TestEmailParser_BodyOnlySkipsAttachments(t *testing.T) {
+	message := `MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=parts
+
+--parts
+Content-Type: text/plain
+Content-Disposition: attachment; filename=notes.txt
+
+Text attachment
+--parts
+Content-Type: text/html
+Content-Disposition: attachment; filename=notes.html
+
+<p>HTML attachment</p>
+--parts
+Content-Type: multipart/alternative; boundary=alt
+Content-Disposition: attachment
+
+--alt
+Content-Type: text/plain
+
+Attached alternative
+--alt--
+--parts
+Content-Type: text/plain
+Content-Disposition: inline
+
+Message body
+--parts
+Content-Type: text/html
+
+<p>Message body</p>
+--parts--
+`
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{"fields": []string{"body"}})
+	res := p.ParseWithResult(t.Context(), "message.eml", []byte(strings.ReplaceAll(message, "\n", "\r\n")))
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if len(res.JSON) != 1 {
+		t.Fatalf("got %d items, want only the message body", len(res.JSON))
+	}
+	body := res.JSON[0].ToMap()
+	if body["text"] != "Message body" || body["text_html"] != "<p>Message body</p>" {
+		t.Fatalf("text = %q, text_html = %q", body["text"], body["text_html"])
 	}
 }
 

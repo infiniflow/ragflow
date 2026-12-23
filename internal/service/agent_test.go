@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -977,7 +979,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 func createAgentSessionTestConversation(t *testing.T, id, agentID, userID string, updateTime int64) {
 	t.Helper()
 	updateDate := time.UnixMilli(updateTime)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), dao.DB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), dao.DB, &entity.API4Conversation{
 		ID:       id,
 		DialogID: agentID,
 		UserID:   userID,
@@ -1109,7 +1111,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, dao.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}
@@ -3189,5 +3191,29 @@ func TestDeleteAgentSessionItem_CanvasOwnerCanDeleteAnySession(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("canvas owner should be able to delete any session of the shared agent")
+	}
+}
+
+func TestImageStrategyDraftRelease(t *testing.T) {
+	setupAgentSessionServiceTest(t)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	svc := NewAgentService()
+	dsl := entity.JSONMap{"components": map[string]any{
+		"TokenChunker:c": map[string]any{"obj": map[string]any{"component_name": "TokenChunker", "params": map[string]any{"image_strategy": "references"}}},
+	}}
+	row, _, err := svc.CreateAgent(ctx, &CreateAgentRequest{Title: sptr("Images"), DSL: dsl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateAgent(ctx, row.ID, map[string]any{"dsl": dsl, "autosave": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []map[string]any{{"release": true, "dsl": dsl}, {"release": "true"}} {
+		if err := svc.UpdateAgent(ctx, row.ID, patch); err == nil || !strings.Contains(err.Error(), "TokenChunker:c") {
+			t.Errorf("released disconnected chunker with %v: %v", patch, err)
+		}
+	}
+	if _, err := svc.PublishAgent(ctx, row.ID, nil); err == nil || !strings.Contains(err.Error(), "TokenChunker:c") {
+		t.Errorf("published saved draft: %v", err)
 	}
 }

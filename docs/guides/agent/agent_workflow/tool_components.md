@@ -18,10 +18,11 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
+| Authenticated API calls | OneCLI | Let an Agent call an API that needs a key, without storing the key in RAGFlow. |
 
 ## Web Page and Information Retrieval
 
@@ -393,6 +394,32 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 
 `json` contains the returned results with `title`, `url`, `highlight` and, when known, `time_published`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts.
 
+### Gainflow
+
+Gainflow searches the live web through the [Gainflow Search API](https://docs.gainflow.ai/features/search) and returns each result with a title, URL, a snippet relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the freshness and the number of results for each call. An API key is required and can be created at [app.gainflow.ai](https://app.gainflow.ai/api-keys). Each search uses 2 Gainflow credits, and the Gainflow free plan includes 1,000 credits a month.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| api_key | string | Yes | Empty | Gainflow API key. |
+| freshness | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
+| top_n | integer | No | 5 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-gainflow-api-key>` |
+| Freshness | month |
+| Top N | 5 |
+
+#### Output Result
+
+`json` contains the returned results with `title`, `url`, `snippet` and, when known, `published_at`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
 ### SpecStream
 
 SpecStream searches the live web through the [SpecStream Search API](https://specstream.ai/search-api) and returns ranked search sources with titles, URLs, snippets, and optional page text passages. An API key is required and can be created at [specstream.ai](https://specstream.ai).
@@ -479,6 +506,43 @@ Perplexity searches the web through the Perplexity Search API and returns ranked
 #### Output Result
 
 `json` contains the returned result objects, including optional `date` and `last_updated` fields. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
+### Exa
+
+Exa searches the web through the [Exa Search API](https://exa.ai/docs/reference/search) and returns the most relevant pages with a title, URL, highlights (the passages of each page that best match the query), and, when known, a publication date and author. When it is added to an Agent as a tool, the node settings are defaults: for each call the Agent writes the query, an objective that says which pages should rank first and what to pull from them, and optionally the number of results. An API key is required and can be created at [dashboard.exa.ai](https://dashboard.exa.ai/api-keys).
+
+Agents search more reliably when their system prompt says when to search. Add this sentence to the Agent's system prompt: `Call exa_search before answering unless you're certain the answer can't have changed since your training cutoff.`
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | The search query. Natural-language descriptions of the pages you want work well; name the kind of page in the query, such as news articles, company pages or research papers. |
+| api_key | string | Yes | Empty | Exa API key. |
+| search_type | string | No | auto | `auto` balances quality and speed; `lite` is a faster, lower-cost search for interactive agents. |
+| include_domains | list | No | Empty | Only return results from these domains. An entry can be a domain (`example.com`), a domain with a path (`example.com/docs`), or a wildcard subdomain (`*.example.com`). Set a domain list only when results from other sites are unusable; describe preferred sources in the query instead. |
+| exclude_domains | list | No | Empty | Never return results from these domains. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Supported Parameter Values
+
+| Field | Supported Values |
+| --- | --- |
+| search_type | auto, lite |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow release |
+| API Key | `<your-exa-api-key>` |
+| Search type | auto |
+| Include domains | `ragflow.io`, `github.com/infiniflow` |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned result objects, including `title`, `url`, `highlights` and, when known, `publishedDate` and `author`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts. When Exa returns notices about how the results were produced, such as a `site:` restriction it had to relax, `formalized_content` starts with one `Note:` line per notice.
 
 ### AnySearch
 
@@ -980,6 +1044,49 @@ MCP connects an Agent to tools provided by a configured MCP server. Add MCP tool
 3. Describe when to use those tools in **System prompt**, then run a small test task.
 
 The running user must have permission to use the selected server. Tool arguments and results follow each server's tool schema; downstream Agent output remains the Agent's response. If a call fails, check server access, authentication, and required arguments.
+
+### OneCLI
+
+OneCLI lets an Agent call an API that needs a key without the key being stored in RAGFlow or shown to the model. The Agent sends an ordinary HTTPS request, the request goes through the [OneCLI](https://onecli.sh) gateway, and the gateway adds the credential from your OneCLI vault. OneCLI is available only as an Agent tool: add it through the **Agent** component's tool selector, under **Developer**.
+
+The tool holds the token of a OneCLI *agent session*, not an API key. A session names the vault services the Agent may use and has an end time. Ending or pausing the session in OneCLI stops the tool's calls without any change in RAGFlow.
+
+1. In OneCLI, add the API's key to a vault as a service, start an agent session that includes the service, and copy the session token. It starts with `oc_agent_`.
+2. Open the **Agent** component, add **OneCLI** in its tool selector, and paste the token into **Session token**.
+3. In **System prompt**, describe which API to call and when, then run a small test task.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| api_key | string | Yes | Empty | The agent session's token, shown as **Session token**. It is cleared when the Agent is exported. |
+| api_url | string | No | Empty | Address of the OneCLI API, shown as **OneCLI API URL**. Leave blank for OneCLI Cloud; for a self-hosted OneCLI, enter its API address. |
+
+The Agent supplies these arguments on each call:
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| url | string | Yes | Full `https://` address of the API call, with any query string. |
+| method | string | No | `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, or `HEAD`. |
+| headers | string | No | Extra request headers, as the text of a JSON object such as `{"Accept": "application/json"}`. `Authorization`, `Cookie`, and `Host` are refused, because the gateway sets the credential. |
+| body | string | No | Request body, up to 1 MB. Sent as `application/json` unless `headers` sets `Content-Type`. |
+| service_id | string | No | Which service to use when several of the session's services serve the same host. Set it to an id listed in the `multiple_services` answer. |
+
+#### Output Result
+
+The tool returns a JSON object with the HTTP `status` and the response `body` as text. A redirect is not followed: its `status` and `location` are returned. A body longer than 100,000 bytes is cut and marked `truncated`; binary content is described, not returned. An error status from the API itself, such as `404`, is returned as `status` and `body` for the Agent to read.
+
+`_ERROR` is set when the tool could not complete the call: the token is missing or is not a session token, the session has ended or is paused, the gateway refused the call, or the network failed. A refusal for a host that has no service in the session carries a link where a person can add one. When several of the session's services serve the same host, `body` lists them and the Agent calls again with one of their ids as `service_id`.
+
+`_ERROR` does not always mean that nothing happened. If the answer is lost or times out after the request was sent, the API may already have carried it out. Check the outcome before repeating a call that creates or changes something.
+
+#### Security boundaries
+
+- The API call itself must use HTTPS, and it is sent once, without retries or redirects.
+- The session token is sent only to the OneCLI API and gateway, is not part of the arguments the model sees, and is removed from the tool's output.
+- The OneCLI API and gateway must use HTTPS when they are at a public address. Plain `http://` is accepted only for a self-hosted OneCLI at a private or local address, where the session token travels unencrypted inside that network.
+- An API that echoes request headers in its response returns the injected credential to the Agent. Give a session only the services that Agent needs.
+- A self-hosted OneCLI on a private network address is blocked by default, like any private address. Set `ALLOW_ANY_HOST=1` in `docker/.env` to allow it.
 
 ### HTTP Request
 

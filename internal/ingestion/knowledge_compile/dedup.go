@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -24,7 +25,7 @@ import (
 
 // Deduper folds a set of per-document compiled Products into the dataset-level
 // merged set. The LLM-backed implementation reuses the component's
-// GroupedDeduper + LLMMergeDecider (§11.6).
+// GroupedDeduper + LLMMergeDecider.
 //
 // Dedup folds the completed batch's products among themselves (in-memory, before
 // any engine round-trip). Decide judges whether an incoming product duplicates

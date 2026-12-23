@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package handler
 
 import (
@@ -52,7 +70,7 @@ func TestSessionHistoryQueryFlags(t *testing.T) {
 					t.Fatal(err)
 				}
 				message := json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer","reference":{"chunks":[],"doc_aggs":[]},"prompt":"large prompt","usage":{"total_tokens":1},"elapsed_ms":50}]`)
-				if err := dao.NewChatSessionDAO().Create(c.Request.Context(), db, &entity.ChatSession{ID: "session", DialogID: "chat", UserID: sptr("user-1"), Message: message}); err != nil {
+				if err := service.NewChatSessionHistoryStore().Create(c.Request.Context(), db, &entity.ChatSession{ID: "session", DialogID: "chat", UserID: sptr("user-1"), Message: message}); err != nil {
 					t.Fatal(err)
 				}
 				if mutation {
@@ -65,7 +83,7 @@ func TestSessionHistoryQueryFlags(t *testing.T) {
 						}
 					}
 				}
-				if err := dao.NewAPI4ConversationDAO().Create(c.Request.Context(), db, &entity.API4Conversation{ID: "session", DialogID: "agent", UserID: "user-1", Message: message}); err != nil {
+				if err := service.NewAPIConversationHistoryStore().Create(c.Request.Context(), db, &entity.API4Conversation{ID: "session", DialogID: "agent", UserID: "user-1", Message: message}); err != nil {
 					t.Fatal(err)
 				}
 				var historySQL string
@@ -200,7 +218,7 @@ func TestGetAgentSessionIncludeDSL(t *testing.T) {
 				}
 				versionID = &version.ID
 			}
-			if err := dao.NewAPI4ConversationDAO().Create(c.Request.Context(), db, &entity.API4Conversation{
+			if err := service.NewAPIConversationHistoryStore().Create(c.Request.Context(), db, &entity.API4Conversation{
 				ID: "session", DialogID: "agent", UserID: "user-1",
 				AgentVersionID: versionID,
 				Message:        json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer"}]`),

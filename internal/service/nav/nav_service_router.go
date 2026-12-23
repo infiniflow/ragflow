@@ -14,14 +14,10 @@
 //  limitations under the License.
 //
 
-// The production nav-tree router, the Go mirror of Python
-// search_dataset_layers(kb.id, tenant_id, query, "navigation_tree", top_k,
-// doc_scope) (navigation.py:705). The capability is nav.NavService.Search — KNN
-// over the dataset's compiled nav rows, the same thing the "navigation_tree"
-// mode exposes.
+// The production nav-tree router, backed by nav.NavService.Search — KNN over
+// the dataset's compiled nav rows as exposed by the "navigation_tree" mode.
 //
-// It lives in the nav service package (not the agentic harness) because the
-// Python source of this logic is dataset_api_service.py, not harness/. The
+// It lives in the nav service package rather than the agentic harness so the
 // harness tool layer only consumes it through the agentic NavTreeRouter
 // interface.
 package nav
@@ -53,9 +49,9 @@ type NavServiceRouter struct{}
 //
 //  1. "no compiled tree" and "routed to nothing" are DIFFERENT signals. The
 //     former is dataset-level (the caller may disable the tool for the session);
-//     the latter is query-level (structure exists, this query just missed). The
-//     Python side distinguishes them via empty_reason, and conflating them is
-//     how a single unrouted query used to disable the tool for a whole session.
+//     the latter is query-level (structure exists, this query just missed).
+//     Conflating them would let a single unrouted query disable the tool for an
+//     entire session.
 //  2. NavHit carries Name but not the leaf's Description, so the routed summary
 //     is Name when a richer field is unavailable. Routing still labels the
 //     route for free — no document load.
@@ -82,10 +78,9 @@ func (NavServiceRouter) Route(ctx context.Context, tenantID, kbID, query string,
 	// (nil would mean "no tree", see above.)
 	routed := make([][2]string, 0, len(hits))
 	for _, h := range hits {
-		// Only document leaves route: the strategy mirrored here pins
-		// type_kwd="nav_doc" (dataset_api_service.py:4107-4119), so a nav_cluster
-		// row must not become a routed "document" — a cluster's doc_id is the
-		// kb_id, not a document.
+		// Only document leaves (type_kwd="nav_doc") route: a nav_cluster row must
+		// not become a routed "document" because a cluster's doc_id is the kb_id,
+		// not a document.
 		if h.Type == TypeNavCluster {
 			continue
 		}

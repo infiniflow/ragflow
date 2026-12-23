@@ -517,9 +517,7 @@ func ParseSSEStreamTolerant[T any](r io.Reader, onEvent func(event T) error) (do
 // upstream typos do not surface as blank entries in the UI.
 //
 // Entries the catalog cannot type fall back to name-based inference
-// (InferModelTypes), mirroring Python's
-// OpenAIAPICompatible._format_model_list (rag/llm/model_meta.py) so remote
-// entries never surface type-less.
+// (InferModelTypes) so remote entries never surface type-less.
 func ParseListModel(modelList ModelList) []ListModelResponse {
 	var models []ListModelResponse
 	pm := GetProviderManager()

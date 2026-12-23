@@ -463,3 +463,10 @@ func TestResolvePostChunkNodes_DeterministicOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectImageDescriptionForEdit(t *testing.T) {
+	row := ProjectEngineRowToChunk(map[string]any{"extra": `{"source_image_id":"kb-1-x"}`, "content_with_weight": "a description"})
+	if entity.SourceImageID(row) != "kb-1-x" {
+		t.Fatalf("edit lost image identity: %v", row)
+	}
+}

@@ -5,6 +5,9 @@ services:
   ragflow:
     platform: linux/amd64
     depends_on:
+      es01:
+        condition: service_healthy
+        required: false
       mysql:
         condition: service_healthy
         required: false

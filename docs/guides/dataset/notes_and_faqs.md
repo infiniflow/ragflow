@@ -77,11 +77,9 @@ This setting controls the keyword similarity weight in hybrid retrieval. The def
 
 > Important: Using a rerank model significantly increases the time required to receive a response.
 
-#### Use Knowledge Graph
+#### Knowledge Compilation
 
-In dataset retrieval, **Use Knowledge Graph** (`use_kg`) does not currently enable graph-based retrieval. Setting `use_kg` to `true` does not add graph traversal, entity or relationship retrieval, or community-report retrieval. The request continues through the ordinary hybrid retrieval path.
-
-Knowledge graph generation and viewing are separate capabilities. You can still generate and view graph artifacts through Knowledge Compilation. Searchable compilation chunks may participate in ordinary retrieval according to the knowledge-compilation inclusion and scope settings; `use_kg` does not control their inclusion. See the [retrieval API reference](../../references/http_api_reference.md#retrieve-chunks) for these settings.
+Knowledge Compilation generates graph artifacts you can view in the dataset. The retrieval API uses `include_knowledge_compilation` and `knowledge_compilation_scope` to control which searchable compilation chunks are eligible for hybrid retrieval. [Retrieval API reference](../../references/http_api_reference.md#retrieve-chunks)
 
 #### Cross-Language Search
 
@@ -103,10 +101,6 @@ For example, hybrid retrieval combines weighted keyword similarity and weighted 
 > Warning: If you adjusted default settings, such as keyword similarity weight or similarity threshold, to obtain the best results, note that these changes are not saved automatically. You must apply them to your chat assistant settings or the **Retrieval Agent** component settings.
 
 ### FAQ
-
-#### Is an LLM Used When the Use Knowledge Graph Switch Is Enabled?
-
-In dataset retrieval, `use_kg` does not trigger graph retrieval or additional LLM calls for that step, even when set to `true`. Other enabled features, such as cross-language search or keyword extraction, may still call an LLM independently.
 
 #### Why does it take longer for RAGFlow to parse a document than LangChain?
 

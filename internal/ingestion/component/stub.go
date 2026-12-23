@@ -36,7 +36,7 @@ import (
 
 // This build registers no extraction mode, so construction attaches nothing
 // and Invoke's extra phase stays inert.
-func attachResumeHook(*ExtractorComponent, map[string]any) {}
+func attachExtractorHook(*ExtractorComponent, map[string]any) error { return nil }
 
 func PrepareDocumentPreview(ctx context.Context, _ *gorm.DB, _ entity.Document) (context.Context, func(context.Context)) {
 	return ctx, nil
@@ -96,6 +96,13 @@ func lookupTenantModelForDispatchEdition(ctx context.Context, db *gorm.DB, tenan
 		return nil, nil, errors.New("model not found or inaccessible")
 	}
 	return model, provider, nil
+}
+
+func authorizeTenantModelProviderDispatch(ctx context.Context, _ *gorm.DB, tenantID string, provider *entity.TenantModelProvider) (context.Context, error) {
+	if strings.TrimSpace(tenantID) == "" || provider == nil || provider.TenantID != tenantID {
+		return nil, errors.New("model not found or inaccessible")
+	}
+	return ctx, nil
 }
 
 func authorizeTenantModelDispatch(_ context.Context, _ *gorm.DB, tenantID string, model *entity.TenantModel, provider *entity.TenantModelProvider, instance *entity.TenantModelInstance) error {

@@ -44,7 +44,20 @@ func installAnchorSearch(t *testing.T, fn func(context.Context, string, []string
 func installClaimLookup(t *testing.T, fn func(context.Context, string, []string, []string, []string, int) []claimHit) {
 	t.Helper()
 	prev := compiledClaimsByChunk
-	compiledClaimsByChunk = fn
+	compiledClaimsByChunk = func(ctx context.Context, tenant string, datasets, chunks, docs []string, limit int) ([]claimHit, map[string]struct{}) {
+		return fn(ctx, tenant, datasets, chunks, docs, limit), nil
+	}
+	t.Cleanup(func() { compiledClaimsByChunk = prev })
+}
+
+// installClaimRowLookup exercises the same row parsing and recovery as the
+// production anchored lookup, with deterministic stored rows.
+func installClaimRowLookup(t *testing.T, rows ...map[string]interface{}) {
+	t.Helper()
+	prev := compiledClaimsByChunk
+	compiledClaimsByChunk = func(ctx context.Context, _ string, datasets, _, docs []string, _ int) ([]claimHit, map[string]struct{}) {
+		return resolveClaimRows(ctx, datasets, docs, rows)
+	}
 	t.Cleanup(func() { compiledClaimsByChunk = prev })
 }
 
@@ -380,10 +393,16 @@ func claimAnchorsOf(claims []claimHit) []string {
 // claimRow builds the raw row an engine read returns for a claim: the payload is
 // JSON inside content_with_weight, the source chunk ids are a keyword array.
 func claimRow(name, docID, quote string, chunkIDs ...string) map[string]interface{} {
+	evidence := make([]map[string]interface{}, 0, len(chunkIDs))
+	if quote != "" {
+		for _, id := range chunkIDs {
+			evidence = append(evidence, map[string]interface{}{"quote": quote, "chunk_id": id})
+		}
+	}
 	payload := map[string]interface{}{
 		"name":             name,
 		"source_chunk_ids": chunkIDs,
-		"evidence":         []interface{}{map[string]interface{}{"quote": quote}},
+		"evidence":         evidence,
 	}
 	encoded, _ := json.Marshal(payload)
 	ids := make([]interface{}, len(chunkIDs))
@@ -420,6 +439,7 @@ func TestClaimsAttributedToTheMatchedAnchor(t *testing.T) {
 			docID:          "d1",
 			chunkID:        "c9", // NOT in the page
 			sourceChunkIDs: []string{"c9", "c2"},
+			evidenceQuotes: map[string][]string{"c9": {"Acme, founded in 1994"}, "c2": {"Acme was established in 1994"}},
 			name:           "Acme was founded in 1994",
 			quote:          "Acme, founded in 1994",
 		}}
@@ -428,8 +448,261 @@ func TestClaimsAttributedToTheMatchedAnchor(t *testing.T) {
 	if len(claims) != 1 {
 		t.Fatalf("claims = %d, want 1: %+v", len(claims), claims)
 	}
-	if claims[0].chunkID != "c2" {
+	if claims[0].chunkID != "c2" || claims[0].quote != "Acme was established in 1994" {
 		t.Errorf("claim must be attributed to the matched anchor c2, got %q", claims[0].chunkID)
+	}
+}
+
+func TestCompiledClaimConflictingSourceFallsBackToRaw(t *testing.T) {
+	row := map[string]interface{}{
+		"doc_id": "d1", "source_chunk_ids": []string{"A"},
+		"content_with_weight": `{"name":"Website views increased by 58%","source_chunk_ids":["A"],"evidence":[{"chunk_id":"B","quote":"Total website views increased by 58%."}]}`,
+	}
+	// When B cannot be resolved, neither retrieval leg may publish this row.
+	if h, ok := parseClaimHit(row); ok {
+		t.Fatalf("conflicting claim must not publish a source/quote pair: %+v", h)
+	}
+	claimTextOn(t)
+	installNoDecision(t)
+	installClaimRowLookup(t, row)
+	searched := false
+	installClaimTextSearch(t,
+		func(context.Context, string, string) []float64 { return []float64{0.1, 0.2} },
+		func(_ context.Context, req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			searched = true
+			if docs, ok := req.Filter["doc_id"].([]string); !ok || len(docs) != 1 || docs[0] != "d1" || len(req.KbIDs) != 1 || req.KbIDs[0] != "kb1" {
+				t.Fatalf("claim text search escaped scope: %+v", req)
+			}
+			return []map[string]interface{}{row}, nil
+		})
+	ctx := WithDatasetTenants(WithDocumentScope(context.Background(), []string{"d1"}), map[string]string{"kb1": "tenant-1"})
+	claims, covered := compiledClaimsForChunks(ctx, "tenant-1", []string{"kb1"}, []string{"A"}, "website views")
+	if len(claims) != 0 || len(covered) != 0 || len(chunksWithoutClaims(chunkPage("A"), covered)) != 1 {
+		t.Fatalf("conflicting claim must leave A available for raw reads: claims=%+v covered=%v", claims, covered)
+	}
+	if !searched {
+		t.Fatal("rejected anchored row must not suppress the claim text lookup")
+	}
+}
+
+func TestClaimTextLegRecoversVerifiedLegacySource(t *testing.T) {
+	const quote = "Total website views increased by 58%."
+	row := map[string]interface{}{
+		"doc_id": "d1", "kb_id": "kb1", "source_chunk_ids": []string{"A"},
+		"content_with_weight": `{"name":"Website views increased by 58%","source_chunk_ids":["A"],"evidence":[{"chunk_id":"B","quote":"Total website views increased by 58%.","start":0,"end":37}]}`,
+	}
+	for _, tc := range []struct {
+		name, doc, dataset, text string
+		want                     bool
+	}{
+		{"verified source", "d1", "kb1", quote, true},
+		{"other document", "d2", "kb1", quote, false},
+		{"other dataset", "d1", "kb2", quote, false},
+		{"changed quote", "d1", "kb1", "The website was launched.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimTextOn(t)
+			searched := false
+			installClaimTextSearch(t, func(context.Context, string, string) []float64 { return []float64{0.1, 0.2} },
+				func(_ context.Context, req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+					searched = true
+					docs, _ := req.Filter["doc_id"].([]string)
+					if len(docs) != 1 || docs[0] != "d1" || len(req.KbIDs) != 1 || req.KbIDs[0] != "kb1" {
+						t.Fatalf("claim search escaped scope: %+v", req)
+					}
+					return []map[string]interface{}{row}, nil
+				})
+			fe := &grepFakeEngine{searchChunks: []map[string]interface{}{
+				{"id": "B", "doc_id": tc.doc, "kb_id": tc.dataset, "content_with_weight": tc.text},
+			}}
+			runtime.SetGrepService(NewGrepAdapter(fe))
+			t.Cleanup(func() { runtime.SetGrepService(nil) })
+			ctx := WithDatasetTenants(WithDocumentScope(context.Background(), []string{"d1"}), map[string]string{"kb1": "tenant-1"})
+			claims := searchClaimsForQuestion(ctx, "tenant-1", []string{"kb1"}, []string{"d1"}, "website views", 10)
+			if !searched {
+				t.Fatal("claim text search must actually execute")
+			}
+			if tc.want {
+				if len(claims) != 1 || claims[0].chunkID != "B" || claims[0].quote != quote {
+					t.Fatalf("expected verified claim citing B, got %+v", claims)
+				}
+			} else if len(claims) != 0 {
+				t.Fatalf("unverified or out-of-scope source must not be used: %+v", claims)
+			}
+		})
+	}
+}
+
+func TestLegacyRecoveryUsesAnotherVerifiedQuote(t *testing.T) {
+	const quote = "Total website views increased by 58%."
+	row := map[string]interface{}{
+		"doc_id": "d1", "kb_id": "kb1", "source_chunk_ids": []string{"A"},
+		"content_with_weight": `{"name":"Website views increased by 58%","evidence":[{"chunk_id":"B","quote":"Removed passage."},{"chunk_id":"B","quote":"Total website views increased by 58%."}]}`,
+	}
+	fe := &grepFakeEngine{searchChunks: []map[string]interface{}{
+		{"id": "B", "doc_id": "d1", "kb_id": "kb1", "content_with_weight": quote},
+	}}
+	runtime.SetGrepService(NewGrepAdapter(fe))
+	t.Cleanup(func() { runtime.SetGrepService(nil) })
+	ctx := WithDatasetTenants(WithDocumentScope(context.Background(), []string{"d1"}), map[string]string{"kb1": "tenant-1"})
+	claims, rejected := resolveClaimRows(ctx, []string{"kb1"}, []string{"d1"}, []map[string]interface{}{row})
+	if len(claims) != 1 || claims[0].chunkID != "B" || claims[0].quote != quote || len(rejected) != 0 {
+		t.Fatalf("recover any valid quote from B: claims=%+v rejected=%v", claims, rejected)
+	}
+}
+
+func TestCompiledClaimRecoversUnretrievedEvidenceSource(t *testing.T) {
+	const quote = "Total website views increased by 58%."
+	t.Setenv("RAGFLOW_CLAIM_SEARCH", "0")
+	installNoDecision(t)
+	row := map[string]interface{}{
+		"doc_id": "d1", "kb_id": "kb1", "source_chunk_ids": []string{"A"},
+		"content_with_weight": `{"name":"Website views increased by 58%","source_chunk_ids":["A"],"evidence":[{"chunk_id":"B","quote":"Total website views increased by 58%.","start":0,"end":37}]}`,
+	}
+	installClaimRowLookup(t, row)
+	fe := &grepFakeEngine{searchChunks: []map[string]interface{}{
+		{"id": "B", "doc_id": "d1", "kb_id": "kb1", "content_with_weight": quote},
+	}}
+	runtime.SetGrepService(NewGrepAdapter(fe))
+	t.Cleanup(func() { runtime.SetGrepService(nil) })
+	registry := NewEvidenceRegistry()
+	ctx := WithEvidenceRegistry(WithDocumentScope(context.Background(), []string{"d1"}), registry)
+	ctx = WithDatasetTenants(ctx, map[string]string{"kb1": "tenant-1"})
+	claims, covered := compiledClaimsForChunks(ctx, "tenant-1", []string{"kb1"}, []string{"A"}, "website views")
+	if len(claims) != 1 || claims[0].chunkID != "B" || claims[0].quote != quote || len(covered) != 0 {
+		t.Fatalf("recover the claim from B without treating A as covered: claims=%+v covered=%v", claims, covered)
+	}
+	line := claimOutlineLine(ctx, claims[0])
+	if id, ok := registry.Resolve(0); !ok || id != "B" || !strings.Contains(line, "[chunks: B] ref=0") {
+		t.Fatalf("recovered citation must point to B: %q, line=%s", id, line)
+	}
+	if fe.lastReq == nil || len(fe.lastReq.KbIDs) != 1 || fe.lastReq.KbIDs[0] != "kb1" {
+		t.Fatalf("recovery must stay in the authorized dataset: %+v", fe.lastReq)
+	}
+	docs, _ := fe.lastReq.Filter["doc_id"].([]string)
+	ids, _ := fe.lastReq.Filter["id"].([]string)
+	if len(docs) != 1 || docs[0] != "d1" || len(ids) != 1 || ids[0] != "B" {
+		t.Fatalf("recovery must fetch B in its original document: %+v", fe.lastReq)
+	}
+	stubOwner(t, "kb1")
+	id, _ := registry.Resolve(0)
+	raw, err := NewListChunksTool([]string{"kb1"}).InvokableRun(ctx, fmt.Sprintf(`{"doc_id":"d1","anchor_chunk_ids":[%q],"intent":"website views","raw":true}`, id))
+	if err != nil || !strings.Contains(raw, quote) {
+		t.Fatalf("recovered citation must read the original quote from B: %s, err=%v", raw, err)
+	}
+}
+
+func TestRejectedClaimLeavesAnchorIncompleteAndKeepsTextSearch(t *testing.T) {
+	const quote = "Total website views increased by 58%."
+	bad := map[string]interface{}{
+		"doc_id": "d1", "source_chunk_ids": []string{"A"},
+		"content_with_weight": `{"name":"Invalid claim","source_chunk_ids":["A"],"evidence":[{"chunk_id":"B","quote":"Total website views increased by 58%."}]}`,
+	}
+	for _, tc := range []struct {
+		name string
+		rows []map[string]interface{}
+		want int
+	}{
+		{"all rejected", []map[string]interface{}{bad}, 1},
+		{"partially rejected", []map[string]interface{}{bad, claimRow("Website was launched", "d1", "The website was launched.", "A")}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimTextOn(t)
+			installNoDecision(t)
+			installClaimRowLookup(t, tc.rows...)
+			searched := false
+			installClaimTextSearch(t, func(context.Context, string, string) []float64 { return []float64{0.1, 0.2} },
+				func(context.Context, *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+					searched = true
+					return []map[string]interface{}{claimRow("Website views increased", "d1", quote, "C")}, nil
+				})
+			ctx := WithDatasetTenants(WithDocumentScope(context.Background(), []string{"d1"}), map[string]string{"kb1": "tenant-1"})
+			claims, covered := compiledClaimsForChunks(ctx, "tenant-1", []string{"kb1"}, []string{"A"}, "website views")
+			if !searched || len(claims) != tc.want || claims[len(claims)-1].chunkID != "C" || len(chunksWithoutClaims(chunkPage("A"), covered)) != 1 {
+				t.Fatalf("keep A eligible for raw reads and retain valid text-search claims: searched=%v claims=%+v covered=%v", searched, claims, covered)
+			}
+		})
+	}
+}
+
+func TestCompiledClaimUsesEvidenceOfMatchedAnchor(t *testing.T) {
+	t.Setenv("RAGFLOW_CLAIM_SEARCH", "0")
+	installNoDecision(t)
+	row := map[string]interface{}{
+		"doc_id": "d1", "source_chunk_ids": []string{"A", "B", "C"},
+		"content_with_weight": `{"name":"Website views increased by 58%","source_chunk_ids":["A","B","C"],"evidence":[{"chunk_id":"A","quote":"Annual report: views grew by 58%."},{"chunk_id":"B","quote":"Total website views increased by 58%."}]}`,
+	}
+	installClaimLookup(t, func(_ context.Context, _ string, datasets, _, docs []string, _ int) []claimHit {
+		if len(datasets) != 1 || datasets[0] != "kb1" || len(docs) != 1 || docs[0] != "d1" {
+			t.Fatalf("anchored search escaped scope: datasets=%v docs=%v", datasets, docs)
+		}
+		h, ok := parseClaimHit(row)
+		if !ok {
+			t.Fatal("claim with two verified evidence sources must parse")
+		}
+		return []claimHit{h}
+	})
+	registry := NewEvidenceRegistry()
+	ctx := WithEvidenceRegistry(WithDocumentScope(context.Background(), []string{"d1"}), registry)
+	ctx = WithDatasetTenants(ctx, map[string]string{"kb1": "tenant-1"})
+	claims, covered := compiledClaimsForChunks(ctx, "tenant-1", []string{"kb1"}, []string{"C", "B", "A"}, "website views")
+	if len(claims) != 1 || claims[0].chunkID != "B" || claims[0].quote != "Total website views increased by 58%." {
+		t.Fatalf("expected a quote from B, the best matching evidence source: %+v", claims)
+	}
+	if _, ok := covered["C"]; ok {
+		t.Fatal("a source with no verified evidence must not suppress its raw text")
+	}
+	line := claimOutlineLine(ctx, claims[0])
+	if !strings.Contains(line, `Evidence: "Total website views increased by 58%."`) || !strings.Contains(line, "[chunks: B] ref=0") {
+		t.Fatalf("inconsistent rendered evidence: %s", line)
+	}
+	id, ok := registry.Resolve(0)
+	if !ok || id != "B" {
+		t.Fatalf("citation resolves to %q, want B", id)
+	}
+	fe := &grepFakeEngine{searchChunks: []map[string]interface{}{
+		{"id": "A", "content_with_weight": "Annual report: views grew by 58%.", "doc_id": "d1", "kb_id": "kb1"},
+		{"id": "B", "content_with_weight": "Total website views increased by 58%.", "doc_id": "d1", "kb_id": "kb1"},
+		{"id": "B", "content_with_weight": "Different document", "doc_id": "d2", "kb_id": "kb2"},
+	}}
+	runtime.SetGrepService(NewGrepAdapter(fe))
+	t.Cleanup(func() { runtime.SetGrepService(nil) })
+	stubOwner(t, "kb1")
+	tool := NewListChunksTool([]string{"kb1"})
+	raw, err := tool.InvokableRun(ctx, fmt.Sprintf(`{"doc_id":"d1","anchor_chunk_ids":[%q],"intent":"website views","raw":true}`, id))
+	if err != nil || !strings.Contains(raw, claims[0].quote) || strings.Contains(raw, "Different document") {
+		t.Fatalf("citation readback does not resolve to its quote within scope: %s, err=%v", raw, err)
+	}
+	if fe.lastReq == nil || len(fe.lastReq.KbIDs) != 1 || fe.lastReq.KbIDs[0] != "kb1" {
+		t.Fatalf("readback escaped the bound dataset: %+v", fe.lastReq)
+	}
+	calls := fe.searchCalls
+	denied, err := tool.InvokableRun(ctx, fmt.Sprintf(`{"doc_id":"d2","anchor_chunk_ids":[%q],"intent":"website views","raw":true}`, id))
+	if err != nil || !strings.Contains(denied, toolErrorMarker) || !strings.Contains(denied, "outside the conversation") || fe.searchCalls != calls {
+		t.Fatalf("readback outside document scope must be rejected before search: %s, err=%v", denied, err)
+	}
+
+	claims, covered = compiledClaimsForChunks(ctx, "tenant-1", []string{"kb1"}, []string{"C"}, "website views")
+	if len(claims) != 1 || claims[0].chunkID != "A" || claims[0].quote != "Annual report: views grew by 58%." || len(covered) != 0 {
+		t.Fatalf("C may recover a scoped evidence source but cannot carry a quote or suppress its own raw text: claims=%+v covered=%v", claims, covered)
+	}
+}
+
+func TestCompiledSoftClaimWithoutEvidenceKeepsSource(t *testing.T) {
+	hit, ok := parseClaimHit(claimRow("Acme was founded in 1994", "d1", "", "A", "B"))
+	if !ok || hit.chunkID != "A" || hit.quote != "" || len(hit.sourceChunkIDs) != 2 {
+		t.Fatalf("soft claim without evidence should retain its source pointers: %+v", hit)
+	}
+}
+
+func TestParseClaimHitUsesFirstSourceWithEvidence(t *testing.T) {
+	row := map[string]interface{}{
+		"source_chunk_ids":    []string{"A", "B"},
+		"content_with_weight": `{"name":"Website views increased by 58%","evidence":[{"quote":"unattributed"},{"chunk_id":"B","quote":"Total website views increased by 58%."}]}`,
+	}
+	hit, ok := parseClaimHit(row)
+	if !ok || hit.chunkID != "B" || hit.quote != "Total website views increased by 58%." || len(hit.sourceChunkIDs) != 1 || hit.sourceChunkIDs[0] != "B" {
+		t.Fatalf("only a stored source with matching evidence should be eligible: %+v", hit)
 	}
 }
 

@@ -43,10 +43,6 @@ export default function SearchPage() {
   );
 
   useEffect(() => {
-    setOpenSetting(settingsRequired);
-  }, [settingsRequired]);
-
-  useEffect(() => {
     if (isSearching) {
       setOpenSetting(false);
     }

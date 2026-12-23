@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package service
@@ -33,6 +33,20 @@ const (
 	DocumentActionSkipped = "skipped"
 )
 
+// ErrUnsupportedDocumentType reports a source file whose type RAGFlow cannot
+// parse. It describes the file, not the sync: the source is skipped and the rest
+// of the tree is still indexed. Failing the task instead would leave the dataset
+// half-built and stop it from ever picking up later changes, because every retry
+// stops at the same file.
+var ErrUnsupportedDocumentType = errors.New("unsupported document type")
+
+// ErrSourceDocumentTooLarge reports a reference document the filesystem
+// source's max_document_bytes limit refuses at admission. Like an unsupported
+// type it describes one file, not the sync: the file is skipped and the rest of
+// the tree still indexes. Files that grow past the limit after the scan are
+// still rejected by the read path.
+var ErrSourceDocumentTooLarge = errors.New("source document exceeds the size limit")
+
 // DocumentUpsertInput describes one normalized source document write.
 type DocumentUpsertInput struct {
 	TaskContext    SyncTaskContext
@@ -42,6 +56,11 @@ type DocumentUpsertInput struct {
 	NewID          string
 	SourceDocument syncerconnector.SourceDocument
 	AutoParse      bool
+	IdentityPolicy SyncIdentityPolicy
+	// ImportMode decides whether the sink stores a copy or an address. It is
+	// copied from the connector binding; an empty value means "copy", which is
+	// what every binding created before zero-copy sources holds.
+	ImportMode string
 }
 
 // DocumentUpsertResult describes one sink write result.

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -17,17 +33,6 @@ type pdfPostProcessOptions struct {
 	pageWidth         float64
 	zoom              float64
 	enableMultiColumn bool
-	// parseMethod carries the PDFParser.ParseMethod so the DeepDoc analyzer can
-	// be resolved per request (in-process vs a registered external backend).
-	// Empty means the historical in-process default.
-	parseMethod string
-	// deepDocInstanceID carries the parser_config instance reference so the
-	// DeepDoc analyzer can be selected per request. Empty
-	// means the deployment default resolved by method.
-	deepDocInstanceID string
-	// instanceResolver is the tenant-scoped resolver set by the ingestion
-	// component. Takes priority over the package-level resolver hook.
-	instanceResolver func(string) (deepdoctype.DocAnalyzer, error)
 }
 
 func applyPDFPostProcess(result *deepdoctype.ParseResult, opts pdfPostProcessOptions) {

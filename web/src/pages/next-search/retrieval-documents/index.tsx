@@ -189,7 +189,7 @@ const RetrievalDocuments = ({
               </div>
               <div className="flex items-center justify-between">
                 <XIcon
-                  className="h-4 mx-2 cursor-pointer text-muted-foreground"
+                  className="h-4 mx-2 cursor-pointer text-text-secondary"
                   onClick={(event) => {
                     event.stopPropagation();
                     handleClear();
@@ -199,7 +199,7 @@ const RetrievalDocuments = ({
                   orientation="vertical"
                   className="flex min-h-6 h-full"
                 />
-                <ChevronDown className="h-4 mx-2 cursor-pointer text-muted-foreground" />
+                <ChevronDown className="h-4 mx-2 cursor-pointer text-text-secondary" />
               </div>
             </div>
           </Button>
@@ -251,7 +251,7 @@ const RetrievalDocuments = ({
                           <option.icon
                             className={cn('mr-2 h-4 w-4 ', {
                               'text-text-disabled': option.disabled,
-                              'text-muted-foreground': !option.disabled,
+                              'text-text-secondary': !option.disabled,
                             })}
                           />
                         )}

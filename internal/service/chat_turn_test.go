@@ -128,7 +128,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 		t.Fatal(err)
 	}
 	session := &entity.ChatSession{ID: "session", DialogID: chat.ID, Source: entity.ChatSessionSourceNormal, UserID: sptr("user"), Message: json.RawMessage(`[{"role":"assistant","content":"Hello"}]`)}
-	store := dao.NewChatSessionDAO()
+	store := NewChatSessionHistoryStore()
 	if err := store.Create(t.Context(), db, session); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestNativeChatReadsDefaultFromClaimTransaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(serviceTestContext(t, "user-1", "user-1"), 5*time.Second)
 	defer cancel()
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", "user-tenant-1").Update("tenant_llm_id", "changed").Error; err != nil {
+		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", "user-tenant-1").Update("llm_id", "changed").Error; err != nil {
 			return err
 		}
 		ref, err := NewModelFactory().defaultModelReferenceIn(ctx, tx, entity.ModelTypeChat)

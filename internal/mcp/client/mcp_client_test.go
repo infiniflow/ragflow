@@ -151,12 +151,20 @@ func TestFetchToolsStreamableHTTPJSON(t *testing.T) {
 			atomic.AddInt32(&notifyCount, 1)
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
-			atomic.AddInt32(&listCount, 1)
+			page := atomic.AddInt32(&listCount, 1)
 			if got := r.Header.Get(sessionHeader); got != "test-session" {
 				t.Errorf("expected session header to be propagated, got %q", got)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"search","description":"Find docs","inputSchema":{"type":"object"}},{"name":"fetch"}]}}`, req["id"])
+			if page == 1 {
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"search","description":"Find docs","inputSchema":{"type":"object"}}],"nextCursor":"opaque+/="}}`, req["id"])
+			} else {
+				params, _ := req["params"].(map[string]any)
+				if params["cursor"] != "opaque+/=" || req["id"] != float64(2) {
+					t.Errorf("unexpected next page: %v", req)
+				}
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"fetch"}]}}`, req["id"])
+			}
 		default:
 			http.Error(w, "unexpected method", http.StatusBadRequest)
 		}
@@ -190,13 +198,13 @@ func TestFetchToolsStreamableHTTPJSON(t *testing.T) {
 	if tools[1].Name != "fetch" {
 		t.Errorf("tool 1 = %+v", tools[1])
 	}
-	if atomic.LoadInt32(&initCount) != 1 || atomic.LoadInt32(&notifyCount) != 1 || atomic.LoadInt32(&listCount) != 1 || atomic.LoadInt32(&deleteCount) != 1 {
-		t.Errorf("expected 1 init / 1 notify / 1 list / 1 delete, got %d/%d/%d/%d", initCount, notifyCount, listCount, deleteCount)
+	if atomic.LoadInt32(&initCount) != 1 || atomic.LoadInt32(&notifyCount) != 1 || atomic.LoadInt32(&listCount) != 2 || atomic.LoadInt32(&deleteCount) != 1 {
+		t.Errorf("expected 1 init / 1 notify / 2 list / 1 delete, got %d/%d/%d/%d", initCount, notifyCount, listCount, deleteCount)
 	}
 	mu.Lock()
 	gotOrder := strings.Join(requestOrder, ",")
 	mu.Unlock()
-	if want := "initialize,notifications/initialized,tools/list,DELETE"; gotOrder != want {
+	if want := "initialize,notifications/initialized,tools/list,tools/list,DELETE"; gotOrder != want {
 		t.Errorf("request order=%q, want %q", gotOrder, want)
 	}
 }
@@ -276,7 +284,15 @@ func TestFetchToolsSSE(t *testing.T) {
 			pushes <- ssePush{event: "message", data: fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":{"capabilities":{}}}`, req["id"])}
 		case "notifications/initialized":
 		case "tools/list":
-			pushes <- ssePush{event: "message", data: fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"alpha"}]}}`, req["id"])}
+			params, _ := req["params"].(map[string]any)
+			if params["cursor"] == "next" {
+				if req["id"] != float64(2) {
+					t.Errorf("unexpected second request ID: %v", req["id"])
+				}
+				pushes <- ssePush{event: "message", data: fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"ragflow_retrieval","inputSchema":{"type":"object"}}]}}`, req["id"])}
+			} else {
+				pushes <- ssePush{event: "message", data: fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"alpha"}],"nextCursor":"next"}}`, req["id"])}
+			}
 		}
 		w.WriteHeader(http.StatusAccepted)
 	})
@@ -293,8 +309,8 @@ func TestFetchToolsSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(tools) != 1 || tools[0].Name != "alpha" {
-		t.Fatalf("expected [alpha], got %+v", tools)
+	if len(tools) != 2 || tools[0].Name != "alpha" || tools[1].Name != "ragflow_retrieval" {
+		t.Fatalf("expected [alpha, ragflow_retrieval], got %+v", tools)
 	}
 }
 
@@ -354,5 +370,49 @@ func TestNormalizeID(t *testing.T) {
 	}
 	if got := normalizeID(nil); got != "" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestFetchToolsRepeatedCursor(t *testing.T) {
+	defer allowLoopbackForTests(t)()
+	var pages atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req jsonRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{}}`, req.ID)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			if pages.Add(1) > 2 {
+				http.Error(w, "cursor loop", 400)
+				return
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"tools":[{"name":"partial"}],"nextCursor":"same"}}`, req.ID)
+		}
+	}))
+	defer srv.Close()
+	tools, err := FetchTools(t.Context(), FetchOptions{URL: srv.URL, ServerType: TransportStreamableHTTP, HTTPClient: srv.Client()})
+	if err == nil || !strings.Contains(err.Error(), "cursor") || len(tools) != 0 || pages.Load() != 2 {
+		t.Fatalf("pages=%d tools=%v err=%v", pages.Load(), tools, err)
+	}
+}
+
+func TestListToolsRejectsOversizedCatalog(t *testing.T) {
+	tools, err := listTools(func(req jsonRPCRequest) (*jsonRPCResponse, error) {
+		if req.ID == 1 {
+			return &jsonRPCResponse{Result: json.RawMessage(`{"tools":[{"name":"first"}],"nextCursor":"next"}`)}, nil
+		}
+		result := []byte(`{"tools":[]}`)
+		result = append(result, strings.Repeat(" ", maxResponseBytes-len(result))...)
+		return &jsonRPCResponse{Result: result}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "8 MiB") || len(tools) != 0 {
+		t.Fatalf("returned partial catalog: %v, %v", tools, err)
 	}
 }

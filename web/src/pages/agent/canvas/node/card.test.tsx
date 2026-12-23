@@ -15,6 +15,7 @@
  */
 
 import { render, screen } from '@testing-library/react';
+import i18n from '@/locales/config';
 import { ResourceTenantIdContext } from '../../context';
 import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { CompilationTemplateLabelCard, LLMLabelCard } from './card';
@@ -51,6 +52,12 @@ jest.mock('@/hooks/use-compilation-template-group-request', () => ({
     mockUseCompilationTemplateGroupOptions(...args),
   useCompilationTemplateGroupValidIds: (...args: unknown[]) =>
     mockUseCompilationTemplateGroupValidIds(...args),
+}));
+
+// The card resolves a builtin compiler id to its display name; no case here
+// references one, so an empty catalog is enough.
+jest.mock('@/hooks/use-compilation-template-request', () => ({
+  useFetchBuiltinCompilationTemplates: () => ({ data: [], loading: false }),
 }));
 
 // LlmIcon relies on theme hooks that jsdom cannot satisfy.
@@ -99,7 +106,9 @@ describe('LLMLabelCard', () => {
     const { container } = renderCard('owner-model');
 
     expect(screen.getByText('deepseek-v4-flash')).toBeInTheDocument();
-    expect(screen.getByTitle('common.modelUnavailable')).toBeInTheDocument();
+    expect(
+      screen.getByTitle(i18n.t('common.modelUnavailable')),
+    ).toBeInTheDocument();
     expect(container.querySelector('.border-state-error')).not.toBeNull();
     expect(container.querySelector('svg.text-state-error')).not.toBeNull();
   });
@@ -200,7 +209,7 @@ describe('CompilationTemplateLabelCard', () => {
     expect(screen.getByText('gone')).toBeInTheDocument();
     expect(
       screen.getByTitle(
-        'knowledgeConfiguration.compilationTemplateUnavailable',
+        i18n.t('knowledgeConfiguration.compilationTemplateUnavailable'),
       ),
     ).toBeInTheDocument();
     expect(container.querySelector('.border-state-error')).not.toBeNull();

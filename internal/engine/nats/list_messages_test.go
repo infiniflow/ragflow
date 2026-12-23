@@ -21,11 +21,41 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"ragflow/internal/common"
 )
+
+// waitForConsumerPending blocks until the default-lane consumer reports at
+// least want messages pending. PublishTask returning only guarantees the
+// message reached the stream; it does not guarantee the durable consumer has
+// caught up. Pulling before the consumer is visible can return (nil, nil)
+// within the per-lane tierFetchWindow and fail tests that expect a message.
+// Polling NumPending removes that publish-to-visible race instead of relying
+// on a larger pull budget.
+func waitForConsumerPending(t *testing.T, queue *NatsEngine, want int) {
+	t.Helper()
+	consumer, err := queue.consumerHandle(defaultTier())
+	if err != nil {
+		t.Fatalf("consumer handle: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		info, err := consumer.Info(t.Context())
+		if err != nil {
+			t.Fatalf("consumer info: %v", err)
+		}
+		if info.NumPending >= uint64(want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("consumer pending = %d, want >= %d", info.NumPending, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 func listMessageTaskIDs(t *testing.T, messages []map[string]string) []string {
 	t.Helper()
@@ -51,6 +81,10 @@ func TestListMessagesSkipsAckedGaps(t *testing.T) {
 	publishTask(t, queue, "gap-2")
 	publishTask(t, queue, "gap-3")
 	publishTask(t, queue, "keep-2")
+	// The consumer may not see the published messages on its first round trip;
+	// wait until all five are pending before pulling, otherwise the per-lane
+	// fetch window can expire with an empty result (flake seen in parallel CI).
+	waitForConsumerPending(t, queue, 5)
 
 	ctx, cancel := publishedPullContext(t)
 	defer cancel()
