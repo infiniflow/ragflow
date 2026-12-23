@@ -39,6 +39,15 @@ describe('toolFormComponentName', () => {
     (name) => expect(toolFormComponentName(name)).toBe(Operator.ExaSearch),
   );
 
+  it.each([
+    'GainflowSearch',
+    'gainflow',
+    'gainflowsearch',
+    ' gainflow_search ',
+  ])('maps %s to the Gainflow operator', (name) =>
+    expect(toolFormComponentName(name)).toBe(Operator.GainflowSearch),
+  );
+
   it('leaves other tool names unchanged', () => {
     expect(toolFormComponentName('TavilySearch')).toBe('TavilySearch');
     expect(toolFormComponentName(undefined)).toBeUndefined();

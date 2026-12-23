@@ -15,6 +15,7 @@
  */
 
 import { Operator } from '@/constants/agent';
+import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
 import { isPerplexityOperator } from '../perplexity-tool-name';
 import { isTinyFishOperator } from '../tinyfish-tool-name';
@@ -37,6 +38,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
   return (
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
+    isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isTinyFishOperator(value)
   );

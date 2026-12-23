@@ -4418,6 +4418,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       octenTimeRangeMonth: 'Past month',
       octenTimeRangeYear: 'Past year',
       octenApiKeyTip: 'Required. Create an API Key at octen.ai.',
+      gainflowSearch: 'Gainflow',
+      gainflowSearchDescription:
+        'Search the live web with the Gainflow Search API. Each result carries a title, URL, a snippet relevant to the query and, when known, a publication date. Requires an API Key.',
+      gainflowFreshness: 'Freshness',
+      gainflowFreshnessTip: 'Restrict results to a recent time window.',
+      gainflowFreshnessAny: 'Any time',
+      gainflowFreshnessDay: 'Past day',
+      gainflowFreshnessWeek: 'Past week',
+      gainflowFreshnessMonth: 'Past month',
+      gainflowFreshnessYear: 'Past year',
+      gainflowApiKeyTip:
+        'Required. Create an API Key at app.gainflow.ai/api-keys.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',

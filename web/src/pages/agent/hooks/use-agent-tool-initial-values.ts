@@ -138,6 +138,8 @@ export function useAgentToolInitialValues() {
             'exclude_domains',
             'top_n',
           );
+        case Operator.GainflowSearch:
+          return pick(initialValues, 'api_key', 'freshness', 'top_n');
         case Operator.SpecStreamSearch:
           return pick(initialValues, 'api_key', 'passages', 'top_n');
         case Operator.SpecStreamExtract:
