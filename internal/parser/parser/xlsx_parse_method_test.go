@@ -205,6 +205,57 @@ func TestXLSXRegionalDatesPreserveHeaderDetection(t *testing.T) {
 	}
 }
 
+func TestXLSXRegionalDatesStayWithTheirSheet(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		if _, err := f.NewSheet("Sheet2"); err != nil {
+			t.Fatal(err)
+		}
+		mustSetCell(t, f, "Sheet1", "A1", "ID")
+		mustSetCell(t, f, "Sheet1", "A2", 45658)
+		mustSetCell(t, f, "Sheet2", "A1", "Due date")
+		mustSetCell(t, f, "Sheet2", "A2", 47114)
+		mustSetCellStyle(t, f, "Sheet2", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
+	})
+	for _, tc := range []struct{ first, second, wantSecond string }{
+		{"Report", "Reports", "Reports"},
+		{"Report", "report", "report_2"},
+		{"Report", "Report", "Report_2"},
+		{"Σ", "ς", "ς_2"},
+	} {
+		t.Run(tc.first+"_"+tc.second, func(t *testing.T) {
+			// Excelize's writer prevents duplicate names. Keep the two sheet parts distinct.
+			book := rewriteXLSXEntry(t, data, xlsxWorkbookXML, func(b []byte) []byte {
+				names := strings.NewReplacer(`name="Sheet1"`, `name="`+tc.first+`"`, `name="Sheet2"`, `name="`+tc.second+`"`)
+				return []byte(names.Replace(string(b)))
+			})
+			p, err := NewXLSXParser("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := p.ParseWithResult(t.Context(), "dates.xlsx", book)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			items := ItemsToMaps(res.JSON)
+			if len(items) != 2 {
+				t.Fatalf("got %d tables, want 2", len(items))
+			}
+			if html := tableItemHTML(t, items[0]); !strings.Contains(html, "<caption>"+tc.first+"</caption>") || !strings.Contains(html, "<td>45658</td>") {
+				t.Errorf("expected the original ID on %q, got %s", tc.first, html)
+			}
+			if html := tableItemHTML(t, items[1]); !strings.Contains(html, "<caption>"+tc.wantSecond+"</caption>") || !strings.Contains(html, "<td>2028-12-27</td>") {
+				t.Errorf("expected the formatted date on %q, got %s", tc.wantSecond, html)
+			}
+			if tc.second == tc.wantSecond && len(res.Warnings) != 0 {
+				t.Errorf("unexpected warnings for distinct sheets: %v", res.Warnings)
+			}
+			if tc.second != tc.wantSecond && !strings.Contains(strings.Join(res.Warnings, "\n"), tc.wantSecond) {
+				t.Errorf("missing normalization warning for %q: %v", tc.wantSecond, res.Warnings)
+			}
+		})
+	}
+}
+
 func TestXLSXRegionalDatesStrictRelationship(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "Date")
