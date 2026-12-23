@@ -162,9 +162,23 @@ class DataSet(Base):
             self.async_parse_documents(document_ids)
             return self._get_documents_status(document_ids)
         except KeyboardInterrupt:
-            self.async_cancel_parse_documents(document_ids)
+            self._cancel_unfinished_documents(document_ids)
 
         return self._get_documents_status(document_ids)
+
+    def _cancel_unfinished_documents(self, document_ids):
+        # A stop request fails at the first document that has already finished and
+        # leaves the others parsing, so send one request per document.
+        error = None
+        for doc_id in document_ids:
+            try:
+                self.async_cancel_parse_documents([doc_id])
+            except Exception as e:  # noqa: BLE001 - SDK raises plain Exception; re-raised below.
+                docs = self.list_documents(id=doc_id)
+                if not docs or docs[0].ingestion_status not in {"COMPLETED", "FAILED"}:
+                    error = error or e
+        if error:
+            raise error
 
     def async_cancel_parse_documents(self, document_ids):
         res = self.rm(f"/datasets/{self.id}/chunks", {"document_ids": document_ids})
