@@ -38,10 +38,7 @@ const Table = React.forwardRef<
   >
     <table
       ref={ref}
-      className={cn(
-        'w-full caption-bottom text-sm border-separate border-spacing-0',
-        className,
-      )}
+      className={cn('w-full caption-bottom text-sm border-collapse', className)}
       {...props}
     />
   </div>
@@ -54,7 +51,10 @@ const TableHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <thead
     ref={ref}
-    className={cn('top-0 sticky bg-bg-base z-10', className)}
+    className={cn(
+      "top-0 sticky bg-bg-base z-10 after:absolute after:inset-x-0 after:top-full after:border-t after:border-border-button after:content-['']",
+      className,
+    )}
     {...props}
   />
 ));
@@ -66,7 +66,10 @@ const TableBody = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <tbody
     ref={ref}
-    className={cn('[&_tr:last-child>*]:border-b-0', className)}
+    className={cn(
+      '[&_tr:last-child>*]:border-b-0 [&_tr:hover>td]:border-b-transparent [&_tr:has(+tr:hover)>td]:border-b-transparent',
+      className,
+    )}
     {...props}
   />
 ));
@@ -79,7 +82,7 @@ const TableFooter = React.forwardRef<
   <tfoot
     ref={ref}
     className={cn(
-      'font-medium [&>tr>*]:border-t-0.5 [&>tr>*]:border-border-button [&>tr:last-child>*]:border-b-0',
+      'font-medium [&>tr>*]:border-t [&>tr>*]:border-border-button [&>tr:last-child>*]:border-b-0',
       className,
     )}
     {...props}
@@ -94,7 +97,7 @@ const TableRow = React.forwardRef<
   <tr
     ref={ref}
     className={cn(
-      'group [&>*]:border-b-0.5 [&>*]:border-border-button transition-colors hover:bg-bg-card',
+      'group [&>td]:border-b [&>td]:border-border-button transition-colors hover:bg-bg-card',
       className,
     )}
     {...props}
