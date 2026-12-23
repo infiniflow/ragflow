@@ -199,11 +199,19 @@ func boundRunSQL(sqlText string, limit int) (string, error) {
 	}
 	if limit > 0 {
 		if idx := runSQLTopLevelLimitIndex(tokens); idx < 0 {
-			txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
+			if !runSQLHasTopLevelFetchLimit(tokens) {
+				txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
+			}
 		} else if idx+1 < len(tokens) && tokens[idx+1].word &&
 			(tokens[idx+1].text == "ALL" || tokens[idx+1].text == "NULL") {
+			if after := idx + 2; after < len(tokens) && !runSQLLimitClauseFollower(tokens[after]) {
+				return "", fmt.Errorf("unsupported LIMIT expression")
+			}
 			next := tokens[idx+1]
 			txt = fmt.Sprintf("%sLIMIT %d%s", txt[:tokens[idx].start], limit, txt[next.start+len(next.text):])
+		} else if idx+1 < len(tokens) && (tokens[idx+1].text == "(" ||
+			(tokens[idx+1].word && idx+2 < len(tokens) && tokens[idx+2].text == "(")) {
+			return "", fmt.Errorf("unsupported LIMIT expression")
 		}
 	}
 	return txt, nil
@@ -213,6 +221,9 @@ func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 	depth := 0
 	for i, token := range tokens {
 		if token.word && token.text == "LIMIT" && depth == 0 {
+			if i > 0 && (tokens[i-1].text == "." || (tokens[i-1].word && tokens[i-1].text == "AS")) {
+				continue
+			}
 			return i
 		}
 		switch token.text {
@@ -225,6 +236,37 @@ func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 		}
 	}
 	return -1
+}
+
+func runSQLHasTopLevelFetchLimit(tokens []runSQLToken) bool {
+	depth := 0
+	for i, token := range tokens {
+		if token.word && token.text == "FETCH" && depth == 0 && i+1 < len(tokens) &&
+			tokens[i+1].word && (tokens[i+1].text == "FIRST" || tokens[i+1].text == "NEXT") &&
+			!(i > 0 && (tokens[i-1].text == "." || (tokens[i-1].word && tokens[i-1].text == "AS"))) {
+			return true
+		}
+		switch token.text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return false
+}
+
+func runSQLLimitClauseFollower(token runSQLToken) bool {
+	if !token.word {
+		return false
+	}
+	switch token.text {
+	case "OFFSET", "FOR":
+		return true
+	}
+	return false
 }
 
 // RunSQL executes a text-to-SQL query directly against SereneDB and returns the
