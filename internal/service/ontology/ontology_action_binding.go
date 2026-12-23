@@ -271,7 +271,12 @@ func (s *ActionBindingService) serverTools(ctx context.Context, db *gorm.DB, ten
 		}
 	}
 	tools, err := s.fetchServerTools(ctx, db, tenantID, serverName)
-	actionToolCache.Store(key, toolCacheEntry{tools: tools, err: err, fetched: time.Now()})
+	// A discovery that the caller's own cancellation interrupted says nothing
+	// about the server, so it must not become a cached "unavailable" for the
+	// next caller.
+	if ctx.Err() == nil {
+		actionToolCache.Store(key, toolCacheEntry{tools: tools, err: err, fetched: time.Now()})
+	}
 	return tools, err
 }
 

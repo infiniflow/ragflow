@@ -78,3 +78,36 @@ func TestForwardHeadersMiddlewareDisabled(t *testing.T) {
 		t.Fatal("no header must be stored when MCP_FORWARD_HEADERS is unset")
 	}
 }
+
+// TestForwardHeadersMiddlewareSkipsWebhookIngress checks that the public agent
+// webhook cannot influence the run's MCP traffic with a header. Its contract is
+// the authenticated payload, so a header there is outside the contract.
+func TestForwardHeadersMiddlewareSkipsWebhookIngress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var forwarded map[string]string
+	engine := gin.New()
+	engine.Use(forwardHeadersMiddleware([]string{"X-Request-Id"}))
+	engine.POST("/api/v1/agents/:canvas_id/webhook", func(c *gin.Context) {
+		forwarded = forwardheaders.From(c.Request.Context())
+		c.Status(http.StatusOK)
+	})
+	engine.POST("/api/v1/agents/:canvas_id/run", func(c *gin.Context) {
+		forwarded = forwardheaders.From(c.Request.Context())
+		c.Status(http.StatusOK)
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/webhook", nil)
+	request.Header.Set("X-Request-Id", "req-42")
+	engine.ServeHTTP(httptest.NewRecorder(), request)
+	if forwarded != nil {
+		t.Fatalf("webhook stored forwarded=%v, want nothing", forwarded)
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/run", nil)
+	request.Header.Set("X-Request-Id", "req-42")
+	engine.ServeHTTP(httptest.NewRecorder(), request)
+	if forwarded["X-Request-Id"] != "req-42" {
+		t.Fatalf("run stored forwarded=%v, want the inbound value", forwarded)
+	}
+}

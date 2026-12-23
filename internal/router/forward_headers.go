@@ -29,10 +29,13 @@ import (
 // because the context is passed down unchanged.
 //
 // The middleware is inert unless the deployment configures at least one header.
+// The public agent webhook is excluded: it authenticates a trigger capability
+// and takes its inputs from the payload, so a header sent there is not part of
+// that contract and must not reach the run's MCP traffic.
 func forwardHeadersMiddleware(names []string) gin.HandlerFunc {
 	allowlist := forwardheaders.NewAllowlist(names)
 	return func(c *gin.Context) {
-		if allowlist.Empty() {
+		if allowlist.Empty() || c.FullPath() == agentWebhookRoute {
 			c.Next()
 			return
 		}

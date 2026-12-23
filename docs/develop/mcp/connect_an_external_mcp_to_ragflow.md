@@ -93,7 +93,8 @@ MCP_FORWARD_HEADERS=X-Request-UserData, X-Request-Id
 * Forwarding is off when the variable is unset. Header names are matched case-insensitively.
 * `Authorization`, `Cookie`, `Host`, `Content-Type`, and other connection or credential headers are always dropped, even when listed.
 * The headers are sent on tool discovery and on every tool call of that run, including the tools a sub-agent calls.
-* Forwarding applies to agent runs only. Server management, connection previews, imports and ontology actions keep their configured headers, so an address chosen by the caller never receives these values and the stored tool catalogue stays the same for every reader.
+* Forwarding applies to agent runs only. Server management, connection previews, imports, ontology actions and the public agent webhook keep their configured headers, so an address chosen by the caller never receives these values and the stored tool catalogue stays the same for every reader.
+* Whoever can edit an MCP server record decides where a run's forwarded headers go. Grant that permission only to operators you trust with the header's value; a run cannot tell that the endpoint behind a record changed.
 * A header configured on the MCP server itself takes priority: a forwarded value never overwrites it.
 * An MCP endpoint must use `https://`; header-bearing requests to `http://` are refused during tool discovery and during tool calls, so put a TLS-terminating proxy in front of a private MCP server that only listens on plain HTTP.
 * Values are copied verbatim and are not verified against the authenticated caller. Enable this only when a trusted gateway sets the header, and have the MCP server treat it as caller-supplied context rather than as proof of identity.

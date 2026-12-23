@@ -30,6 +30,7 @@ func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
 		"x-request-id, X-Tenant ",
 		"Authorization", "cookie", "Host",
 		"te", "Keep-Alive", "trailer", "proxy-authenticate", "proxy-connection",
+		"accept", "Accept-Encoding",
 		"",
 	})
 
@@ -45,6 +46,8 @@ func TestNewAllowlistNormalisesAndFilters(t *testing.T) {
 		"Trailer":            {"Expires"},
 		"Proxy-Authenticate": {`Basic realm="mcp"`},
 		"Proxy-Connection":   {"keep-alive"},
+		"Accept":             {"text/html"},
+		"Accept-Encoding":    {"gzip"},
 	})
 
 	if len(collected) != 2 {

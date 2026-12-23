@@ -50,7 +50,11 @@ var blocked = map[string]struct{}{
 	"Proxy-Authorization": {},
 	"Proxy-Authenticate":  {},
 
-	// Fields that describe the inbound connection.
+	// Fields that describe the inbound connection or negotiate its response.
+	// Accept decides the media type of the reply, and the MCP client depends on
+	// its own negotiation for both transports, so a caller must not set it.
+	"Accept":            {},
+	"Accept-Encoding":   {},
 	"Connection":        {},
 	"Content-Length":    {},
 	"Content-Type":      {},
