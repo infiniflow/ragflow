@@ -295,6 +295,50 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
     },
   ];
   const showBulkOperateBar = !readOnly && !rowSelectionIsEmpty;
+  const handleModalOk = async () => {
+    if (readOnly) {
+      hideModal();
+      return;
+    }
+    const res = await handleSave({
+      callback: hideModal,
+      builtInMetadata: builtInSelection,
+    });
+    success?.(res);
+  };
+  // The bulk bar shares the footer row with Cancel/Save so it never covers
+  // the metadata table above.
+  const footer = (
+    <div className="flex w-full items-center justify-between gap-4">
+      <div className="flex min-w-0 items-center flex-1 justify-center">
+        {showBulkOperateBar && (
+          <BulkOperateBar
+            list={operateList}
+            count={selectedCount}
+            unit={t('knowledgeDetails.metadata.fields')}
+            className="static mx-0"
+          />
+        )}
+      </div>
+      <div className="flex shrink-0 justify-end gap-2">
+        <button
+          type="button"
+          onClick={hideModal}
+          className="px-2 py-1 border border-border-button rounded-md hover:bg-bg-card hover:text-text-primary"
+        >
+          {t('modal.cancelText')}
+        </button>
+        <button
+          type="button"
+          onClick={handleModalOk}
+          data-testid={okButtonTestId}
+          className="px-2 py-1 bg-primary text-primary-foreground rounded-md hover:bg-primary/90"
+        >
+          {t('common.save')}
+        </button>
+      </div>
+    </div>
+  );
   return (
     <>
       <Modal
@@ -306,17 +350,8 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
         okText={t('common.save')}
         testId={testId}
         okButtonTestId={okButtonTestId}
-        onOk={async () => {
-          if (readOnly) {
-            hideModal();
-            return;
-          }
-          const res = await handleSave({
-            callback: hideModal,
-            builtInMetadata: builtInSelection,
-          });
-          success?.(res);
-        }}
+        footer={footer}
+        onOk={handleModalOk}
       >
         <>
           <div className="relative flex flex-col gap-2">
@@ -489,13 +524,13 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
               />
             )}
 
-            {showBulkOperateBar && (
+            {/* {showBulkOperateBar && (
               <BulkOperateBar
                 list={operateList}
                 count={selectedCount}
                 unit={t('knowledgeDetails.metadata.fields')}
               ></BulkOperateBar>
-            )}
+            )} */}
 
             {/* Last line before the footer: a refused save (e.g. a type the
                 dataset declared differently) is explained next to Save. */}
