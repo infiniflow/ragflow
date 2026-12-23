@@ -18,6 +18,7 @@ package parser
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -117,11 +118,26 @@ func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 	}{
 		{"date", "", 31, 45658, false, "2025-01-01"},
 		{"time", "", 33, 0.5, false, "12:00:00"},
+		{"last afternoon", "", 56, 2958465.5, false, "9999-12-31 12:00:00"},
+		{"last second", "", 56, 2958465.99998843, false, "9999-12-31 23:59:59"},
+		{"past last day", "", 56, 2958466, false, "2958466"},
+		{"1904 last afternoon", "", 56, 2957003.5, true, "9999-12-31 12:00:00"},
+		{"1904 past last day", "", 56, 2957004, true, "2957004"},
+		{"Japanese short era", "ja", 27, 45660, false, "R7.1.3"},
+		{"Japanese long era", "ja-JP", 28, 45660, false, "令和7年1月3日"},
+		{"last Heisei day", "ja", 57, 43585, false, "H31.4.30"},
+		{"first Reiwa day", "ja", 58, 43586, false, "令和1年5月1日"},
+		{"ROC short", "zh-TW", 36, 45660, false, "114/1/3"},
+		{"ROC long", "zh-Hant-TW", 54, 45660, false, "114年1月3日"},
+		{"Japanese minutes", "ja-JP", 32, 0.5001, false, "12:00"},
+		{"Korean minutes", "ko", 32, 0.5001, false, "12:00"},
+		{"Chinese minutes", "zh-CN", 32, 0.5001, false, "12:00"},
+		{"Chinese seconds", "zh-CN", 33, 0.5001, false, "12:00:09"},
 		{"Japanese year month", "ja-JP", 34, 45658, false, "2025年1月"},
 		{"Japanese month day", "ja", 35, 45660, false, "1月3日"},
 		{"Korean date", "ko-KR", 35, 44196, true, "2025-01-01"},
-		{"Chinese clock", "zh-CN", 34, 45658.5, false, "12:00:00"},
-		{"Taiwan clock", "zh-Hant-TW", 52, 45658.5, false, "12:00:00"},
+		{"Chinese clock", "zh-CN", 34, 45658.5, false, "12:00"},
+		{"Taiwan clock", "zh-Hant-TW", 52, 45658.5, false, "12:00"},
 		{"mainland date", "zh-Hans", 52, 45658.5, false, "2025年1月"},
 		{"Korean full date", "KO_kr", 53, 45660, false, "2025-01-03"},
 		{"Korean month day", "ko-KR", 54, 45660, false, "01-03"},
@@ -160,6 +176,105 @@ func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 			want := "<td>" + tc.want + "</td><td>45658</td><td>45658</td><td>0042</td>"
 			if !strings.Contains(html, want) {
 				t.Fatalf("want %s in %s", want, html)
+			}
+		})
+	}
+}
+
+func TestXLSXRegionalDatesPreserveHeaderDetection(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		for i, row := range [][]any{{"Report", "Daily"}, {"Date", "ID"}, {45658, 123}} {
+			if err := f.SetSheetRow("Sheet1", cellAxis(i+1, 1), &row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A3", "A3", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
+	})
+	items, _, _, err := parseXLSXBytes(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d tables, want 1", len(items))
+	}
+	html := tableItemHTML(t, items[0])
+	if !strings.Contains(html, "<th>Date</th><th>ID</th>") || !strings.Contains(html, "<td>2025-01-01</td><td>123</td>") {
+		t.Fatalf("expected the second row as header and a formatted date in row 3, got %s", html)
+	}
+}
+
+func TestXLSXRegionalDatesCellTypes(t *testing.T) {
+	var style int
+	data := newTestXLSX(t, func(f *excelize.File) {
+		style = mustNewStyle(t, f, &excelize.Style{NumFmt: 31})
+	})
+	// Sheet IDs can be sparse and need not match the worksheet part name.
+	data = rewriteXLSXEntry(t, data, "xl/workbook.xml", func(b []byte) []byte {
+		return []byte(strings.Replace(string(b), `sheetId="1"`, `sheetId="9"`, 1))
+	})
+	data = xlsxWithWorksheetXML(t, data, fmt.Sprintf(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+		<cols><col min="6" max="6" style="%[1]d"/></cols>
+		<sheetData>
+			<row r="1"><c r="A1" t="inlineStr"><is><t>Values</t></is></c></row>
+			<row r="3">
+				<c r="B3" s="%[1]d" t="inlineStr"><is><t>45658</t></is></c>
+				<c r="C3" s="%[1]d" t="str"><f>"45658"</f><v>45658</v></c>
+				<c r="D3" s="%[1]d" t="n"><f>45657+1</f><v>45658</v></c>
+				<c r="F3"><v>45659</v></c>
+			</row>
+			<row r="4" s="%[1]d" customFormat="1"><c r="A4"><v>45660</v></c></row>
+		</sheetData>
+	</worksheet>`, style))
+
+	items, _, _, err := parseXLSXBytes(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d tables, want 1", len(items))
+	}
+	html := tableItemHTML(t, items[0])
+	for _, want := range []string{
+		"<td>45658</td><td>45658</td><td>2025-01-01</td>",
+		"<td>2025-01-02</td>",
+		"<td>2025-01-03</td>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("want %s in %s", want, html)
+		}
+	}
+}
+
+func BenchmarkParseXLSXRegionalDates(b *testing.B) {
+	for _, width := range []int{32, 512, 2048} {
+		b.Run(fmt.Sprintf("%d_columns", width), func(b *testing.B) {
+			f := excelize.NewFile()
+			defer f.Close()
+			row := make([]int, width)
+			for i := range row {
+				row[i] = 45658
+			}
+			for r := 1; r <= 16; r++ {
+				if err := f.SetSheetRow("Sheet1", cellAxis(r, 1), &row); err != nil {
+					b.Fatal(err)
+				}
+			}
+			style, err := f.NewStyle(&excelize.Style{NumFmt: 31})
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := f.SetCellStyle("Sheet1", "A1", cellAxis(16, width), style); err != nil {
+				b.Fatal(err)
+			}
+			buf, err := f.WriteToBuffer()
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, _, _, err := parseXLSXBytes(buf.Bytes(), nil); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

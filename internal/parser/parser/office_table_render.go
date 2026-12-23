@@ -1199,7 +1199,6 @@ func readSpreadsheetRecords(f *excelize.File, sheet string, dates xlsxDateFormat
 	if len(rows) == 0 {
 		return nil, nil, 0, nil, nil, nil
 	}
-	dates.apply(f, sheet, rows)
 	rows = cleanIllegalControlChars(rows)
 
 	var warnings []string
@@ -1212,6 +1211,10 @@ func readSpreadsheetRecords(f *excelize.File, sheet string, dates xlsxDateFormat
 		warnings = append(warnings, fmt.Sprintf("read XLSX sheet %q table metadata: %v", sheet, err))
 	}
 	headerRow := detectHeaderRow(f, sheet, rows, tables, ranges)
+	// Header detection relies on the numeric contrast between labels and serials.
+	if err := dates.apply(f, sheet, rows); err != nil {
+		warnings = append(warnings, fmt.Sprintf("read XLSX sheet %q date formats: %v", sheet, err))
+	}
 
 	// Pad the header row to the furthest merged column when a merge touches
 	// the header. excelize's GetRows truncates each row at its last valued
