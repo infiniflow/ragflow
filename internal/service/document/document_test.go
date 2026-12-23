@@ -5275,7 +5275,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 		t.Fatalf("seed agent: %v", err)
 	}
 	// Seed an API4Conversation whose message references the filename.
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-1",
 		DialogID: "agent-1",
 		UserID:   "user-1",
@@ -5324,7 +5324,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed canvas 2: %v", err)
 	}
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-2",
 		DialogID: "agent-2",
 		UserID:   "user-2",

@@ -190,30 +190,18 @@ func messageValues(fields entity.ConversationMessageFields) map[string]interface
 	}
 }
 
-func createHistory(ctx context.Context, db *gorm.DB, table, conversationID string, raw json.RawMessage) error {
-	rows, err := messageHistoryRows(conversationID, raw)
-	if err != nil {
-		return err
-	}
+// InsertConversationMessages inserts prepared rows using a typed model on all drivers.
+func InsertConversationMessages(ctx context.Context, db *gorm.DB, table string, rows []entity.ConversationMessage) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(rows, 100).Error
-}
-
-// messageHistoryRows maps decoded messages to their SQL values.
-func messageHistoryRows(conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
-	messages, err := entity.ParseConversationHistory(conversationID, raw)
-	if err != nil {
-		return nil, err
+	values := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		value := messageValues(row.ConversationMessageFields)
+		value["conversation_id"], value["position"] = row.ConversationID, row.Position
+		values = append(values, value)
 	}
-	rows := make([]map[string]interface{}, 0, len(messages))
-	for _, message := range messages {
-		row := messageValues(message.ConversationMessageFields)
-		row["conversation_id"], row["position"] = message.ConversationID, message.Position
-		rows = append(rows, row)
-	}
-	return rows, nil
+	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(values, 100).Error
 }
 
 // loadHistory excludes answer details unless the caller needs them for display.

@@ -62,10 +62,7 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 				return ErrUserCanvasVersionNotFound
 			}
 		}
-		if err := tx.Create(conv).Error; err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, apiConversationMessageTable, conv.ID, conv.Message)
+		return tx.Create(conv).Error
 	})
 }
 
