@@ -97,7 +97,6 @@ interface NextMessageInputProps {
   removeFile?(file: File): void;
   showReasoning?: boolean;
   showInternet?: boolean;
-  resize?: 'none' | 'vertical' | 'horizontal' | 'both';
 }
 
 export function NextMessageInput({
@@ -113,7 +112,6 @@ export function NextMessageInput({
   showUploadIcon = true,
   showAudio = true,
   placeholder,
-  resize = 'none',
   onUpload,
   onInputChange,
   stopOutputMessage,
@@ -143,54 +141,6 @@ export function NextMessageInput({
   const [enableInternet, setEnableInternet] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [isManualMode, setIsManualMode] = useState(false);
-  const [isResizing, setIsResizing] = useState(false);
-  const dragStartRef = useRef({ startY: 0, startHeight: 0 });
-
-  const handleResizeStart = useCallback(
-    (e: React.MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      dragStartRef.current = {
-        startY: e.clientY,
-        startHeight: textarea.getBoundingClientRect().height,
-      };
-      setIsManualMode(true);
-      setIsResizing(true);
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!isResizing) return;
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      const { startY, startHeight } = dragStartRef.current;
-      const delta = startY - e.clientY;
-      const newHeight = Math.max(40, Math.min(startHeight + delta, 400));
-      textarea.style.height = `${newHeight}px`;
-    };
-
-    const handleMouseUp = () => {
-      setIsResizing(false);
-    };
-
-    document.body.style.cursor = 'ns-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [isResizing]);
 
   // Level 5 is not a deeper step on the same ladder: the backend hands it to
   // the agentic RAG agent, which runs its own retrieval instead of the
@@ -312,21 +262,12 @@ export function NextMessageInput({
     <form
       onSubmit={onSubmit}
       className="
-          relative flex w-full flex-col gap-2 rounded-[28px]
-          border-0.5 border-border-default bg-bg-card p-2 outline-none
-          has-[textarea:focus]:outline-accent-primary has-[textarea:focus]:outline-1 has-[textarea:focus]:outline-offset-2
+          relative flex w-full flex-col gap-1.5 rounded-[13px]
+          border border-border-default bg-bg-base px-3 pt-2 pb-1.5 outline-none
+          transition-[border-color,box-shadow]
+          focus-within:border-accent-primary focus-within:shadow-[0_0_0_3px_rgb(var(--accent-primary)/0.12)]
         "
     >
-      {resize === 'vertical' && (
-        <button
-          type="button"
-          onMouseDown={handleResizeStart}
-          aria-label="Drag to resize height"
-          className="absolute -top-0.5 left-1/2 z-10 flex h-1 w-12 -translate-x-1/2 cursor-ns-resize items-center justify-center rounded-full border border-border-default bg-bg-card transition-colors hover:border-accent-primary"
-        >
-          <span className="h-0.5 w-full rounded-full bg-border-button" />
-        </button>
-      )}
       {showFileUpload && (
         <FileUploadList
           orientation="horizontal"
@@ -352,19 +293,19 @@ export function NextMessageInput({
           ))}
         </FileUploadList>
       )}
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-1.5">
         {(showInternet || (showFileUpload && showUploadIcon)) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
-                size="icon-lg"
-                variant="transparent"
-                className="rounded-full border-0"
+                size="icon"
+                variant="ghost"
+                className="rounded-full"
                 disabled={disabled || ((isUploading || busy) && !showInternet)}
                 data-testid="chat-detail-add-menu"
               >
-                <Plus className="size-5" />
+                <Plus className="size-4" />
                 <span className="sr-only">{t('common.add')}</span>
               </Button>
             </DropdownMenuTrigger>
@@ -372,7 +313,7 @@ export function NextMessageInput({
               side="top"
               align="start"
               sideOffset={8}
-              className="min-w-52 rounded-[20px]"
+              className="min-w-52 rounded-xl"
             >
               {showFileUpload && showUploadIcon && (
                 <FileUploadTrigger asChild>
@@ -382,7 +323,7 @@ export function NextMessageInput({
                     data-testid="chat-detail-attach"
                     className="items-center justify-start gap-2 px-3 py-2"
                   >
-                    <Paperclip />
+                    <Paperclip className="size-3.5" />
                     <span>{t('chat.addPhotosAndFiles')}</span>
                   </DropdownMenuItem>
                 </FileUploadTrigger>
@@ -395,7 +336,7 @@ export function NextMessageInput({
                   data-testid="chat-detail-internet-toggle"
                   className="items-center justify-start gap-2 px-3 py-2"
                 >
-                  <Globe className="size-4" />
+                  <Globe className="size-3.5" />
                   <span>{t('chat.webSearch')}</span>
                 </DropdownMenuItem>
               )}
@@ -406,10 +347,10 @@ export function NextMessageInput({
         {showInternet && enableInternet && (
           <div
             data-testid="chat-detail-internet-active"
-            className="flex h-10 min-w-0 max-w-40 shrink items-center gap-1.5 self-start text-accent-primary"
+            className="flex h-8 min-w-0 max-w-36 shrink items-center gap-1.5 self-center text-accent-primary"
           >
-            <Globe className="size-4 shrink-0" />
-            <span className="truncate" title={t('chat.webSearch')}>
+            <Globe className="size-3.5 shrink-0" />
+            <span className="truncate text-[12px]" title={t('chat.webSearch')}>
               {t('chat.webSearch')}
             </span>
             <Button
@@ -434,18 +375,19 @@ export function NextMessageInput({
           onChange={onInputChange}
           placeholder={placeholder ?? t('chat.messagePlaceholder')}
           className="
-              min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
+              min-h-8 max-h-[360px] w-full min-w-0 flex-1 px-0 py-1.5 overflow-auto
+              text-[13px] leading-[1.6]
               !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
               read-only:cursor-not-allowed read-only:opacity-50
             "
           disabled={isUploading || disabled}
           readOnly={busy && !allowDraft}
           onKeyDown={handleKeyDown}
-          resize={resize === 'vertical' ? 'none' : resize}
-          autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
+          resize="none"
+          autoSize={{ minRows: 1, maxRows: 8 }}
         />
 
-        <div className="flex h-10 shrink-0 items-center gap-2">
+        <div className="flex h-8 shrink-0 items-center gap-1">
           {showReasoning && (
             <>
               <SelectWithSearch
@@ -453,10 +395,10 @@ export function NextMessageInput({
                 options={thinkingOptions}
                 onChange={handleThinkingChange}
                 disabled={disabled}
-                triggerClassName="h-9 w-fit border-0 !bg-transparent px-2 text-sm shadow-none hover:!bg-transparent focus-visible:!bg-transparent"
+                triggerClassName="h-7 w-fit border-0 !bg-transparent px-1.5 text-[12px] shadow-none hover:!bg-transparent focus-visible:!bg-transparent"
                 testId="chat-detail-thinking-toggle"
               />
-              <Separator orientation="vertical" className="h-5" />
+              <Separator orientation="vertical" className="h-4" />
             </>
           )}
 
@@ -475,15 +417,15 @@ export function NextMessageInput({
               data-testid="chat-stream-status"
               aria-label={t('common.stop')}
               onClick={stopOutputMessage}
-              size="icon-lg"
+              size="icon"
               className="rounded-full transition-transform duration-150 active:scale-95"
             >
-              <CircleStop className="size-5" />
+              <CircleStop className="size-4" />
             </Button>
           ) : (
             <Button
               type="submit"
-              size="icon-lg"
+              size="icon"
               className="rounded-full transition-transform duration-150 active:scale-95"
               loading={busy}
               disabled={
@@ -491,7 +433,7 @@ export function NextMessageInput({
               }
               data-testid="chat-detail-send"
             >
-              {!busy && <ArrowUp className="size-5" />}
+              {!busy && <ArrowUp className="size-4" />}
               <span className="sr-only">
                 {t(allowQueue ? 'chat.turn.queue' : 'chat.send')}
               </span>

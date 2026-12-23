@@ -19,6 +19,7 @@ import { ontologyBindingActive } from '@/pages/next-chats/chat/app-settings/onto
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
+import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
@@ -423,19 +424,48 @@ export function SingleChatBox({ conversation }: IProps) {
     ],
   );
 
+  const hasMessages = (messages?.length ?? 0) > 0;
+  const showEmptyState = !hasMessages && !restoring && !sendLoading;
+
   return (
-    <section className="relative flex h-full min-w-0 flex-col">
+    <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={messageContainerRef}
-          className="min-h-0 flex-1 overflow-auto px-5 pt-4 pb-8 scrollbar-auto xl:pr-10"
+          className="min-h-0 flex-1 overflow-auto px-6 pt-4 pb-10 scrollbar-auto"
         >
-          <VirtualMessageList
-            className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
-            items={messages ?? []}
-            virtualizer={virtualizer}
-            renderItem={renderMessageItem}
-          />
+          {showEmptyState ? (
+            <div className="flex min-h-full items-center justify-center px-6">
+              <div className="flex w-full max-w-[400px] flex-col items-center gap-3 rounded-[14px] border border-border-button bg-bg-list px-6 py-7 text-center">
+                {currentDialog.icon ? (
+                  <RAGFlowAvatar
+                    className="size-10 shrink-0"
+                    avatar={currentDialog.icon}
+                    isPerson
+                  />
+                ) : (
+                  <div className="grid size-10 shrink-0 place-items-center rounded-[10px] border border-border-button bg-bg-base text-[14px] font-semibold text-text-secondary">
+                    {(currentDialog.name ?? '').slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <h2 className="text-[15px] font-semibold text-text-primary">
+                    {currentDialog.name}
+                  </h2>
+                  <p className="text-[12px] leading-relaxed text-text-secondary">
+                    {t('chat.sendPlaceholder')}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <VirtualMessageList
+              className="mx-auto w-full max-w-[720px]"
+              items={messages ?? []}
+              virtualizer={virtualizer}
+              renderItem={renderMessageItem}
+            />
+          )}
           <div
             ref={trailingSpacerRef}
             aria-hidden="true"
@@ -455,8 +485,8 @@ export function SingleChatBox({ conversation }: IProps) {
           onJumpToBottom={handleJumpToBottom}
         />
 
-        <div className="pointer-events-none absolute inset-x-0 bottom-2 z-10 px-5">
-          <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+        <div className="pointer-events-none absolute inset-x-0 bottom-2 z-10 px-6">
+          <div className="mx-auto w-full max-w-[720px]">
             <ScrollToBottomButton
               visible={!isAtBottom && (messages?.length ?? 0) > 0}
               isStreaming={sendLoading}
@@ -466,8 +496,11 @@ export function SingleChatBox({ conversation }: IProps) {
         </div>
       </div>
 
-      <div ref={composerWrapperRef} className="shrink-0 px-5 pt-2 pb-5">
-        <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+      <div
+        ref={composerWrapperRef}
+        className="shrink-0 border-t border-border-button bg-bg-base px-6 pt-2.5 pb-4"
+      >
+        <div className="mx-auto w-full max-w-[720px]">
           {canSend && (
             <ChatQueue
               key={conversationId}
@@ -504,7 +537,6 @@ export function SingleChatBox({ conversation }: IProps) {
             }
             sendLoading={sendLoading}
             value={value}
-            resize="vertical"
             onInputChange={handleInputChange}
             onPressEnter={handlePressEnter}
             onSendQueued={restoring ? undefined : sendQueuedMessage}

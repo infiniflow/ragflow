@@ -64,13 +64,13 @@ function renderLayout() {
 }
 
 describe('MemoryLayout', () => {
-  it('keeps the secondary sidebar at the top and pads only the content', () => {
+  it('keeps the secondary sidebar flush with the content pane', () => {
     renderLayout();
 
     const sidebar = screen.getByTestId('memory-secondary-sidebar');
 
     expect(sidebar.parentElement?.parentElement).not.toHaveClass('pt-2.5');
-    expect(sidebar.nextElementSibling).toHaveClass('pt-2.5');
+    expect(sidebar.nextElementSibling).not.toHaveClass('pt-2.5');
   });
 
   it('collapses both sidebars from the secondary header', () => {

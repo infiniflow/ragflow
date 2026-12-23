@@ -14,7 +14,6 @@
  *  limitations under the License.
  */
 
-import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import { PropsWithChildren } from 'react';
 
@@ -22,18 +21,23 @@ type PageFrameProps = PropsWithChildren<{
   className?: string;
 }>;
 
+/**
+ * Full-bleed content surface: the pane sits directly on the app background
+ * (no gutter, radius, border or shadow) so main content reads as a desktop
+ * window next to the panel-coloured sidebars rather than a card floating on
+ * a grey canvas.
+ */
 export function PageFrame({ children, className }: PageFrameProps) {
   return (
-    <div className="page-frame h-full pr-2.5 pb-2.5">
-      <Card
-        as="article"
+    <div className="page-frame h-full bg-bg-base">
+      <article
         className={cn(
-          'h-full bg-transparent shadow-none flex flex-col min-h-0 overflow-hidden',
+          'flex h-full min-h-0 flex-col overflow-hidden',
           className,
         )}
       >
         {children}
-      </Card>
+      </article>
     </div>
   );
 }

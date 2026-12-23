@@ -265,7 +265,7 @@ const SourceDetailPage = () => {
   }, [defaultValues, fields]);
 
   return (
-    <div className="h-full pt-2.5">
+    <div className="h-full">
       <PageFrame>
         <SettingsFormContainer className="flex min-h-0 flex-1 flex-col max-w-none">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 p-5 shrink-0">

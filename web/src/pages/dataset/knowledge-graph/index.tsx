@@ -32,7 +32,7 @@ const KnowledgeGraph: React.FC = () => {
   return (
     <Card
       as="article"
-      className="relative me-5 mb-5 p-0 bg-transparent shadow-none overflow-hidden"
+      className="relative p-0 bg-transparent shadow-none overflow-hidden"
     >
       <ConfirmDeleteDialog onOk={handleDeleteKnowledgeGraph}>
         <Button

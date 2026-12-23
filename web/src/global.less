@@ -16,14 +16,13 @@
 
 @import url(./inter.less);
 
+/* Platform-native UI stack: the OS font shapes text the way desktop tools do
+   (SF Pro / Segoe UI) and pairs with an explicit CJK face so mixed
+   Latin + Chinese copy keeps one weight and cap height. */
 :root {
-  --font-sans: 'Inter';
-}
-
-@supports (font-variation-settings: normal) {
-  :root {
-    --font-sans: 'InterVariable';
-  }
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Inter', sans-serif;
 }
 
 html,
@@ -63,26 +62,34 @@ body,
   }
 }
 
-/* Scroll bar stylings */
+/* Scroll bar stylings: thin, transparent track, thumb only reads as a hint */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 /* Track */
 ::-webkit-scrollbar-track {
-  background: rgb(219, 218, 218);
+  background: transparent;
 }
 
 /* Handle */
 ::-webkit-scrollbar-thumb {
-  background: #aaaaaa;
-  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.16);
+  border-radius: 4px;
 }
 
 /* Handle on hover */
 ::-webkit-scrollbar-thumb:hover {
-  background: #888;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
 }
 
 .Highlight--scrolledTo .Highlight__part {
