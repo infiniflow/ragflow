@@ -381,6 +381,8 @@ func recursiveEval(v any) any {
 //   - existing is scalar, new is scalar → wrap as [old, new]
 func (d *DataOperationsComponent) opCombine(items []map[string]any) map[string]any {
 	out := map[string]any{}
+	// owned holds the keys whose list was built here, not taken from an input.
+	owned := map[string]bool{}
 	for _, obj := range items {
 		for k, v := range obj {
 			existing, ok := out[k]
@@ -390,9 +392,11 @@ func (d *DataOperationsComponent) opCombine(items []map[string]any) map[string]a
 			}
 			switch ex := existing.(type) {
 			case []any:
-				// ex can still be the caller's own list. Clip it so that
-				// append copies instead of writing into its spare capacity.
-				ex = slices.Clip(ex)
+				// Clip a list that is still the caller's, so that append
+				// copies instead of writing into its spare capacity.
+				if !owned[k] {
+					ex = slices.Clip(ex)
+				}
 				if vl, ok := v.([]any); ok {
 					out[k] = append(ex, vl...)
 				} else {
@@ -405,6 +409,7 @@ func (d *DataOperationsComponent) opCombine(items []map[string]any) map[string]a
 					out[k] = []any{ex, v}
 				}
 			}
+			owned[k] = true
 		}
 	}
 	return out

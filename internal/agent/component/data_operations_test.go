@@ -176,6 +176,30 @@ func TestDataOperations_CombineSharedList(t *testing.T) {
 	}
 }
 
+// TestDataOperations_CombineManyItems: the input list is copied once, not on
+// every conflict, and its spare capacity is never written to.
+func TestDataOperations_CombineManyItems(t *testing.T) {
+	source := append(make([]any, 0, 8), "x")
+	// An empty list first: appending it does not move the list to new memory.
+	items := []map[string]any{{"tags": source}, {"tags": []any{}}}
+	want := []any{"x"}
+	for range 1000 {
+		items = append(items, map[string]any{"tags": "y"})
+		want = append(want, "y")
+	}
+	c := &DataOperationsComponent{}
+	if got := c.opCombine(items)["tags"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("tags = %v, want x and 1000 times y", got)
+	}
+	if spare := source[:cap(source)][1:]; !reflect.DeepEqual(spare, make([]any, 7)) {
+		t.Errorf("spare capacity of the source = %v, want it untouched", spare)
+	}
+	// Storing a result allocates once per conflict. A copy would double that.
+	if allocs := testing.AllocsPerRun(5, func() { c.opCombine(items) }); allocs > 1500 {
+		t.Errorf("allocations = %.0f, want about 1000", allocs)
+	}
+}
+
 // TestDataOperations_RemoveKeys: copy and remove specified keys.
 func TestDataOperations_RemoveKeys(t *testing.T) {
 	c, _ := NewDataOperationsComponent(map[string]any{
