@@ -21,27 +21,36 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+
+	"gorm.io/gorm"
 )
 
 func TestSharePointPruneRevision(t *testing.T) {
 	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
 	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.Connector{ID: "sp", Name: "sharepoint", Source: "sharepoint", TenantID: "owner", ConfigRevision: 2, InputType: "poll", Config: entity.ConnectorConfig{}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckPruneRevision(t.Context(), db); err != nil {
+	var steps string
+	prepare := func() error { steps += "prepare "; return nil }
+	remove := func(*gorm.DB) error { steps += "remove "; return nil }
+	if err := RunDocumentRemoval(t.Context(), prepare, remove); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(t.Context(), pruneRevisionKey{}, pruneRevision{"sp", 2})
-	if err := CheckPruneRevision(ctx, db); err != nil {
+	if err := RunDocumentRemoval(ctx, prepare, remove); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&entity.Connector{}).Where("id = ?", "sp").Update("config_revision", 3).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckPruneRevision(ctx, db); err == nil {
+	if err := RunDocumentRemoval(ctx, prepare, remove); err == nil {
 		t.Fatal("stale prune allowed")
+	}
+	if steps != "prepare remove prepare remove " {
+		t.Fatalf("unexpected removal steps: %q", steps)
 	}
 }

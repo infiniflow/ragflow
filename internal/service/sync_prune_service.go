@@ -55,21 +55,30 @@ type pruneRevision struct {
 	revision int64
 }
 
-// CheckPruneRevision locks the connector until the document deletion commits.
-// A selection edited after the remote scan invalidates its retain set.
-func CheckPruneRevision(ctx context.Context, tx *gorm.DB) error {
+// RunDocumentRemoval keeps ordinary preparation outside the write transaction.
+// A scoped prune must lock its selection before preparation can cancel a parse
+// and keep that lock until the document deletion commits.
+func RunDocumentRemoval(ctx context.Context, prepare func() error, remove func(*gorm.DB) error) error {
 	snapshot, ok := ctx.Value(pruneRevisionKey{}).(pruneRevision)
 	if !ok {
-		return nil
+		if err := prepare(); err != nil {
+			return err
+		}
+		return dao.DB.WithContext(ctx).Transaction(remove)
 	}
-	current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, snapshot.id)
-	if err != nil {
-		return err
-	}
-	if current.ConfigRevision != snapshot.revision {
-		return errors.New("SharePoint configuration changed during prune")
-	}
-	return nil
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, snapshot.id)
+		if err != nil {
+			return err
+		}
+		if current.ConfigRevision != snapshot.revision {
+			return errors.New("SharePoint configuration changed during prune")
+		}
+		if err := prepare(); err != nil {
+			return err
+		}
+		return remove(tx)
+	})
 }
 
 // DeleteStale removes documents missing from the complete source snapshot.

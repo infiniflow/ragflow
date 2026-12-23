@@ -493,16 +493,13 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	unlock := lockDocumentParse(docID)
 	defer unlock()
 
-	removal, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
-	if prepErr != nil {
-		return prepErr
-	}
-
+	var removal preparedRemoval
 	var fileIDs []string
-	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := service.CheckPruneRevision(ctx, tx); err != nil {
-			return err
-		}
+	txErr := service.RunDocumentRemoval(ctx, func() error {
+		var prepErr error
+		removal, prepErr = s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
+		return prepErr
+	}, func(tx *gorm.DB) error {
 		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, true)
 		if delErr != nil {
 			return delErr

@@ -953,6 +953,45 @@ func TestDeleteDocumentFull_Basic(t *testing.T) {
 	}
 }
 
+func TestStaleSharePointPruneKeepsQueuedParse(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatal(err)
+	}
+	connector := entity.Connector{ID: "sp", Source: "sharepoint", TenantID: "tenant-1", Name: "sp", InputType: "poll", Config: entity.ConnectorConfig{}, ConfigRevision: 1}
+	if err := db.Create(&connector).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
+		Update("source_type", service.SourceType(connector.Source, connector.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertTestOpenTaskRun(t, "task-1", "log-1", "user-1", "doc-1", "kb-1")
+	svc := testDocumentService(t)
+	svc.purgeTaskState = func(context.Context, string) error {
+		t.Fatal("stale prune purged queued parse state")
+		return nil
+	}
+	scan := service.SyncTaskContext{Connector: connector, Knowledgebase: entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1"}}
+	if err := db.Model(&entity.Connector{}).Where("id = ?", connector.ID).Update("config_revision", 2).Error; err != nil {
+		t.Fatal(err)
+	}
+	removed, err := service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "configuration changed during prune") {
+		t.Fatalf("stale prune removed %d documents, err = %v", removed, err)
+	}
+	task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1")
+	if err != nil || task == nil || task.Status != common.CREATED {
+		t.Fatalf("queued parse changed: %+v, err = %v", task, err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil {
+		t.Fatalf("document missing after rejected prune: %v", err)
+	}
+}
+
 func TestDeleteDocumentFullDeletesTaskBeforePurgingState(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
