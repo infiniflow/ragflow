@@ -176,7 +176,7 @@ func (c *SharePointConnector) OpenSync(ctx context.Context, request SyncRequest)
 
 // OpenPrune opens one complete SharePoint prune snapshot session.
 func (c *SharePointConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	_, scopes, err := c.loadScopes(ctx, false)
+	site, scopes, err := c.loadScopes(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +190,7 @@ func (c *SharePointConnector) OpenPrune(ctx context.Context, request PruneReques
 			documents = append(documents, SlimDocument{SourceID: sharePointDocID(scope.drive.ID, file.ID)})
 		}
 	}
-	return &sharePointPruneSession{documents: documents, batchSize: c.batchSize}, nil
+	return &sharePointPruneSession{pollScope: sharePointPollScope(site.ID, scopes, c.includeSubfolders), documents: documents, batchSize: c.batchSize}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -466,38 +466,23 @@ func (c *SharePointConnector) resolveDriveScopes(ctx context.Context, drives []s
 				candidates = append(candidates, drive)
 			}
 		}
-		rel, unprefixed := segments[1:], false
 		if len(candidates) == 0 {
-			candidates, rel, unprefixed = sorted, segments, true
-		} else if len(rel) == 0 {
-			if len(candidates) > 1 {
-				return nil, &ConnectorValidationError{Message: fmt.Sprintf("SharePoint folder %q matches multiple document libraries", folderPath)}
-			}
-			addTarget(candidates[0].ID, "", "")
+			return nil, &ConnectorValidationError{Message: fmt.Sprintf("SharePoint path %q must start with a document library name", folderPath)}
+		}
+		if len(candidates) != 1 {
+			return nil, &ConnectorValidationError{Message: fmt.Sprintf("SharePoint path %q matches multiple document libraries", folderPath)}
+		}
+		matchedDrive := candidates[0]
+		rel := segments[1:]
+		if len(rel) == 0 {
+			addTarget(matchedDrive.ID, "", "")
 			continue
 		}
-		var matchedDrive sharePointDrive
-		var matchedItem *sharePointItem
-		matches := 0
-		for _, drive := range candidates {
-			item, found, err := c.resolveFolderItem(ctx, drive.ID, rel)
-			if err != nil {
-				return nil, err
-			}
-			if !found {
-				continue
-			}
-			matches++
-			if matches > 1 {
-				msg := fmt.Sprintf("SharePoint folder %q matches multiple document libraries", folderPath)
-				if unprefixed {
-					msg += "; prefix it with the library name"
-				}
-				return nil, &ConnectorValidationError{Message: msg}
-			}
-			matchedDrive, matchedItem = drive, item
+		matchedItem, found, err := c.resolveFolderItem(ctx, matchedDrive.ID, rel)
+		if err != nil {
+			return nil, err
 		}
-		if matches == 0 {
+		if !found {
 			return nil, &ConnectorValidationError{Message: fmt.Sprintf("SharePoint folder %q was not found", folderPath)}
 		}
 		if matchedItem.Folder == nil || matchedItem.ID == "" {
@@ -958,7 +943,7 @@ func (s *sharePointSyncSession) driveDocuments(ctx context.Context, scope shareP
 	}
 	var documents []SourceDocument
 	for _, file := range files {
-		if !s.fileInWindow(scope.drive.ID, file) {
+		if !s.fileInWindow(file) {
 			continue
 		}
 		doc, err := s.fileToDocument(ctx, scope.drive, file)
@@ -972,9 +957,7 @@ func (s *sharePointSyncSession) driveDocuments(ctx context.Context, scope shareP
 	return documents, nil
 }
 
-// A narrower prune can remove a file without changing the last successful
-// polling boundary. Restore missing files even when their timestamp is old.
-func (s *sharePointSyncSession) fileInWindow(driveID string, file sharePointItem) bool {
+func (s *sharePointSyncSession) fileInWindow(file sharePointItem) bool {
 	modified := parseOutlookTime(file.LastModifiedDateTime)
 	if modified.IsZero() {
 		return true
@@ -983,7 +966,7 @@ func (s *sharePointSyncSession) fileInWindow(driveID string, file sharePointItem
 		return false
 	}
 	if s.request.WindowStart != nil && !modified.After(*s.request.WindowStart) {
-		return s.request.HasDocument != nil && !s.request.HasDocument(sharePointDocID(driveID, file.ID))
+		return false
 	}
 	return true
 }
@@ -993,10 +976,13 @@ func (s *sharePointSyncSession) fileInWindow(driveID string, file sharePointItem
 // ---------------------------------------------------------------------------
 
 type sharePointPruneSession struct {
+	pollScope string
 	documents []SlimDocument
 	batchSize int
 	offset    int
 }
+
+func (s *sharePointPruneSession) PollScope() string { return s.pollScope }
 
 // NextBatch returns the next slim SharePoint snapshot batch.
 func (s *sharePointPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) {

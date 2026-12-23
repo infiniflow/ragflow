@@ -265,20 +265,12 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		return nil, err
 	}
 	session, err := connector.OpenSync(ctx, syncerconnector.SyncRequest{
-		TaskID:       taskContext.Task.ID,
-		ConnectorID:  taskContext.Connector.ID,
-		KBID:         taskContext.Knowledgebase.ID,
-		SourceType:   sourceType,
-		Fingerprints: fingerprints,
-		PollScope:    taskContext.Task.PollScope,
-		HasDocument: func(sourceID string) bool {
-			suffix := taskContext.Connector.ID + ":" + sourceID
-			_, ok := fingerprints[service.Hash128(taskContext.Knowledgebase.ID+":"+suffix)]
-			if !ok {
-				_, ok = fingerprints[service.Hash128(suffix)]
-			}
-			return ok
-		},
+		TaskID:        taskContext.Task.ID,
+		ConnectorID:   taskContext.Connector.ID,
+		KBID:          taskContext.Knowledgebase.ID,
+		SourceType:    sourceType,
+		Fingerprints:  fingerprints,
+		PollScope:     taskContext.Task.PollScope,
 		FromBeginning: checkpointState.WindowStart == nil,
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,

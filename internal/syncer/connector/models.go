@@ -135,8 +135,6 @@ type SyncRequest struct {
 	SourceType   string
 	Fingerprints map[string]string
 	PollScope    string
-	// HasDocument checks the dataset inventory by source ID before skipping older files.
-	HasDocument func(string) bool `json:"-"`
 
 	FromBeginning bool
 	WindowStart   *time.Time

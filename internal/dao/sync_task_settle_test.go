@@ -247,6 +247,9 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 	if err := db.First(&next, "id = ?", nextTaskID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if scope, err := dao.LastPollScope(t.Context(), "conn-1", "kb-1"); err != nil || scope != "scope-a" {
+		t.Fatalf("last successful scope = %q, err = %v", scope, err)
+	}
 	if done.PollScope != "scope-a" || next.PollScope != done.PollScope {
 		t.Fatal("poll scope missing from completion or successor")
 	}

@@ -92,11 +92,11 @@ The SharePoint data source is used to synchronize SharePoint site document libra
 - **Tenant ID**: Fill in the Microsoft Entra ID tenant ID.
 - **Client ID**: Fill in the client ID from the app registration.
 - **Client secret**: Fill in the client secret from the app registration.
-- **Folder paths (optional)**: Specify one or more SharePoint folder paths to synchronize (for example, `/Shared Documents/ProjectA`). Leave empty to synchronize the entire site.
+- **Folder paths (optional)**: Start each path with the document library name or its URL alias (for example, `/Shared Documents/ProjectA`). Leave empty to synchronize the entire site.
 - **Include subfolders**: Choose whether to recursively synchronize files inside nested subfolders when folder paths are configured (enabled by default).
 - **Sync deleted files**: After this is enabled, content deleted from the external system is removed from the Dataset index.
 
-Changing the site, selected folders, or recursion can trigger a full scan. With **Sync deleted files** enabled, narrowing the selection also removes previously indexed documents outside it from the Dataset. SharePoint files remain unchanged.
+Changing the site, selected folders, or recursion can trigger a full scan. With **Sync deleted files** enabled, the next prune after a successful sync of the new selection removes previously indexed documents outside it from the Dataset. SharePoint files remain unchanged.
 
 Before upgrading, stop all workers and writers and take a verified backup of the metadata database and associated storage. Run migration 000021 and verify every worker runs the upgraded build before enabling folder selection. Older workers can import files from the entire site. Folder selection does not restrict the app's SharePoint permissions.
 

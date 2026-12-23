@@ -777,7 +777,7 @@ func TestSharePointFolderScopingSyncAndPrune(t *testing.T) {
 	fixtures := sharePointScopedFixtures()
 	server := newTestSharePointServer(t, fixtures)
 	c := mustSharePointConnector(t, server.URL, map[string]any{
-		"folder_paths": []string{"/Shared Documents/Project A", "/documents/Project A/Sub", "/Specs"},
+		"folder_paths": []string{"/Shared Documents/Project A", "/documents/Project A/Sub", "/Engineering/Specs"},
 	})
 	if err := c.Validate(context.Background()); err != nil {
 		t.Fatalf("Validate: %v", err)
@@ -797,6 +797,9 @@ func TestSharePointFolderScopingSyncAndPrune(t *testing.T) {
 	prune, err := c.OpenPrune(context.Background(), PruneRequest{})
 	if err != nil {
 		t.Fatalf("OpenPrune: %v", err)
+	}
+	if prune.(*sharePointPruneSession).PollScope() != sess.(*sharePointSyncSession).PollScope() {
+		t.Fatal("prune scope differs from sync")
 	}
 	slimIDs := make(map[string]int)
 	for {
@@ -854,7 +857,7 @@ func TestSharePointIncludeSubfoldersAndErrors(t *testing.T) {
 	}{
 		{"missing_folder", []string{"/Documents/DoesNotExist"}, "was not found"},
 		{"path_is_file", []string{"/Documents/Notes.txt"}, "is not a folder"},
-		{"ambiguous_unprefixed", []string{"/Shared"}, "matches multiple document libraries"},
+		{"missing_library", []string{"/Specs"}, "must start with a document library"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := mustSharePointConnector(t, server.URL, map[string]any{"folder_paths": tc.paths}).Validate(context.Background())
@@ -877,7 +880,7 @@ func TestSharePointPollingScope(t *testing.T) {
 		}
 		return session.(*sharePointSyncSession)
 	}
-	base := open([]string{"/Project A"}, true, SyncRequest{})
+	base := open([]string{"/Documents/Project A"}, true, SyncRequest{})
 	batch, err := base.NextBatch(t.Context())
 	if err != nil || batch.Checkpoint == nil {
 		t.Fatalf("checkpoint: %+v, %v", batch, err)
@@ -888,20 +891,14 @@ func TestSharePointPollingScope(t *testing.T) {
 	if docs := drainSharePointSync(t, equivalent); len(docs) != 0 {
 		t.Fatalf("equivalent scope redownloaded %d files", len(docs))
 	}
-	restored := req
-	restored.HasDocument = func(id string) bool { return id == "drv-A:f-a1" }
-	widened := open([]string{"/Project A"}, true, restored)
-	if docs := drainSharePointSync(t, widened); len(docs) != 1 || docs[0].SourceID != "drv-A:f-sub1" {
-		t.Fatalf("missing file after narrower prune: %+v", docs)
-	}
 	for _, key := range []string{"", base.PollScope()} {
 		req.PollScope = key
-		expanded := open([]string{"/Project A", "/Specs"}, true, req)
+		expanded := open([]string{"/Documents/Project A", "/Engineering/Specs"}, true, req)
 		if docs := drainSharePointSync(t, expanded); len(docs) != 3 {
 			t.Fatalf("expanded scope returned %d files", len(docs))
 		}
 	}
-	changed := open([]string{"/Project A"}, false, req)
+	changed := open([]string{"/Documents/Project A"}, false, req)
 	if err := changed.applyResume(batch.Checkpoint); !errors.Is(err, ErrSyncResumeInvalid) {
 		t.Fatalf("stale resume: %v", err)
 	}

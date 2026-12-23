@@ -495,18 +495,41 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 
 	var removal preparedRemoval
 	var fileIDs []string
-	txErr := service.RunDocumentRemoval(ctx, func() error {
-		var prepErr error
-		removal, prepErr = s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
-		return prepErr
-	}, func(tx *gorm.DB) error {
+	connectorID, revision, scoped := service.PruneRevision(ctx)
+	var task *entity.IngestionTask
+	remove := func(tx *gorm.DB) error {
+		if scoped {
+			var taskErr error
+			task, taskErr = s.ingestionTaskSvc.PruneDocumentTaskTx(ctx, tx, docID, taskTerminalMessageDocumentDeleted)
+			if taskErr != nil {
+				return taskErr
+			}
+		}
 		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, true)
 		if delErr != nil {
 			return delErr
 		}
 		fileIDs = ids
 		return recordDeleteVersionTx(ctx, tx, kb.ID, version, changes)
-	})
+	}
+	var txErr error
+	if scoped {
+		// Complete remote reads before taking the connector lock.
+		if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
+			return err
+		}
+		removal, err = s.prepareEngineRemoval(ctx, doc, kb)
+		if err != nil {
+			return err
+		}
+		txErr = dao.WithConnectorRevisionLock(ctx, dao.DB, connectorID, revision, func(tx *gorm.DB, _ *entity.Connector) error { return remove(tx) })
+	} else {
+		removal, err = s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
+		if err != nil {
+			return err
+		}
+		txErr = dao.DB.WithContext(ctx).Transaction(remove)
+	}
 	if txErr != nil {
 		return txErr
 	}
@@ -514,6 +537,18 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	// Past this point the document is gone, so every step is best effort and none
 	// of them reports an error. A dead client must not skip the cleanup either.
 	cleanupCtx := context.WithoutCancel(ctx)
+	if scoped {
+		if task != nil {
+			if err := s.purgeRemovedTask(cleanupCtx, docID, task); err != nil {
+				common.Warn("purge removed task state", zap.Error(err))
+			}
+		}
+		if b := billing.Get(); b != nil && b.Enabled() {
+			if err := b.ReleaseDocumentHold(cleanupCtx, docID); err != nil {
+				common.Warn("release pruned document hold", zap.Error(err))
+			}
+		}
+	}
 
 	// The engine rows are the only part that can be left behind: they are
 	// unreachable once the list no longer shows the document, but they still

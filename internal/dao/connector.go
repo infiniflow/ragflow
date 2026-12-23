@@ -25,7 +25,6 @@ import (
 	"ragflow/internal/permission"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -869,33 +868,16 @@ func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, applyScope f
 // GetByIDForUpdate serializes config changes with identity publication and pruning.
 func (dao *ConnectorDAO) GetByIDForUpdate(ctx context.Context, tx *gorm.DB, id string) (*entity.Connector, error) {
 	query := tx.WithContext(ctx)
-	if tx.Dialector.Name() != "sqlite" {
+	if tx.Dialector.Name() == "sqlite" {
+		// Acquire the WAL writer before reading the revision. All guarded
+		// publication and cleanup writes now use this same transaction.
+		if err := query.Exec("UPDATE connector SET id = id WHERE id = ?", id).Error; err != nil {
+			return nil, err
+		}
+	} else {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	return dao.GetByID(ctx, query, id)
-}
-
-// SQLite has one desktop writer process and no SELECT FOR UPDATE. Serialize
-// configuration changes with prune preparation without holding a WAL snapshot
-// across the task service's independently committed writes.
-var sqliteConnectorLocks sync.Map
-
-// WithSQLiteConnectorLock serializes work for one desktop connector.
-func WithSQLiteConnectorLock(ctx context.Context, id string, apply func() error) error {
-	done := make(chan struct{})
-	for {
-		current, busy := sqliteConnectorLocks.LoadOrStore(id, done)
-		if !busy {
-			defer close(done)
-			defer sqliteConnectorLocks.Delete(id)
-			return apply()
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-current.(chan struct{}):
-		}
-	}
 }
 
 // WithConnectorRevisionLock holds only metadata work, never remote inventory or export.
@@ -903,20 +885,14 @@ func WithSQLiteConnectorLock(ctx context.Context, id string, apply func() error)
 func WithConnectorRevisionLock(ctx context.Context, db *gorm.DB, id string, revision int64, apply func(*gorm.DB, *entity.Connector) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	write := func() error {
-		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			connector, err := NewConnectorDAO().GetByIDForUpdate(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			if revision >= 0 && connector.ConfigRevision != revision {
-				return fmt.Errorf("connector configuration changed: expected revision %d, got %d", revision, connector.ConfigRevision)
-			}
-			return apply(tx, connector)
-		})
-	}
-	if db.Dialector.Name() == "sqlite" {
-		return WithSQLiteConnectorLock(ctx, id, write)
-	}
-	return write()
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		connector, err := NewConnectorDAO().GetByIDForUpdate(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if revision >= 0 && connector.ConfigRevision != revision {
+			return fmt.Errorf("connector configuration changed: expected revision %d, got %d", revision, connector.ConfigRevision)
+		}
+		return apply(tx, connector)
+	})
 }

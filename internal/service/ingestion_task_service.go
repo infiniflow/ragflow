@@ -699,6 +699,56 @@ func (s *IngestionTaskService) supersedeUnstartedTask(ctx context.Context, taskI
 	}
 }
 
+// PruneDocumentTaskTx commits the run ledger and task deletion with the
+// document. The caller may purge cached state only after commit.
+func (s *IngestionTaskService) PruneDocumentTaskTx(ctx context.Context, tx *gorm.DB, documentID, message string) (*entity.IngestionTask, error) {
+	task, err := s.ingestionTaskDAO.GetByDocumentID(ctx, tx, documentID)
+	if err != nil || task == nil {
+		return nil, err
+	}
+	task, err = s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	status := entity.TaskStatusCancel
+	queued := task.Status == common.CREATED || task.Status == common.SCHEDULED
+	switch task.Status {
+	case common.CREATED, common.SCHEDULED:
+		task, err = s.transitionLockedTask(ctx, tx, task, []string{task.Status}, common.STOPPED, "")
+		if err != nil {
+			return nil, err
+		}
+	case common.STOPPED:
+	case common.COMPLETED:
+		status, message = entity.TaskStatusDone, taskTerminalMessageComplete
+	case common.FAILED:
+		status, message = entity.TaskStatusFail, taskTerminalMessageFailed
+	default:
+		return nil, fmt.Errorf("cannot prune document %s with task in state %s", documentID, task.Status)
+	}
+	if task.PipelineLogID != nil && *task.PipelineLogID != "" {
+		id := *task.PipelineLogID
+		_, err = s.pipelineLogDAO.AdvanceOpenLog(ctx, tx, id, dao.OpenPipelineOperationStatuses(), string(status))
+		if err == nil {
+			err = s.ensureTerminalEvent(ctx, tx, id, task.ID, message, "")
+		}
+		if err != nil && (queued || !errors.Is(err, gorm.ErrRecordNotFound)) {
+			return nil, err
+		}
+	}
+	if err := s.settleImageUploads(ctx, tx, task); err != nil {
+		return nil, err
+	}
+	deleted, err := s.ingestionTaskDAO.DeleteIfTerminal(ctx, tx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	if deleted != 1 {
+		return nil, fmt.Errorf("task %s changed during prune", task.ID)
+	}
+	return task, nil
+}
+
 // PrepareDocumentTaskForCleanup rejects an active task and freezes a queued
 // task before destructive document cleanup. The caller deletes the returned
 // terminal task after purging its run-scoped cache state.
@@ -1562,7 +1612,7 @@ func (s *IngestionTaskService) RecordMessage(ctx context.Context, pipelineLogID,
 // RecordTerminal writes a run's terminal explanation and classifies any supplied causes.
 func (s *IngestionTaskService) RecordTerminal(ctx context.Context, pipelineLogID, taskID, message string, causes ...error) error {
 	errorCode := ingestionErrorCode(errors.Join(causes...))
-	if err := s.ensureTerminalEvent(ctx, pipelineLogID, taskID, message, errorCode); err != nil {
+	if err := s.ensureTerminalEvent(ctx, dao.DB, pipelineLogID, taskID, message, errorCode); err != nil {
 		return err
 	}
 	foldContext := context.WithoutCancel(ctx)
@@ -1590,11 +1640,11 @@ func (s *IngestionTaskService) RecordTerminal(ctx context.Context, pipelineLogID
 // ensureTerminalEvent serializes terminal writers on the run row and inserts
 // the terminal event only when one is not already present. This makes retrying
 // settlement safe after the operation status has already advanced.
-func (s *IngestionTaskService) ensureTerminalEvent(ctx context.Context, pipelineLogID, taskID, message, errorCode string) error {
-	if dao.DB == nil {
+func (s *IngestionTaskService) ensureTerminalEvent(ctx context.Context, db *gorm.DB, pipelineLogID, taskID, message, errorCode string) error {
+	if db == nil {
 		return errors.New("ingestion task: nil database")
 	}
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var run entity.PipelineOperationLog
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Take(&run, "id = ?", pipelineLogID).Error; err != nil {
@@ -1785,13 +1835,17 @@ func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context,
 	}
 }
 
-func (*IngestionTaskService) SettleImageUploads(ctx context.Context, task *entity.IngestionTask) error {
+func (s *IngestionTaskService) SettleImageUploads(ctx context.Context, task *entity.IngestionTask) error {
+	return s.settleImageUploads(ctx, dao.DB, task)
+}
+
+func (*IngestionTaskService) settleImageUploads(ctx context.Context, db *gorm.DB, task *entity.IngestionTask) error {
 	run := component.NewImageUploadRun(task, chunkcache.Client())
 	return run.Settle(ctx, func(refs []entity.ImageRefOwner) error {
-		if dao.DB == nil {
+		if db == nil {
 			return errors.New("chunk image cleanup requires the dataset database")
 		}
-		tenantID, err := dao.GetTenantIDByKBID(ctx, dao.DB, task.DatasetID)
+		tenantID, err := dao.GetTenantIDByKBID(ctx, db, task.DatasetID)
 		if err != nil {
 			return err
 		}

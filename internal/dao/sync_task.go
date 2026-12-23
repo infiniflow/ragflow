@@ -83,6 +83,16 @@ func (d *SyncTaskDAO) DB() *gorm.DB {
 	return d.db
 }
 
+// LastPollScope returns the selection covered by the most recent successful sync.
+func (d *SyncTaskDAO) LastPollScope(ctx context.Context, connectorID, kbID string) (string, error) {
+	var last entity.SyncLogs
+	err := d.db.WithContext(ctx).Select("poll_scope").Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, TaskTypeSync, SyncStatusDone).Order("update_time DESC").Take(&last).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return last.PollScope, err
+}
+
 // ListDatasetSyncTasks returns running sync tasks and the latest non-scheduled
 // sync task for each connector still linked to the dataset. Newest rows come first.
 func (d *SyncTaskDAO) ListDatasetSyncTasks(ctx context.Context, datasetID string) ([]entity.SyncLogs, error) {
