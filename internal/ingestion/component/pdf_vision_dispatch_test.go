@@ -383,6 +383,42 @@ func TestPaddleOCRRequestTimeout(t *testing.T) {
 	}
 }
 
+func TestPaddleOCRGroupRejectsOversizedPDFWithoutFailover(t *testing.T) {
+	const group = "gp-0123456789abcdef0123456789abcdef"
+	for _, provider := range []string{"PaddleOCR", "PaddleOCR.local"} {
+		t.Run(provider, func(t *testing.T) {
+			withSSRFBypass(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
+			}))
+			defer server.Close()
+			db := seedImageOCRDB(t, provider, server.URL, server.URL)
+
+			// Simulate group selection but use the real member and HTTP driver.
+			original := resolvePaddleOCRModelForDispatch
+			t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
+			resolutions := 0
+			resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+				if ref != group {
+					t.Fatalf("model reference = %q, want %q", ref, group)
+				}
+				resolutions++
+				return original(ctx, db, tenantID, "model-b")
+			}
+
+			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: group}
+			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)
+			var status *modelModule.APIStatusError
+			if !handled || !errors.As(err, &status) || status.Status != http.StatusRequestEntityTooLarge {
+				t.Errorf("expected HTTP 413 from PaddleOCR, handled=%v err=%v", handled, err)
+			}
+			if resolutions != 1 {
+				t.Errorf("group resolved %d times for a rejected PDF, want 1", resolutions)
+			}
+		})
+	}
+}
+
 func TestDispatchPaddleOCRPDFPassesResolvedTimeout(t *testing.T) {
 	t.Setenv(common.EnvPaddleOCRTimeout, "")
 	driver := &paddleOCRFakeDriver{pages: []modelModule.OCRPage{{Index: 0, Blocks: []modelModule.OCRBlock{{Text: "Body"}}}}}

@@ -109,7 +109,7 @@ func TestPaddleOCRProviderSelection(t *testing.T) {
 
 func TestPaddleOCRInvalidLayoutDoesNotUseCloudDefault(t *testing.T) {
 	db, requests := imageOCRFixture(t, "PaddleOCR", false)
-	for _, layout := range []string{"PaddleOCR.local", "missing@default@SoMark"} {
+	for _, layout := range []string{"PaddleOCR.local", "missing@default@SoMark", "instance-b"} {
 		t.Run(layout, func(t *testing.T) {
 			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: layout}
 			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)

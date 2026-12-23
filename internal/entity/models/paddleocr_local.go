@@ -158,7 +158,7 @@ func (p *PaddleOCRLocalModel) OCRFile(ctx context.Context, modelName *string, co
 			zap.String("url", url),
 			zap.Int("status", resp.StatusCode),
 			zap.String("body", errBody))
-		return nil, fmt.Errorf("local PaddleOCR failed with status %d: %s", resp.StatusCode, errBody)
+		return nil, fmt.Errorf("local PaddleOCR: %w", &APIStatusError{Status: resp.StatusCode, Body: errBody})
 	}
 
 	respBody, err := io.ReadAll(resp.Body)

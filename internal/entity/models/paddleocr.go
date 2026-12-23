@@ -220,7 +220,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 			zap.String("url", url),
 			zap.Int("status", resp.StatusCode),
 			zap.String("body", errBody))
-		return nil, fmt.Errorf("submit job failed: %s", errBody)
+		return nil, fmt.Errorf("submit job failed: %w", &APIStatusError{Status: resp.StatusCode, Body: errBody})
 	}
 	respBody, _ := io.ReadAll(resp.Body)
 

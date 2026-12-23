@@ -1733,9 +1733,7 @@ func dispatchPaddleOCRPdf(
 	setup schema.ParserSetup,
 	modelID string,
 ) (parser.ParseResult, error) {
-	// Group failover: resolution and timeout setup run once per attempt and
-	// their errors are terminal; only the OCRFile invocation failure flips a
-	// gp- reference's current member inactive and replays once.
+	// Resolve each member separately. A rejected PDF must not retire the member.
 	type paddleOCRTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1770,7 +1768,7 @@ func dispatchPaddleOCRPdf(
 			}
 			result = parser.OCRPDFResult(ctx, "PaddleOCR", filename, binary, resp)
 			return nil
-		}, func(t *paddleOCRTarget) string { return t.modelID }, nil)
+		}, func(t *paddleOCRTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
