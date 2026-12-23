@@ -77,22 +77,18 @@ var (
 	errOCRResponseTerminal = errors.New("OCR response handling failed terminally")
 )
 
-// ocrFailoverCanRetry excludes accepted-task polling timeouts and
-// document-property failures from the flip-and-retry decision. Per-member
-// timeouts (inner contexts: mineruStreamParse, cloudCtx, ParseMinerUV1) are
-// NOT excluded - a hung member must still fail over; caller cancellation on
-// the outer context is handled by InvokeWithGroupFailover's ctx.Err() guard.
+// ocrFailoverCanRetry excludes document errors and tasks that cannot safely
+// be submitted again. A timeout alone can still indicate a hung member.
+// InvokeWithGroupFailover checks cancellation of the outer context.
 func ocrFailoverCanRetry(err error) bool {
 	if err == nil {
 		return false
 	}
-	// A rejected request (payload too large, unsupported parameter, HTTP 4xx
-	// other than the transient 408/429) would fail identically on any member,
-	// so it must not flip one inactive.
 	if modelModule.IsRequestRejected(err) {
 		return false
 	}
-	return !errors.Is(err, errOCRTaskPollTimeout) &&
+	return !errors.Is(err, modelModule.ErrPaddleOCRNoReplay) &&
+		!errors.Is(err, errOCRTaskPollTimeout) &&
 		!errors.Is(err, errMonkeyOCRNoTextualLayouts) &&
 		!errors.Is(err, errOCRResultNoText) &&
 		!errors.Is(err, errOCRResponseTerminal)

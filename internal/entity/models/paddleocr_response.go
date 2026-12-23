@@ -94,6 +94,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	}
 	response := &OCRFileResponse{}
 	var text strings.Builder
+	var firstFailedEntry string
 	nextPage := 0
 	pageIdentityKnown := true
 	for i, entry := range entries {
@@ -122,6 +123,9 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 			}
 			if entry.ErrorCode != 0 {
 				warning += fmt.Sprintf(": errorCode %d: %s", entry.ErrorCode, entry.ErrorMsg)
+				if firstFailedEntry == "" {
+					firstFailedEntry = warning
+				}
 			} else {
 				warning += ": contains no pages"
 			}
@@ -140,6 +144,9 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	}
 	content := strings.TrimSpace(text.String())
 	if content == "" && !hasOCRMediaBlocks(response.Pages) {
+		if firstFailedEntry != "" {
+			return nil, fmt.Errorf("%w: paddleocr result: no usable text; %s", ErrPaddleOCRNoReplay, firstFailedEntry)
+		}
 		if len(response.Warnings) > 0 {
 			return nil, fmt.Errorf("paddleocr result: no usable text; %s", response.Warnings[0])
 		}

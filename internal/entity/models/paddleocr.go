@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -31,6 +32,10 @@ import (
 
 	"go.uber.org/zap"
 )
+
+// ErrPaddleOCRNoReplay marks an accepted job or a failed document result.
+// Switching members would submit the document again.
+var ErrPaddleOCRNoReplay = errors.New("PaddleOCR request must not be replayed")
 
 type PaddleOCRModel struct {
 	baseModel BaseModel
@@ -243,6 +248,15 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		zap.String("url", url),
 		zap.String("job_id", jobId))
 
+	// Once the provider issues a job ID, losing the result does not cancel the job.
+	result, err := p.awaitJob(ctx, apiConfig, url, jobId)
+	if err != nil && !errors.Is(err, ErrPaddleOCRNoReplay) {
+		return nil, fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
+	}
+	return result, err
+}
+
+func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url, jobId string) (*OCRFileResponse, error) {
 	pollUrl := fmt.Sprintf("%s/%s", url, jobId)
 	var jsonlUrl string
 

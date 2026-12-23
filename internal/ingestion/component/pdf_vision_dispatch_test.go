@@ -32,6 +32,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -383,18 +384,57 @@ func TestPaddleOCRRequestTimeout(t *testing.T) {
 	}
 }
 
-func TestPaddleOCRGroupRejectsOversizedPDFWithoutFailover(t *testing.T) {
-	const group = "gp-0123456789abcdef0123456789abcdef"
+func TestPaddleOCRSubmissionUnavailableCanRetry(t *testing.T) {
 	for _, provider := range []string{"PaddleOCR", "PaddleOCR.local"} {
 		t.Run(provider, func(t *testing.T) {
+			db, _ := imageOCRFixture(t, provider, true)
+			_, err := dispatchPaddleOCRPdf(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", nil, "model-b")
+			var status *modelModule.APIStatusError
+			if !errors.As(err, &status) || status.Status != http.StatusServiceUnavailable || !ocrFailoverCanRetry(err) {
+				t.Fatalf("expected a retryable submission HTTP 503, got %v", err)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
+	const group = "gp-0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name, provider string
+		accepted       bool
+		status         int
+		body, wantErr  string
+	}{
+		{"cloud oversized", "PaddleOCR", false, 413, "file too large", "file too large"},
+		{"local oversized", "PaddleOCR.local", false, 413, "file too large", "file too large"},
+		{"local failed entry", "PaddleOCR.local", false, 200, `[{},{"errorCode":1001,"errorMsg":"page failed"}]`, "page failed"},
+		{"poll unavailable", "PaddleOCR", true, 503, "unavailable", "unavailable"},
+		{"poll interrupted", "PaddleOCR", true, 0, "", "failed to poll job status"},
+		{"poll timeout", "PaddleOCR", true, 200, `{"data":{"state":"running"}}`, "deadline exceeded"},
+		{"job failed", "PaddleOCR", true, 200, `{"data":{"state":"failed","errorMsg":"bad document"}}`, "bad document"},
+		{"missing result", "PaddleOCR", true, 200, `{"data":{"state":"done"}}`, "jsonl url is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			withSSRFBypass(t)
+			var uploads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
+				if r.Method == http.MethodPost {
+					uploads.Add(1)
+					if tc.accepted {
+						_, _ = io.WriteString(w, `{"data":{"jobId":"accepted"}}`)
+						return
+					}
+				}
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			db := seedImageOCRDB(t, provider, server.URL, server.URL)
+			db := seedImageOCRDB(t, tc.provider, server.URL, server.URL)
 
-			// Simulate group selection but use the real member and HTTP driver.
+			// A second resolution must be able to select a different member.
 			original := resolvePaddleOCRModelForDispatch
 			t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
 			resolutions := 0
@@ -403,17 +443,26 @@ func TestPaddleOCRGroupRejectsOversizedPDFWithoutFailover(t *testing.T) {
 					t.Fatalf("model reference = %q, want %q", ref, group)
 				}
 				resolutions++
+				if resolutions == 1 {
+					return original(ctx, db, tenantID, "model-a")
+				}
 				return original(ctx, db, tenantID, "model-b")
 			}
 
-			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: group}
+			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: group, "paddleocr_timeout": "1s"}
 			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)
-			var status *modelModule.APIStatusError
-			if !handled || !errors.As(err, &status) || status.Status != http.StatusRequestEntityTooLarge {
-				t.Errorf("expected HTTP 413 from PaddleOCR, handled=%v err=%v", handled, err)
+			if !handled || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("expected %q from PaddleOCR, handled=%v err=%v", tc.wantErr, handled, err)
 			}
-			if resolutions != 1 {
-				t.Errorf("group resolved %d times for a rejected PDF, want 1", resolutions)
+			var status *modelModule.APIStatusError
+			if tc.status == http.StatusRequestEntityTooLarge && (!errors.As(err, &status) || status.Status != tc.status) {
+				t.Errorf("expected HTTP 413 from PaddleOCR, got %v", err)
+			}
+			if tc.name == "poll timeout" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("lost polling deadline error: %v", err)
+			}
+			if resolutions != 1 || uploads.Load() != 1 {
+				t.Errorf("group resolutions = %d, uploads = %d, want one of each", resolutions, uploads.Load())
 			}
 		})
 	}
