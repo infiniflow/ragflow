@@ -156,6 +156,11 @@ func WritePDF(content string, opts PDFOptions) ([]byte, error) {
 		}
 		for _, line := range splitLines(block.text) {
 			if line == "" {
+				if bodyY > bodyTop && bodyY+lineHeight > bodyBottom {
+					if err := newPage(); err != nil {
+						return nil, err
+					}
+				}
 				bodyY += lineHeight
 				continue
 			}

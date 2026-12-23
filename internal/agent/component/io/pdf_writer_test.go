@@ -478,6 +478,33 @@ func TestWritePDF_RowTallerThanPage(t *testing.T) {
 	}
 }
 
+// TestWritePDF_BlankLinesPaginate: blank lines from breaks go on to the next
+// page like lines with text, so none of them is lost.
+func TestWritePDF_BlankLinesPaginate(t *testing.T) {
+	requirePDFLatinFont(t)
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext not available")
+	}
+
+	out, err := WritePDF("one"+strings.Repeat("<br>", 100)+"two", PDFOptions{})
+	if err != nil {
+		t.Fatalf("WritePDF: %v", err)
+	}
+	pdfPath := filepath.Join(t.TempDir(), "blank-lines.pdf")
+	if err := os.WriteFile(pdfPath, out, 0o600); err != nil {
+		t.Fatalf("WriteFile pdf: %v", err)
+	}
+	extracted, err := exec.Command("pdftotext", pdfPath, "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("pdftotext: %v: %s", err, extracted)
+	}
+	// 38 lines fit on a page, so line 101 is on the third.
+	pages := strings.Split(strings.TrimSuffix(string(extracted), "\f"), "\f")
+	if len(pages) != 3 || !strings.Contains(pages[0], "one") || !strings.Contains(pages[2], "two") {
+		t.Fatalf("pages = %q, want one on page 1 and two on page 3", pages)
+	}
+}
+
 func TestResolvePDFLatinFontPathHonorsEnv(t *testing.T) {
 	dir := t.TempDir()
 	fontPath := filepath.Join(dir, "custom.ttf")
