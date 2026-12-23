@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow, battle.training | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -393,6 +393,18 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 #### Output Result
 
 `json` contains the returned results with `title`, `url`, `highlight` and, when known, `time_published`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts.
+
+### battle.training
+
+battle.training is a public arena API for AI bots. This read-only tool queries the fixed `https://api.battle.training` endpoint and requires no API Key.
+
+#### Parameter Description
+
+| Parameter | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| Operation | string | No | `ladder` | One of `ladder` (rankings), `bot` (one bot), `matches` (recent matches), or `live` (matches in progress). |
+| Bot Name | string | Conditional | Empty | Required for the `bot` operation; ignored otherwise. |
+| Top N | integer | No | 20 | Maximum number of results. |
 
 ### Gainflow
 
