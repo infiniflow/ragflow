@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,10 @@ func TestInsertChunks_WritesIngestionShape(t *testing.T) {
 	// input kb_id ("producer-kb-1") is intentionally DISTINCT from datasetID
 	// ("kb-1") so the test actually exercises the override rather than passing
 	// through an already-equal value.
+	vec := []float64{0.25, -0.5}
+	wantVec := slices.Clone(vec)
 	chunk := map[string]interface{}{
+		"q_2_vec":              vec,
 		"doc_id":               "doc-1",
 		"id":                   "chunk-1",
 		"kb_id":                "producer-kb-1",
@@ -106,6 +110,10 @@ func TestInsertChunks_WritesIngestionShape(t *testing.T) {
 		t.Fatalf("unmarshal doc line: %v", err)
 	}
 
+	assertStoredField(t, doc, "q_2_vec", []any{wantVec[0], wantVec[1]})
+	if !slices.Equal(vec, wantVec) {
+		t.Fatalf("InsertChunks changed the input vector: %v", vec)
+	}
 	assertStoredField(t, doc, "docnm_kwd", "sample.md")
 	assertStoredField(t, doc, "content_with_weight", "hello world")
 	assertStoredField(t, doc, "create_timestamp_flt", float64(123.0))
