@@ -972,56 +972,21 @@ func TestTokenChunkerRejectsNegativeTableHeaderRows(t *testing.T) {
 	}
 }
 
-func TestTokenChunkerCRLFProjectsFigureOffsetsAndCustomBoundaries(t *testing.T) {
-	t.Run("figure offset stays on preceding piece after CRLF normalization", func(t *testing.T) {
-		ctx := imageReferenceContext(t)
-		c, err := NewTokenChunker(map[string]any{
-			"chunk_token_size":      512,
-			"delimiters":            []string{"`#`"},
-			schema.ImageStrategyKey: schema.ImageReferences,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{
-			"name":          "fig.docx",
-			"output_format": "json",
-			"json": []map[string]any{
-				{"text": "A\r\n#B", "doc_type_kwd": "text"},
-				{"doc_type_kwd": "image", "image": pngBase64, "text_offset": 3},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows := outputChunks(t, out)
-		if want := []string{"A", "B"}; !reflect.DeepEqual(chunkTexts(rows), want) {
-			t.Fatalf("texts = %q, want %q", chunkTexts(rows), want)
-		}
-		if refs0 := entity.StoredChunkImageRefs(rows[0]); len(refs0) != 1 {
-			t.Fatalf("expected figure attached to chunk 0 (A), got chunk0=%v chunk1=%v", refs0, entity.StoredChunkImageRefs(rows[1]))
-		}
-		if refs1 := entity.StoredChunkImageRefs(rows[1]); len(refs1) != 0 {
-			t.Fatalf("figure leaked onto chunk 1 (B): %v", refs1)
-		}
+func TestTokenChunkerCRLFCustomDelimiterBoundary(t *testing.T) {
+	chunks := invokeTokenChunks(t, map[string]any{
+		"chunk_token_size": 512,
+		"delimiters":       []string{"`A\nB`"},
+	}, map[string]any{
+		"name":          "records.txt",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "first", "doc_type_kwd": "text"},
+			{"text": "A\r\nBsecond", "doc_type_kwd": "text"},
+		},
 	})
-
-	t.Run("custom delimiter containing newline detects CRLF item boundary", func(t *testing.T) {
-		chunks := invokeTokenChunks(t, map[string]any{
-			"chunk_token_size": 512,
-			"delimiters":       []string{"`A\nB`"},
-		}, map[string]any{
-			"name":          "records.txt",
-			"output_format": "json",
-			"json": []map[string]any{
-				{"text": "first", "doc_type_kwd": "text"},
-				{"text": "A\r\nBsecond", "doc_type_kwd": "text"},
-			},
-		})
-		if want := []string{"first", "second"}; !reflect.DeepEqual(chunkTexts(chunks), want) {
-			t.Fatalf("texts = %q, want %q", chunkTexts(chunks), want)
-		}
-	})
+	if want := []string{"first", "second"}; !reflect.DeepEqual(chunkTexts(chunks), want) {
+		t.Fatalf("texts = %q, want %q", chunkTexts(chunks), want)
+	}
 }
 
 func TestTokenChunkerNamedSheetTableUsesSpreadsheetPositionSlicing(t *testing.T) {
@@ -1056,17 +1021,36 @@ func TestTokenChunkerNamedSheetTableUsesSpreadsheetPositionSlicing(t *testing.T)
 	if len(chunks) < 2 {
 		t.Fatalf("chunks = %d, want >= 2", len(chunks))
 	}
+	rowLabels := []struct {
+		marker string
+		tuple  []float64
+	}{
+		{"<td>r1</td>", positions[1]},
+		{"<td>r2</td>", positions[2]},
+		{"<td>r3</td>", positions[3]},
+	}
+	seenRows := 0
 	for i, ck := range chunks {
-		pos := decodeChunkMatrix(t, ck["positions"])
-		if len(pos) < 2 {
-			t.Fatalf("chunk[%d] positions = %v, want spreadsheet preview rows", i, pos)
-		}
-		// Spreadsheet column bounds [1, 2] must stay intact (not sliced as PDF bbox).
-		for _, row := range pos {
-			if row[3] != 1 || row[4] != 2 {
-				t.Fatalf("chunk[%d] corrupted spreadsheet row tuple %v", i, row)
+		txt, _ := ck["text"].(string)
+		var dataTuples [][]float64
+		for _, rl := range rowLabels {
+			if strings.Contains(txt, rl.marker) {
+				dataTuples = append(dataTuples, rl.tuple)
 			}
 		}
+		if len(dataTuples) == 0 {
+			t.Fatalf("chunk[%d] contains no expected data rows: %q", i, txt)
+		}
+		seenRows += len(dataTuples)
+		// Preview order places the first data row first, followed by the
+		// replicated header row, then any remaining data rows in this part.
+		want := append([][]float64{dataTuples[0], positions[0]}, dataTuples[1:]...)
+		if got := decodeChunkMatrix(t, ck["positions"]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("chunk[%d] positions = %v, want %v", i, got, want)
+		}
+	}
+	if seenRows != len(rowLabels) {
+		t.Fatalf("seen %d data rows across split parts, want %d", seenRows, len(rowLabels))
 	}
 }
 

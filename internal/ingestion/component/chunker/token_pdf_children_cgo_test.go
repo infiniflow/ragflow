@@ -22,11 +22,14 @@ import (
 	"bytes"
 	"image/color"
 	"image/png"
+	"reflect"
 	"testing"
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/storage"
 )
@@ -135,5 +138,38 @@ func TestTokenPDFChildrenPreviews(t *testing.T) {
 		if h >= cfg.Height {
 			t.Errorf("child %d preview height = %d, want smaller than unsplit height %d", i, h, cfg.Height)
 		}
+	}
+}
+
+func TestTokenChunkerCRLFFigureOffsetProjection(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	c, err := NewTokenChunker(map[string]any{
+		"chunk_token_size":      512,
+		"delimiters":            []string{"`#`"},
+		schema.ImageStrategyKey: schema.ImageReferences,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{
+		"name":          "fig.docx",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "A\r\n#B", "doc_type_kwd": "text"},
+			{"doc_type_kwd": "image", "image": pngBase64, "text_offset": 3},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := outputChunks(t, out)
+	if want := []string{"A", "B"}; !reflect.DeepEqual(chunkTexts(rows), want) {
+		t.Fatalf("texts = %q, want %q", chunkTexts(rows), want)
+	}
+	if refs0 := entity.StoredChunkImageRefs(rows[0]); len(refs0) != 1 {
+		t.Fatalf("expected figure attached to chunk 0 (A), got chunk0=%v chunk1=%v", refs0, entity.StoredChunkImageRefs(rows[1]))
+	}
+	if refs1 := entity.StoredChunkImageRefs(rows[1]); len(refs1) != 0 {
+		t.Fatalf("figure leaked onto chunk 1 (B): %v", refs1)
 	}
 }
