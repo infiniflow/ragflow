@@ -159,3 +159,141 @@ func TestFailover_ShouldFailoverSkipsSecondary(t *testing.T) {
 	}
 	_ = fmt.Sprintf("%v", err)
 }
+
+func TestFailover_GetFailoverModel_Generate(t *testing.T) {
+	primary := &alwaysFailModel{}
+	staticFallback := &mockModel{}
+	staticFallback.addResp("static")
+	dynamicFallback := &mockModel{}
+	dynamicFallback.addResp("dynamic")
+
+	called := false
+	cfg := &FailoverConfig[*schema.Message]{
+		Models: []Model[*schema.Message]{staticFallback},
+		GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+			called = true
+			return dynamicFallback
+		},
+	}
+	model := newFailoverModel([]Model[*schema.Message]{primary, staticFallback}, cfg)
+
+	resp, err := model.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if !called {
+		t.Fatal("expected GetFailoverModel to be called")
+	}
+	if resp.Content != "dynamic" {
+		t.Errorf("content = %q, want %q", resp.Content, "dynamic")
+	}
+}
+
+func TestFailover_GetFailoverModel_Stream(t *testing.T) {
+	primary := &alwaysFailModel{}
+	staticFallback := &mockModel{}
+	staticFallback.addResp("static")
+	dynamicFallback := &mockModel{}
+	dynamicFallback.addResp("dynamic stream")
+
+	called := false
+	cfg := &FailoverConfig[*schema.Message]{
+		Models: []Model[*schema.Message]{staticFallback},
+		GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+			called = true
+			return dynamicFallback
+		},
+	}
+	model := newFailoverModel([]Model[*schema.Message]{primary, staticFallback}, cfg)
+
+	sr, err := model.Stream(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	defer sr.Close()
+	if !called {
+		t.Fatal("expected GetFailoverModel to be called")
+	}
+	msg, err := sr.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	if msg.Content != "dynamic stream" {
+		t.Errorf("content = %q, want %q", msg.Content, "dynamic stream")
+	}
+}
+
+func TestFailover_GetFailoverModel_PrimaryOnly(t *testing.T) {
+	primary := &alwaysFailModel{}
+	dynamicFallback := &mockModel{}
+	dynamicFallback.addResp("dynamic only")
+
+	cfg := &FailoverConfig[*schema.Message]{
+		GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+			return dynamicFallback
+		},
+	}
+	model := newFailoverModel([]Model[*schema.Message]{primary}, cfg)
+
+	resp, err := model.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if resp.Content != "dynamic only" {
+		t.Errorf("content = %q, want %q", resp.Content, "dynamic only")
+	}
+}
+
+func TestFailover_GetFailoverModel_ReturnsNilFallsBackToStatic(t *testing.T) {
+	primary := &alwaysFailModel{}
+	staticFallback := &mockModel{}
+	staticFallback.addResp("static fallback")
+
+	called := false
+	cfg := &FailoverConfig[*schema.Message]{
+		Models: []Model[*schema.Message]{staticFallback},
+		GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+			called = true
+			return nil
+		},
+	}
+	model := newFailoverModel([]Model[*schema.Message]{primary, staticFallback}, cfg)
+
+	resp, err := model.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if !called {
+		t.Fatal("expected GetFailoverModel to be called")
+	}
+	if resp.Content != "static fallback" {
+		t.Errorf("content = %q, want %q", resp.Content, "static fallback")
+	}
+}
+
+func TestFailover_GetFailoverModel_SkippedWhenShouldFailoverFalse(t *testing.T) {
+	primary := &alwaysFailModel{}
+	staticFallback := &mockModel{}
+	staticFallback.addResp("static")
+	dynamicCalled := false
+
+	cfg := &FailoverConfig[*schema.Message]{
+		Models: []Model[*schema.Message]{staticFallback},
+		ShouldFailover: func(ctx context.Context, err error) bool {
+			return false
+		},
+		GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+			dynamicCalled = true
+			return staticFallback
+		},
+	}
+	model := newFailoverModel([]Model[*schema.Message]{primary, staticFallback}, cfg)
+
+	_, err := model.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err == nil {
+		t.Fatal("expected error when ShouldFailover returns false")
+	}
+	if dynamicCalled {
+		t.Fatal("GetFailoverModel must not be called when ShouldFailover returns false")
+	}
+}

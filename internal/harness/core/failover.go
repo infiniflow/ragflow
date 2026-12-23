@@ -56,12 +56,31 @@ func newFailoverModel[M MessageType](models []Model[M], cfg *FailoverConfig[M]) 
 	}
 }
 
+func (m *failoverModel[M]) selectFailoverModel(ctx context.Context, lastErr error, static Model[M]) (Model[M], error) {
+	if m.shouldFailover != nil && !m.shouldFailover(ctx, lastErr) {
+		return nil, fmt.Errorf("failover skipped: %w", lastErr)
+	}
+	if m.getFailoverModel != nil {
+		if dynamic := m.getFailoverModel(ctx, lastErr); dynamic != nil {
+			return dynamic, nil
+		}
+	}
+	return static, nil
+}
+
 func (m *failoverModel[M]) Generate(ctx context.Context, input []M, opts ...ModelOption) (M, error) {
+	var zero M
+	if len(m.models) == 0 {
+		return zero, fmt.Errorf("no models configured for failover")
+	}
 	var lastErr error
 	for i, model := range m.models {
-		if i > 0 && m.shouldFailover != nil && !m.shouldFailover(ctx, lastErr) {
-			var zero M
-			return zero, fmt.Errorf("failover skipped: %w", lastErr)
+		if i > 0 {
+			selected, err := m.selectFailoverModel(ctx, lastErr, model)
+			if err != nil {
+				return zero, err
+			}
+			model = selected
 		}
 		r, err := model.Generate(ctx, input, opts...)
 		if err == nil {
@@ -69,21 +88,55 @@ func (m *failoverModel[M]) Generate(ctx context.Context, input []M, opts ...Mode
 		}
 		lastErr = fmt.Errorf("model[%d]: %w", i, err)
 	}
-	var zero M
+	if len(m.models) == 1 && m.getFailoverModel != nil {
+		selected, err := m.selectFailoverModel(ctx, lastErr, nil)
+		if err != nil {
+			return zero, err
+		}
+		if selected != nil {
+			r, err := selected.Generate(ctx, input, opts...)
+			if err == nil {
+				return r, nil
+			}
+			lastErr = fmt.Errorf("failover model: %w", err)
+			return zero, fmt.Errorf("all %d models failed: %w", len(m.models)+1, lastErr)
+		}
+	}
 	return zero, fmt.Errorf("all %d models failed: %w", len(m.models), lastErr)
 }
 
 func (m *failoverModel[M]) Stream(ctx context.Context, input []M, opts ...ModelOption) (*schema.StreamReader[M], error) {
+	if len(m.models) == 0 {
+		return nil, fmt.Errorf("no models configured for failover")
+	}
 	var lastErr error
 	for i, model := range m.models {
-		if i > 0 && m.shouldFailover != nil && !m.shouldFailover(ctx, lastErr) {
-			return nil, fmt.Errorf("failover skipped: %w", lastErr)
+		if i > 0 {
+			selected, err := m.selectFailoverModel(ctx, lastErr, model)
+			if err != nil {
+				return nil, err
+			}
+			model = selected
 		}
 		s, err := model.Stream(ctx, input, opts...)
 		if err == nil {
 			return s, nil
 		}
 		lastErr = fmt.Errorf("model[%d]: %w", i, err)
+	}
+	if len(m.models) == 1 && m.getFailoverModel != nil {
+		selected, err := m.selectFailoverModel(ctx, lastErr, nil)
+		if err != nil {
+			return nil, err
+		}
+		if selected != nil {
+			s, err := selected.Stream(ctx, input, opts...)
+			if err == nil {
+				return s, nil
+			}
+			lastErr = fmt.Errorf("failover model: %w", err)
+			return nil, fmt.Errorf("all %d models failed to stream: %w", len(m.models)+1, lastErr)
+		}
 	}
 	return nil, fmt.Errorf("all %d models failed to stream: %w", len(m.models), lastErr)
 }
