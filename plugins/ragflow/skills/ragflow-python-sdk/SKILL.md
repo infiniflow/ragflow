@@ -81,18 +81,28 @@ Agent sessions use `rag.list_agents()` then `agent.create_session()`.
 An agent must already exist (create one in the RAGFlow UI first, or guard
 against an empty list); `list_agents()` returns `[]` when the account has
 none, and indexing `[0]` raises `IndexError`.
-`Session.ask()` yields `Message` objects without an event type, so filter on
-`content` instead. Streaming sends content deltas; join non-empty parts and
-ignore the empty final part (references may appear there). When the agent
-has thinking enabled, that join includes reasoning text before the final
-answer (the SDK drops `start_to_think`/`end_to_think` markers and does not
-expose a separate boundary):
+Agent streams yield content deltas. Check `start_to_think` and
+`end_to_think` before skipping empty messages: a boundary can arrive
+without text. To collect only the answer, skip reasoning between these
+markers. An empty final message may still carry references.
 
 ```python
 agent = rag.list_agents()[0]
 session = agent.create_session()
-parts = list(session.ask("Summarize the policy", stream=True))
-answer = "".join(part.content for part in parts if part.content)
+thinking = False
+parts = []
+for part in session.ask("Summarize the policy", stream=True):
+    if part.start_to_think:
+        thinking = True
+    if part.end_to_think:
+        thinking = False
+    if part.waiting_for_user is not None:
+        # Handle the input request separately from the answer.
+        print(part.waiting_for_user)
+        break
+    if part.content and not thinking:
+        parts.append(part.content)
+answer = "".join(parts)
 ```
 
 ## OpenAI-compatible endpoint
