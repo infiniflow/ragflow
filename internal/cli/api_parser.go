@@ -1839,6 +1839,8 @@ func (p *Parser) parseAPIAddCommands() (*Command, error) {
 		return p.parseAPIAddIngestor()
 	case TokenSyncer:
 		return p.parseAPIAddSyncer()
+	case TokenDeepDoc:
+		return p.parseAPIAddDeepDoc()
 	case TokenQuotedString:
 		return p.parseAPIAddGroupModel()
 	default:
@@ -2305,6 +2307,40 @@ func (p *Parser) parseAPIAddSyncer() (*Command, error) {
 	return cmd, nil
 }
 
+// syntax: add deepdoc 'abc' host '127.0.0.1:9333'
+func (p *Parser) parseAPIAddDeepDoc() (*Command, error) {
+	p.nextToken() // consume DEEPDOC
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	if p.curToken.Type != TokenHost {
+		return nil, fmt.Errorf("expected HOST")
+	}
+	p.nextToken()
+
+	host, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	ip, port, err := parseHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := NewCommand("api_add_deepdoc_client")
+	cmd.Params["server_name"] = serverName
+	cmd.Params["server_ip"] = ip
+	cmd.Params["server_port"] = port
+
+	return cmd, nil
+}
+
 // endregion ADD commands
 
 // region DELETE commands
@@ -2325,6 +2361,8 @@ func (p *Parser) parseAPIDeleteCommands() (*Command, error) {
 		return p.parseAPIDeleteIngestor()
 	case TokenSyncer:
 		return p.parseAPIDeleteSyncer()
+	case TokenDeepDoc:
+		return p.parseAPIDeleteDeepDoc()
 	case TokenGroup:
 		return p.parseAPIDeleteGroup()
 	case TokenQuotedString:
@@ -2449,7 +2487,7 @@ func (p *Parser) parseAPIDeleteAPI() (*Command, error) {
 	}
 	p.nextToken() // consume model name
 
-	cmd := NewCommand("api_delete_api_server")
+	cmd := NewCommand("api_delete_api_client")
 	cmd.Params["server_name"] = serverName
 
 	// Semicolon is optional
@@ -2464,7 +2502,7 @@ func (p *Parser) parseAPIDeleteAPI() (*Command, error) {
 func (p *Parser) parseAPIDeleteAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
-	cmd := NewCommand("api_delete_admin_server")
+	cmd := NewCommand("api_delete_admin_client")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -2476,7 +2514,7 @@ func (p *Parser) parseAPIDeleteAdmin() (*Command, error) {
 
 // syntax: delete ingestor 'abc'
 func (p *Parser) parseAPIDeleteIngestor() (*Command, error) {
-	p.nextToken() // consume INGESTOR_SERVER
+	p.nextToken() // consume INGESTOR
 
 	serverName, err := p.parseQuotedString()
 	if err != nil {
@@ -2497,7 +2535,7 @@ func (p *Parser) parseAPIDeleteIngestor() (*Command, error) {
 
 // syntax: delete syncer 'abc'
 func (p *Parser) parseAPIDeleteSyncer() (*Command, error) {
-	p.nextToken() // consume SYNCER_SERVER
+	p.nextToken() // consume SYNCER
 
 	serverName, err := p.parseQuotedString()
 	if err != nil {
@@ -2505,7 +2543,28 @@ func (p *Parser) parseAPIDeleteSyncer() (*Command, error) {
 	}
 	p.nextToken() // consume model name
 
-	cmd := NewCommand("api_delete_ingestor_client")
+	cmd := NewCommand("api_delete_syncer_client")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// syntax: delete deepdoc 'abc'
+func (p *Parser) parseAPIDeleteDeepDoc() (*Command, error) {
+	p.nextToken() // consume DeepDoc
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd := NewCommand("api_delete_deepdoc_client")
 	cmd.Params["server_name"] = serverName
 
 	// Semicolon is optional
