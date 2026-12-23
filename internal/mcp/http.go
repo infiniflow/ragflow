@@ -31,7 +31,8 @@ import (
 	"ragflow/internal/permission"
 )
 
-// Options selects the Python-equivalent transport and response modes.
+// Options selects the MCP HTTP transport (SSE and/or StreamableHTTP) and
+// JSONResponse modes.
 type Options struct{ SSE, StreamableHTTP, JSONResponse bool }
 
 type sseSession struct {
@@ -48,8 +49,9 @@ type Handler struct {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.handler.ServeHTTP(w, r) }
 func (h *Handler) Close() error                                     { h.cancel(); return nil }
 
-// Credential extracts Python-supported credentials without accepting arbitrary
-// Authorization schemes. Self-host mode supplies its key in the resolver.
+// Credential extracts supported Bearer or API-key header credentials without
+// accepting arbitrary Authorization schemes. Self-host mode supplies its key
+// in the resolver.
 func Credential(headers http.Header) string {
 	auth := strings.TrimSpace(headers.Get("Authorization"))
 	if len(auth) >= 7 && strings.EqualFold(auth[:7], "Bearer ") {

@@ -613,6 +613,18 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				txCode = common.CodeServerError
 				return fmt.Errorf("dataset update error. (database error): %w", err)
 			}
+			// This path writes parser_config inside its own transaction rather
+			// than through the knowledgebase DAO, so the ontology-model
+			// references the config implies are refreshed here too. Leaving
+			// them to the DAO would skip every edit made through this path, and
+			// the model library would keep counting datasets that no longer
+			// compile against the model.
+			if config, writesConfig := updates["parser_config"]; writesConfig {
+				if err = dao.ReplaceDatasetModelRefs(ctx, tx, lockedKB.ID, lockedKB.TenantID, config); err != nil {
+					txCode = common.CodeServerError
+					return fmt.Errorf("failed to index dataset compilation models: %w", err)
+				}
+			}
 		}
 
 		// A relink overwrites the bindings the version writer has to record as
@@ -711,8 +723,8 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 
 	var kbRoot entity.File
 	err = tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = ? AND name = ?",
-			kb.TenantID, root.ID, dao.DatasetFolderName).
+		Where("tenant_id = ? AND parent_id = ? AND dataset_id = ?",
+			kb.TenantID, root.ID, "").
 		Take(&kbRoot).Error
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
@@ -730,8 +742,8 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 			Where("tenant_id = ? AND parent_id = ?", kb.TenantID, kbRoot.ID)
 	}
 	var original entity.File
-	// Uploads reuse entries by tenant, parent and name, regardless of source.
-	err = entries().Where("name = ?", kb.Name).
+	// Generated folders retain their dataset identity across renames.
+	err = entries().Where("dataset_id = ?", kb.ID).
 		Take(&original).Error
 	if err != nil && !dao.IsNotFoundErr(err) {
 		return common.CodeServerError, err

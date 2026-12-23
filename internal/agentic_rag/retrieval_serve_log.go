@@ -18,7 +18,7 @@ package agentic_rag
 
 import (
 	"context"
-	"ragflow/internal/retrievalaccount"
+
 	"strings"
 	"unicode/utf8"
 
@@ -88,7 +88,7 @@ func logServedChunks(ctx context.Context, tool, query string, hits []snippetHit)
 	// never deep-read.
 	if l := servedLedgerFrom(ctx); l != nil {
 		for _, hit := range hits {
-			l.Add(query, retrievalaccount.DocNameStem(hit.chunk.DocumentName))
+			l.Add(query, DocNameStem(hit.chunk.DocumentName))
 		}
 	}
 	if len(hits) == 0 {

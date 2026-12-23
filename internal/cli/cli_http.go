@@ -326,14 +326,22 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.CommonListSyncerClients(commandCount, cmd)
 	case "admin_list_deepdoc_clients":
 		return c.CommonListDeepDocClients(commandCount, cmd)
-	case "api_add_api_server":
-		return c.AddAPIServerCommand(commandCount, cmd)
-	case "api_delete_api_server":
-		return c.DeleteAPIServerCommand(commandCount, cmd)
-	case "api_add_admin_server":
-		return nil, fmt.Errorf("cannot add admin server in admin mode")
-	case "api_delete_admin_server":
-		return nil, fmt.Errorf("cannot delete admin server in admin mode")
+	case "admin_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
+	case "admin_delete_api_client":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "admin_add_ingestor_client":
+		return c.CommonAddIngestorClient(commandCount, cmd)
+	case "admin_delete_ingestor_client":
+		return c.CommonDeleteIngestorClient(commandCount, cmd)
+	case "admin_add_syncer_client":
+		return c.CommonAddSyncerClient(commandCount, cmd)
+	case "admin_delete_syncer_client":
+		return c.CommonDeleteSyncerClient(commandCount, cmd)
+	case "admin_add_deepdoc_client":
+		return c.CommonAddDeepDocClient(commandCount, cmd)
+	case "admin_delete_deepdoc_client":
+		return c.CommonDeleteDeepDocClient(commandCount, cmd)
 	case "admin_save_config_command":
 		return c.CommonSaveServerConfigCommand(commandCount, cmd)
 	case "admin_use_api_server":
@@ -587,11 +595,11 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListEnvironmentsCommand(commandCount, cmd)
 	case "api_check_license":
 		return c.APICheckLicenseCommand(commandCount, cmd)
-	case "api_add_api_server":
-		return c.AddAPIServerCommand(commandCount, cmd)
+	case "api_add_api_client":
+		return c.CommonAddAPIClient(commandCount, cmd)
 	case "api_delete_api_server":
-		return c.DeleteAPIServerCommand(commandCount, cmd)
-	case "api_add_admin_server":
+		return c.CommonDeleteAPIClient(commandCount, cmd)
+	case "api_add_admin_client":
 		return c.AddAdminServerCommand(commandCount, cmd)
 	case "api_delete_admin_server":
 		return c.DeleteAdminServerCommand(commandCount, cmd)

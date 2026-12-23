@@ -285,27 +285,47 @@ func TestBm25Adapter_TokenizedMatchExpr(t *testing.T) {
 // the language the searched datasets were indexed with, so a Slovak dataset's
 // folded index tokens are matched by a folded query.
 func TestBm25Adapter_TokenizesWithDatasetLanguage(t *testing.T) {
-	orig := resolveDatasetsLanguage
-	t.Cleanup(func() { resolveDatasetsLanguage = orig })
-	var gotIDs []string
-	resolveDatasetsLanguage = func(_ context.Context, ids []string) string {
-		gotIDs = ids
-		return "Slovak"
-	}
-
+	ctx := bm25LanguageContext(t)
 	qt := &fakeQueryTokenizer{}
 	adapter := NewBm25Adapter(&grepFakeEngine{})
 	adapter.SetQueryBuilder(qt)
-	if _, err := adapter.SearchBm25(context.Background(), runtime.Bm25Request{
+	if _, err := adapter.SearchBm25(ctx, runtime.Bm25Request{
 		Queries:    []string{"škola"},
-		DatasetIDs: []string{"kb1"},
+		DatasetIDs: []string{"sk"},
 	}); err != nil {
 		t.Fatalf("SearchBm25: %v", err)
 	}
-	if len(gotIDs) != 1 || gotIDs[0] != "kb1" {
-		t.Fatalf("language resolved for %v, want [kb1]", gotIDs)
-	}
 	if qt.language != "Slovak" {
 		t.Fatalf("Question language = %q, want Slovak", qt.language)
+	}
+}
+
+// TestBm25TermTokens_SingleCharCJK pins that one-character terms survive the
+// two-rune minimum in every CJK script, not only in the main Han block:
+// Hangul (법), kana (ね) and Han Extension A (㐀) are whole words on their own,
+// and dropping them leaves the snippet anchored on the wrong span.
+func TestBm25TermTokens_SingleCharCJK(t *testing.T) {
+	got := bm25TermTokens([]string{"법 개정", "ね", "法", "㐀", "a 'b'"})
+	want := []string{"법", "개정", "ね", "法", "㐀"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("bm25TermTokens = %q, want %q", got, want)
+	}
+
+	content := strings.Repeat("서론 문장입니다. ", 120) + "이 조항은 법 개정 이후 적용된다." +
+		strings.Repeat(" 부록 문장입니다.", 120)
+	hits := snippetHitsFor([]runtime.RetrievalChunk{{Content: content}}, []string{"법"})
+	if len(hits) != 1 || hits[0].preview || !strings.Contains(hits[0].snippet, "법 개정") {
+		t.Fatalf("snippet for a one-syllable Korean query must be anchored on the match, got %+v", hits)
+	}
+}
+
+// TestSnippetHitsFor_SingleKanaInLongUnspacedText pins that the snippet keeps a
+// one-character kana match when the text around it has no spaces: aligning
+// the window to a word start must not scan past the match to the next space.
+func TestSnippetHitsFor_SingleKanaInLongUnspacedText(t *testing.T) {
+	content := strings.Repeat("あ", 700) + "ね。 " + strings.Repeat("い", 1300)
+	hits := snippetHitsFor([]runtime.RetrievalChunk{{Content: content}}, []string{"ね"})
+	if len(hits) != 1 || hits[0].preview || !strings.Contains(hits[0].snippet, "ね") {
+		t.Fatalf("snippet for a one-kana query must contain the match, got %+v", hits)
 	}
 }

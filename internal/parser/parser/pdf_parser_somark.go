@@ -195,8 +195,8 @@ const (
 // "keep polling until the deadline". An empty status lands here too.
 //
 // PENDING and QUEUEING (double E) are kept as defensive aliases even though
-// the documented set is WAITING/QUEUING/CONVERTING/PROCESSING: PENDING is what
-// the implementation merged in #21710 reports, and QUEUEING is a plausible
+// the documented set is WAITING/QUEUING/CONVERTING/PROCESSING: PENDING is
+// reported by some server/client deployments, and QUEUEING is a plausible
 // spelling from a proxy that rewrites the payload. Treating either as unknown
 // would turn a live task into an immediate protocol error; the deadline still
 // bounds how long an alias can keep the loop running.

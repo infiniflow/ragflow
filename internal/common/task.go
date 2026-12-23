@@ -16,6 +16,8 @@
 
 package common
 
+import "time"
+
 // Tier identifies the ingestion lane an ingestion task is published to. The
 // open-source build uses a single default lane; the enterprise build defines
 // its own lane set in a build-tagged file so the OSS tree carries no other
@@ -62,6 +64,15 @@ const (
 	// MaxManualPullMessages is the largest task batch the administrative queue
 	// pull endpoint accepts.
 	MaxManualPullMessages = 100
+	// TaskMaxDeliver is how many times the broker delivers a task message
+	// before it stops. It is the limit the durable task consumers are
+	// configured with; a consumer the broker refuses to update keeps the
+	// limit it was created with, and the lane logs that it did.
+	TaskMaxDeliver = 16
+	// TaskAckWait is how long the broker waits for a worker's acknowledgement,
+	// or for the heartbeat that renews it, before it treats the delivery as
+	// lapsed and hands the message out again.
+	TaskAckWait = 60 * time.Second
 
 	TaskTypeIngestionTask = "ingestion_task"
 	TaskTypeIngestionTest = "ingestion_test"

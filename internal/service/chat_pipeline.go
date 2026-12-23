@@ -36,7 +36,6 @@ import (
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
 	"ragflow/internal/service/file"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 	"regexp"
@@ -50,6 +49,7 @@ import (
 	"ragflow/internal/dao"
 
 	"go.uber.org/zap"
+	serviceontology "ragflow/internal/service/ontology"
 )
 
 // bindToolSession validates the same binding on the initial model and on failover.
@@ -159,10 +159,10 @@ type AsyncChatResult struct {
 	// (search_bm25_chunks, grep_chunks) was LOCATED, not retrieved, and does
 	// NOT appear here: the two sets answer different questions, and the
 	// benchmark's Recall (%) scores against this one. Same population rule as
-	// ToolCallCounts. Measured 2026-10-05: q1093 of a ten-question run
-	// reported 6 ids here while its retrieval had served 270 documents -
-	// reading this field as "what the agent saw" understates the context by an
-	// order of magnitude. ServedDocIDs is the set for that question.
+	// ToolCallCounts. Because snippet-only locators can surface orders of
+	// magnitude more documents than full-content reads, reading this field as
+	// "what the agent saw" can understate context; ServedDocIDs is the set for
+	// that question.
 	RetrievedDocIDs []string `json:"retrieved_docids,omitempty"`
 	// ServedDocIDs is every document identifier the turn's retrieval tools
 	// SURFACED: the full-content tools above PLUS the snippet-only locators
@@ -299,15 +299,7 @@ type TurnUsage struct {
 //	├───────────────────────────────────────────────────────┤
 //	│ 9. Retrieval (if hasKnowledgeParam):                  │
 //	│                                                       │
-//	│  reasoning=true?                                      │
-//	│   YES → DeepResearcher (recursive, maxDepth=3)        │
-//	│         each layer: KB → Web search → KG(use_kg)      │
-//	│         → sufficiencyCheck → multiQueriesGen → recurse│
-//	│   NO  → Standard vector retrieval                     │
-//	│         vector/hybrid search → rerank →               │
-//	│         child chunk retrieval →                       │
-//	│         Web search → KG retrieval (prepend)           │
-//	│                                                       │
+//	│    Hybrid search → rerank → child chunks → web search │
 //	│    enrichChunksWithMetadata (doc metadata)            │
 //	│    kbPrompt (build knowledge blocks)                  │
 //	├───────────────────────────────────────────────────────┤
@@ -417,8 +409,28 @@ func (s *ChatPipelineService) AsyncChat(
 	// an agentic level therefore keeps that engine when the request omits the
 	// level, and the dispatch stays ahead of the solo-chat short-circuit below so
 	// a level-selected turn is never diverted to a plain LLM answer.
+	//
+	// A dialog with neither knowledge bases nor a knowledge layer is NOT
+	// agentic-eligible. The agent resolves a citation with an explicit kb_id
+	// scope, and an empty scope drops that term from the ES query
+	// (buildBoolQueryFromCondition), which would let a cited chunk resolve out
+	// of any KB in the tenant. Falling through keeps an empty scope unreachable
+	// instead of trusting every citation path to defend itself; grep_chunks and
+	// fetchChunksByIDs each refuse an empty scope for the same reason.
+	//
+	// A bound knowledge layer is a scope in its own right, so it replaces the
+	// knowledge-base requirement: a turn with a knowledge layer has exactly one
+	// way to be answered — the agent, reading the compiled assertions before the
+	// document loop (guide mode with KBs, direct mode without). The naive
+	// pipeline never reads the knowledge layer, so letting a turn with a bound
+	// layer fall through to it would make the setting silently do nothing. Its
+	// citations are scoped to the knowledge datasets: the reference lookup starts
+	// from the conversation's datasets and falls back to the binding's when there
+	// are none, so an ontology-only turn still resolves against the chunks its
+	// assertions were compiled from.
+	ontology := serviceontology.OntologyBindingFor(kwargs, chat.PromptConfig, agenticTemplateIDFor(kwargs))
 	level := resolveReasoningLevel(kwargs, map[string]interface{}(chat.PromptConfig))
-	selectedEngine := selectAgenticEngine(level, hasKBs)
+	selectedEngine := selectAgenticEngine(level, hasKBs, ontology != nil)
 	// The engine dispatch hands the caller's identity to the engine runs below;
 	// the regular pipeline phases read it from ctx themselves.
 	userID := permission.UserIDFromContext(ctx)
@@ -509,8 +521,8 @@ func (s *ChatPipelineService) AsyncChat(
 		}
 		modelMaxTokens := 8192
 		if llmModelConfig != nil {
-			// Treat max_tokens=0 as unset (default 8192) — mirrors
-			// PR #16413 Python fix: model_extra.get("max_tokens") or 8192
+			// Treat max_tokens=0 as unset (default 8192), matching
+			// Python's `model_extra.get("max_tokens") or 8192`.
 			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
 				modelMaxTokens = mt
 			}
@@ -731,8 +743,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// template expects to be substituted.
 		//
 		// hasKnowledgeParam gates the entire RAG retrieval phase below.
-		// When true: vector / DeepResearcher / TOC / Tavily / KG retrieval
-		// populates kbinfos (from which knowledges is derived afterward).
+		// When true, retrieval populates kbinfos for the knowledge prompt.
 		// When false: skip retrieval and rely on caller-supplied
 		// kwargs["knowledge"] or LLM-only.
 		var parameters []interface{}
@@ -907,12 +918,9 @@ func (s *ChatPipelineService) AsyncChat(
 		// When hasKnowledgeParam is true, runs standard retrieval, then:
 		//   - Child chunk retrieval.
 		//   - Web search provider (if internet is enabled).
-		//   - Knowledge graph retrieval (if use_kg is enabled).
 		// Populates kbinfos (chunks + doc_aggs) and knowledges.
 		// When false, the entire block is skipped.
 		if hasKnowledgeParam {
-			// Regular RAG: native docStore retrieval, followed by the
-			// child chunk / web search / KG enhancements below.
 			searchQuestion := strings.Join(questions, " ")
 			if embModel != nil {
 				rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
@@ -1083,34 +1091,6 @@ func (s *ChatPipelineService) AsyncChat(
 					}
 				}
 			}
-
-			// Knowledge Graph retrieval
-			if useKG, _ := chat.PromptConfig["use_kg"].(bool); useKG && chatModel != nil && len(kbs) > 0 {
-				kgIDs := kbIDStrings(kbs)
-				if len(kgIDs) > 0 {
-					kgPipeline := graph.NewPipeline(engine.Get(), kgIDs, kbTenantIDStrings(kbs), searchQuestion)
-					kgPipeline.SetChatModel(chatModel)
-					if embModel != nil {
-						kgPipeline.SetEmbModel(embModel)
-					}
-					kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-					if kgErr != nil {
-						common.Warn("KG retrieval failed; falling through to vector-only",
-							zap.Error(kgErr))
-					} else if kgChunk != nil {
-						if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-							if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-								newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-								newChunks = append(newChunks, kgChunk)
-								newChunks = append(newChunks, existingChunks...)
-								kbinfos["chunks"] = newChunks
-								common.Debug("KG chunk prepended",
-									zap.Int("total_chunks", len(newChunks)))
-							}
-						}
-					}
-				}
-			}
 		}
 
 		// Enrich chunks with document metadata AFTER all retrieval adds.
@@ -1139,7 +1119,11 @@ func (s *ChatPipelineService) AsyncChat(
 		systemTemplate, _ := promptConfig["system"].(string)
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
-		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
+		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
+		// Image evidence is optional. Leave the final user turn intact even
+		// when message fitting uses a smaller window than the model limit.
+		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+tokenizer.NumTokensFromString(question+attachments))
+		knowledges = s.kbPrompt(kbinfos, budget, evidenceBudget)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", strings.Join(questions, " ")),
@@ -1253,11 +1237,7 @@ func (s *ChatPipelineService) AsyncChat(
 			if i < len(messages)-1 {
 				llmMessage["files"] = m["files"]
 			}
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = cleanCitationMarkers(contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			llmMessages = append(llmMessages, llmMessage)
 		}
 		if attachments != "" && len(llmMessages) > 0 {
@@ -1323,7 +1303,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// provider a prompt plus completion that overruns the context window.
 		citationTokens := 0
 		if prompt4citation != "" {
-			citationTokens = graph.NumTokensFromString(prompt4citation)
+			citationTokens = tokenizer.NumTokensFromString(prompt4citation)
 		}
 		if adjusted, ok, err := clampChatConfigMaxTokens(chatCfg, modelMaxTokens, usedTokenCount+citationTokens); err != nil {
 			sendResult(chatFailure(err))
@@ -1852,11 +1832,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				}
 			}
 			llmMessage := normalizeLLMMessage(m)
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = cleanCitationMarkers(contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			msg = append(msg, llmMessage)
 		}
 		// Append text attachments to the last user message (no separator).
@@ -2554,9 +2530,7 @@ func factoryFromLLMID(llmID string) string {
 // templates mandate constraint-first retrieval and multi-pass auditing, the
 // main loop alone can consume half of it and the gate then dies mid-flight —
 // every in-flight tool call fails with "context deadline exceeded" at the
-// deadline (observed on q268, where two Elasticsearch queries died at exactly
-// T+10m while the cluster was green, and the gate shipped pure narration
-// because there was no budget left to repair or even to synthesize).
+// deadline, leaving no budget to repair or even to synthesize a final answer.
 // Raised to 30 minutes on 2026-09-17 for the slow-plan experiment: with 10-minute per-call
 // budgets a single stalled call plus the audit passes can consume most of 20 minutes and
 // leave nothing for the synthesis turn.
@@ -2918,6 +2892,107 @@ func truncateForLog(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// historyMessageContent strips citation markers from a history message before
+// it reaches the model. A previous answer's markers number that turn's
+// reference, so they are removed in every spelling the answer path reads as a
+// citation: left in, the model reuses them in the new answer, where the same
+// numbers open the new turn's passages. That covers the delimited [ID:n]
+// shapes and the bare "[n]" one, which ExtractCitationMarkers accepts through
+// CitationMarkerPattern. A bare "ref12" stays, since it may be ordinary text,
+// and so do the subscripts and code of an answer about code, and a number the
+// answer never cited. Other messages only lose the ##n$$ markers.
+func historyMessageContent(role, content string) string {
+	var cited map[string]struct{}
+	if role == "assistant" {
+		// The citation context comes from the answer as it was written: the
+		// shapes that prove an index was cited are the ones stripped next.
+		cited = citedIndices(content)
+	}
+	return historyMessageText(role, content, cited)
+}
+
+// historyMessageText cleans one run of a history message against the citation
+// context of the whole message, which a content-part array spreads over its
+// parts.
+func historyMessageText(role, text string, cited map[string]struct{}) string {
+	if role == "assistant" {
+		return stripBareCitations(stripDelimitedCitations(text), cited)
+	}
+	return cleanCitationMarkers(text)
+}
+
+// historyMessageContentValue cleans a history message whose content an
+// OpenAI-compatible client may send either as a string or as the array of
+// content parts the driver passes on as it arrives. Parts are kept, with
+// their other fields: only the text of a text part is cleaned. The parts are
+// runs of one answer, so the citation context is read across all of them
+// first: an index cited in one part is cited in the message that repeats it
+// bare in another.
+func historyMessageContentValue(role string, content interface{}) interface{} {
+	typed, ok := content.([]interface{})
+	if !ok {
+		if text, isText := content.(string); isText {
+			return historyMessageContent(role, text)
+		}
+		return content
+	}
+	var cited map[string]struct{}
+	if role == "assistant" {
+		cited = make(map[string]struct{})
+		for _, part := range typed {
+			text, isText := historyPartText(part)
+			if !isText {
+				continue
+			}
+			for index := range citedIndices(text) {
+				cited[index] = struct{}{}
+			}
+		}
+	}
+	parts := make([]interface{}, len(typed))
+	for i, part := range typed {
+		parts[i] = part
+		text, isText := historyPartText(part)
+		if !isText {
+			continue
+		}
+		partMap := part.(map[string]interface{})
+		cleaned := make(map[string]interface{}, len(partMap))
+		for key, value := range partMap {
+			cleaned[key] = value
+		}
+		cleaned["text"] = historyMessageText(role, text, cited)
+		parts[i] = cleaned
+	}
+	return parts
+}
+
+// historyPartText returns the text of a content part that carries one, in the
+// shape NormalizeOpenAIMessageContent reads.
+func historyPartText(part interface{}) (string, bool) {
+	partMap, ok := part.(map[string]interface{})
+	if !ok || partMap["type"] != "text" {
+		return "", false
+	}
+	text, ok := partMap["text"].(string)
+	return text, ok
+}
+
+// resolveReferenceMetadata mirrors Python's
+// `resolve_reference_metadata_preferences` in
+// api/utils/reference_metadata_utils.py:22-62. Returns (include,
+// fields). The Python algorithm:
+//
+//	resolved = {**config["reference_metadata"], **request["reference_metadata"]}
+//	if "include_metadata" in request: resolved["include"] = ...
+//	if "metadata_fields" in request: resolved["fields"] = ...
+//	include = bool(resolved.get("include", False))
+//	fields = resolved.get("fields") → list of strings
+//
+// Config is `promptConfig["reference_metadata"]`, request is `kwargs`.
+// `kwargs` takes precedence for both `include_metadata` (legacy) and
+// `metadata_fields` (legacy), and for the entire `reference_metadata`
+// sub-dict (preferred).
 // resolveReferenceMetadata resolves reference metadata preferences and
 // returns (include, fields). Config comes from promptConfig["reference_metadata"]
 // and request overrides come from kwargs: kwargs["reference_metadata"] takes
@@ -2995,13 +3070,14 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 // kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
 // blocks until their tokens, headers included, pass 97% of maxTokens. A
 // non-positive maxTokens leaves no room for any block.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens, evidenceBudget int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
 	}
 
 	var result []string
+	var evidence [][]string
 	usedTokenCount := 0
 	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
@@ -3029,8 +3105,9 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		cnt += "\n└── Content:\n"
 		cnt += c
 		result = append(result, cnt)
-
-		usedTokenCount += graph.NumTokensFromString(cnt)
+		usedTokenCount += tokenizer.NumTokensFromString(cnt)
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
+		evidence = append(evidence, descriptions)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
@@ -3039,6 +3116,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
+	appendImageEvidence(result, evidence, min(evidenceBudget, int(float64(maxTokens)*0.97))-usedTokenCount)
 	return result
 }
 
@@ -3098,28 +3176,28 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	// Step 3: trim content to fit.
-	ll := graph.NumTokensFromString(s.stringContent(result[0]))
-	ll2 := graph.NumTokensFromString(s.stringContent(result[len(result)-1]))
+	ll := tokenizer.NumTokensFromString(s.stringContent(result[0]))
+	ll2 := tokenizer.NumTokensFromString(s.stringContent(result[len(result)-1]))
 	total := ll + ll2
 	if total <= 0 {
 		return 0, result
 	}
 
 	if len(result) == 1 {
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
 		return s.countAllTokens(result), result
 	}
 
 	if float64(ll)/float64(total) > 0.8 {
 		preservedLast := min(ll2, maxTokens)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
+		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
 		remaining := max(0, maxTokens-preservedLast)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
 	} else {
 		preservedSystem := min(ll, maxTokens)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
+		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
 		remaining := max(0, maxTokens-preservedSystem)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
+		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
 	}
 
 	return s.countAllTokens(result), result
@@ -3129,7 +3207,7 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 func (s *ChatPipelineService) countAllTokens(messages []map[string]interface{}) int {
 	total := 0
 	for _, m := range messages {
-		total += graph.NumTokensFromString(s.stringContent(m))
+		total += tokenizer.NumTokensFromString(s.stringContent(m))
 	}
 	return total
 }
@@ -3624,7 +3702,7 @@ func (s *ChatPipelineService) decorateAnswer(
 	// token-count / token-speed lines that the existing OpenAI endpoint
 	// already exposes. Total wall-clock is rounded to ms.
 	totalMs := timer.Total().Seconds() * 1000
-	tkNum := graph.NumTokensFromString(think + ans)
+	tkNum := tokenizer.NumTokensFromString(think + ans)
 
 	prompt += fmt.Sprintf("\n\n### Query:\n%s", strings.Join(questions, " "))
 
@@ -5420,9 +5498,9 @@ func completionReserve(cfg *modelModule.ChatConfig, modelMaxOutput, modelMaxToke
 func (s *ChatPipelineService) knowledgeTokenBudget(modelMaxTokens int, systemTemplate string, kwargs map[string]interface{}, quote bool, reserve int) int {
 	params := maps.Clone(kwargs)
 	delete(params, "knowledge")
-	used := graph.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
+	used := tokenizer.NumTokensFromString(s.formatPrompt(systemTemplate, params)) + reserve
 	if quote {
-		used += graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+		used += tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	}
 	insertions := max(strings.Count(systemTemplate, "{knowledge}"), 1)
 	return max(modelMaxTokens-used, 0) / insertions
@@ -5641,20 +5719,31 @@ const (
 // test cannot drift apart: the mapping below IS the contract, and a test that
 // re-derived it would pass while the production branch said something else.
 //
-// No knowledge bases means NO mode-5 engine: it resolves citations against an
+// No scope at all means NO mode-5 engine: it resolves citations against an
 // explicit kb_id scope, and an empty scope drops that term from the ES query
 // (buildBoolQueryFromCondition), letting a cited chunk resolve out of any KB in
 // the tenant. Falling through to the regular pipeline keeps the empty-scope
 // query unconstructible instead of trusting every citation path to defend
 // itself.
 //
+// A bound knowledge layer is a scope in its own right, so it replaces the
+// knowledge-base requirement: a turn with a knowledge layer and no documents
+// has exactly one way to be answered, and its citations resolve against the
+// binding's datasets (see referenceDatasets) rather than an empty kb_id term.
+// The same holds when the dialog also has KBs: the knowledge layer is read in
+// guide mode, and the naive pipeline never reads it — so a bound layer always
+// selects mode 5, regardless of the reasoning level or the KB scope.
+//
 // mode 8 is deliberately exempt from that gate: Codex is a general assistant
 // that can converse without a KB, and its MCP retrieval tools return an error on
 // a no-scope call (never an empty/default scope query). So level 8 is handled
 // BEFORE the !hasKBs return.
-func selectAgenticEngine(level int, hasKBs bool) agenticEngine {
+func selectAgenticEngine(level int, hasKBs, hasKnowledgeLayer bool) agenticEngine {
 	if level == reasoningLevelCodex {
 		return engineCodex
+	}
+	if hasKnowledgeLayer {
+		return engineAgenticRAG
 	}
 	if !hasKBs {
 		return ""

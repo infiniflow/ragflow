@@ -165,7 +165,7 @@ func TestJSONMapStringValuesRendersScalarVariables(t *testing.T) {
 		"object":  map[string]interface{}{"key": "value"},
 	}
 
-	got := jsonMapStringValues(values)
+	got := common.JSONMapStringValues(values)
 	for key, want := range map[string]string{
 		"text":    "value",
 		"count":   "123",

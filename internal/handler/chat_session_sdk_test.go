@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
@@ -45,12 +44,12 @@ func TestListChatSessionsPublicSchemaAndUserFilter(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, id := range []string{"session-a", "session-b"} {
-				if err := dao.NewChatSessionDAO().Create(t.Context(), db, &entity.ChatSession{ID: id, DialogID: "chat", UserID: sptr("user-1"), Message: json.RawMessage(`[{"role":"assistant","content":"hello"}]`)}); err != nil {
+				if err := service.NewChatSessionHistoryStore().Create(t.Context(), db, &entity.ChatSession{ID: id, DialogID: "chat", UserID: sptr("user-1"), Message: json.RawMessage(`[{"role":"assistant","content":"hello"}]`)}); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			if err := dao.NewChatSessionDAO().Create(t.Context(), db, &entity.ChatSession{ID: "session-other-user", DialogID: "chat", UserID: sptr("external-user"), Message: json.RawMessage(`[{"role":"assistant","content":"hello"}]`)}); err != nil {
+			if err := service.NewChatSessionHistoryStore().Create(t.Context(), db, &entity.ChatSession{ID: "session-other-user", DialogID: "chat", UserID: sptr("external-user"), Message: json.RawMessage(`[{"role":"assistant","content":"hello"}]`)}); err != nil {
 				t.Fatal(err)
 			}
 			c.Params = gin.Params{{Key: "chat_id", Value: "chat"}}

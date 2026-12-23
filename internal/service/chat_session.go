@@ -40,18 +40,17 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
 
 type chatSessionStore interface {
-	GetByID(ctx context.Context, db *gorm.DB, id string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error)
-	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
 	Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error
 	UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error
 	DeleteByID(ctx context.Context, db *gorm.DB, id string) error
-	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...dao.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
+	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
 	GetDialogByID(ctx context.Context, db *gorm.DB, chatID string) (*entity.Chat, error)
 }
 
@@ -102,7 +101,7 @@ type ChatSessionService struct {
 // NewChatSessionService create chat session service
 func NewChatSessionService() *ChatSessionService {
 	return &ChatSessionService{
-		chatSessionDAO:    dao.NewChatSessionDAO(),
+		chatSessionDAO:    NewChatSessionHistoryStore(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
 		pipeline:          NewChatPipelineService(),
 		modelFactory:      NewModelFactory(),
@@ -137,7 +136,7 @@ type ChatSessionPayload struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...dao.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		_, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, normalizedErr
@@ -185,7 +184,7 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessi
 }
 
 // GetSession returns one chat session after ownership validation.
-func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...dao.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
+func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...entity.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
@@ -264,7 +263,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, chatID string, r
 		}
 		name = strings.TrimSpace(nameStr)
 	}
-	name = utility.TruncateRunes(name, 255)
+	name = common.TruncateRunes(name, 255)
 
 	prologue := ""
 	if dialog.PromptConfig != nil {
@@ -319,7 +318,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 				code, normalizedErr := permissionresponse.NormalizeHidden(err)
 				return nil, "", code, normalizedErr
 			}
-			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, dao.ConversationHistoryOptions{NoHistory: true})
+			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, entity.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
@@ -515,7 +514,7 @@ func (s *ChatSessionService) UpdateSession(ctx context.Context, chatID, sessionI
 		if !ok || strings.TrimSpace(nameStr) == "" {
 			return nil, common.CodeDataError, errors.New("`name` can not be empty")
 		}
-		req["name"] = utility.TruncateRunes(strings.TrimSpace(nameStr), 255)
+		req["name"] = common.TruncateRunes(strings.TrimSpace(nameStr), 255)
 	}
 
 	updateFields := make(map[string]interface{})
@@ -1005,8 +1004,8 @@ func floatValue(value interface{}) (float64, bool) {
 	return common.ToFloat(value)
 }
 
-func sessionHistoryOptions(options ...dao.ConversationHistoryOptions) dao.ConversationHistoryOptions {
-	var result dao.ConversationHistoryOptions
+func sessionHistoryOptions(options ...entity.ConversationHistoryOptions) entity.ConversationHistoryOptions {
+	var result entity.ConversationHistoryOptions
 	if len(options) > 0 {
 		result = options[0]
 	}
@@ -1015,7 +1014,7 @@ func sessionHistoryOptions(options ...dao.ConversationHistoryOptions) dao.Conver
 	return result
 }
 
-func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...dao.ConversationHistoryOptions) *ChatSessionPayload {
+func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...entity.ConversationHistoryOptions) *ChatSessionPayload {
 	var avatar *string
 	if includeAvatar {
 		value := ""
@@ -1078,9 +1077,8 @@ func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *e
 // `if len(raw) > 0 && messages == nil` checks in
 // DeleteSessionMessage / UpdateMessageFeedback fire — without it,
 // a corrupted blob silently parses to an empty slice and the
-// message-repair logic no-ops. PR review round 7 (CI red): the
-// helpers previously returned `make([]T, 0)` on parse failure,
-// so the upstream-introduced guards in a55388698 never matched.
+// message-repair logic no-ops (returning `make([]T, 0)` on parse
+// failure would prevent those guards from matching).
 func parseMessages(raw json.RawMessage) []map[string]interface{} {
 	messages := make([]map[string]interface{}, 0)
 	if len(raw) == 0 {
@@ -1211,7 +1209,7 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 
 		if sessionID != "" {
-			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, dao.ConversationHistoryOptions{NoHistory: true})
+			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, entity.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return fail(common.NewCodedError(common.CodeDataError, "Session not found!"))
 			}
@@ -1568,19 +1566,19 @@ func channelSessionName(firstQuery, channelName string) string {
 	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
 	channel := normalizeChannelSessionNameText(channelName)
 	if channel == "" {
-		return utility.TruncateRunes(query, channelSessionNameMaxRunes)
+		return common.TruncateRunes(query, channelSessionNameMaxRunes)
 	}
 
 	prefix := "(channel: " + channel + ") "
 	if query == "" {
-		return utility.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+		return common.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
 	}
 	prefixRunes := []rune(prefix)
 	if len(prefixRunes) >= channelSessionNameMaxRunes {
 		return string(prefixRunes[:channelSessionNameMaxRunes])
 	}
 	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
-		query = utility.TruncateRunes(query, room)
+		query = common.TruncateRunes(query, room)
 	}
 	return prefix + query
 }

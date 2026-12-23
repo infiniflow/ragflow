@@ -412,7 +412,7 @@ func newTaskadeAPIError(status int, body []byte) *taskadeAPIError {
 		apiErr.Message = payload.Message
 	}
 	if apiErr.Message == "" && apiErr.Code == "" {
-		apiErr.Message = truncateRunes(strings.TrimSpace(string(body)), 200)
+		apiErr.Message = common.TruncateRunes(strings.TrimSpace(string(body)), 200)
 	}
 	return apiErr
 }

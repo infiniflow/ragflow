@@ -20,6 +20,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -27,6 +28,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 func documentRESTPath(datasetID string) string { return "/datasets/" + datasetID + "/documents" }
@@ -286,6 +291,35 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 	})
 }
 
+// parserDSLDeclaresFamily reports whether a builtin pipeline DSL's Parser
+// component declares the given file family. It mirrors the server-side update
+// check (templateDeclaredFamily + parserParamsDeclaresFamily): read the Parser
+// component's params from the DSL and look up the family after flattening
+// legacy setups. It reads components directly rather than via
+// ComponentParamsDefaults, which rejects DSLs containing component names
+// outside the parser_config whitelist before we can inspect the Parser.
+func parserDSLDeclaresFamily(dslJSON []byte, family string) bool {
+	var dsl struct {
+		Components map[string]struct {
+			Obj struct {
+				Params map[string]any `json:"params"`
+			} `json:"obj"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+		return false
+	}
+	for componentID, comp := range dsl.Components {
+		if !common.IsParserComponentID(componentID) {
+			continue
+		}
+		if _, declared := schema.FlattenLegacyParserSetups(comp.Obj.Params)[family]; declared {
+			return true
+		}
+	}
+	return false
+}
+
 func TestRESTDocumentUpdatesPersistAndRejectAtomically(t *testing.T) {
 	id, docs := seedRESTDocuments(t, 2)
 	docID := docs[0]["id"].(string)
@@ -336,10 +370,16 @@ func TestRESTDocumentUpdatesPersistAndRejectAtomically(t *testing.T) {
 	for _, pipeline := range pipelines {
 		methods = append(methods, object(t, pipeline)["id"].(string))
 	}
+	textFamily := component.ParserFileFamily("txt")
 	for _, method := range methods {
-		// This document is text: registry membership alone does not mean a
-		// template supports its file family.
-		if !slices.Contains([]string{"naive", "general", "book", "laws", "one", "qa", "table", "resume", "outline", "summary", "enriched"}, method) {
+		// The document is a .txt file. Judge support from the template's own
+		// Parser family declaration, the same contract the update handler uses.
+		pipelineData := object(t, restOK(t, restCall(t, TestConfig, http.MethodGet, "/pipelines/"+method, nil, nil))["data"])
+		dslJSON, err := json.Marshal(pipelineData["dsl"])
+		if err != nil {
+			t.Fatalf("marshal %s dsl: %v", method, err)
+		}
+		if !parserDSLDeclaresFamily(dslJSON, textFamily) {
 			before := getRESTDocument(t, id, docID)
 			restCode(t, restCall(t, TestConfig, http.MethodPatch, path, apiObject{"chunk_method": method, "name": "must_not_persist.txt"}, nil), 200, 102)
 			after := getRESTDocument(t, id, docID)

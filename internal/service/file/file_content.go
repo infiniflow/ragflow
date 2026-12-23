@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io/fs"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -62,11 +61,11 @@ func (s *FileService) ReadMirroredFile(ctx context.Context, file *entity.File) (
 	// Resolve as a locator directly: the file row's source type is the
 	// connector's "<source>/<connectorID>" namespace.
 	doc := &entity.Document{SourceType: file.SourceType, SourceLocator: &locator}
-	ref, err := blobs.Resolve(ctx, nil, doc)
+	ref, err := storage.Resolve(ctx, nil, doc)
 	if err != nil {
 		return nil, common.NewCodedError(common.CodeDataError, "source file address is invalid: "+err.Error())
 	}
-	data, err := blobs.Fetch(ctx, ref)
+	data, err := storage.Fetch(ctx, ref)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, common.NewCodedError(common.CodeNotFound, "source file is no longer available")
