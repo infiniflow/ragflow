@@ -602,6 +602,33 @@ describe('clearSensitiveFields', () => {
     expect(dsl.tools[0].params.api_key).toBe('secret');
   });
 
+  it.each(['exa', 'gainflow', 'tinyfish'])(
+    'clears the %s key and the keys nested below it',
+    (tool) => {
+      const dsl = {
+        tools: [
+          {
+            tool_name: 'Agent',
+            function_name: tool,
+            params: {
+              api_key: 'secret',
+              tools: [
+                {
+                  component_name: 'TavilySearch',
+                  params: { api_key: 'nested-secret' },
+                },
+              ],
+            },
+          },
+        ],
+      };
+
+      const { params } = clearSensitiveFields(dsl).tools[0];
+      expect(params.api_key).toBe('');
+      expect(params.tools[0].params.api_key).toBe('');
+    },
+  );
+
   it('clears Gainflow keys in tool_params, including custom function names', () => {
     const dsl = {
       tools: [

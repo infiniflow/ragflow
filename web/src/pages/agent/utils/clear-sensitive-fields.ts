@@ -261,7 +261,11 @@ export function clearSensitiveFields<T>(obj: T): T {
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')
     ) {
-      return { ...value, params: { ...value.params, api_key: '' } };
+      // cloneDeepWith does not visit a returned value, so sanitize the rest here.
+      return clearSensitiveFields({
+        ...value,
+        params: { ...value.params, api_key: '' },
+      });
     }
 
     if (
