@@ -44,7 +44,9 @@ describe('desktop route table', () => {
       false,
     );
     expect(allPaths).not.toContain(Routes.CompilationTemplatesEditNext);
-    expect(allPaths).not.toContain(`${Routes.CompilationTemplatesEditNext}/:id`);
+    expect(allPaths).not.toContain(
+      `${Routes.CompilationTemplatesEditNext}/:id`,
+    );
     expect(allPaths).not.toContain(`${Routes.Pipeline}/:id`);
     expect(allPaths).not.toContain(Routes.DataflowResult);
     expect(allPaths).toContain(Routes.Datasets);
