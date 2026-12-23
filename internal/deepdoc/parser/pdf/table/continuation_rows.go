@@ -68,7 +68,7 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 	var rowComps, otherComps, cols []pdf.TSRCell
 	for _, c := range cells {
 		switch {
-		case isRowLabel(c.Label):
+		case isRowBandLabel(c.Label):
 			rowComps = append(rowComps, c)
 		default:
 			otherComps = append(otherComps, c)
@@ -169,7 +169,12 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 			}
 		}
 		if !hasTextAbove {
-			// Component covering no text: split-line or padding strip.
+			// Component covering no text: split-line or padding strip. A
+			// visible rule still marks a real boundary.
+			if hasSeparator != nil && hasSeparator(*acc, comp) {
+				merged = append(merged, comp)
+				continue
+			}
 			acc.Y1 = maxFloat(acc.Y1, comp.Y1)
 			acc.Score = maxFloat(acc.Score, comp.Score)
 			continue
@@ -222,7 +227,7 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 			}
 			above := -infFloat
 			for _, b := range cbs {
-				if b.Bottom > boundary-4*gapLimit && b.Bottom <= boundary+medH/2 {
+				if b.Bottom > boundary-4*gapLimit && b.Bottom <= boundary {
 					above = maxFloat(above, b.Bottom)
 				}
 			}
@@ -251,9 +256,17 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 	return out
 }
 
-// isRowLabel reports whether a TSR label names a table row band.
-func isRowLabel(label string) bool {
+// isRowBandLabel reports whether a TSR label names a table row band.
+//
+// The column-header and projected-row-header components are structural
+// regions that the grid builder handles separately, so they are not row bands
+// here: folding one into a data row would delete the header from the cell
+// list.
+func isRowBandLabel(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
+	if strings.HasSuffix(l, "column header") || strings.HasSuffix(l, "row header") {
+		return false
+	}
 	return strings.HasSuffix(l, " row") || strings.HasSuffix(l, " header")
 }
 

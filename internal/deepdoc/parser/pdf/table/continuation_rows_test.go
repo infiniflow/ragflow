@@ -101,9 +101,39 @@ func TestMergeContinuationRowComponents_NoColumnsUnchanged(t *testing.T) {
 func rowComponents(cells []pdf.TSRCell) []pdf.TSRCell {
 	var rows []pdf.TSRCell
 	for _, c := range cells {
-		if isRowLabel(c.Label) {
+		if isRowBandLabel(c.Label) {
 			rows = append(rows, c)
 		}
 	}
 	return rows
+}
+
+// TestMergeContinuationRowComponents_KeepsHeaderComponents pins that the
+// column-header and projected-row-header regions are not treated as row bands:
+// the grid builder consumes them separately, so folding one into a data row
+// would drop the header from the cell list.
+func TestMergeContinuationRowComponents_KeepsHeaderComponents(t *testing.T) {
+	header := pdf.TSRCell{X0: 0, Y0: 0, X1: 300, Y1: 20, Label: "table column header"}
+	projected := pdf.TSRCell{X0: 0, Y0: 20, X1: 60, Y1: 40, Label: "table projected row header"}
+	cells := append([]pdf.TSRCell{header, projected}, contCells()...)
+	boxes := []pdf.TextBox{
+		{X0: 2, X1: 98, Top: 22, Bottom: 38, Text: "United States"},
+		{X0: 102, X1: 198, Top: 22, Bottom: 38, Text: "1200.00"},
+		{X0: 202, X1: 298, Top: 22, Bottom: 38, Text: "Standard terms apply."},
+		{X0: 2, X1: 98, Top: 42, Bottom: 58, Text: "Canada"},
+		{X0: 102, X1: 198, Top: 42, Bottom: 58, Text: "1237.00"},
+		{X0: 202, X1: 298, Top: 42, Bottom: 58, Text: "No material change."},
+	}
+
+	out := MergeContinuationRowComponents(cells, boxes, nil)
+	seen := map[string]int{}
+	for _, c := range out {
+		seen[c.Label]++
+	}
+	if seen["table column header"] != 1 {
+		t.Fatalf("column header component lost: %v", seen)
+	}
+	if seen["table projected row header"] != 1 {
+		t.Fatalf("projected row header component lost: %v", seen)
+	}
 }
