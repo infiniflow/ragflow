@@ -67,7 +67,7 @@ func TestParse_ExtractsOutlinesFromEngine(t *testing.T) {
 	mockDLA := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mockDLA)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mockDLA)
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestParse_OutlinesErrorDoesNotBlockParsing(t *testing.T) {
 	mockDLA := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mockDLA)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mockDLA)
 	if err != nil {
 		t.Fatalf("Parse should not fail when Outlines() errors: %v", err)
 	}

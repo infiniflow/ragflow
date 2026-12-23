@@ -72,7 +72,7 @@ func Test1PdfColspanEndToEnd(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, analyzer)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(analyzer))
 	if err != nil {
 		t.Fatalf("Parse 1.pdf: %v", err)
 	}

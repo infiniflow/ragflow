@@ -72,7 +72,7 @@ func TestEnrichOnePageWithDeepDoc_Noop(t *testing.T) {
 
 	p := NewParser(pdf.DefaultParserConfig())
 	mock := &MockDocAnalyzer{Healthy: false}
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummyImg, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummyImg, boxes, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Error("unhealthy DeepDoc → 0 Tables")
 	}
@@ -102,7 +102,7 @@ func TestEnrichOnePageWithDeepDoc_Mock(t *testing.T) {
 	p := NewParser(pdf.DefaultParserConfig())
 	dummyImg := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummyImg, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummyImg, boxes, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 1 {
 		t.Fatalf("expected 1 pdf.TableItem, got %d", len(tables))
 	}
@@ -119,7 +119,7 @@ func TestEnrichOnePageWithDeepDoc_NoTables(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true, DLARegions: []pdf.DLARegion{}}
 	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("0 tables expected, got %d", len(tables))
 	}
@@ -135,7 +135,7 @@ func TestEnrichOnePageWithDeepDoc_NonTableRegions(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 2000))
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("non-table regions → 0 tables, got %d", len(tables))
 	}
@@ -153,7 +153,7 @@ func TestEnrichOnePageWithDeepDoc_NoOverlap(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, boxes, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("no overlap → 0 tables, got %d", len(tables))
 	}
@@ -172,7 +172,7 @@ func TestEnrichOnePageWithDeepDoc_TSRError(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, boxes, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 1 {
 		t.Fatalf("TSR failure: expected 1 pdf.TableItem with positions, got %d", len(tables))
 	}
@@ -191,7 +191,7 @@ func TestEnrichOnePageWithDeepDoc_DLAError(t *testing.T) {
 	}}
 	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("non-table DLA → 0 tables, got %d", len(tables))
 	}
@@ -249,7 +249,7 @@ func TestEnrichOnePageWithDeepDoc_InvalidRegion(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 	dummy := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), dummy, nil, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("invalid DLA region should be skipped, got %d tables", len(tables))
 	}
@@ -270,7 +270,7 @@ func TestParse_CollectsFigures(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -293,13 +293,14 @@ func TestParse_NoFigures(t *testing.T) {
 
 	eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: {{X0: 50, X1: 550, Top: 100, Bottom: 112, Text: "just text"}}}}
 	mock := &MockDocAnalyzer{
+		Healthy: true,
 		DLARegions: []pdf.DLARegion{
 			{X0: 150, Y0: 300, X1: 1500, Y1: 600, Label: "text", Confidence: 0.8},
 		},
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -315,7 +316,7 @@ func TestParse_NoDeepDoc_NoFigures(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -343,7 +344,7 @@ func TestParse_UsesOCRDetectForEmbeddedChars(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -368,7 +369,7 @@ func TestParse_FallsBackToCharsToBoxes_NoDeepDoc(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestParse_FallsBackToCharsToBoxes_EmptyOCRBoxes(t *testing.T) {
 	}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -413,7 +414,7 @@ func TestMockDocAnalyzer_DLAError_DoesNotCrash(t *testing.T) {
 		{PageNumber: 0, X0: 0, X1: 100, Top: 0, Bottom: 50, Text: "text"},
 	}
 	// enrichOnePageWithDeepDoc should return nil (not panic) on DLA error.
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), img, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), img, boxes, 0, nil, mock, pdf.DlaScale)
 	if len(tables) != 0 {
 		t.Errorf("DLA error should produce 0 tables, got %d", len(tables))
 	}
@@ -434,7 +435,7 @@ func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{PageNumber: 0, X0: 10, X1: 90, Top: 10, Bottom: 90, Text: "in table region"},
 	}
-	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), img, boxes, 0, nil, mock, NewTableBuilderFor(mock), pdf.DlaScale)
+	_, tables, _ := p.enrichOnePageWithDeepDoc(t.Context(), img, boxes, 0, nil, mock, pdf.DlaScale)
 	// DLA detects the table region → 1 pdf.TableItem is created.  TSR failure
 	// means it has no cells, but the pipeline must not panic.
 	if len(tables) != 1 {
@@ -442,6 +443,24 @@ func TestMockDocAnalyzer_TSRError_DoesNotCrash(t *testing.T) {
 	}
 	if len(tables[0].Cells) != 0 {
 		t.Errorf("TSR error: Cells should be empty, got %d", len(tables[0].Cells))
+	}
+}
+
+func TestMockDocAnalyzer_OCRDetectError_DoesNotCrash(t *testing.T) {
+	// OCRDetect failure path: processPageBoxes uses ocrDetectAndRecognize which
+	// calls doc.OCRDetect. When it fails, the page produces no usable output and
+	// the degradation is reported as an error.
+	mock := &MockDocAnalyzer{Healthy: true, OCRDetectErr: fmt.Errorf("OCR model OOM")}
+	eng := &MockEngine{
+		NumPages: 1,
+		Chars:    map[int][]pdf.TextChar{}, // empty → triggers OCR path
+	}
+	p := NewParser(pdf.DefaultParserConfig())
+	_, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
+	// A single page with no usable output reports the degradation as an error;
+	// the requirement here is no panic and that the cause is surfaced.
+	if err == nil || !strings.Contains(err.Error(), "OCR model OOM") {
+		t.Fatalf("Parse error = %v, want the OCR detect failure surfaced", err)
 	}
 }
 

@@ -52,59 +52,49 @@ type Block struct {
 	Image image.Image
 }
 
-// pageEngine adapts a decoded image to the PDFEngine interface. ExtractChars is
-// empty so the page takes the full-OCR path, and RawData is nil so the cgo
-// renderer falls back to RenderPageImage instead of rasterising PDF bytes.
-type pageEngine struct {
-	img image.Image
-}
-
-var errNoImagePage = errors.New("image page engine: no image page")
-
-func (e *pageEngine) PageCount() (int, error) { return 1, nil }
-
-func (e *pageEngine) ExtractChars(int) ([]deepdoctype.TextChar, error) { return nil, nil }
-
-func (e *pageEngine) RenderPage(int, float64) ([]byte, error) { return nil, errNoImagePage }
-
-func (e *pageEngine) RenderPageImage(page int, _ float64) (image.Image, error) {
-	if page != 0 || e.img == nil {
-		return nil, errNoImagePage
-	}
-	return e.img, nil
-}
-
-func (e *pageEngine) RawData() []byte { return nil }
-
-func (e *pageEngine) Outlines() ([]deepdoctype.Outline, error) { return nil, nil }
-
-func (e *pageEngine) Close() error { return nil }
-
-// Parse runs the image through the page pipeline and returns text and table
-// blocks in reading order. The analyzer performs OCR, layout recognition, and
-// table structure recognition.
-func Parse(ctx context.Context, img image.Image, analyzer deepdoctype.DocAnalyzer) ([]Block, error) {
+// ParseViaPageService parses an image through the unified page parser. The
+// image and an empty text layer are passed as a Go-level PageInput at DLA zoom;
+// the returned boxes and tables are converted into reading-order blocks using
+// the same table-HTML reconstruction as the PDF path.
+func ParseViaPageService(ctx context.Context, img image.Image, pageParser deepdocpdf.PageParser) ([]Block, error) {
 	if img == nil {
 		return nil, errors.New("image parse: nil image")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if analyzer == nil || !analyzer.Health() {
-		return nil, errors.New("local OCR analyzer is unavailable")
+	if pageParser == nil {
+		return nil, errors.New("image parse: page parser unavailable")
 	}
-
-	cfg := deepdoctype.DefaultParserConfig()
-	// The image is already the page render. A higher-DPI retry would reuse the
-	// same pixels while changing the page's coordinate scale.
-	cfg.Zoom = 0
-
-	result, err := deepdocpdf.NewParser(cfg).ParseRaw(ctx, &pageEngine{img: img}, analyzer)
+	// The image is already a page render at DLA scale, so the page service must
+	// interpret its boxes in that scale. Passing Zoom=1 makes the service emit
+	// pixel-space boxes that cropSection multiplies by DlaScale again, landing
+	// tables/figures at 3x their position. DlaScale keeps remote coordinates in
+	// the same PDF-point space as the in-process path. Encoding is the remote
+	// parser's job; the pipeline hands the image.Image straight through.
+	in := deepdoctype.PageInput{
+		PageNumber: 0,
+		Image:      img,
+		Zoom:       deepdoctype.DlaScale,
+		Features:   []deepdoctype.PageFeature{deepdoctype.PageFeatureOCR, deepdoctype.PageFeatureLayout},
+	}
+	res, err := pageParser.ParsePage(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	defer result.Close()
-	return blocksFromSections(img, result.Sections), nil
+	if res.Err != "" {
+		return nil, errors.New(res.Err)
+	}
+	// Use the full single-page assembly (same chain PDF pages run) so dedup,
+	// merge and figure consolidation apply. Passing raw res.Boxes lets the
+	// wrapper do the single ExtractTableAndReplace.
+	sections, err := deepdocpdf.AssemblePageSections(ctx, res.Boxes, res.Tables,
+		res.PageHeight, res.MedianH, res.MedianW, res.IsEnglish,
+		deepdoctype.DefaultParserConfig())
+	if err != nil {
+		return nil, err
+	}
+	return blocksFromSections(img, sections), nil
 }
 
 // blocksFromSections converts the page pipeline's sections into image blocks.
