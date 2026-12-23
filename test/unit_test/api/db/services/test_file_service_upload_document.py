@@ -289,6 +289,50 @@ def test_upload_document_stops_remaining_files_when_cancelled(monkeypatch):
     assert reads == []
 
 
+@pytest.mark.p2
+def test_upload_document_drops_derived_schema_keys_and_keeps_overrides(monkeypatch):
+    """Default local upload path must not copy field_map/table_column_names."""
+    kb = _target_kb()
+    kb.parser_config = {
+        "field_map": {"a": "A"},
+        "table_column_names": ["a"],
+        "chunk_token_num": 128,
+        "raptor": {"max_token": 256},
+    }
+    inserted = []
+    storage = _DummyStorage()
+
+    _stub_folder_lookups(monkeypatch)
+    monkeypatch.setattr(file_service_module.DocumentService, "get_by_id", lambda _doc_id: (False, None))
+    monkeypatch.setattr(file_service_module.DocumentService, "check_doc_health", classmethod(lambda cls, _tid, _name: None))
+    monkeypatch.setattr(file_service_module.DocumentService, "query", classmethod(lambda cls, **_kwargs: []))
+    monkeypatch.setattr(file_service_module.DocumentService, "insert", classmethod(lambda cls, doc: inserted.append(doc)))
+    monkeypatch.setattr(file_service_module, "duplicate_name", lambda _query, name, kb_id: name)
+    monkeypatch.setattr(file_service_module, "filename_type", lambda _filename: "xlsx")
+    monkeypatch.setattr(file_service_module, "thumbnail_img", lambda _name, _blob: None)
+    monkeypatch.setattr(FileService, "get_parser", classmethod(lambda cls, _filetype, _filename, _kb_parser_id: "table"))
+    monkeypatch.setattr(FileService, "add_file_from_kb", classmethod(lambda cls, _doc, _folder_id, _tenant_id: None))
+    monkeypatch.setattr(file_service_module.settings, "STORAGE_IMPL", storage)
+
+    err, files = _unwrapped_upload_document()(
+        FileService,
+        kb,
+        [_DummyUploadFile(filename="data.xlsx", doc_id="doc-new", blob=b"payload")],
+        "user-1",
+        parser_config_override={"table_column_mode": "manual", "table_column_roles": {"a": "metadata"}},
+    )
+
+    assert err == []
+    assert len(files) == 1
+    assert len(inserted) == 1
+    config = inserted[0]["parser_config"]
+    assert "field_map" not in config
+    assert "table_column_names" not in config
+    assert config["chunk_token_num"] == 128
+    assert config["table_column_mode"] == "manual"
+    assert config["table_column_roles"] == {"a": "metadata"}
+
+
 # ---------------------------------------------------------------------------
 # Helpers shared by TestValidateUrlForCrawl
 # ---------------------------------------------------------------------------

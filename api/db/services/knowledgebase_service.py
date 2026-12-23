@@ -377,6 +377,23 @@ class KnowledgebaseService(CommonService):
             return None
         return kbs[0]
 
+    # Keys the table parser derives from the columns it has seen. They are
+    # merged incrementally across documents and parse tasks, and cleared only at
+    # the dataset's reset boundary (delete_field_map).
+    PARSER_DERIVED_CONFIG_KEYS = frozenset({"field_map", "table_column_names"})
+
+    @classmethod
+    def document_parser_config(cls, parser_config):
+        """Copy a dataset parser_config for a new document, dropping derived keys.
+
+        The table parser writes field_map/table_column_names to the dataset only;
+        every reader resolves them from the dataset (see
+        rag/utils/table_es_metadata.merge_table_parser_config_from_kb). Copying
+        them into each document multiplies a large config across every row of
+        the document table without any consumer.
+        """
+        return {k: v for k, v in (parser_config or {}).items() if k not in cls.PARSER_DERIVED_CONFIG_KEYS}
+
     @classmethod
     @DB.connection_context()
     def update_parser_config(cls, id, config):
@@ -389,7 +406,9 @@ class KnowledgebaseService(CommonService):
             raise LookupError(f"dataset({id}) not found.")
 
         def dfs_update(old, new):
-            # Deep update of nested configuration
+            # Deep update of nested configuration. Derived keys are additive so
+            # one document/task does not erase columns contributed by another;
+            # delete_field_map resets both keys when the dataset is cleared.
             for k, v in new.items():
                 if k not in old:
                     old[k] = v
@@ -397,7 +416,7 @@ class KnowledgebaseService(CommonService):
                 if isinstance(v, dict) and isinstance(old[k], dict):
                     dfs_update(old[k], v)
                 elif isinstance(v, list) and isinstance(old[k], list):
-                    old[k] = list(set(old[k] + v))
+                    old[k] = list(dict.fromkeys([*old[k], *v]))
                 else:
                     old[k] = v
 
@@ -411,7 +430,8 @@ class KnowledgebaseService(CommonService):
         if not e:
             raise LookupError(f"dataset({id}) not found.")
 
-        m.parser_config.pop("field_map", None)
+        for k in cls.PARSER_DERIVED_CONFIG_KEYS:
+            m.parser_config.pop(k, None)
         cls.update_by_id(id, {"parser_config": m.parser_config})
 
     @classmethod

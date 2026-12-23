@@ -522,6 +522,10 @@ def _load_file2document_module(monkeypatch):
         def get_by_id(_kb_id):
             return False, None
 
+        @staticmethod
+        def document_parser_config(parser_config):
+            return {k: v for k, v in (parser_config or {}).items() if k not in {"field_map", "table_column_names"}}
+
     kb_service_mod.KnowledgebaseService = _StubKnowledgebaseService
     monkeypatch.setitem(sys.modules, "api.db.services.knowledgebase_service", kb_service_mod)
     services_pkg.knowledgebase_service = kb_service_mod
@@ -718,6 +722,29 @@ def test_convert_files_renames_duplicate_document_name_unit(monkeypatch):
     assert inserted_docs[0]["name"] == "file(1).txt"
     assert inserted_docs[0]["suffix"] == "txt"
     assert inserted_docs[0]["location"] == "loc"
+
+
+@pytest.mark.p2
+def test_convert_files_filters_derived_parser_config_keys_unit(monkeypatch):
+    module = _load_file2document_module(monkeypatch)
+    inserted_docs = []
+    file = _DummyFile("f1", module.FileType.DOC.value, name="data.xlsx")
+    kb = SimpleNamespace(
+        id="kb-clean",
+        parser_id="table",
+        pipeline_id="p1",
+        parser_config={"field_map": {"a": "A"}, "table_column_names": ["a"], "chunk_token_num": 128},
+    )
+
+    monkeypatch.setattr(module.FileService, "get_by_id", lambda _file_id: (True, file))
+    monkeypatch.setattr(module.KnowledgebaseService, "get_by_id", lambda _kb_id: (True, kb))
+    monkeypatch.setattr(module.File2DocumentService, "get_by_file_id", lambda _file_id: [])
+    monkeypatch.setattr(module.File2DocumentService, "insert", lambda payload: None)
+    monkeypatch.setattr(module.DocumentService, "insert", lambda payload: inserted_docs.append(payload) or SimpleNamespace(id="doc-1"))
+
+    module._convert_files(["f1"], ["kb-clean"], "user-1", "add")
+
+    assert inserted_docs[0]["parser_config"] == {"chunk_token_num": 128}
 
 
 def _load_file_api_service(monkeypatch):
