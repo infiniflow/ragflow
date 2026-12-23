@@ -529,6 +529,12 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
 	case "api_use_admin_server":
 		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "api_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "api_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "api_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	case "api_set_default_model":
 		return c.APISetDefaultModelCommand(commandCount, cmd)
 	case "api_reset_default_model":
