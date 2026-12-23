@@ -98,15 +98,16 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	response := &OCRFileResponse{}
 	var text strings.Builder
 	var firstFailedEntry string
-	identityError := func(err error) error {
-		if firstFailedEntry != "" {
-			return fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
-		}
-		return err
-	}
 	nextPage := 0
 	pageIdentityKnown := true
 	for i, entry := range entries {
+		// Page order is checked before this entry's warning is recorded.
+		identityError := func(err error) error {
+			if entry.ErrorCode != 0 || firstFailedEntry != "" {
+				return fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
+			}
+			return err
+		}
 		pages := paddleOCRPages(entry.Result, nextPage)
 		var firstIndex *int
 		if len(entry.Result.LayoutParsingResults) > 0 {
@@ -153,13 +154,14 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	}
 	content := strings.TrimSpace(text.String())
 	if content == "" && !hasOCRMediaBlocks(response.Pages) {
-		if firstFailedEntry != "" {
-			return nil, fmt.Errorf("%w: paddleocr result: no usable text; %s", ErrPaddleOCRNoReplay, firstFailedEntry)
-		}
 		if len(response.Warnings) > 0 {
-			return nil, fmt.Errorf("paddleocr result: no usable text; %s", response.Warnings[0])
+			detail := firstFailedEntry
+			if detail == "" {
+				detail = response.Warnings[0]
+			}
+			return nil, fmt.Errorf("%w: paddleocr result: no usable text; %s", ErrPaddleOCRNoReplay, detail)
 		}
-		return nil, fmt.Errorf("paddleocr result: parsed empty text")
+		return nil, fmt.Errorf("%w: paddleocr result: parsed empty text", ErrPaddleOCRNoReplay)
 	}
 	// A response that only carries media regions has no text; Text stays
 	// non-nil and empty so callers can dereference it, while Pages still feeds

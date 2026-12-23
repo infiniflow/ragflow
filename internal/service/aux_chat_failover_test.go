@@ -54,6 +54,23 @@ func TestAuxChatFailoverCanRetry(t *testing.T) {
 	}
 }
 
+func TestOCRFileFailoverCanRetry(t *testing.T) {
+	unavailable := &modelModule.APIStatusError{Status: 503}
+	accepted := fmt.Errorf("polling: %w: %w", modelModule.ErrPaddleOCRNoReplay, unavailable)
+	if ocrFileFailoverCanRetry(accepted) {
+		t.Error("an accepted OCR job must not be resubmitted")
+	}
+	if !AuxChatFailoverCanRetry(accepted) {
+		t.Error("the OCR marker must not change chat failover")
+	}
+	if !ocrFileFailoverCanRetry(unavailable) || !ocrFileFailoverCanRetry(&modelModule.APIStatusError{Status: 429}) {
+		t.Error("transient OCR submission failures should allow failover")
+	}
+	if ocrFileFailoverCanRetry(nil) || ocrFileFailoverCanRetry(&modelModule.APIStatusError{Status: 413}) {
+		t.Error("success and rejected payloads must not trigger failover")
+	}
+}
+
 func TestChatModelRefNilSafe(t *testing.T) {
 	var ref *ChatModelRef
 	if _, err := ref.Resolve(context.Background()); err == nil {
