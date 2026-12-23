@@ -172,6 +172,8 @@ type structureRow struct {
 	TemplateKind      string
 	KnowledgeGraphKwd string
 	Content           string
+	FromEntity        string
+	ToEntity          string
 }
 
 // structureReader reads a document's compiled structure rows. The production
@@ -209,7 +211,7 @@ func (engineStructureReader) ReadStructure(ctx context.Context, tenantID, kbID, 
 	req := &enginetypes.SearchRequest{
 		IndexNames:         IndexNamesFor(ctx, []string{kbID}),
 		KbIDs:              []string{kbID},
-		SelectFields:       []string{"content_with_weight", "compilation_template_kind_kwd", "type_kwd", "knowledge_graph_kwd"},
+		SelectFields:       []string{"content_with_weight", "compilation_template_kind_kwd", "type_kwd", "knowledge_graph_kwd", "from_entity_kwd", "to_entity_kwd"},
 		Filter:             map[string]interface{}{"doc_id": []string{docID}, "knowledge_graph_kwd": shapeKwds},
 		Limit:              3000,
 		IncludeUnavailable: true,
@@ -228,6 +230,8 @@ func (engineStructureReader) ReadStructure(ctx context.Context, tenantID, kbID, 
 			TemplateKind:      fmt.Sprint(row["compilation_template_kind_kwd"]),
 			KnowledgeGraphKwd: kg,
 			Content:           fmt.Sprint(row["content_with_weight"]),
+			FromEntity:        common.FirstEngineString(row["from_entity_kwd"]),
+			ToEntity:          common.FirstEngineString(row["to_entity_kwd"]),
 		}
 		rows = append(rows, sr)
 	}
@@ -315,6 +319,10 @@ func parseCompiledStructure(rows []structureRow, kinds []string) ([]map[string]a
 		case "entity":
 			entities = append(entities, graph)
 		case "relation":
+			// The compiler also persists resolved endpoints in the index
+			// columns, including for template-defined member fields.
+			graph["from_entity_kwd"] = row.FromEntity
+			graph["to_entity_kwd"] = row.ToEntity
 			relations = append(relations, graph)
 		}
 	}
@@ -345,10 +353,13 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	}
 	var rels []structureRel
 	for _, r := range rawRels {
-		pRaw, _ := r["from"].(string)
-		cRaw, _ := r["to"].(string)
-		p := strings.TrimSpace(pRaw)
-		c := strings.TrimSpace(cRaw)
+		p := structureRelationEndpoint(r, "source", "src", "from")
+		c := structureRelationEndpoint(r, "target", "tgt", "to")
+		if p == "" || c == "" {
+			// Use the stored pair together, as in the structure graph API.
+			p = structureRelationEndpoint(r, "from_entity_kwd")
+			c = structureRelationEndpoint(r, "to_entity_kwd")
+		}
 		if p == "" || c == "" || p == c {
 			continue
 		}
@@ -356,6 +367,20 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 		rels = append(rels, structureRel{from: p, to: c, relType: relType})
 	}
 	return out, rels
+}
+
+// structureRelationEndpoint reads the first usable endpoint in alias order.
+func structureRelationEndpoint(relation map[string]any, fields ...string) string {
+	for _, field := range fields {
+		value, _ := relation[field].(string)
+		value = strings.TrimSpace(value)
+		switch strings.ToLower(value) {
+		case "", "-1", "unknown", "none", "null", "nan", "n/a", "undefined", "other":
+			continue
+		}
+		return value
+	}
+	return ""
 }
 
 // queryTerms returns lowercase query terms for literal matching against node
