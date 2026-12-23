@@ -174,10 +174,10 @@ func callToolStreamableHTTP(ctx context.Context, endpoint string, headers map[st
 
 // parseCallResult decodes the tools/call response envelope.
 // The result is { "content": [ {type, ...}, ...], "isError":
-// bool }. Text content blocks are concatenated into Result.Text
-// (most agents consume a single string); the full Content
-// slice is preserved for callers that need to distinguish
-// text / image / resource blocks.
+// bool }. Text content blocks and the text of embedded text
+// resources are concatenated into Result.Text (most agents consume
+// a single string); the full Content slice is preserved for callers
+// that need to distinguish text / image / resource blocks.
 func parseCallResult(raw json.RawMessage) (*CallResult, error) {
 	if len(raw) == 0 {
 		return &CallResult{}, nil
@@ -196,16 +196,14 @@ func parseCallResult(raw json.RawMessage) (*CallResult, error) {
 		IsError:           envelope.IsError,
 	}
 	for _, block := range envelope.Content {
-		t, _ := block["type"].(string)
-		if t != "text" {
+		s, ok := blockText(block)
+		if !ok {
 			continue
 		}
-		if s, ok := block["text"].(string); ok {
-			if out.Text != "" {
-				out.Text += "\n"
-			}
-			out.Text += s
+		if out.Text != "" {
+			out.Text += "\n"
 		}
+		out.Text += s
 	}
 	if strings.TrimSpace(out.Text) == "" && len(out.StructuredContent) > 0 && string(out.StructuredContent) != "null" {
 		var buf bytes.Buffer
@@ -215,4 +213,21 @@ func parseCallResult(raw json.RawMessage) (*CallResult, error) {
 		out.Text = buf.String()
 	}
 	return out, nil
+}
+
+// blockText returns the model-facing text of one content block: a text
+// block's text, or the text of an embedded text resource (servers such as
+// github-mcp-server return file contents this way, next to a short status
+// line). Image, audio, blob and resource_link blocks have no text here.
+func blockText(block map[string]any) (string, bool) {
+	switch block["type"] {
+	case "text":
+		s, ok := block["text"].(string)
+		return s, ok
+	case "resource":
+		resource, _ := block["resource"].(map[string]any)
+		s, ok := resource["text"].(string)
+		return s, ok
+	}
+	return "", false
 }
