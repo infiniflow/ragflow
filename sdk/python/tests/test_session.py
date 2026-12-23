@@ -120,6 +120,67 @@ def test_ask_agent_non_streaming_end_to_end():
     assert answers[0].reference[0]["id"] == "chk_3"
 
 
+def test_ask_chat_posts_to_chat_completions_with_chat_id():
+    """Verify chat sessions call POST /chat/completions and send chat_id in the body."""
+    mock_rag = MockRAG()
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"code": 0, "data": {"answer": "Chat answer.", "id": "msg_chat_end_to_end", "reference": {}}}
+    mock_rag.post = MagicMock(return_value=mock_response)
+
+    session = Session(mock_rag, {"id": "sess_chat_2", "chat_id": "chat_2", "name": "Chat 2"})
+    answers = list(session.ask("Who are you?", stream=False))
+
+    assert [answer.content for answer in answers] == ["Chat answer."]
+    path, payload = mock_rag.post.call_args.args
+    assert path == "/chat/completions"
+    assert payload == {"question": "Who are you?", "stream": False, "chat_id": "chat_2", "session_id": "sess_chat_2"}
+
+
+def test_ask_chat_streaming_requests_cumulative_answers():
+    """Verify streaming chat asks /chat/completions for cumulative chunks, not deltas."""
+    frames = [
+        'data:{"code": 0, "data": {"id": "msg_1", "answer": "Hello"}}',
+        'data:{"code": 0, "data": {"id": "msg_1", "answer": "Hello world"}}',
+        'data:{"code": 0, "data": {"id": "msg_1", "answer": "Hello world", "final": true}}',
+        'data:{"code": 0, "data": true}',
+    ]
+    mock_response = MagicMock()
+    mock_response.iter_lines.return_value = frames
+    mock_rag = MockRAG()
+    mock_rag.post = MagicMock(return_value=mock_response)
+
+    session = Session(mock_rag, {"id": "sess_chat_3", "chat_id": "chat_3", "name": "Chat 3"})
+    answers = [answer.content for answer in session.ask("Who are you?", stream=True)]
+
+    assert answers == ["Hello", "Hello world", "Hello world"]
+    path, payload = mock_rag.post.call_args.args
+    assert path == "/chat/completions"
+    assert payload["legacy"] is True
+
+
+def test_ask_chat_streaming_keeps_explicit_legacy_and_native_turns():
+    """Verify an explicit legacy value and native turn requests are left as the caller sent them."""
+    mock_response = MagicMock()
+    mock_response.iter_lines.return_value = ['data:{"code": 0, "data": true}']
+    mock_response.json.return_value = {"code": 0, "data": {"answer": "Hello", "id": "msg_4"}}
+    mock_rag = MockRAG()
+    mock_rag.post = MagicMock(return_value=mock_response)
+    session = Session(mock_rag, {"id": "sess_chat_4", "chat_id": "chat_4", "name": "Chat 4"})
+
+    list(session.ask("Hi", stream=True, legacy=False))
+    assert mock_rag.post.call_args.args[1]["legacy"] is False
+
+    list(session.ask("Hi", stream=True, turn_view_version=1, client_message_id="turn-1"))
+    assert "legacy" not in mock_rag.post.call_args.args[1]
+
+    # zero or empty turn options are ordinary requests on the server, so they still stream cumulatively
+    list(session.ask("Hi", stream=True, turn_view_version=0, client_message_id="", config_version=""))
+    assert mock_rag.post.call_args.args[1]["legacy"] is True
+
+    list(session.ask("Hi", stream=False))
+    assert "legacy" not in mock_rag.post.call_args.args[1]
+
+
 def test_agent_stream_surfaces_input_request_after_text():
     rag = MockRAG()
     rag.post = MagicMock()
@@ -165,3 +226,66 @@ def test_chat_stream_still_filters_agent_input_requests():
     messages = list(session.ask("Start", stream=True))
 
     assert [msg.content for msg in messages] == ["Chat reply"]
+
+
+def _streaming_session(frames, chat_id):
+    mock_response = MagicMock()
+    mock_response.iter_lines.return_value = frames
+    mock_rag = MockRAG()
+    mock_rag.post = MagicMock(return_value=mock_response)
+    return Session(mock_rag, {"id": f"sess_{chat_id}", "chat_id": chat_id, "name": chat_id})
+
+
+def test_ask_chat_native_turn_fallback_stays_cumulative():
+    """Verify a native turn request answered as an ordinary stream still yields cumulative answers."""
+    frames = [
+        'data:{"code": 0, "data": {"id": "msg_5", "answer": "<think>", "start_to_think": true}}',
+        'data:{"code": 0, "data": {"id": "msg_5", "answer": "plan"}}',
+        'data:{"code": 0, "data": {"id": "msg_5", "answer": "</think>", "end_to_think": true}}',
+        'data:{"code": 0, "data": {"id": "msg_5", "answer": "Hello"}}',
+        'data:{"code": 0, "data": {"id": "msg_5", "answer": " world"}}',
+        'data:{"code": 0, "data": {"id": "msg_5", "answer": "Hello world [ID:0]", "final": true}}',
+        'data:{"code": 0, "data": true}',
+    ]
+    session = _streaming_session(frames, "chat_5")
+
+    answers = [answer.content for answer in session.ask("Hi", stream=True, turn_view_version=1, client_message_id="turn-5")]
+
+    assert answers == [
+        "<think>",
+        "<think>plan",
+        "<think>plan</think>",
+        "<think>plan</think>Hello",
+        "<think>plan</think>Hello world",
+        "<think>plan</think>Hello world [ID:0]",
+    ]
+    assert "legacy" not in session.rag.post.call_args.args[1]
+
+
+def test_ask_chat_native_turn_stream_is_not_merged():
+    """Verify frames of a stream the server answers as a native turn are yielded as they arrive."""
+    frames = [
+        'data:{"code": 0, "data": {"id": "msg_6", "answer": "", "turn_view_version": 1, "seq": 1, "phase": "starting"}}',
+        'data:{"code": 0, "data": {"id": "msg_6", "answer": "Hello", "seq": 2, "delta_kind": "answer"}}',
+        'data:{"code": 0, "data": {"id": "msg_6", "answer": " world", "seq": 3, "delta_kind": "answer"}}',
+        'data:{"code": 0, "data": true}',
+    ]
+    session = _streaming_session(frames, "chat_6")
+
+    answers = [answer.content for answer in session.ask("Hi", stream=True, turn_view_version=1, client_message_id="turn-6")]
+
+    assert answers == ["", "Hello", " world"]
+
+
+def test_ask_chat_fallback_final_keeps_streamed_answer_when_empty():
+    """Verify an empty final chunk in a fallback stream keeps the answer streamed so far."""
+    frames = [
+        'data:{"code": 0, "data": {"id": "msg_7", "answer": "Hello"}}',
+        'data:{"code": 0, "data": {"id": "msg_7", "answer": "", "final": true}}',
+        'data:{"code": 0, "data": true}',
+    ]
+    session = _streaming_session(frames, "chat_7")
+
+    answers = [answer.content for answer in session.ask("Hi", stream=True, turn_view_version=1, client_message_id="turn-7")]
+
+    assert answers == ["Hello", "Hello"]
