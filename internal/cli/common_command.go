@@ -2247,7 +2247,9 @@ func (c *CLI) CommonUseIngestorServerCommand(commandCount int, cmd *Command) (Re
 	var httpClient *HTTPClient
 	httpClient, ok = c.IngestorServerClientMap[serverName]
 	if !ok {
-		return nil, fmt.Errorf("ingestor server %s not found", serverName)
+		// ingestor clients are only created at startup, so a CLI started in
+		// another mode has none to switch to.
+		return nil, fmt.Errorf("ingestor server %s not found: ingestor servers are only connected at startup, start the CLI with --ingestor to use one", serverName)
 	}
 	if httpClient == nil {
 		return nil, fmt.Errorf("ingestor server %s is nil", serverName)
@@ -2286,7 +2288,9 @@ func (c *CLI) CommonUseSyncerServerCommand(commandCount int, cmd *Command) (Resp
 	var httpClient *HTTPClient
 	httpClient, ok = c.FileSyncerServerClientMap[serverName]
 	if !ok {
-		return nil, fmt.Errorf("syncer server %s not found", serverName)
+		// syncer clients are only created at startup, so a CLI started in
+		// another mode has none to switch to.
+		return nil, fmt.Errorf("syncer server %s not found: syncer servers are only connected at startup, start the CLI with --syncer to use one", serverName)
 	}
 	if httpClient == nil {
 		return nil, fmt.Errorf("syncer server %s is nil", serverName)
@@ -2325,7 +2329,10 @@ func (c *CLI) CommonUseDeepDocServerCommand(commandCount int, cmd *Command) (Res
 	var httpClient *HTTPClient
 	httpClient, ok = c.DeepDocServerClientMap[serverName]
 	if !ok {
-		return nil, fmt.Errorf("deepdoc server %s not found", serverName)
+		// deepdoc clients are only created at startup, and the interactive
+		// CLI has no deepdoc mode yet (Run rejects it), so there is none to
+		// switch to.
+		return nil, fmt.Errorf("deepdoc server %s not found: the interactive CLI does not support deepdoc mode yet", serverName)
 	}
 	if httpClient == nil {
 		return nil, fmt.Errorf("syncer server %s is nil", serverName)

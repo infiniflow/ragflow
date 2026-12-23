@@ -154,9 +154,47 @@ func TestHelpListsAcceptedCommands(t *testing.T) {
 	}
 }
 
+// TestServerModeCommandsAreDispatched checks that each command a server mode
+// parses reaches a handler in that mode's dispatcher. A type the dispatcher
+// doesn't list falls through to "would be executed with API".
+func TestServerModeCommandsAreDispatched(t *testing.T) {
+	use := []string{"USE API 'a';", "USE ADMIN 'a';", "USE INGESTOR 'a';", "USE SYNCER 'a';", "USE DEEPDOC 'a';"}
+	server := append([]string{
+		"SHOW VERSION;", "SHOW CURRENT;", "SHOW LOG LEVEL;", "SET LOG LEVEL DEBUG;", "SHOW HARDWARE;",
+		"SHOW ADMIN CLIENT;", "SHOW API CLIENT 'a';", "SHOW INGESTOR CLIENT 'a';", "SHOW SYNCER CLIENT 'a';",
+		"LIST INGESTORS;", "LIST SYNCERS;", "PING;", "LOGOUT;", "LOGIN USER 'a@example.com';",
+	}, use...)
+	for _, tc := range []struct {
+		mode       CommandLineMode
+		dispatcher string
+		stmts      []string
+	}{
+		{APIMode, "ExecuteUserCommand", use},
+		{IngestorMode, "ExecuteIngestorCommand", server},
+		{SyncerMode, "ExecuteFileSyncerCommand", server},
+	} {
+		handled := registeredCommands(t, tc.dispatcher)
+		for _, stmt := range tc.stmts {
+			cmd, err := NewParser(stmt).Parse(tc.mode)
+			if err != nil {
+				t.Errorf("%s mode: %s: %v", tc.mode, stmt, err)
+				continue
+			}
+			if !handled[cmd.Type] {
+				t.Errorf("%s mode: %s parses as %q, which %s does not handle", tc.mode, stmt, cmd.Type, tc.dispatcher)
+			}
+		}
+	}
+}
+
+func registeredUserCommands(t *testing.T) map[string]bool {
+	t.Helper()
+	return registeredCommands(t, "ExecuteUserCommand")
+}
+
 // Read the dispatcher's cases rather than duplicating its command list or
 // invoking handlers that can contact a server or change CLI state.
-func registeredUserCommands(t *testing.T) map[string]bool {
+func registeredCommands(t *testing.T, dispatcher string) map[string]bool {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "cli_http.go", nil, 0)
 	if err != nil {
@@ -164,7 +202,7 @@ func registeredUserCommands(t *testing.T) map[string]bool {
 	}
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil || fn.Name.Name != "ExecuteUserCommand" {
+		if !ok || fn.Recv == nil || fn.Name.Name != dispatcher {
 			continue
 		}
 		for _, stmt := range fn.Body.List {
@@ -185,7 +223,7 @@ func registeredUserCommands(t *testing.T) map[string]bool {
 				for _, expr := range stmt.(*ast.CaseClause).List {
 					literal, ok := expr.(*ast.BasicLit)
 					if !ok || literal.Kind != token.STRING {
-						t.Fatalf("unexpected user command case: %T", expr)
+						t.Fatalf("unexpected %s case: %T", dispatcher, expr)
 					}
 					name, err := strconv.Unquote(literal.Value)
 					if err != nil {
@@ -197,6 +235,39 @@ func registeredUserCommands(t *testing.T) map[string]bool {
 			return commands
 		}
 	}
-	t.Fatal("ExecuteUserCommand cmd.Type switch not found")
+	t.Fatalf("%s cmd.Type switch not found", dispatcher)
 	return nil
+}
+
+// A CLI started in API mode has no ingestor, syncer or deepdoc client, so
+// switching to one must fail with a hint and leave the mode unchanged. There is
+// no deepdoc mode to point to yet, so that error says so instead.
+func TestUseServerFromOtherModeExplainsStartupFlag(t *testing.T) {
+	cases := []struct {
+		command string
+		want    string
+	}{
+		{"USE INGESTOR 'default';", "start the CLI with --ingestor"},
+		{"USE SYNCER 'default';", "start the CLI with --syncer"},
+		{"USE DEEPDOC 'default';", "does not support deepdoc mode yet"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.command, func(t *testing.T) {
+			c := &CLI{Config: &CommandLineConfig{
+				CLIMode:         APIMode,
+				APIClientConfig: &APIModeConfig{CurrentAPIServer: "default"},
+			}}
+			cmd, err := NewParser(tc.command).Parse(APIMode)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.command, err)
+			}
+			_, err = c.ExecuteUserCommand(1, cmd)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got error %v, want it to contain %q", err, tc.want)
+			}
+			if c.Config.CLIMode != APIMode {
+				t.Fatalf("mode changed to %v", c.Config.CLIMode)
+			}
+		})
+	}
 }
