@@ -677,12 +677,14 @@ func renderTocDrilldown(terms []string, nodes []structureNode, rels []structureR
 	if len(kept) == 0 {
 		return renderOutline(nodes, rels)
 	}
-	// depth_of: node -> number of kept ancestors (rendering indentation).
+	// Count distinct kept ancestors for indentation, since compiled graphs can have cycles.
 	depthOf := map[string]int{}
 	for n := range keptNames {
 		d := 0
+		visited := map[string]bool{n: true}
 		cur := parents[n]
-		for cur != "" && keptNames[cur] {
+		for cur != "" && keptNames[cur] && !visited[cur] {
+			visited[cur] = true
 			d++
 			cur = parents[cur]
 		}
