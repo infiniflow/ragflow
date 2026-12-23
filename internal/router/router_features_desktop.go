@@ -32,3 +32,8 @@ func registerWorkflowRoutes(v1 *gin.RouterGroup, r *Router) {
 func registerComponentRoute(*gin.RouterGroup, *Router)    {}
 func registerConnectorRoutes(*gin.RouterGroup, *Router)   {}
 func registerChatChannelRoutes(*gin.RouterGroup, *Router) {}
+
+// Ontology model/action and ABox retrieval APIs are server-only; desktop has
+// no ontology UI and their handlers are excluded from the build.
+func registerOntologyRoutes(*gin.RouterGroup, *Router)        {}
+func registerDatasetOntologyRoutes(*gin.RouterGroup, *Router) {}
