@@ -222,6 +222,26 @@ func TestAgentMessageDeltaEmitterProcessesThinkingAndContentTogether(t *testing.
 	}
 }
 
+func TestAgentMessageDeltaEmitterKeepsDeltaRepeatingStreamedText(t *testing.T) {
+	var content strings.Builder
+	emit, finalize, _ := makeAgentMessageDeltaEmitterWithFinalizer(func(_, data string) {
+		var ev canvas.MessageEvent
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		content.WriteString(ev.Content)
+	})
+
+	emit("1", "")
+	emit("1", "")
+	emit(" apples", "")
+	finalize()
+
+	if content.String() != "11 apples" {
+		t.Fatalf("content = %q, want %q", content.String(), "11 apples")
+	}
+}
+
 func TestAgentMessageDeltaEmitterFinalizeClosesReasoning(t *testing.T) {
 	var events []canvas.MessageEvent
 	emit, finalize, _ := makeAgentMessageDeltaEmitterWithFinalizer(func(event, data string) {
