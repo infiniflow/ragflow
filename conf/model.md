@@ -188,6 +188,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **EmpirioLabs AI** | AI inference provider |
 | **FuturMix** | Multi-provider aggregator |
 | **GiteeAI** | Chinese aggregator |
+| **GMI Cloud** | GPU cloud with an OpenAI-compatible inference API at https://api.gmi-serving.com/v1 for open-weight (DeepSeek, Qwen, Kimi, GLM, MiniMax) and proprietary (Claude, GPT) models |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |
 | **GreenPT** | GLM-based models |
 | **HopBase** | Enterprise AI gateway: one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, Qwen, GLM, Kimi and more, with high-concurrency routing and automatic failover |
