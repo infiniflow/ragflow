@@ -66,6 +66,8 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/google/uuid"
+
 	"ragflow/internal/common"
 )
 
@@ -341,6 +343,22 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		if name == "" {
 			name = key
 		}
+		form := params
+		var categorizeRoutes []categorizeRoute
+		hasCategorize := false
+		if name == "Categorize" {
+			if items, routes, ok := categorizeCanvasData(key, params); ok {
+				form = make(map[string]any, len(params)+1)
+				for k, v := range params {
+					if k != "category_description" {
+						form[k] = v
+					}
+				}
+				form["items"] = items
+				categorizeRoutes = routes
+				hasCategorize = true
+			}
+		}
 		node := map[string]any{
 			"id":       key,
 			"type":     componentNameToNodeType(name),
@@ -350,17 +368,17 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 			// fallback (which reads `obj.params` and may be `{}`) and
 			// the Go v2 path. The same invariant applies to the
 			// normalised components map above.
-			"data":           map[string]any{"label": name, "name": name, "form": params},
+			"data":           map[string]any{"label": name, "name": name, "form": form},
 			"sourcePosition": "right",
 			"targetPosition": "left",
 		}
 		nodes = append(nodes, node)
 
-		addEdge := func(dst, handle string) {
+		addEdge := func(dst, handle, prefix string) {
 			id := "xy-edge__" + key + "-" + dst
 			if handle != "start" {
 				// Component IDs may contain hyphens or end in a handle name.
-				id = "xy-switch__" + strconv.Itoa(len(key)) + "-" + key + "-" + handle + "-" + dst
+				id = prefix + strconv.Itoa(len(key)) + "-" + key + "-" + handle + "-" + dst
 			}
 			edges = append(edges, map[string]any{
 				"id":           id,
@@ -370,11 +388,18 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 				"targetHandle": "end",
 			})
 		}
-		if name == "Switch" {
-			addSwitchEdges(params, downstream, addEdge)
-		} else {
+		switch {
+		case name == "Switch":
+			addSwitchEdges(params, downstream, func(dst, handle string) {
+				addEdge(dst, handle, "xy-switch__")
+			})
+		case hasCategorize:
+			addCategorizeEdges(categorizeRoutes, downstream, func(dst, handle string) {
+				addEdge(dst, handle, "xy-categorize__")
+			})
+		default:
 			for _, dst := range downstream {
-				addEdge(dst, "start")
+				addEdge(dst, "start", "")
 			}
 		}
 
@@ -430,6 +455,140 @@ func addSwitchEdges(params map[string]any, downstream []string, addEdge func(str
 			lastHandle[dst] = "start"
 		}
 	}
+}
+
+type categorizeRoute struct {
+	handle string
+	target string
+}
+
+// The canvas renders one output handle per category item (its uuid) and
+// rebuilds category_description from those handles in edge order.
+func addCategorizeEdges(routes []categorizeRoute, downstream []string, addEdge func(string, string)) {
+	allowed := make(map[string]bool, len(downstream))
+	for _, dst := range downstream {
+		allowed[dst] = true
+	}
+	covered := make(map[string]bool, len(downstream))
+	seen := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.handle == "" || !allowed[route.target] {
+			continue
+		}
+		key := route.handle + "\x00" + route.target
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		covered[route.target] = true
+		addEdge(route.target, route.handle)
+	}
+	for _, dst := range downstream {
+		if !covered[dst] {
+			covered[dst] = true
+			addEdge(dst, "start")
+		}
+	}
+}
+
+// categorizeCanvasData converts the runtime category_description map into the
+// canvas items shape and returns each category's source-handle routes. The
+// front-end binds handles to item UUIDs; this keeps the derived graph
+// renderable and round-trippable without changing the runtime components.
+func categorizeCanvasData(key string, params map[string]any) ([]any, []categorizeRoute, bool) {
+	if raw, ok := params["category_description"].(map[string]any); ok {
+		names := make([]string, 0, len(raw))
+		for name := range raw {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		items := make([]any, 0, len(names))
+		routes := make([]categorizeRoute, 0, len(names))
+		for _, name := range names {
+			entry, _ := raw[name].(map[string]any)
+			handle, _ := entry["uuid"].(string)
+			if handle == "" {
+				handle = uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"\x00"+name)).String()
+			}
+			item := map[string]any{"name": name, "uuid": handle}
+			if desc, ok := raw[name].(string); ok {
+				item["description"] = desc
+			} else if desc, ok := entry["description"].(string); ok {
+				item["description"] = desc
+			}
+			if examples, ok := entry["examples"]; ok {
+				item["examples"] = categorizeExamples(examples)
+			}
+			items = append(items, item)
+			for _, target := range routeTargets(entry["to"]) {
+				routes = append(routes, categorizeRoute{handle: handle, target: target})
+			}
+		}
+		return items, routes, true
+	}
+	if raw, ok := params["items"].([]any); ok {
+		items := make([]any, 0, len(raw))
+		routes := make([]categorizeRoute, 0, len(raw))
+		for i, rawItem := range raw {
+			entry, _ := rawItem.(map[string]any)
+			name, _ := entry["name"].(string)
+			if name == "" {
+				continue
+			}
+			handle, _ := entry["uuid"].(string)
+			if handle == "" {
+				handle = uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"\x00"+name+"\x00"+strconv.Itoa(i))).String()
+			}
+			item := map[string]any{"name": name, "uuid": handle}
+			if desc, ok := entry["description"].(string); ok {
+				item["description"] = desc
+			}
+			if examples, ok := entry["examples"]; ok {
+				item["examples"] = categorizeExamples(examples)
+			}
+			items = append(items, item)
+			for _, target := range routeTargets(entry["to"]) {
+				routes = append(routes, categorizeRoute{handle: handle, target: target})
+			}
+		}
+		return items, routes, true
+	}
+	return nil, nil, false
+}
+
+func categorizeExamples(v any) []any {
+	examples := make([]any, 0)
+	add := func(raw any) {
+		switch value := raw.(type) {
+		case string:
+			examples = append(examples, map[string]any{"value": value})
+		case map[string]any:
+			if s, ok := value["value"].(string); ok {
+				examples = append(examples, map[string]any{"value": s})
+			}
+		}
+	}
+	switch value := v.(type) {
+	case []any:
+		for _, raw := range value {
+			add(raw)
+		}
+	case []string:
+		for _, raw := range value {
+			add(raw)
+		}
+	}
+	return examples
+}
+
+func routeTargets(v any) []string {
+	if s, ok := v.(string); ok {
+		if s == "" {
+			return nil
+		}
+		return []string{s}
+	}
+	return toStringSlice(v)
 }
 
 // extractComponent pulls (name, params, downstream) out of a component

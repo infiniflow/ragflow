@@ -188,6 +188,214 @@ func TestNormalizeForCanvasSwitchRoutes(t *testing.T) {
 	}
 }
 
+func TestNormalizeForCanvasCategorizeRoutes(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"categorize:0": map[string]any{
+			"downstream": []any{"msg:a", "msg:b", "msg:a"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"llm_id": "model-1",
+				"category_description": map[string]any{
+					"billing": map[string]any{
+						"description": "billing question",
+						"examples":    []any{"invoice", "refund"},
+						"to":          []any{"msg:a", "msg:a"},
+					},
+					"support": map[string]any{
+						"description": "support question",
+						"examples":    []any{map[string]any{"value": "help"}},
+						"to":          []string{"msg:a"},
+					},
+				},
+			}},
+		},
+		"msg:a": map[string]any{"name": "Message"},
+		"msg:b": map[string]any{"name": "Message"},
+	}}
+	canvas := NormalizeForCanvas(in)
+	graph := canvas["graph"].(map[string]any)
+	var cat map[string]any
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] == "categorize:0" {
+			cat = node["data"].(map[string]any)["form"].(map[string]any)
+		}
+	}
+	if cat == nil {
+		t.Fatal("categorize node missing")
+	}
+	if _, exists := cat["category_description"]; exists {
+		t.Error("graph form still carries category_description instead of canvas items")
+	}
+	items, _ := cat["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items length = %d, want 2", len(items))
+	}
+	handles := map[string]string{}
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		name, _ := item["name"].(string)
+		id, _ := item["uuid"].(string)
+		if id == "" {
+			t.Errorf("item %q missing uuid", name)
+		}
+		handles[name] = id
+	}
+	if handles["billing"] == "" || handles["support"] == "" || handles["billing"] == handles["support"] {
+		t.Fatalf("category uuids not distinct: %v", handles)
+	}
+	billingExamples, _ := items[0].(map[string]any)["examples"].([]any)
+	if len(billingExamples) != 2 {
+		t.Errorf("billing examples = %v, want 2 value objects", billingExamples)
+	}
+	ids := map[string]bool{}
+	routes := map[string][]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		id := edge["id"].(string)
+		if id == "" || ids[id] {
+			t.Errorf("missing or duplicate edge id %q", id)
+		}
+		ids[id] = true
+		handle := edge["sourceHandle"].(string)
+		routes[handle] = append(routes[handle], edge["target"].(string))
+	}
+	want := map[string][]string{
+		handles["billing"]: {"msg:a"},
+		handles["support"]: {"msg:a"},
+		"start":            {"msg:b"},
+	}
+	if !reflect.DeepEqual(routes, want) {
+		t.Errorf("routes = %v, want %v", routes, want)
+	}
+	if !reflect.DeepEqual(NormalizeForCanvas(in)["graph"], graph) {
+		t.Error("deriving the same graph produced different edges")
+	}
+	comps := canvas["components"].(map[string]any)
+	comp := comps["categorize:0"].(map[string]any)
+	params := comp["params"].(map[string]any)
+	if _, ok := params["category_description"].(map[string]any); !ok {
+		t.Error("runtime components params lost category_description")
+	}
+}
+
+func TestNormalizeForCanvasCategorizeStringDescription(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"categorize:0": map[string]any{
+			"downstream": []any{"a"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"category_description": map[string]any{
+					"plain": "legacy string description",
+					"mapped": map[string]any{
+						"description": "map description",
+						"to":          []any{"a"},
+					},
+				},
+			}},
+		},
+		"a": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] != "categorize:0" {
+			continue
+		}
+		form := node["data"].(map[string]any)["form"].(map[string]any)
+		items := form["items"].([]any)
+		if len(items) != 2 {
+			t.Fatalf("items=%v want 2", items)
+		}
+		descs := map[string]string{}
+		for _, rawItem := range items {
+			item := rawItem.(map[string]any)
+			descs[item["name"].(string)] = item["description"].(string)
+		}
+		if descs["plain"] != "legacy string description" || descs["mapped"] != "map description" {
+			t.Fatalf("descriptions=%v", descs)
+		}
+		return
+	}
+	t.Fatal("categorize node missing")
+}
+
+func TestNormalizeForCanvasCategorizeFixture(t *testing.T) {
+	in := loadFixture(t, "all.json")
+	delete(in, "graph")
+	cs := NormalizeForCanvas(in)
+	graph := cs["graph"].(map[string]any)
+	var items []any
+	for _, raw := range graph["nodes"].([]any) {
+		node := raw.(map[string]any)
+		if node["id"] == "Categorize:Demo" {
+			form := node["data"].(map[string]any)["form"].(map[string]any)
+			items, _ = form["items"].([]any)
+			if _, exists := form["category_description"]; exists {
+				t.Error("fixture graph form still carries category_description")
+			}
+		}
+	}
+	if len(items) != 3 {
+		t.Fatalf("fixture items length = %d, want 3", len(items))
+	}
+	handles := map[string]string{}
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		handles[item["name"].(string)] = item["uuid"].(string)
+	}
+	for _, name := range []string{"打招呼", "Retrieval", "Other"} {
+		if handles[name] == "" {
+			t.Errorf("fixture item %q missing uuid", name)
+		}
+	}
+	edgeRoutes := map[string]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		if edge["source"] != "Categorize:Demo" {
+			continue
+		}
+		handle := edge["sourceHandle"].(string)
+		if edgeRoutes[handle] != "" {
+			t.Errorf("duplicate categorize route handle %q", handle)
+		}
+		edgeRoutes[handle] = edge["target"].(string)
+	}
+	for name, target := range map[string]string{
+		"打招呼":       "Message:CateLoop",
+		"Retrieval": "Message:CateRetrieval",
+		"Other":     "Message:CateOther",
+	} {
+		if got := edgeRoutes[handles[name]]; got != target {
+			t.Errorf("fixture category %q route = %q, want %q", name, got, target)
+		}
+	}
+}
+
+func TestNormalizeForCanvasCategorizeItemsPreserveUUID(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"categorize:0": map[string]any{
+			"downstream": []any{"a", "b"},
+			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
+				"items": []any{map[string]any{
+					"name": "custom",
+					"uuid": "u-1",
+					"to":   []any{"a"},
+				}},
+			}},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	handles := map[string]bool{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		handles[edge["sourceHandle"].(string)] = true
+	}
+	if !handles["u-1"] || !handles["start"] {
+		t.Errorf("expected preserved item handle u-1 plus fallback start edge, got %v", handles)
+	}
+}
+
 func TestNormalizeRestoresLoopGroupsFromComponents(t *testing.T) {
 	in := loadFixture(t, "all.json")
 	wantParents := buildParentMap(in)
