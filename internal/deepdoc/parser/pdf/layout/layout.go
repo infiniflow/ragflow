@@ -438,7 +438,7 @@ func TextMerge(boxes []pdf.TextBox, medianHeights map[int]float64) []pdf.TextBox
 		i++
 		for i < len(boxes) {
 			nxt := boxes[i]
-			if cur.PageNumber != nxt.PageNumber || cur.ColID != nxt.ColID {
+			if cur.PageNumber != nxt.PageNumber || cur.ColID != nxt.ColID || cur.TableOwner != nxt.TableOwner {
 				break
 			}
 			// Empty/missing layoutno boxes never merge horizontally.
@@ -560,7 +560,7 @@ func shouldMergeBoxes(prev, curr *pdf.TextBox, mh, mw float64, isEnglish bool) b
 		return false
 	}
 	// Check layout number
-	if prev.LayoutNo != curr.LayoutNo {
+	if prev.LayoutNo != curr.LayoutNo || prev.TableOwner != curr.TableOwner {
 		common.Debug("vm reject", zap.String("reason", "layoutNo"),
 			zap.String("prevLayout", prev.LayoutNo), zap.String("currLayout", curr.LayoutNo))
 		return false

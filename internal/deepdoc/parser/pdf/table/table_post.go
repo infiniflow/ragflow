@@ -377,7 +377,7 @@ func buildReplacementsAfterMerge(boxes []pdf.TextBox, tables []pdf.TableItem, re
 	byPage, noPage, all := indexTablePositions(tables)
 	var reps []replacement
 	for i := range boxes {
-		if boxes[i].LayoutType != pdf.LayoutTypeTable || removeSet[i] {
+		if removeSet[i] || (boxes[i].LayoutType != pdf.LayoutTypeTable && boxes[i].TableOwner == 0) {
 			continue
 		}
 		var cands []pagePosition
@@ -627,9 +627,8 @@ func applyFigureBounds(boxes []pdf.TextBox) {
 	}
 }
 
-// boxOverlapsPositionPage reports whether a pdf.TextBox overlaps a
-// pdf.Position, additionally requiring the box to live on a page the position
-// spans. Table positions and table-layout boxes are both stored in page-local
+// boxOverlapsPositionPage matches a box to its table owner, falling back
+// to geometry when neither has a verified grid. Positions use page-local
 // coordinates (Y resets to ~0 at the top of every page), so a position's Y
 // band is shared by the boxes of every page. Without the page constraint a
 // single page-local position matches the same Y band on all pages, which (a)
@@ -652,6 +651,11 @@ func boxOverlapsPositionPage(box pdf.TextBox, pos pdf.Position) bool {
 		if !onSamePage {
 			return false
 		}
+	}
+	// A prebuilt grid already has an exact set of sources. Nearby boxes
+	// cannot be reclaimed by geometry, even if their detection was dropped.
+	if pos.TableOwner != 0 || box.TableOwner != 0 {
+		return pos.TableOwner == box.TableOwner
 	}
 	const margin = 2.0
 	return box.X0 <= pos.Right+margin && box.X1 >= pos.Left-margin &&

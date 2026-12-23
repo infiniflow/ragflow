@@ -17,9 +17,12 @@
 package table
 
 import (
+	"image"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
@@ -144,10 +147,7 @@ func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string
 	if len(rows) > 0 && HasText(rows) {
 		// Cleanup may drop rows/columns, so recompute item.Grid and item.Rows
 		// after both passes.
-		rows = CleanupOrphanColumns(rows)
-		// TSR can emit an empty row component; drop it before orphan cleanup.
-		rows = DropAllEmptyRows(rows)
-		rows = CleanupOrphanRows(rows)
+		rows = cleanTableGrid(rows)
 		hdrs := HeaderSetWithBlockType(rows, boxes)
 		if item != nil {
 			item.Grid = rows
@@ -172,6 +172,50 @@ func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string
 		}
 	}
 	return ""
+}
+
+func cleanTableGrid(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
+	rows = CleanupOrphanColumns(rows)
+	rows = DropAllEmptyRows(rows)
+	return CleanupOrphanRows(rows)
+}
+
+// RenderedCellPositions maps occupied grid slots to the rectangles emitted by
+// the HTML renderer. Carry unique slot numbers through the same cleanup,
+// span folding and normalization on a copy. Equal values in different
+// cells must remain distinguishable even when CalSpans deduplicates text.
+// X is the column, Y the row, and the upper bounds are exclusive.
+func RenderedCellPositions(grid [][]pdf.TSRCell) map[[2]int]image.Rectangle {
+	rows := make([][]pdf.TSRCell, len(grid))
+	var sources [][2]int
+	for r, row := range grid {
+		rows[r] = slices.Clone(row)
+		for c, cell := range row {
+			if strings.TrimSpace(cell.Text) != "" {
+				rows[r][c].Text = strconv.Itoa(len(sources))
+				sources = append(sources, [2]int{r, c})
+			}
+		}
+	}
+	rows = cleanTableGrid(rows)
+	spans, covered := CalSpans(rows)
+	data := ToTableData(rows, "", nil, spans, covered)
+	positions := make(map[[2]int]image.Rectangle, len(sources))
+	for r, row := range data.Grid {
+		for c, cell := range row {
+			for _, token := range strings.Fields(cell.Text) {
+				i, err := strconv.Atoi(token)
+				if err != nil || i < 0 || i >= len(sources) {
+					return nil
+				}
+				if _, duplicate := positions[sources[i]]; duplicate {
+					return nil
+				}
+				positions[sources[i]] = image.Rect(c, r, c+max(1, cell.ColSpan), r+max(1, cell.RowSpan))
+			}
+		}
+	}
+	return positions
 }
 
 // boxHeaderSet returns rows that contain boxes with H annotations.

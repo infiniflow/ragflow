@@ -36,14 +36,17 @@ type rb struct {
 // Rows split on R changes; missing-R boxes keep their Y position and also
 // split when Y advances, so a row missed by TSR is still assembled.
 func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return GroupCropBoxesByRC(boxes, nil)
+	grid, _ := GroupCropBoxesByRC(boxes, nil)
+	return grid
 }
 
 // GroupCropBoxesByRC also uses the original crop to verify two-line cells
-// before preserving their incoming reading order.
-func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
+// before preserving their incoming reading order. The second result links
+// each input box (before sorting) to its assembled cell. Cell pointers
+// survive removal of empty rows and are local to this crop.
+func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) ([][]pdf.TSRCell, []*pdf.TSRCell) {
 	if len(boxes) == 0 {
-		return nil
+		return nil, nil
 	}
 	// Distinguish an annotated table from raw boxes. R/C zero values are the
 	// Go default, so R=0 alone is not evidence of annotation.
@@ -55,11 +58,11 @@ func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
 		}
 	}
 	if !hasAnnotations {
-		return GroupBoxesByYX(boxes)
+		return GroupBoxesByYX(boxes), nil
 	}
 
 	orders := twoLineCellOrders(boxes, crop)
-	sortRFirstly(boxes)
+	order := sortRFirstly(boxes)
 
 	rowOf := assignRows(boxes)
 	compressed := rowOf[len(rowOf)-1]
@@ -67,14 +70,23 @@ func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
 	cmap := collectBoxesPerRow(boxes, rowOf, orders)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
-	return buildGrid(cmap, cCompressed, maxCol, compressed)
+	grid := buildGrid(cmap, cCompressed, maxCol, compressed)
+	cells := make([]*pdf.TSRCell, len(boxes))
+	for i, b := range boxes {
+		row := rowOf[i]
+		if col, ok := gridColumn(cCompressed[row], b.C, len(grid[row])); ok &&
+			(strings.TrimSpace(b.Text) != "" || b.H > 0 || b.SP > 0) {
+			cells[order[i]] = &grid[row][col]
+		}
+	}
+	return grid, cells
 }
 
-// sortRFirstly sorts by Y first (with a fuzzy row-height threshold), then
-// bubbles boxes that carry an R label (>= 0) into R order. Boxes without an
-// R remain at their Y position and act as barriers, so a missing-R row stays
-// between the rows that surround it.
-func sortRFirstly(boxes []pdf.TextBox) {
+// sortRFirstly sorts by Y first
+// (with a fuzzy row-height threshold), then bubble boxes that carry an R label
+// into R order. Boxes without an R remain at their Y position and act as
+// barriers, so a missing-R row stays between the rows that surround it.
+func sortRFirstly(boxes []pdf.TextBox) []int {
 	rowh := 0.0
 	for _, b := range boxes {
 		if b.R >= 0 && b.RBott > b.RTop {
@@ -85,7 +97,12 @@ func sortRFirstly(boxes []pdf.TextBox) {
 		}
 	}
 
-	sortYFirstlyTextBoxes(boxes, rowh/2)
+	order := make([]int, len(boxes))
+	for i := range order {
+		order[i] = i
+	}
+	sorted := tableBoxOrder{boxes, order, rowh / 2}
+	sort.Stable(sorted)
 
 	for i := 0; i < len(boxes)-1; i++ {
 		for j := i; j >= 0; j-- {
@@ -94,26 +111,37 @@ func sortRFirstly(boxes []pdf.TextBox) {
 				continue
 			}
 			if b.R < a.R || (b.R == a.R && b.X0 < a.X0) {
-				boxes[j], boxes[j+1] = b, a
+				sorted.Swap(j, j+1)
 			}
 		}
 	}
+	return order
 }
 
-// sortYFirstlyTextBoxes sorts text boxes by top edge, with X as the
-// tie-breaker when two boxes are within threshold. Pages are ordered first
-// because boxes carry page-local Y coordinates.
-func sortYFirstlyTextBoxes(boxes []pdf.TextBox, threshold float64) {
-	sort.SliceStable(boxes, func(i, j int) bool {
-		if boxes[i].PageNumber != boxes[j].PageNumber {
-			return boxes[i].PageNumber < boxes[j].PageNumber
-		}
-		diff := boxes[i].Top - boxes[j].Top
-		if math.Abs(diff) < threshold {
-			return boxes[i].X0 < boxes[j].X0
-		}
-		return diff < 0
-	})
+// Keep the source permutation in lockstep with the two sorting passes.
+type tableBoxOrder struct {
+	boxes     []pdf.TextBox
+	order     []int
+	threshold float64
+}
+
+func (s tableBoxOrder) Len() int { return len(s.boxes) }
+
+func (s tableBoxOrder) Swap(i, j int) {
+	s.boxes[i], s.boxes[j] = s.boxes[j], s.boxes[i]
+	s.order[i], s.order[j] = s.order[j], s.order[i]
+}
+
+func (s tableBoxOrder) Less(i, j int) bool {
+	a, b := s.boxes[i], s.boxes[j]
+	if a.PageNumber != b.PageNumber {
+		return a.PageNumber < b.PageNumber
+	}
+	diff := a.Top - b.Top
+	if math.Abs(diff) < s.threshold {
+		return a.X0 < b.X0
+	}
+	return diff < 0
 }
 
 // assignRows starts a new row when the page or R label changes. When R is
@@ -366,14 +394,19 @@ func compressColIndices(boxes []pdf.TextBox, rowOf []int, compressed int) (map[i
 	return cCompressed, maxCol
 }
 
+// A missing C follows the grid's existing first-column fallback.
+func gridColumn(ranks map[int]int, c, width int) (int, bool) {
+	col := ranks[c]
+	return col, col >= 0 && col < width
+}
+
 // buildGrid builds the final cell grid from the collected and compressed data.
 func buildGrid(cmap map[int]map[int]*rb, cCompressed map[int]map[int]int, maxCol, compressed int) [][]pdf.TSRCell {
 	rows := make([][]pdf.TSRCell, compressed+1)
 	for ri := 0; ri <= compressed; ri++ {
 		rows[ri] = make([]pdf.TSRCell, maxCol+1)
 		for ci, v := range cmap[ri] {
-			cci := cCompressed[ri][ci]
-			if cci <= maxCol {
+			if cci, ok := gridColumn(cCompressed[ri], ci, len(rows[ri])); ok {
 				if rows[ri][cci].Text == "" {
 					rows[ri][cci].Text = v.txt
 					rows[ri][cci].X0 = v.x0
