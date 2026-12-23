@@ -407,6 +407,8 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 	}{
 		{"cloud oversized", "PaddleOCR", false, 413, "file too large", "file too large"},
 		{"local oversized", "PaddleOCR.local", false, 413, "file too large", "file too large"},
+		{"cloud gateway timeout", "PaddleOCR", false, 504, "gateway timeout", "status 504"},
+		{"local gateway timeout", "PaddleOCR.local", false, 504, "gateway timeout", "status 504"},
 		{"cloud lost response", "PaddleOCR", false, 0, "", "failed to submit job"},
 		{"local lost response", "PaddleOCR.local", false, 0, "", "failed to send request"},
 		{"cloud invalid response", "PaddleOCR", false, 200, "{", "failed to parse submit response"},
@@ -417,6 +419,9 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 		{"local repeated page within failure", "PaddleOCR.local", false, 200, `{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}},{"prunedResult":{"page_index":0}}]}}`, "source page index 0"},
 		{"local no pages", "PaddleOCR.local", false, 200, `{"result":{}}`, "contains no pages"},
 		{"local blank page", "PaddleOCR.local", false, 200, `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"  "}}]}}`, "parsed empty text"},
+		{"local repeated page", "PaddleOCR.local", false, 200, `{"errorCode":0,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}},{"prunedResult":{"page_index":0}}]}}`, "source page index 0"},
+		{"local decreasing pages", "PaddleOCR.local", false, 200, `[{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":2}}]}},{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":1}}]}}]`, "source page index 1"},
+		{"local unknown page after empty entry", "PaddleOCR.local", false, 200, `[{},{"result":{"layoutParsingResults":[{"markdown":{"text":"next"}}]}}]`, "source page identity unknown"},
 		{"local unknown page after failure", "PaddleOCR.local", false, 200, `[{"errorCode":1001},{"result":{"layoutParsingResults":[{"markdown":{"text":"next"}}]}}]`, "source page identity unknown"},
 		{"local repeated page after failure", "PaddleOCR.local", false, 200, `[{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}}]}},{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}}]}}]`, "source page index 0"},
 		{"poll unavailable", "PaddleOCR", true, 503, "unavailable", "unavailable"},
@@ -469,8 +474,8 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 				t.Errorf("expected %q from PaddleOCR, handled=%v err=%v", tc.wantErr, handled, err)
 			}
 			var status *modelModule.APIStatusError
-			if tc.status == http.StatusRequestEntityTooLarge && (!errors.As(err, &status) || status.Status != tc.status) {
-				t.Errorf("expected HTTP 413 from PaddleOCR, got %v", err)
+			if !tc.accepted && tc.status != 0 && tc.status != http.StatusOK && (!errors.As(err, &status) || status.Status != tc.status) {
+				t.Errorf("expected submission HTTP %d from PaddleOCR, got %v", tc.status, err)
 			}
 			if tc.name == "poll timeout" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("lost polling deadline error: %v", err)

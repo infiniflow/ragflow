@@ -45,10 +45,16 @@ func submitPaddleOCR(client *http.Client, req *http.Request) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		status := &APIStatusError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return nil, fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, status)
+		// Only a direct refusal by this member permits another submission.
+		// A gateway error or a failed redirect target can follow acceptance.
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
+			http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			if resp.Request != nil && resp.Request.Response == nil {
+				return nil, status
+			}
 		}
-		return nil, status
+		return nil, fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, status)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

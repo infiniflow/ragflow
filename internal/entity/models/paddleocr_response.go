@@ -68,6 +68,7 @@ type paddleOCRResult struct {
 // parsePaddleOCRResultBody accepts JSON arrays, objects and JSONL. Rejecting
 // malformed JSON prevents inferred page numbers from shifting silently. Failed
 // entries are omitted only while subsequent source page identity stays known.
+// The provider already processed the document, so no parse error permits replay.
 func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	var entries []paddleOCREntry
@@ -101,13 +102,6 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	nextPage := 0
 	pageIdentityKnown := true
 	for i, entry := range entries {
-		// Page order is checked before this entry's warning is recorded.
-		identityError := func(err error) error {
-			if entry.ErrorCode != 0 || firstFailedEntry != "" {
-				return fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
-			}
-			return err
-		}
 		pages := paddleOCRPages(entry.Result, nextPage)
 		var firstIndex *int
 		if len(entry.Result.LayoutParsingResults) > 0 {
@@ -121,7 +115,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 		if pageIdentityKnown {
 			for _, page := range pages {
 				if page.Index < nextPage {
-					return nil, identityError(fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page index %d repeats or precedes an earlier page (next index %d)", i+1, entry.LogID, page.Index, nextPage))
+					return nil, fmt.Errorf("%w: paddleocr result: entry %d (log_id=%q): source page index %d repeats or precedes an earlier page (next index %d)", ErrPaddleOCRNoReplay, i+1, entry.LogID, page.Index, nextPage)
 				}
 				nextPage = page.Index + 1
 			}
@@ -146,7 +140,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 			continue
 		}
 		if !pageIdentityKnown {
-			return nil, identityError(fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page identity unknown after failed entry", i+1, entry.LogID))
+			return nil, fmt.Errorf("%w: paddleocr result: entry %d (log_id=%q): source page identity unknown after failed entry", ErrPaddleOCRNoReplay, i+1, entry.LogID)
 		}
 		response.Pages = append(response.Pages, pages...)
 		text.WriteString(paddleOCRText(entry.Result))
