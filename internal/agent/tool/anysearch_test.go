@@ -154,12 +154,10 @@ func TestAnySearch_KeyedSendsTrimmedBearer(t *testing.T) {
 func TestAnySearch_FlightStatusParameters(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, params string
-		departure    any
-		wantErr      string
+		name, params, departure, wantErr string
 	}{
-		{"airport omitted", `{"flight_number":"CA981"}`, nil, ""},
-		{"airport empty", `{"flight_number":"CA981","departure":""}`, nil, ""},
+		{"airport omitted", `{"flight_number":"CA981"}`, "", ""},
+		{"airport empty", `{"flight_number":"CA981","departure":""}`, "", ""},
 		{"airport supplied", `{"flight_number":"CA981","departure":"PEK"}`, "PEK", ""},
 		{"flight missing", `{"departure":"PEK"}`, "", "flight_number"},
 		{"flight blank", `{"flight_number":"  "}`, "", "flight_number"},
@@ -183,9 +181,8 @@ func TestAnySearch_FlightStatusParameters(t *testing.T) {
 				t.Fatalf("result=%s requests=%d", out, len(rec.all()))
 			}
 			params := decodeAnySearchBody(t, rec.all()[0].Body)["params"].(map[string]any)
-			departure, supplied := params["departure"]
-			if params["flight_number"] != "CA981" || departure != tc.departure || supplied != (tc.departure != nil) {
-				t.Fatalf("request params=%#v, want flight_number CA981 and departure %v", params, tc.departure)
+			if params["flight_number"] != "CA981" || params["departure"] != tc.departure {
+				t.Fatalf("request params=%#v, want flight_number CA981 and departure %q", params, tc.departure)
 			}
 		})
 	}
@@ -221,8 +218,6 @@ func TestAnySearch_BodyMappingAndNodeDefaults(t *testing.T) {
 			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en"}},
 		{"model overrides node", `{"query":"q","zone":"cn","language":"zh-CN","max_results":3}`,
 			map[string]any{"query": "q", "max_results": json.Number("3"), "zone": "cn", "language": "zh-CN"}},
-		{"markdown format", `{"query":"q","format":"markdown"}`,
-			map[string]any{"query": "q", "max_results": json.Number("7"), "zone": "intl", "language": "en", "format": "markdown"}},
 		{"vertical with params", `{"query":"AAPL","tag":" finance.quote ","params":{"type":"stock","symbol":"AAPL","cn_code":""}}`,
 			map[string]any{"query": "AAPL", "tag": "finance.quote", "max_results": json.Number("7"), "zone": "intl", "language": "en",
 				"params": map[string]any{"type": "stock", "symbol": "AAPL", "cn_code": ""}}},
@@ -297,7 +292,6 @@ func TestAnySearch_ArgumentErrorsNeverReachTheAPI(t *testing.T) {
 		{"params without tag", `{"query":"q","params":{"a":"b"}}`, "params require a tag"},
 		{"bad zone", `{"query":"q","zone":"mars"}`, `zone "mars"`},
 		{"bad zone inside queries", `{"queries":[{"query":"q","zone":"mars"}]}`, `zone "mars"`},
-		{"unsupported format", `{"query":"q","format":"html"}`, "format"},
 		{"unparseable arguments", `{"query":`, "parse arguments"},
 		{"trailing data", `{"query":"a"}{"query":"b"}`, "trailing data"},
 		{"empty queries array", `{"queries":[]}`, "at least one item"},

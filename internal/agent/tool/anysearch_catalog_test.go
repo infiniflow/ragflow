@@ -194,8 +194,8 @@ func TestAnySearchCatalogContractCases(t *testing.T) {
 				expected := map[string]any{"query": query, "tag": tag.Tag, "max_results": 3}
 				expectedParams := maps.Clone(params)
 				if tag.Tag == "travel.flight_status" {
-					if departure, present := expectedParams["departure"].(string); present && strings.TrimSpace(departure) == "" {
-						delete(expectedParams, "departure")
+					if _, present := expectedParams["departure"]; !present {
+						expectedParams["departure"] = ""
 					}
 				}
 				if len(expectedParams) > 0 {

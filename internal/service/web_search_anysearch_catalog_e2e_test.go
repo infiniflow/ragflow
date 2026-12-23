@@ -42,7 +42,6 @@ type anySearchSavedCatalogCase struct {
 		Params     map[string]any `json:"params,omitempty"`
 		Zone       string         `json:"zone,omitempty"`
 		Language   string         `json:"language,omitempty"`
-		Format     string         `json:"format,omitempty"`
 		MaxResults int            `json:"max_results"`
 	} `json:"request"`
 }
@@ -106,9 +105,6 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 			}
 			if tc.Request.Params != nil {
 				inputs["params"] = map[string]any{"type": "object", "value": tc.Request.Params}
-			}
-			if tc.Request.Format != "" {
-				inputs["format"] = map[string]any{"type": "line", "value": tc.Request.Format}
 			}
 			if tc.Request.Zone != "" {
 				params["zone"] = tc.Request.Zone
@@ -203,6 +199,12 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 				var expected map[string]any
 				if json.Unmarshal(requestJSON, &expected) != nil {
 					t.Fatal("cannot encode the expected catalog request")
+				}
+				if tc.Request.Tag == "travel.flight_status" {
+					params, _ := expected["params"].(map[string]any)
+					if _, present := params["departure"]; params != nil && !present {
+						params["departure"] = ""
+					}
 				}
 				want, _ := json.Marshal(expected)
 				got, _ := json.Marshal(wire["request"])

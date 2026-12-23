@@ -32,7 +32,7 @@ AnySearch works anonymously: leave **API Key** blank. To use your account's quot
 4. In the Agent prompt, describe when to search. For example: `Search for current information when needed. Before a vertical search, discover the available domains, then inspect the relevant domain's tags and required parameters. Report failed searches instead of treating them as evidence.`
 5. Connect the Agent to a **Message** component and insert the Agent's `content` output. Save the draft and click **Run**. Ask a focused question, then inspect the tool calls and results in the execution logs.
 
-The Agent supplies search queries at runtime. Its `max_results`, `zone`, and `language` arguments override the configured search defaults for that call. Pass `format` as `json` or `markdown` to select the result text format. Both options return a JSON response envelope.
+The Agent supplies search queries at runtime. Its `max_results`, `zone`, and `language` arguments override the configured search defaults for that call.
 
 ### Discover a vertical search
 
@@ -77,7 +77,7 @@ The Agent can call `anysearch_search` with one `query`, or with a `queries` arra
 }
 ```
 
-With `queries`, put each search's `tag`, `params`, `zone`, `language`, `format`, and `max_results` inside its own item. Searches run in parallel and return records in input order, with a zero-based `index`, the query, results, and a `request_id` when available. Top-level search arguments apply to single-query calls.
+With `queries`, put each search's `tag`, `params`, `zone`, `language`, and `max_results` inside its own item. Searches run in parallel and return records in input order, with a zero-based `index`, the query, results, and a `request_id` when available. Top-level search arguments apply to single-query calls.
 
 A failed item keeps its own `_ERROR`; other searches can still succeed. For example, `{"queries":[{"query":"RAGFlow documentation"},{"tag":"code.doc"}]}` runs the first search and reports the second item's missing query without sending that item to AnySearch. An invalid whole-call shape, such as more than five items, fails the whole call. If all items fail, the response also has a top-level `_ERROR`.
 
