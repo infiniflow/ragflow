@@ -73,10 +73,12 @@ func (p *Parser) parseSyncerList() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenAPI:
 		return p.parseSyncerListAPIs()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseSyncerListIngestors()
-	case TokenSyncers:
+	case TokenSyncer:
 		return p.parseSyncerListSyncers()
+	case TokenDeepDoc:
+		return p.parseSyncerListDeepDocs()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -85,6 +87,11 @@ func (p *Parser) parseSyncerList() (*Command, error) {
 func (p *Parser) parseSyncerListAPIs() (*Command, error) {
 	cmd := NewCommand("syncer_list_api_clients")
 	p.nextToken() // consume API
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -97,6 +104,11 @@ func (p *Parser) parseSyncerListIngestors() (*Command, error) {
 	cmd := NewCommand("syncer_list_ingestor_clients")
 	p.nextToken() // consume INGESTOR
 
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
+
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
@@ -106,7 +118,12 @@ func (p *Parser) parseSyncerListIngestors() (*Command, error) {
 
 func (p *Parser) parseSyncerListSyncers() (*Command, error) {
 	cmd := NewCommand("syncer_list_syncer_clients")
-	p.nextToken() // consume DATASETS
+	p.nextToken() // consume SYNCER
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -118,6 +135,11 @@ func (p *Parser) parseSyncerListSyncers() (*Command, error) {
 func (p *Parser) parseSyncerListDeepDocs() (*Command, error) {
 	cmd := NewCommand("syncer_list_deepdoc_clients")
 	p.nextToken() // consume DEDOC_CLIENTS
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {

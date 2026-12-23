@@ -73,11 +73,11 @@ func (p *Parser) parseIngestorListCommands() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenAPI:
 		return p.parseIngestorListAPIs()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseIngestorListIngestors()
-	case TokenSyncers:
+	case TokenSyncer:
 		return p.parseIngestorListSyncers()
-	case TokenDeepDocs:
+	case TokenDeepDoc:
 		return p.parseIngestorListDeepDocs()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
@@ -87,6 +87,11 @@ func (p *Parser) parseIngestorListCommands() (*Command, error) {
 func (p *Parser) parseIngestorListAPIs() (*Command, error) {
 	cmd := NewCommand("ingestor_list_api_clients")
 	p.nextToken() // consume API
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -99,6 +104,11 @@ func (p *Parser) parseIngestorListIngestors() (*Command, error) {
 	cmd := NewCommand("ingestor_list_ingestor_clients")
 	p.nextToken() // consume INGESTOR
 
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
+
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
@@ -110,6 +120,11 @@ func (p *Parser) parseIngestorListSyncers() (*Command, error) {
 	cmd := NewCommand("ingestor_list_syncer_clients")
 	p.nextToken() // consume SYNCERS
 
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
+
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
@@ -120,6 +135,11 @@ func (p *Parser) parseIngestorListSyncers() (*Command, error) {
 func (p *Parser) parseIngestorListDeepDocs() (*Command, error) {
 	cmd := NewCommand("ingestor_list_deepdoc_clients")
 	p.nextToken() // consume DEEPDOCs
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {

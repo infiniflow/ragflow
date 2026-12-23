@@ -161,13 +161,13 @@ func (p *Parser) parseAPIListCommands() (*Command, error) {
 		return p.parseAPIListDefaultModels()
 	case TokenAvailable:
 		return p.parseAPIListAvailableProviders()
-	case TokenAPIS:
+	case TokenAPI:
 		return p.parseAPIListAPIs()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseAPIListIngestors()
-	case TokenSyncers:
+	case TokenSyncer:
 		return p.parseAPIListSyncers()
-	case TokenDeepDocs:
+	case TokenDeepDoc:
 		return p.parseAPIListDeepDocs()
 	case TokenEnvs:
 		return p.parseAPIListEnvironments()
@@ -597,9 +597,14 @@ func (p *Parser) parseAPIListAvailableProviders() (*Command, error) {
 }
 
 func (p *Parser) parseAPIListAPIs() (*Command, error) {
-	p.nextToken() // consume APIS
+	p.nextToken() // consume API
 
 	cmd := NewCommand("api_list_api_clients")
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -610,9 +615,14 @@ func (p *Parser) parseAPIListAPIs() (*Command, error) {
 }
 
 func (p *Parser) parseAPIListIngestors() (*Command, error) {
-	p.nextToken() // consume Ingestors
+	p.nextToken() // consume Ingestor
 
 	cmd := NewCommand("api_list_ingestor_clients")
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -623,9 +633,14 @@ func (p *Parser) parseAPIListIngestors() (*Command, error) {
 }
 
 func (p *Parser) parseAPIListSyncers() (*Command, error) {
-	p.nextToken() // consume Syncers
+	p.nextToken() // consume Syncer
 
 	cmd := NewCommand("api_list_syncer_clients")
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -636,9 +651,14 @@ func (p *Parser) parseAPIListSyncers() (*Command, error) {
 }
 
 func (p *Parser) parseAPIListDeepDocs() (*Command, error) {
-	p.nextToken() // consume DeepDocs
+	p.nextToken() // consume DeepDoc
 
 	cmd := NewCommand("api_list_deepdoc_clients")
+
+	if p.curToken.Type != TokenClients {
+		return nil, fmt.Errorf("expected CLIENTS")
+	}
+	p.nextToken()
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
