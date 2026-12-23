@@ -100,3 +100,7 @@ os:
 ```
 
 These settings apply only to indices created after RAGFlow restarts. Existing indices are not changed. Update their replica count with the OpenSearch [update settings API](https://docs.opensearch.org/latest/api-reference/index-apis/update-settings/). Changing the primary shard count of an existing index requires a separate migration, such as a reindex.
+
+At startup, each RAGFlow process writes the `ragflow_mapping` and `ragflow_doc_meta_mapping` index templates with its own settings, and the last process to start wins. Indices that OpenSearch creates automatically on first write take their counts from these templates. If several RAGFlow processes share a cluster, give them all the same `os.index_settings`, and restart them all when you change it.
+
+The two templates are written one after the other. If startup fails between them, only the chunk template has the new counts. Fix the error and restart RAGFlow to write both again, then check the counts of any index created in the meantime.
