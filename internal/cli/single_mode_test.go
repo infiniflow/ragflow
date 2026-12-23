@@ -66,9 +66,62 @@ func TestSingleCommandDispatchCoversParserTypes(t *testing.T) {
 			continue
 		}
 		c := &CLI{Config: &CommandLineConfig{OutputFormat: OutputFormatPlain}}
-		if _, err := c.ExecuteSingleCommand(1, cmd); err != nil {
+		if _, err := c.ExecuteSingleCommand(1, cmd); err != nil && strings.Contains(err.Error(), "single command mode") {
 			t.Errorf("%q (%s): %v", stmt, cmd.Type, err)
 		}
+	}
+}
+
+// The workspace show and delete handlers are stubs: they must fail with an
+// error so a script sees a non-zero exit status instead of a silent success.
+func TestSingleWorkspaceStubsReturnErrors(t *testing.T) {
+	for _, stmt := range []string{"ws", "ws delete docs"} {
+		cmd, err := NewParser(stmt).Parse(CommandMode)
+		if err != nil {
+			t.Fatalf("%q: %v", stmt, err)
+		}
+		c := &CLI{Config: &CommandLineConfig{OutputFormat: OutputFormatPlain}}
+		if _, err := c.ExecuteSingleCommand(1, cmd); err == nil {
+			t.Errorf("%q (%s): err = nil, want an error", stmt, cmd.Type)
+		}
+	}
+}
+
+// Credential-bearing statements must stay out of the history file.
+func TestRecordsInHistoryExcludesCredentials(t *testing.T) {
+	cases := []struct {
+		input string
+		want  bool
+	}{
+		{"ws ls", true},
+		{"ls datasets", true},
+		{"LOGIN USER 'alice@example.com'", false},
+		{"login user 'alice@example.com'", false},
+		{"LOGIN USER 'alice@example.com' PASSWORD 'secret'", false},
+		{"CREATE USER 'alice' AS 'nick' PASSWORD 'secret'", false},
+		{"ALTER USER PASSWORD 'alice' 'secret'", false},
+		{"\\q", false},
+	}
+	for _, tc := range cases {
+		if got := recordsInHistory(tc.input); got != tc.want {
+			t.Errorf("recordsInHistory(%q) = %v, want %v", tc.input, got, tc.want)
+		}
+	}
+}
+
+// A valueless -o must be rejected in API mode too instead of swallowing the
+// following flag as the output format.
+func TestParseArgsAPIModeRejectsValuelessOutput(t *testing.T) {
+	isolateFromUserConfig(t)
+	if _, err := ParseArgs([]string{"--api", "-o", "-h", "127.0.0.1:9380", "ls"}); err == nil {
+		t.Fatal("valueless -o followed by -h was accepted")
+	}
+	cfg, err := ParseArgs([]string{"--api", "-o", "json", "ping"})
+	if err != nil {
+		t.Fatalf("valid -o json rejected: %v", err)
+	}
+	if cfg.OutputFormat != OutputFormatJSON {
+		t.Fatalf("format = %q, want %q", cfg.OutputFormat, OutputFormatJSON)
 	}
 }
 

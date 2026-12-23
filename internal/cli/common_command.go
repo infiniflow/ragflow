@@ -39,15 +39,7 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("email not provided")
 	}
 
-	// A password parsed from the command line replaces the prompt: prompting
-	// again would discard it, and with stdin at EOF the command fails despite
-	// having received one. Repeating the same credential cannot succeed, so it
-	// gets a single attempt instead of the interactive retry budget.
-	if password, ok := cmd.Params["password"].(string); ok && password != "" {
-		if err := c.VerifyAuth(email, password); err != nil {
-			return nil, fmt.Errorf("authentication failed: %w", err)
-		}
-	} else if err := c.promptAndVerifyPassword(email); err != nil {
+	if err := c.promptAndVerifyPassword(email); err != nil {
 		return nil, err
 	}
 
@@ -110,7 +102,13 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.Config.AdminClientConfig.AdminName = &email
 		c.Config.AdminClientConfig.AdminPassword = &password
 	case APIMode, CommandMode:
-		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = &token
+		// A successful login switches the active identity. The configured API
+		// key would otherwise keep taking precedence over the new session
+		// token, so clear it from the client and the server entry.
+		httpClient.LoginToken = &token
+		httpClient.APIKey = nil
+		httpClient.useAPIKey = false
+		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey = nil
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = &email
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = &password
 	case IngestorMode:
@@ -127,7 +125,7 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	// The filesystem engine caches the account's root folder. A new login can be
 	// a different tenant on the same server, so start from a fresh engine instead
 	// of reusing the previous account's root.
-	if c.Config.CLIMode == APIMode {
+	if c.Config.CLIMode == APIMode || c.Config.CLIMode == CommandMode {
 		c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 	}
 	return nil

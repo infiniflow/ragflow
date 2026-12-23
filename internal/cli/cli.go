@@ -657,9 +657,13 @@ func collectCommandArgs(args []string, cfg *APIServerConfig, configFile string) 
 		// mistaken for command args or unknown flags downstream.
 		switch arg {
 		case "-o", "--output":
-			if i+1 < len(args) {
-				i++
+			// A missing value must not swallow the next flag: "--api -o -h
+			// host ls" would otherwise consume -h as the format and turn the
+			// host into the first command word.
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return nil, configFile, fmt.Errorf("%s requires an output format", arg)
 			}
+			i++
 			continue
 		case "-v", "--verbose", "--help", "-help", "--version", "-V":
 			continue
@@ -1057,8 +1061,8 @@ func (c *CLI) Run() error {
 			continue
 		}
 
-		// Add to history (skip meta commands)
-		if !strings.HasPrefix(input, "\\") {
+		// Add to history (skip meta commands and credential-bearing input)
+		if recordsInHistory(input) {
 			c.line.AppendHistory(input)
 		}
 
@@ -1073,6 +1077,27 @@ func (c *CLI) Run() error {
 	}
 
 	return nil
+}
+
+// recordsInHistory reports whether input may be written to the history file.
+// LOGIN statements and statements carrying a PASSWORD clause contain
+// credentials, so they are never recorded.
+func recordsInHistory(input string) bool {
+	if strings.HasPrefix(input, "\\") {
+		return false
+	}
+	if fields := strings.Fields(input); len(fields) > 0 && strings.EqualFold(fields[0], "LOGIN") {
+		return false
+	}
+	lexer := NewLexer(input)
+	for {
+		switch tok := lexer.NextToken(); tok.Type {
+		case TokenPassword:
+			return false
+		case TokenEOF:
+			return true
+		}
+	}
 }
 
 func (c *CLI) execute(input string) error {
@@ -1198,7 +1223,7 @@ Filesystem Commands (no quotes):
                                  Note: cat datasets or cat datasets/kb1 will error
 
 Examples:
-  ragflow-cli "LIST DATASETS"                  # SQL mode (with quotes)
+  ragflow-cli --api "LIST DATASETS"            # SQL mode (with quotes)
   ragflow-cli ls datasets                      # Filesystem mode (no quotes)
   ragflow-cli ls files                         # List files in root
   ragflow-cli cat datasets                     # Error: datasets is a directory

@@ -91,7 +91,7 @@ func TestCommandModeAutoLoginsWithoutAPIKey(t *testing.T) {
 		t.Fatalf("login token = %v before any command ran, want nil", *token)
 	}
 
-	command := "ws"
+	command := "ws use docs"
 	if err := client.RunSingleCommand(&command); err != nil {
 		t.Fatalf("RunSingleCommand: %v", err)
 	}
@@ -310,5 +310,49 @@ func TestRunSingleCommandLoginSkipsPreparedAuth(t *testing.T) {
 	}
 	if token := client.APIServerClientMap[DefaultAPIServer].LoginToken; token == nil || *token != "token-1" {
 		t.Fatalf("login token = %v, want token-1", token)
+	}
+}
+
+// A successful CommandMode LOGIN replaces the configured API key and resets
+// the filesystem engine, so subsequent commands run as the new account.
+func TestCommandModeLoginReplacesAPIKeyAndResetsEngine(t *testing.T) {
+	host, port := newAuthTestServer(t)
+	user, apiKey := "alice", "old-key"
+
+	config := &CommandLineConfig{
+		CLIMode:      CommandMode,
+		OutputFormat: OutputFormatPlain,
+		APIClientConfig: &APIModeConfig{
+			CurrentAPIServer: DefaultAPIServer,
+			APIServerMap: map[string]*APIServerConfig{
+				DefaultAPIServer: {IP: host, Port: port, UserName: &user, APIKey: &apiKey},
+			},
+		},
+	}
+
+	client, err := NewCLIWithConfig(config)
+	if err != nil {
+		t.Fatalf("NewCLIWithConfig: %v", err)
+	}
+	t.Cleanup(client.Cleanup)
+	oldEngine := client.ContextEngine
+	client.PasswordPrompt = func(string) (string, error) { return "pw", nil }
+
+	command := "LOGIN USER 'alice@example.com'"
+	if err := client.RunSingleCommand(&command); err != nil {
+		t.Fatalf("RunSingleCommand: %v", err)
+	}
+	httpClient := client.APIServerClientMap[DefaultAPIServer]
+	if httpClient.LoginToken == nil || *httpClient.LoginToken != "token-1" {
+		t.Fatalf("login token = %v, want token-1", httpClient.LoginToken)
+	}
+	if httpClient.APIKey != nil || httpClient.useAPIKey {
+		t.Fatalf("API key still active after login: key=%v useAPIKey=%v", httpClient.APIKey, httpClient.useAPIKey)
+	}
+	if got := client.Config.APIClientConfig.APIServerMap[DefaultAPIServer].APIKey; got != nil {
+		t.Fatalf("configured API key = %q after login, want nil", *got)
+	}
+	if client.ContextEngine == oldEngine {
+		t.Fatal("filesystem engine was not reset after CommandMode login")
 	}
 }
