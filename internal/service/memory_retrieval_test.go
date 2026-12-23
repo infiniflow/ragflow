@@ -134,6 +134,16 @@ func TestQuestionWindowReadsExplicitDates(t *testing.T) {
 		// A title, not a period: no preposition, so no window.
 		{"Summarise the 2019 report.", "", "", false},
 		{"What is my favourite colour?", "", "", false},
+		{"2026年3月14日发生了什么", "2026-03-14", "2026-03-14", true},
+		{"2026年3月14号发生了什么", "2026-03-14", "2026-03-14", true},
+		{"2026年3月发生了什么", "2026-03-01", "2026-03-31", true},
+		{"在2026年发生了什么", "2026-01-01", "2026-12-31", true},
+		{"自2026年", "2026-01-01", "2026-12-31", true},
+		{"截至2026年", "2026-01-01", "2026-12-31", true},
+		{"2026年以来有哪些变化", "2026-01-01", "2026-12-31", true},
+		{"２０２６年３月１４日发生了什么？", "2026-03-14", "2026-03-14", true},
+		{"２０２６－０３－１４", "2026-03-14", "2026-03-14", true},
+		{"总结2026年报告", "", "", false},
 	}
 	for _, test := range tests {
 		window, ok := memoryQuestionWindow(test.question, memoryValidityFilter{})
@@ -196,6 +206,11 @@ func TestQuestionRelativeWindow(t *testing.T) {
 		{"上个月和 1 月相比有什么变化？", "2026-03-01", "", ""},
 		{"昨天之前修了什么？", "2026-03-01", "", ""},
 		{"Today or in March 2025?", "2026-03-01", "", ""},
+		{"2026年3月和今天有什么区别", "2026-03-15", "", ""},
+		{"２０２６年３月和今天有什么区别", "2026-03-15", "", ""},
+		{"在2026年和今天有什么区别", "2026-03-15", "", ""},
+		{"从今天开始。别的，到中午", "2026-03-15", "2026-03-15", "2026-03-16"},
+		{"从今天开始！别的，到中午", "2026-03-15", "2026-03-15", "2026-03-16"},
 		{"What happened?", "2026-03-01", "", ""},
 	} {
 		window := memoryQuestionRelativeWindow(tc.question, tc.date, memoryValidityFilter{})
@@ -396,6 +411,103 @@ func TestQuestionEntityKeysAnchorTheGraphArm(t *testing.T) {
 	}
 	if keys := memoryQuestionEntityKeys("where did it happen?"); len(keys) != 0 {
 		t.Fatalf("a question naming nothing produced keys: %v", keys)
+	}
+
+	zhQuoted := memoryQuestionEntityKeys("你看过《三体》和「流浪地球」还有『基地』及《不配对」吗？")
+	for _, want := range []string{"三体", "流浪地球", "基地"} {
+		found := false
+		for _, key := range zhQuoted {
+			if key == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("chinese quoted keys = %v, want %q", zhQuoted, want)
+		}
+	}
+	for _, key := range zhQuoted {
+		if strings.Contains(key, "不配对") {
+			t.Fatalf("unpaired bracket leaked into keys: %v", zhQuoted)
+		}
+	}
+
+	fullWidthKeys := memoryQuestionEntityKeys("Ａｃｍｅ 搬到哪里了？")
+	if len(fullWidthKeys) != 1 || fullWidthKeys[0] != "acme" {
+		t.Fatalf("full-width keys = %v, want [acme]", fullWidthKeys)
+	}
+}
+
+func TestMemoryGraphArmChineseAndWidthSeeds(t *testing.T) {
+	run := func(question string, seeds []map[string]interface{}) []int64 {
+		t.Helper()
+		var gotIDs []int64
+		engine := &armsRecordingEngine{
+			answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+				if types, _ := req.Filter["message_type"].([]string); len(types) == 1 && types[0] == memoryEntityMessageType {
+					return seeds, nil
+				}
+				for _, raw := range req.Filter["message_id"].([]interface{}) {
+					gotIDs = append(gotIDs, raw.(int64))
+				}
+				return nil, nil
+			},
+		}
+		svc := memoryFactsTestService(engine)
+		if _, err := svc.memoryGraphArm(t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}}, question, 10); err != nil {
+			t.Fatalf("memoryGraphArm(%q): %v", question, err)
+		}
+		return gotIDs
+	}
+
+	seed := func(name string, aliases []string, ids ...int64) map[string]interface{} {
+		return map[string]interface{}{
+			"content": name,
+			"meta":    encodeMemoryRowMeta(memoryRowMeta{Aliases: aliases, SourceMessageIDs: ids}),
+		}
+	}
+
+	if got := run("我在北京市第一医院看了什么科？", []map[string]interface{}{
+		seed("北京市第一医院", nil, 101),
+		seed("协和医院", nil, 202),
+	}); len(got) != 1 || got[0] != 101 {
+		t.Fatalf("chinese seed match = %v, want [101]", got)
+	}
+
+	if got := run("我之前用过 ＡＩ 吗？", []map[string]interface{}{
+		seed("ai", nil, 11),
+		seed("数据库", nil, 22),
+	}); len(got) != 1 || got[0] != 11 {
+		t.Fatalf("full-width query vs half-width seed = %v, want [11]", got)
+	}
+
+	if got := run("我去了北京，第一医院看病", []map[string]interface{}{
+		seed("第一医院", []string{"北京・第一医院"}, 33),
+		seed("上海医院", nil, 44),
+	}); len(got) != 1 || got[0] != 33 {
+		t.Fatalf("full-width punctuation alias match = %v, want [33]", got)
+	}
+
+	// Short Latin entity "AI" must not substring-match "email".
+	if got := run("What is my email Setup?", []map[string]interface{}{
+		seed("AI", nil, 55),
+		seed("Setup", nil, 66),
+	}); len(got) != 1 || got[0] != 66 {
+		t.Fatalf("short latin false positive check = %v, want [66]", got)
+	}
+	if got := run("What is my email?", []map[string]interface{}{
+		seed("AI", nil, 55),
+		seed("Other", nil, 66),
+	}); len(got) != 2 || got[0] != 55 || got[1] != 66 {
+		t.Fatalf("short latin zero-hit fallback = %v, want [55 66]", got)
+	}
+
+	// Zero matches fall back to every seed, and a 1-rune CJK entity does not substring-match.
+	if got := run("我很紧张", []map[string]interface{}{
+		seed("张", nil, 77),
+		seed("李", nil, 88),
+	}); len(got) != 2 || got[0] != 77 || got[1] != 88 {
+		t.Fatalf("1-rune CJK / zero-hit fallback = %v, want [77 88]", got)
 	}
 }
 

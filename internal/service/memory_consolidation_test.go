@@ -1606,6 +1606,10 @@ func TestEntityKeyNormalizedStripsSeparatorPunctuation(t *testing.T) {
 		"ACME Inc":    "acme inc",
 		"O'Reilly":    "oreilly",
 		"  DeepMind ": "deepmind",
+		"ＡＩ":          "ai",
+		"Ａｃｍｅ，Ｉｎｃ．":   "acme inc",
+		"北京　第一医院":     "北京 第一医院",
+		"Ｏ＇Ｒｅｉｌｌｙ":    "oreilly",
 		"":            "",
 	}
 	for in, want := range tests {

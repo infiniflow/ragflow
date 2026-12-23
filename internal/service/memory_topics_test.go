@@ -64,6 +64,11 @@ func TestParseSessionTopicsAcceptsPlainShapes(t *testing.T) {
 	if len(got) != 2 || got[0] != "set up the CI pipeline" || got[1] != "fix the failing lint step" {
 		t.Fatalf("line list = %#v", got)
 	}
+	zhLines := "1、配置登录\n2、部署服务\n"
+	_, gotZh := parseSessionTopics(zhLines)
+	if len(gotZh) != 2 || gotZh[0] != "配置登录" || gotZh[1] != "部署服务" {
+		t.Fatalf("chinese line list = %#v", gotZh)
+	}
 	if _, got := parseSessionTopics("   "); len(got) != 0 {
 		t.Fatalf("blank reply = %#v, want none", got)
 	}
@@ -104,6 +109,11 @@ func TestCleanSessionTopicDropsDecoration(t *testing.T) {
 		"* `guard the fetch call`":  "guard the fetch call",
 		"a plain topic":             "a plain topic",
 		"2026 roadmap for the app":  "2026 roadmap for the app",
+		"1. 配置登录":                   "配置登录",
+		"1、配置登录":                    "配置登录",
+		"2、部署服务":                    "部署服务",
+		"12、  验证回调":                 "验证回调",
+		"1、":                        "",
 		"300ms debounce on input":   "300ms debounce on input",
 		"":                          "",
 		"1.":                        "",

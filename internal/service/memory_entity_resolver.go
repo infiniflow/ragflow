@@ -266,6 +266,25 @@ func entityNamesOf(items []extractedMemory) []string {
 	return out
 }
 
+// memoryFoldWidth folds full-width spaces (U+3000) and full-width ASCII
+// characters (U+FF01..U+FF5E) to half-width for comparison without altering CJK
+// paired punctuation such as 《》「」『』 or stored keys.
+func memoryFoldWidth(value string) string {
+	var builder strings.Builder
+	builder.Grow(len(value))
+	for _, r := range value {
+		switch {
+		case r == '\u3000':
+			builder.WriteByte(' ')
+		case r >= 0xFF01 && r <= 0xFF5E:
+			builder.WriteRune(r - 0xFEE0)
+		default:
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
+}
+
 // entityKeyNormalized strips the punctuation that separates spellings of the
 // same name ("Acme, Inc." / "Acme Inc") without touching the words. It runs
 // before the similarity comparison, never as the stored key: the stored key is
@@ -274,7 +293,7 @@ func entityKeyNormalized(name string) string {
 	var builder strings.Builder
 	builder.Grow(len(name))
 	previousSpace := true
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+	for _, r := range strings.ToLower(strings.TrimSpace(memoryFoldWidth(name))) {
 		switch {
 		case unicode.IsLetter(r), unicode.IsDigit(r):
 			builder.WriteRune(r)

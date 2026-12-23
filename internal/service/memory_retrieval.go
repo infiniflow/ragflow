@@ -1146,10 +1146,13 @@ func (s *MemoryService) memoryGraphArm(ctx context.Context, memories []*entity.M
 	// noisy, and a second-hop fact reached through an entity nobody asked about
 	// costs a slot the real answer needed. When no seed matches, every seed is
 	// used: a missed name must not empty the arm.
-	if keys := memoryQuestionEntityKeys(question); len(keys) > 0 {
+	keys := memoryQuestionEntityKeys(question)
+	normalizedQuestion := entityKeyNormalized(question)
+	if len(keys) > 0 || normalizedQuestion != "" {
+		wanted := memoryNormalizedEntityKeySet(keys)
 		named := make([]map[string]interface{}, 0, len(entityRows))
 		for _, row := range entityRows {
-			if memoryQuestionNamesEntity(row, keys) {
+			if memoryQuestionMatchesEntity(row, normalizedQuestion, wanted) {
 				named = append(named, row)
 			}
 		}

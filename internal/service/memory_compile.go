@@ -460,6 +460,18 @@ var memoryOccurredStartPatterns = []struct {
 	{regexp.MustCompile(`\blast month\b`), -30},
 	{regexp.MustCompile(`\bthis month\b`), 0},
 	{regexp.MustCompile(`\bnext month\b`), 30},
+	{regexp.MustCompile(`昨晚`), -1},
+	{regexp.MustCompile(`昨天`), -1},
+	{regexp.MustCompile(`今天`), 0},
+	{regexp.MustCompile(`今早`), 0},
+	{regexp.MustCompile(`今晚`), 0},
+	{regexp.MustCompile(`明天`), 1},
+	{regexp.MustCompile(`上周`), -7},
+	{regexp.MustCompile(`本周`), 0},
+	{regexp.MustCompile(`下周`), 7},
+	{regexp.MustCompile(`上个月`), -30},
+	{regexp.MustCompile(`本月`), 0},
+	{regexp.MustCompile(`下个月`), 30},
 }
 
 // inferMemoryOccurredStart fills an event's missing window from the row's own

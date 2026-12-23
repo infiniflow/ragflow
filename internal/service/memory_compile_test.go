@@ -301,3 +301,84 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestInferMemoryOccurredStartChineseAndEnglish(t *testing.T) {
+	at := time.Date(2026, time.March, 15, 14, 30, 0, 0, time.Local)
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"昨晚开了会", "2026-03-14 00:00:00"},
+		{"昨天去了医院", "2026-03-14 00:00:00"},
+		{"今天部署了服务", "2026-03-15 00:00:00"},
+		{"今早提交了代码", "2026-03-15 00:00:00"},
+		{"今晚要复习", "2026-03-15 00:00:00"},
+		{"明天面试", "2026-03-16 00:00:00"},
+		{"上周完成迁移", "2026-03-08 00:00:00"},
+		{"本周发布新版本", "2026-03-15 00:00:00"},
+		{"下周启动压测", "2026-03-22 00:00:00"},
+		{"上个月搬家", "2026-02-13 00:00:00"},
+		{"本月整理文档", "2026-03-15 00:00:00"},
+		{"下个月出差", "2026-04-14 00:00:00"},
+		{"met Alice last night", "2026-03-14 00:00:00"},
+		{"shipped yesterday", "2026-03-14 00:00:00"},
+		{"demo tomorrow", "2026-03-16 00:00:00"},
+		{"deployed last week", "2026-03-08 00:00:00"},
+		{"review next month", "2026-04-14 00:00:00"},
+		{"no relative date here", ""},
+	}
+	for _, tc := range cases {
+		if got := inferMemoryOccurredStart(tc.text, at); got != tc.want {
+			t.Fatalf("inferMemoryOccurredStart(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
+	event, ok := memoryFactRow(map[string]any{
+		"name":      "昨天完成了部署",
+		"fact_type": "world",
+		"fact_kind": "event",
+	}, at, "ctx")
+	if !ok || event.OccurredStart != "2026-03-14 00:00:00" || event.Meta.TimeSource != memoryTimeSourceRelative {
+		t.Fatalf("event relative inference = %+v (ok=%v)", event, ok)
+	}
+	nonEvent, ok := memoryFactRow(map[string]any{
+		"name":      "昨天提到的偏好",
+		"fact_type": "world",
+		"fact_kind": "conversation",
+	}, at, "ctx")
+	if !ok || nonEvent.OccurredStart != "" || nonEvent.Meta.TimeSource != "" {
+		t.Fatalf("non-event must stay undated: %+v (ok=%v)", nonEvent, ok)
+	}
+	statedWins, ok := memoryFactRow(map[string]any{
+		"name":      "昨天改期到周六",
+		"when":      "2026年3月21日",
+		"fact_type": "world",
+		"fact_kind": "event",
+	}, at, "ctx")
+	if !ok || statedWins.OccurredStart != "2026-03-21 00:00:00" || statedWins.Meta.TimeSource != memoryTimeSourceStated {
+		t.Fatalf("stated when must beat relative inference: %+v (ok=%v)", statedWins, ok)
+	}
+	modelWins, ok := memoryFactRow(map[string]any{
+		"name":           "昨天确认上线",
+		"occurred_start": "2026-03-10 00:00:00",
+		"fact_type":      "world",
+		"fact_kind":      "event",
+	}, at, "ctx")
+	if !ok || modelWins.OccurredStart != "2026-03-10 00:00:00" || modelWins.Meta.TimeSource != memoryTimeSourceModel {
+		t.Fatalf("model occurred_start must win: %+v (ok=%v)", modelWins, ok)
+	}
+
+	// Stored identity helpers must remain unaffected by width folding.
+	if normalizeFactText("Ａｃｍｅ") == normalizeFactText("Acme") {
+		t.Fatal("normalizeFactText must not fold full-width text")
+	}
+	if entityKey("Ａｃｍｅ") == entityKey("Acme") || memoryEntityDocID("mem-1", entityKey("Ａｃｍｅ")) == memoryEntityDocID("mem-1", entityKey("Acme")) {
+		t.Fatal("entityKey and entity doc ID must stay compatible with existing stored keys")
+	}
+	if factKey("memory_facts", "Ａｃｍｅ") == factKey("memory_facts", "Acme") {
+		t.Fatal("factKey must not drift")
+	}
+	if observationKeyFromText("Ａｃｍｅ") == observationKeyFromText("Acme") {
+		t.Fatal("observationKeyFromText must not drift")
+	}
+}

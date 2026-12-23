@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -236,7 +237,8 @@ func sessionTopicWithoutMarker(topic string) string {
 	if rest == "" {
 		return ""
 	}
-	if !strings.ContainsRune(".)]:、", rune(rest[0])) {
+	marker, _ := utf8.DecodeRuneInString(rest)
+	if !strings.ContainsRune(".)]:、", marker) {
 		return topic
 	}
 	return strings.TrimSpace(strings.TrimLeft(rest, ".)]:、"))
