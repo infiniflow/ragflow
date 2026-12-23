@@ -25,7 +25,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -44,12 +43,12 @@ import (
 
 // ResolveDocumentBlob maps a document to the place its bytes live: an object
 // in RAGFlow's storage, or a locator at a zero-copy source. Callers read the
-// bytes with blobs.Fetch, which handles both kinds.
-func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (blobs.Ref, error) {
+// bytes with storage.Fetch, which handles both kinds.
+func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (storage.Ref, error) {
 	if doc == nil {
-		return blobs.Ref{}, fmt.Errorf("document is nil")
+		return storage.Ref{}, fmt.Errorf("document is nil")
 	}
-	return blobs.Resolve(ctx, dao.DB, doc)
+	return storage.Resolve(ctx, dao.DB, doc)
 }
 
 func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID string) (*DownloadDocumentResp, error) {
@@ -71,7 +70,7 @@ func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID
 		return nil, err
 	}
 
-	data, err := blobs.Fetch(ctx, ref)
+	data, err := storage.Fetch(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -548,6 +547,15 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 // file path matches deleteDocumentFull. The doc_deleted event is published
 // from inside deleteDocEngineData; no separate PublishDeleted is needed here.
 func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID string) error {
+	return s.removeDocumentKeepFile(ctx, docID, false)
+}
+
+// RemoveLinkedDocument retires document links atomically while retaining its file.
+func (s *DocumentService) RemoveLinkedDocument(ctx context.Context, docID string) error {
+	return s.removeDocumentKeepFile(ctx, docID, true)
+}
+
+func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID string, dropMappings bool) error {
 	doc, kb, err := s.resolveDocAndKB(ctx, docID)
 	if err != nil {
 		return err
@@ -578,13 +586,10 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 		common.Warn(fmt.Sprintf("RemoveDocumentKeepFile: failed to delete tasks for %s: %v", docID, delErr))
 	}
 	// The row and the version commit first, exactly as in the full removal, and the
-	// engine is cleaned up behind them. The difference from that path is only where
-	// the cleanup stops: the mappings stay, because the caller removes them
-	// separately and this path keeps the file row and blob alive.
+	// engine is cleaned up behind them. File Manager removes mappings with the
+	// document; other callers retain them. Both paths keep the file and blob alive.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// The mappings stay: the caller is expected to remove them separately, and
-		// this path keeps the file row and blob alive.
-		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, false); delErr != nil {
+		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, dropMappings); delErr != nil {
 			return delErr
 		}
 		return recordDeleteVersionTx(ctx, tx, kb.ID, version,

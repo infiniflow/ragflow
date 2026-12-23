@@ -37,8 +37,7 @@ import (
 // is returned separately so the Markdown path can fail loud when only the
 // Markdown view fails. If EVERY view fails there is nothing to recover, so err
 // is set to the joined view errors instead of three empty strings that
-// downstream code would silently treat as "empty document" (PR review
-// Finding 1).
+// downstream code would silently treat as "empty document".
 func OpenAndExtract(data []byte, format string) (irJSON, markdown, plainText string, mdErr error, err error) {
 	doc, openErr := officeOxide.OpenFromBytes(data, format)
 	if openErr != nil {
@@ -52,7 +51,7 @@ func OpenAndExtract(data []byte, format string) (irJSON, markdown, plainText str
 
 	// Every view failed: nothing to salvage, so report the combined failures
 	// rather than returning three empty strings that downstream code would
-	// silently treat as an empty document (PR review Finding 1).
+	// silently treat as an empty document.
 	if irJSON == "" && markdown == "" && plainText == "" {
 		return "", "", "", mdErr, fmt.Errorf(
 			"office_oxide %s: all text views failed: %w",

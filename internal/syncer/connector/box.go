@@ -63,7 +63,7 @@ type BoxConnector struct {
 	downloadFile    func(ctx context.Context, fileID string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewBoxConnector creates a Box connector from Python-compatible config.
+// NewBoxConnector creates a Box connector from connector config.
 func NewBoxConnector(config map[string]any) (*BoxConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	clientID, clientSecret, accessToken, refreshToken, err := boxCredentials(credentials)

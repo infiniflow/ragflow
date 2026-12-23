@@ -35,16 +35,6 @@ export interface INextOperatorForm {
   externalErrors?: FieldErrors;
 }
 
-export interface IGenerateParameter {
-  id?: string;
-  key: string;
-  component_id?: string;
-}
-
-export interface IInvokeVariable extends IGenerateParameter {
-  value?: string;
-}
-
 export type IPosition = { top: number; right: number; idx: number };
 
 export interface BeginQuery {

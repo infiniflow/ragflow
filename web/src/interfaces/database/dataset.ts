@@ -170,6 +170,7 @@ export interface ITenantInfo {
 export type ChunkDocType = 'image' | 'table' | 'text';
 
 export interface IChunkImageRef {
+  match_rank?: number;
   image_id: string;
   text_offset: number;
   caption?: string;
@@ -180,6 +181,8 @@ export interface IChunkImageRef {
 }
 
 export interface IChunk {
+  source_image_id?: string;
+  mom_id?: string;
   available_int: number; // Whether to enable, 0: not enabled, 1: enabled
   chunk_id: string;
   // Version of the text shown: 0 for the parser's output, higher after edits.

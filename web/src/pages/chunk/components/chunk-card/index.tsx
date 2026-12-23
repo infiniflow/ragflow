@@ -145,7 +145,9 @@ const ChunkCard = ({
         border-l-0.5 border-b-0.5 border-border-button"
       >
         <span className="shrink-0 pl-4 py-1 mr-2">
-          {t(`chunk.docType.${chunkType}`)}
+          {item.source_image_id
+            ? t('chunk.imageDescription')
+            : t(`chunk.docType.${chunkType}`)}
         </span>
         <ChunkDetailEntry chunk={item} />
       </div>
@@ -191,9 +193,15 @@ const ChunkCard = ({
         <section className={cn(styles.content, 'flex-1')}>
           <ChunkImages
             content={item.content_with_weight}
-            refs={item.image_refs}
+            refs={
+              item.source_image_id && item.mom_id
+                ? [{ image_id: item.source_image_id, text_offset: 0 }]
+                : item.image_refs
+            }
             documentId={item.doc_id}
-            chunkId={item.chunk_id}
+            chunkId={
+              item.source_image_id && item.mom_id ? item.mom_id : item.chunk_id
+            }
             showExcerpt={textMode === ChunkTextMode.Ellipse}
           >
             <div

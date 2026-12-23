@@ -77,8 +77,8 @@ func NewWithEngine(docEngine engine.DocEngine) *DatasetArtifactService {
 	return &DatasetArtifactService{docEngine: docEngine}
 }
 
-// wikiIndexName returns the tenant document index name.
-func wikiIndexName(tenantID string) string {
+// WikiIndexName returns the tenant document index name.
+func WikiIndexName(tenantID string) string {
 	return fmt.Sprintf("ragflow_%s", tenantID)
 }
 
@@ -101,7 +101,7 @@ func (s *DatasetArtifactService) searchCompiledWithMatch(ctx context.Context, te
 	}
 	merged["kb_id"] = []string{datasetID}
 	res, err := docEngine.Search(ctx, &types.SearchRequest{
-		IndexNames:   []string{wikiIndexName(tenantID)},
+		IndexNames:   []string{WikiIndexName(tenantID)},
 		KbIDs:        []string{datasetID},
 		Offset:       offset,
 		Limit:        limit,
@@ -147,7 +147,7 @@ func (s *DatasetArtifactService) walkCompiled(ctx context.Context, tenantID, dat
 	}
 	merged["kb_id"] = []string{datasetID}
 	return engine.WalkRows(ctx, s.compiledSearchEngine(), &types.SearchRequest{
-		IndexNames:   []string{wikiIndexName(tenantID)},
+		IndexNames:   []string{WikiIndexName(tenantID)},
 		KbIDs:        []string{datasetID},
 		SelectFields: selectFields,
 		Filter:       merged,
@@ -207,7 +207,7 @@ func (s *DatasetArtifactService) HasWiki(ctx context.Context, tenantID, datasetI
 // HasWikiWithSourceAccess checks whether any merged Wiki page is readable.
 func (s *DatasetArtifactService) HasWikiWithSourceAccess(ctx context.Context, tenantID, datasetID string, canAccess func([][]string) ([]bool, error)) (bool, error) {
 	req := types.ChunkGroupRequest{
-		IndexName: wikiIndexName(tenantID),
+		IndexName: WikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter:    map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1},
@@ -464,7 +464,7 @@ func (s *DatasetArtifactService) GetWikiPage(ctx context.Context, tenantID, data
 		return nil, nil
 	}
 	c := chunks[0]
-	content, err := loadWikiPageBody(ctx, engine.Get(), wikiIndexName(tenantID), datasetID, c)
+	content, err := loadWikiPageBody(ctx, engine.Get(), WikiIndexName(tenantID), datasetID, c)
 	if err != nil {
 		return nil, err
 	}
@@ -561,8 +561,11 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 		update["outlinks_kwd"] = outlinks
 	}
 	if len(update) > 0 {
+		if err := populateWikiPageLexicalFields(ctx, docEngine, tenantID, datasetID, id, update); err != nil {
+			return nil, err
+		}
 		cond := map[string]interface{}{"id": id, "kb_id": datasetID}
-		if err := docEngine.UpdateChunks(ctx, cond, update, wikiIndexName(tenantID), datasetID); err != nil {
+		if err := docEngine.UpdateChunks(ctx, cond, update, WikiIndexName(tenantID), datasetID); err != nil {
 			return nil, err
 		}
 	}
@@ -576,6 +579,43 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 		detail.Vector = written
 	}
 	return detail, nil
+}
+
+// populateWikiPageLexicalFields keeps manual edits and version restores aligned
+// with the merged compiler's lexical index.
+func populateWikiPageLexicalFields(ctx context.Context, docEngine engine.DocEngine, tenantID, datasetID, id string, fields map[string]interface{}) error {
+	if !kccommon.WikiPageUsesLexicalFields(docEngine) {
+		return nil
+	}
+	_, hasTitle := fields["title_kwd"]
+	_, hasContent := fields["content_with_weight"]
+	var existing map[string]interface{}
+	if id != "" && (!hasTitle || !hasContent) {
+		raw, err := docEngine.GetChunk(ctx, WikiIndexName(tenantID), id, []string{datasetID})
+		if err != nil {
+			return err
+		}
+		var ok bool
+		existing, ok = raw.(map[string]interface{})
+		if !ok || existing == nil {
+			return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, id)
+		}
+	}
+	sources := kccommon.WikiPageLexicalSources(fields, existing)
+	if len(sources) == 0 {
+		return nil
+	}
+	language := ""
+	if dao.DB != nil {
+		kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, dao.DB, datasetID)
+		if err != nil {
+			return err
+		}
+		if kb.Language != nil {
+			language = *kb.Language
+		}
+	}
+	return kccommon.PopulateWikiPageLexicalFields(tokenizer.New(language), fields, sources)
 }
 
 // restorableWikiPageFields are the page fields a restore writes back. They are
@@ -798,7 +838,7 @@ func (s *DatasetArtifactService) DeleteWikiPages(ctx context.Context, tenantID, 
 		}
 		batch := ids[start:end]
 		cond := map[string]interface{}{"id": batch, "kb_id": datasetID}
-		if _, err := docEngine.DeleteChunks(ctx, cond, wikiIndexName(tenantID), datasetID); err != nil {
+		if _, err := docEngine.DeleteChunks(ctx, cond, WikiIndexName(tenantID), datasetID); err != nil {
 			return deleted, err
 		}
 		deleted = append(deleted, batch...)
@@ -950,8 +990,12 @@ func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, 
 		return nil, nil
 	}
 	fields := wikiPageRestoreFields(page, snapshot)
+	if err := populateWikiPageLexicalFields(ctx, docEngine, tenantID, datasetID, id, fields); err != nil {
+		return nil, err
+	}
 	restoreWikiPageVector(ctx, tenantID, datasetID, page, fields, derivation)
-	indexName := wikiIndexName(tenantID)
+	indexName := WikiIndexName(tenantID)
+
 	if id != "" {
 		cond := map[string]interface{}{"id": id, "kb_id": datasetID}
 		if err := docEngine.UpdateChunks(ctx, cond, fields, indexName, datasetID); err != nil {
@@ -1326,7 +1370,7 @@ func (s *DatasetArtifactService) visitReadableSourceGroups(ctx context.Context, 
 
 func wikiTopicGroupRequest(tenantID, datasetID string, fields []string) types.ChunkGroupRequest {
 	return types.ChunkGroupRequest{
-		IndexName: wikiIndexName(tenantID),
+		IndexName: WikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    fields,
 		Filter: map[string]any{
@@ -1617,7 +1661,7 @@ func (s *DatasetArtifactService) GetWikiAlteration(ctx context.Context, tenantID
 	// them would mark a document involved before any page it appears in is
 	// visible, and that document would never surface as newly uploaded.
 	err := engine.VisitChunkGroups(ctx, s.compiledSearchEngine(), types.ChunkGroupRequest{
-		IndexName:     wikiIndexName(tenantID),
+		IndexName:     WikiIndexName(tenantID),
 		DatasetID:     datasetID,
 		Filter:        map[string]any{"type_kwd": []string{CompileKwdWikiPage}, "available_int": 1},
 		Fields:        []string{"source_doc_ids"},
@@ -1845,9 +1889,17 @@ func (s *DatasetArtifactService) DeleteDocumentGraph(ctx context.Context, tenant
 	if docEngine == nil {
 		return 0, fmt.Errorf("document engine is not initialized")
 	}
+	// The structure compiler stores its output in five row kinds: the model's
+	// entity and relation rows, the assertion rows the declared domain/range
+	// rejected (dropped_relation, kept so the feedback loop can see them), and
+	// the two families the ontology layer derives from the settled rows
+	// (hyperedge blocks and their hypernode slots). All five carry the document
+	// id, so all five belong to the document's structure graph; leaving the
+	// derived kinds behind would leave a graph that no longer matches the
+	// document it claims to describe.
 	filter := map[string]interface{}{
-		"doc_id":             []string{documentID},
-		"compiled_graph_kwd": []string{"graph"},
+		"doc_id":   []string{documentID},
+		"type_kwd": []string{"entity", "relation", "held", "hyperedge", "hypernode"},
 	}
 	chunks, _, err := s.searchCompiled(ctx, tenantID, datasetID, filter, []string{"id"}, 0, 10000, nil)
 	if err != nil {
@@ -1863,7 +1915,7 @@ func (s *DatasetArtifactService) DeleteDocumentGraph(ctx context.Context, tenant
 		}
 	}
 	cond := map[string]interface{}{"id": ids, "kb_id": datasetID}
-	if _, err := docEngine.DeleteChunks(ctx, cond, wikiIndexName(tenantID), datasetID); err != nil {
+	if _, err := docEngine.DeleteChunks(ctx, cond, WikiIndexName(tenantID), datasetID); err != nil {
 		return 0, err
 	}
 	return len(ids), nil
@@ -1993,7 +2045,7 @@ func skillSourceGroupRequest(tenantID, datasetID, kwd string) types.ChunkGroupRe
 		filter["kwd"] = []string{kwd}
 	}
 	return types.ChunkGroupRequest{
-		IndexName: wikiIndexName(tenantID),
+		IndexName: WikiIndexName(tenantID),
 		DatasetID: datasetID,
 		Fields:    []string{"source_doc_ids"},
 		Filter:    filter,
@@ -2024,7 +2076,7 @@ func (s *DatasetArtifactService) DeleteSkills(ctx context.Context, tenantID, dat
 		}
 	}
 	cond := map[string]interface{}{"id": ids, "kb_id": datasetID}
-	if _, err := docEngine.DeleteChunks(ctx, cond, wikiIndexName(tenantID), datasetID); err != nil {
+	if _, err := docEngine.DeleteChunks(ctx, cond, WikiIndexName(tenantID), datasetID); err != nil {
 		return 0, err
 	}
 	return len(ids), nil
@@ -2144,7 +2196,7 @@ func (s *DatasetArtifactService) ListDocumentStructureClaims(ctx context.Context
 		}
 	}
 
-	rows, total, err := graphRowSearch(ctx, tenantID, datasetID,
+	rows, total, err := GraphRowSearch(ctx, tenantID, datasetID,
 		[]string{"content_with_weight", "source_chunk_ids"}, filter, nil, offset, limit, nil)
 	if err != nil {
 		return nil, 0, err
@@ -2164,36 +2216,36 @@ func (s *DatasetArtifactService) ListDocumentStructureClaims(ctx context.Context
 // payload — that is what a compiled claim exists to carry (Python
 // structure_graph_common.project_claim).
 func projectClaimRow(row map[string]interface{}) map[string]interface{} {
-	payload := graphLoadPayload(row)
+	payload := GraphLoadPayload(row)
 	if payload == nil {
 		return nil
 	}
-	name := strings.TrimSpace(graphStr(payload["name"]))
+	name := strings.TrimSpace(GraphStr(payload["name"]))
 	if name == "" {
 		return nil
 	}
 
-	chunkIDs := appendUniqueSorted(stringSliceValue(row["source_chunk_ids"], payload["source_chunk_ids"]))
+	chunkIDs := appendUniqueSorted(StringSliceValue(row["source_chunk_ids"], payload["source_chunk_ids"]))
 	claim := map[string]interface{}{
 		"name":             name,
-		"description":      strings.TrimSpace(graphStr(payload["description"])),
+		"description":      strings.TrimSpace(GraphStr(payload["description"])),
 		"source_chunk_ids": chunkIDs,
 	}
 	if claim["description"] == "" {
 		claim["description"] = name
 	}
-	if typ := strings.TrimSpace(graphStr(payload["type"])); typ != "" {
+	if typ := strings.TrimSpace(GraphStr(payload["type"])); typ != "" {
 		claim["type"] = typ
 	}
-	if evidence := keptEvidence(payload["evidence"]); len(evidence) > 0 {
+	if evidence := KeptEvidence(payload["evidence"]); len(evidence) > 0 {
 		claim["evidence"] = evidence
 	}
 	return claim
 }
 
-// stringSliceValue coerces the row column first, falling back to the payload's
+// StringSliceValue coerces the row column first, falling back to the payload's
 // own source_chunk_ids (Python: row.source_chunk_ids or payload.source_chunk_ids).
-func stringSliceValue(values ...interface{}) []string {
+func StringSliceValue(values ...interface{}) []string {
 	for _, v := range values {
 		switch x := v.(type) {
 		case []string:
@@ -2217,8 +2269,8 @@ func stringSliceValue(values ...interface{}) []string {
 	return nil
 }
 
-// keptEvidence drops evidence entries without a verbatim quote.
-func keptEvidence(v interface{}) []map[string]interface{} {
+// KeptEvidence drops evidence entries without a verbatim quote.
+func KeptEvidence(v interface{}) []map[string]interface{} {
 	items, ok := v.([]interface{})
 	if !ok {
 		return nil
@@ -2229,7 +2281,10 @@ func keptEvidence(v interface{}) []map[string]interface{} {
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(graphStr(m["quote"])) == "" {
+		if strings.TrimSpace(GraphStr(m["quote"])) == "" {
+			continue
+		}
+		if verified, ok := m["verified"].(bool); ok && !verified {
 			continue
 		}
 		kept = append(kept, m)

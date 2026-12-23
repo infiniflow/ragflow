@@ -23,17 +23,15 @@ import (
 	"strings"
 )
 
-// docxOutline is a heading outline entry extracted from the
-// office_oxide IR. Mirrors Python (title, level, None) tuples from
-// rag/flow/parser/utils.py:77-89 extract_word_outlines.
+// docxOutline is a heading outline entry (title and 0-based level)
+// extracted from the office_oxide IR.
 type docxOutline struct {
 	Title string `json:"title"`
 	Level int    `json:"level"`
 }
 
 // dotPageNumberPattern matches ".... 123" / "·····5" style TOC
-// leader lines. Mirrors Python utils.py:285 regex
-// (\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$.
+// leader lines ending in a page number.
 var dotPageNumberPattern = regexp.MustCompile(`(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$`)
 
 var (
@@ -103,8 +101,7 @@ func (ir docxIRDocument) unambiguousTOCFieldEntries(data []byte) map[docxTOCEntr
 }
 
 // extractDOCXOutlines parses the office_oxide IR JSON and returns
-// heading outlines (title + 0-based level). Mirrors Python
-// rag/flow/parser/utils.py:77-89 extract_word_outlines.
+// heading outlines (title + 0-based level).
 func extractDOCXOutlines(irJSON string) []docxOutline {
 	var ir docxIRDocument
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
@@ -126,16 +123,14 @@ func (ir docxIRDocument) outlines() []docxOutline {
 			}
 			outlines = append(outlines, docxOutline{
 				Title: title,
-				Level: el.Level - 1, // 0-based, matching Python
+				Level: el.Level - 1, // 0-based
 			})
 		}
 	}
 	return outlines
 }
 
-// removeTOCWord filters TOC entries from docx items using heading
-// outlines. Mirrors Python rag/flow/parser/utils.py:115-144
-// remove_toc_word.
+// removeTOCWord filters TOC entries from docx items using heading outlines.
 //
 // Algorithm:
 //  1. No outlines → delegate to removeContentsTable (text heuristic).

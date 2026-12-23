@@ -1068,9 +1068,6 @@ Applicable lorsque vous avez besoin que le LLM résume le document entier.
       howUseId: "Comment utiliser l'ID de discussion ?",
       description: "Description de l'assistant",
       descriptionPlaceholder: 'ex. Un assistant de chat pour CV.',
-      useKnowledgeGraph: 'Utiliser le graphe de connaissances',
-      useKnowledgeGraphTip:
-        'Utiliser les graphes de connaissances dans les bases sélectionnées lors de la récupération pour les questions multi-sauts. Cela implique des recherches itératives sur entités, relations, et rapports communautaires, augmentant fortement le temps de récupération.',
       keyword: 'Analyse de mots-clés',
       keywordTip: `Utiliser le LLM pour analyser les questions utilisateur, extraire des mots-clés qui seront mis en avant lors du calcul de pertinence. Fonctionne bien avec les requêtes longues mais augmente le temps de réponse.`,
       languageTip:

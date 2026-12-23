@@ -69,10 +69,6 @@ func TestInitializeRetrievalServices(t *testing.T) {
 		if err != nil || len(chunks) != 0 {
 			t.Errorf("empty retrieval = %v, %v; want no chunks or error", chunks, err)
 		}
-		_, err = svc.Search(t.Context(), nil, runtime.RetrievalRequest{UseKG: true})
-		if !errors.Is(err, agenttool.ErrGraphRAGNotSupported) {
-			t.Errorf("GraphRAG retrieval error = %v, want NLP adapter validation", err)
-		}
 	}
 
 	// A configured memory service reaches request validation, not the missing

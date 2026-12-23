@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 )
 
@@ -67,18 +68,36 @@ func KbPrompt(chunks []SourcedChunk, maxTokens int) string {
 	const tokenRatio = 0.97
 	limit := int(float64(maxTokens) * tokenRatio)
 
-	var b strings.Builder
-	used := 0
+	var blocks []string
+	var evidence [][]string
 	for i, ck := range chunks {
 		entry := formatChunkEntry(ck, i)
 		tokens := tokenizer.NumTokensFromString(entry)
-		if used+tokens > limit {
+		if tokens > limit {
 			break
 		}
-		b.WriteString(entry)
-		used += tokens
+		blocks = append(blocks, entry)
+		evidence = append(evidence, ck.ImageEvidence)
+		limit -= tokens
 	}
-	return b.String()
+	appendImageEvidence(blocks, evidence, limit)
+	return strings.Join(blocks, "")
+}
+
+// Reserve space for all selected passages before spending any on descriptions.
+func appendImageEvidence(blocks []string, evidence [][]string, budget int) {
+	for i, descriptions := range evidence {
+		for _, text := range descriptions {
+			if budget <= 0 {
+				return
+			}
+			entry := nlp.ImageDescriptionPrefix + text + "\n\n"
+			if n := tokenizer.NumTokensFromString(entry); n <= budget {
+				blocks[i] += entry
+				budget -= n
+			}
+		}
+	}
 }
 
 // formatChunkEntry renders a single chunk as a tree-structured entry for the LLM

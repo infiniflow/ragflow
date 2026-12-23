@@ -46,6 +46,8 @@ import (
 	"ragflow/internal/channels/core"
 )
 
+const weComCryptoTestBlockSize = 32
+
 func TestNewWeComChannelFromConfigValidatesConnectionFields(t *testing.T) {
 	if _, err := newWeComChannelFromConfig("account-1", map[string]any{
 		"connection_type": "websocket",
@@ -711,7 +713,7 @@ func encryptWeComTestPayload(t *testing.T, key, message []byte, receiveID string
 	binary.BigEndian.PutUint32(payload[16:20], uint32(len(message)))
 	copy(payload[20:], message)
 	copy(payload[20+len(message):], receiveID)
-	padding := weComPKCS7BlockSize - len(payload)%weComPKCS7BlockSize
+	padding := weComCryptoTestBlockSize - len(payload)%weComCryptoTestBlockSize
 	payload = append(payload, bytes.Repeat([]byte{byte(padding)}, padding)...)
 
 	block, err := aes.NewCipher(key)

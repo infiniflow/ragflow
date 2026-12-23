@@ -134,6 +134,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			return
 		}
 		ctx = permission.WithIdentity(ctx, credential.UserID, credential.TenantID)
+		ctx = permission.WithPublicExecution(permission.WithRequestCache(ctx))
 		// The URL credential is transport authentication, not Agent input.
 		query := c.Request.URL.Query()
 		query.Del("credential")
@@ -191,11 +192,10 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		return
 	}
 
-	// 6a. Body size DoS hardening (security review MEDIUM-1). The
-	// security validator above checks the Content-Length header, but
-	// that header is attacker-controllable. Wrap the actual stream
-	// reader with http.MaxBytesReader so io.ReadAll inside
-	// parseWebhookRequest is bounded by the same parsed limit.
+	// 6a. Body size DoS hardening: the security validator above checks
+	// the Content-Length header, but that header is attacker-controllable.
+	// Wrap the actual stream reader with http.MaxBytesReader so io.ReadAll
+	// inside parseWebhookRequest is bounded by the same parsed limit.
 	// Errors here surface as ErrWebhookContentTypeMismatch-shaped 102
 	// so the operator sees the failure mode consistently with the
 	// header check.

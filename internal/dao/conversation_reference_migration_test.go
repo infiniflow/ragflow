@@ -63,7 +63,11 @@ func TestMigrateConversationReferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := createHistory(t.Context(), db, tables[1], "session", raw); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, tables[1], historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			for i := 0; i < conversationHistoryBatchSize+3; i++ {
@@ -132,7 +136,11 @@ func TestConversationReferenceCleanupForMigratedDatabase(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, "conversation", "session")
-			if err := createHistory(t.Context(), db, conversationMessageTable, "session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`)); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Table(conversationReferenceTable).Create(map[string]interface{}{
@@ -170,7 +178,11 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "api_4_conversation", "unmatched")
 	insertConversation(t, db, "conversation", "surviving")
-	if err := createHistory(t.Context(), db, conversationMessageTable, "surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`)); err != nil {
+	historyMessages, err := entity.ParseConversationHistory("surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
 		t.Fatal(err)
 	}
 	missingPosition := 9
@@ -240,7 +252,11 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 		t.Run(tables[0], func(t *testing.T) {
 			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, tables[0], "session")
-			if err := createHistory(t.Context(), db, tables[1], "session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`)); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, tables[1], historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			// Existing flattened rows stored references in their metadata column.
@@ -292,7 +308,7 @@ func TestMessageReferencePersistenceAndProjection(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, options := range []ConversationHistoryOptions{
+			for _, options := range []entity.ConversationHistoryOptions{
 				{},
 				{IncludeUsage: true, IncludeElapsedMs: true},
 				{IncludeReference: true},

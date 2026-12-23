@@ -1382,9 +1382,6 @@ export default {
       howUseId: '채팅 ID 사용 방법?',
       description: '어시스턴트 설명',
       descriptionPlaceholder: '저는 채팅 어시스턴트입니다.',
-      useKnowledgeGraph: '지식 그래프 사용',
-      useKnowledgeGraphTip:
-        '멀티홉 질의응답을 위한 검색 시, 지정된 데이터셋의 지식 그래프를 사용할 수 있습니다. 이 옵션을 활성화하면 엔티티, 관계 및 커뮤니티 리포트 chunk 전체에 걸쳐 반복 검색이 수행되어 검색 시간이 크게 증가합니다.',
       keyword: '키워드 분석',
       keywordTip: `LLM을 사용하여 사용자 질문을 분석하고, 관련성 계산 시 강조될 키워드를 추출합니다. 긴 쿼리에 효과적이지만 응답 시간이 증가합니다.`,
       languageTip:

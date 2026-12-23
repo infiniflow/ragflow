@@ -44,6 +44,7 @@ export default {
       descriptionPlaceholder: 'Enter description',
       descriptionMaxLength: 'Description must be at most {{max}} characters.',
       next: 'Next',
+      prev: 'Previous',
       create: 'Create',
       createdAt: 'Created at',
       edit: 'Edit',
@@ -869,7 +870,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         'Use the default image handling for this chunker. Reparse existing documents to apply changes.',
       imageReferences: 'Image references',
       imageReferencesDescription:
-        'Show images with their surrounding text in retrieval results and chat citations. Reparse existing documents to apply changes.',
+        'Show images with their surrounding text in retrieval results and chat citations. Vision model descriptions are searchable as separate child chunks. Reparse existing documents to apply changes.',
       builtInSuffix: 'Built in',
       builtInBadge: 'Built in',
       builtInPipelines: 'Built-in pipelines',
@@ -1215,6 +1216,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      imageDescription: 'Image description',
       documentFigure: 'Document figure',
       figureUnavailable: 'Image unavailable',
       fullFigureContent: 'Show full chunk',
@@ -1311,6 +1313,81 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         'The selected dataset is unavailable (deleted or has no chunks), please re-select',
       knowledgeBasesTip:
         'Select the datasets to associate with this chat assistant. An empty dataset will not appear in the dropdown list.',
+      knowledgeLayer: 'Knowledge layer',
+      knowledgeLayerTip:
+        'Reads the assertions compiled in a knowledge dataset (entities and relations) with their verbatim quotations. The datasets above answer "how is this worded in the documents"; this layer answers "what does the model declare". Both can be in force at once.',
+      knowledgeLayerMode: 'How it applies',
+      knowledgeLayerModeInherit: 'Follow the template',
+      knowledgeLayerModeOn: 'On',
+      knowledgeLayerModeOff: 'Off',
+      knowledgeLayerModeHint:
+        'Follow the template: the default declared on the agentic template decides. On: this assistant overrides it. Off: it does not apply even when the template declares one.',
+      knowledgeLayerAgenticHint:
+        'When the knowledge layer is on, the turn runs in agentic mode: even with the Naive reasoning level, the agent executes it (it calls tools and attaches a knowledge-layer receipt).',
+      knowledgeLayerActiveHint:
+        'Knowledge layer is on · this turn runs in agentic mode',
+      knowledgeLayerModel: 'Ontology model',
+      knowledgeLayerModelPlaceholder: 'Select a model',
+      knowledgeLayerModelEmpty:
+        'No ontology model yet — create and publish one in the compilation templates first',
+      knowledgeLayerModelPublishedVersion: 'Published version v{{version}}',
+      knowledgeLayerModelNeverPublished:
+        'Never published: no readable declaration snapshot',
+      knowledgeLayerVersion: 'Model version',
+      knowledgeLayerVersionTip:
+        'Pinning a published version keeps later publishes from changing this assistant; following the published version always uses the current one.',
+      knowledgeLayerVersionFollowPublished: 'Follow the published version',
+      knowledgeLayerVersionCurrent: 'v{{version}} (current)',
+      knowledgeLayerKnowledgeScope: 'Knowledge datasets',
+      knowledgeLayerKnowledgeScopeTip:
+        'The datasets that hold the compiled rows. They are usually not the conversation datasets above: the rows are written there and read only from there.',
+      knowledgeLayerHypergraph: 'Hypergraph recall',
+      knowledgeLayerHypergraphTip:
+        'Also assemble the compiled factual blocks (hyperedge / hypernode rows) into each lookup. It gives multi-hop questions a block of facts from one place, at extra retrieval cost; it needs documents compiled after the hypergraph layer existed.',
+      ontologyModelRequired:
+        'Select an ontology model: without one this layer does not apply',
+      ontologyKnowledgeScopeRequired:
+        'Select at least one knowledge dataset: without one this layer does not apply',
+      knowledgeLayerPreview: 'Try a lookup',
+      knowledgeLayerPreviewTip:
+        'Ask one question of the knowledge layer to see whether the model actually narrows the search and whether its quotations resolve to documents you can read. It uses the settings in this form, so you can check before saving.',
+      knowledgeLayerPreviewQuestion: 'Type a question',
+      knowledgeLayerPreviewRun: 'Search',
+      knowledgeLayerPreviewRunning: 'Searching…',
+      knowledgeLayerPreviewNeedsBinding:
+        'Select a model and a knowledge dataset to try a lookup',
+      ontologyPreviewFailed: 'The lookup failed',
+      ontologyPreviewMatched: 'Matched {{total}} row(s)',
+      ontologyPreviewModel: 'Model: {{name}} v{{version}}',
+      ontologyPreviewDegrade: 'Degraded ({{code}}): {{reason}}',
+      ontologyPreviewCitations:
+        'Citations: {{resolvable}} readable, {{unresolvable}} not',
+      ontologyPreviewUnreviewed: '{{rows}} row(s) not reviewed yet',
+      ontologyReceiptRows: 'Carried {{carried}} of {{total}} row(s)',
+      ontologyReceiptUncitable: '{{rows}} quotation(s) not readable',
+      ontologyPreviewMissingClasses:
+        'Declared without an instance: {{classes}}',
+      ontologyPreviewCoverageTruncated:
+        'The coverage scan was truncated ({{sampled}} rows read, limit {{limit}})',
+      ontologyPreviewSuggested:
+        'Constraints derived from the question: {{constraints}}',
+      ontologyPreviewNoAssertion:
+        'No assertion in the knowledge scope matched. That is a coverage gap, not a statement that nothing exists.',
+      ontologyHypergraphSummary:
+        'Factual blocks: {{blocks}} · node coverage {{percent}}%',
+      ontologyHypergraphNoBlocks: 'No factual block was assembled',
+      ontologyHypergraphChunks: '{{count}} source chunks',
+      ontologyEvidenceStructured: 'Structured',
+      ontologyEvidenceSchemaFree: 'Schema-free',
+      ontologyEvidenceNone: 'No evidence',
+      ontologyEvidenceStructuredHint:
+        'These rows were narrowed by the declared structure and matched: they may be cited as what the model says about the question.',
+      ontologyEvidenceSchemaFreeHint:
+        'These rows were not narrowed by the declared structure (the reason is above). Read them as leads, not as the model\u2019s statement about the question.',
+      ontologyEvidenceNoneHint:
+        'The knowledge scope returned no assertion; do not answer from this layer in this turn.',
+      ontologyAssertionUnreviewed: 'Not reviewed',
+      ontologyAssertionUncitable: 'No citable quotation',
       system: 'System prompt',
       systemPlaceholder: `You are an intelligent assistant. Your primary function is to answer questions based strictly on the provided dataset.
 
@@ -1430,6 +1507,24 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         not_found: 'Request not found',
         check: 'Check status',
         retry: 'Retry',
+        writing: 'Writing response',
+        waitingInput: 'Waiting for your reply',
+        retrieved: 'Retrieved sources',
+        runningTool: 'Running {{tool}}',
+        toolSemanticSearch: 'Semantic search',
+        toolKeywordSearch: 'Keyword search',
+        toolGrepChunks: 'Grep chunks',
+        toolListChunks: 'List chunks',
+        toolWebSearch: 'Web search',
+        scrollToBottom: 'Scroll to bottom',
+        generating: 'Generating',
+        timeline: 'Timeline',
+        timelineSearchPlaceholder: 'Search questions...',
+        timelineNoMatch: 'No matching questions',
+        editMessage: 'Edit and resend',
+        editMessageHint: 'Enter to send · Esc to cancel',
+        jumpToTop: 'Jump to top',
+        jumpToBottom: 'Jump to latest',
       },
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
@@ -1502,9 +1597,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       howUseId: 'How to use chat ID?',
       description: 'Description of assistant',
       descriptionPlaceholder: "I'm a chat assistant.",
-      useKnowledgeGraph: 'Use knowledge graph',
-      useKnowledgeGraphTip:
-        'Whether to use knowledge graph(s) in the specified dataset(s) during retrieval for multi-hop question answering. When enabled, this would involve iterative searches across entity, relationship, and community report chunks, greatly increasing retrieval time.',
       keyword: 'Keyword analysis',
       keywordTip: `Use LLM to analyze user's questions, extract keywords which will be emphasize during the relevance computation. Works well with lengthy queries but will increase response time.`,
       languageTip:
@@ -2881,6 +2973,289 @@ Example: Virtual Hosted Style`,
       modelMaxTokensMinMessage: 'Max tokens must be at least 0',
     },
     knowledgeCompilation: {
+      // What the model produced, read from the corpus. It sits next to the
+      // editor because "is this model any good" is answered by the compiled rows
+      // and their source text, not by the declaration alone.
+      ontologyInspect: {
+        open: 'Compiled output',
+        openHint: 'What this model extracted, with the source text behind it',
+        saveFirst:
+          'Save the model first: there is no output until a dataset has compiled with it',
+        title: 'Compiled output',
+        intro:
+          'What this model extracted from the datasets that compile with it. Every row comes with the dataset it came from and the source text behind it.',
+        scopeDataset: 'One dataset',
+        scopeCorpus: 'All datasets',
+        datasetsLoading: 'Loading datasets…',
+        noDatasets:
+          'No dataset compiles with this model yet, so there is nothing to inspect.',
+        instances: 'Instances',
+        assertions: 'Assertions',
+        allClasses: 'All entities',
+        allProperties: 'All properties',
+        summary:
+          '{{count}} in scope · {{datasets}} dataset(s) · model v{{version}}',
+        truncated:
+          'Showing a capped window, not everything in scope. Narrow the datasets or pick one class or property to see the rest.',
+        skipped: 'Not read: {{ids}}',
+        loading: 'Reading compiled rows…',
+        empty: 'Nothing in this scope.',
+        emptyHint:
+          'Either these datasets have not been compiled with this model yet, or nothing here matches the current filters.',
+        staleVersion:
+          'Extracted by v{{version}}; the model is now v{{current}}, so this row predates it',
+        evidence: 'Source text ({{count}})',
+        evidenceQuotes: 'Source quotes ({{count}})',
+        evidenceMissing: 'No source text recorded for this row',
+        evidenceTitle: 'Source text',
+        evidenceQuote: 'Quote',
+        evidenceQuoteFrom: 'Quoted from {{chunk}}',
+        evidenceContextGone:
+          'The surrounding text is no longer available; the quote above is what the model was shown.',
+        evidenceLoading: 'Loading…',
+        evidenceNone:
+          'No source text was recorded for this row. It was extracted before the row kept its chunks, or the text has since been deleted.',
+        review: 'Review',
+        reviewTitle: 'Assertion review',
+        reviewIntro:
+          'What this model extracted, with the text it was read from. A row is only as good as the sentence behind it: accept what the source supports, reject what it does not, and reset a verdict that was made too quickly.',
+        reviewQueueEmpty:
+          'Nothing to review here. Pick another status, or clear the filters.',
+        reviewUnreviewed: 'Unreviewed',
+        reviewAccepted: 'Accepted',
+        reviewStatMissingAuth: 'Without authorization',
+        reviewRejected: 'Rejected',
+        reviewView_unreviewed: 'Awaiting review',
+        reviewView_missing: 'Missing contract fields',
+        reviewView_reviewed: 'Judged',
+        reviewAccept: 'Accept',
+        reviewReject: 'Reject',
+        reviewReset: 'Reset',
+        reviewNote: 'Rejection note',
+        reviewNotePlaceholder:
+          'Why these are rejected — recorded on every row the batch rejects.',
+        reviewSucceeded: 'Reviewed {{count}} assertion(s)',
+        reviewFailed: '{{count}} assertion(s) could not be reviewed',
+        reviewNoEvidence:
+          'No source text was recorded for this assertion, so it cannot be judged from here.',
+        reviewProgress:
+          '{{unreviewed}} unreviewed · {{conflicts}} conflict(s) on this page',
+        reviewSelectAll: 'Select all on this page',
+        reviewScopeDoc: 'Document',
+        reviewScopeDataset: 'Dataset',
+        conflict: 'Conflict',
+        conflictTargets: 'Disagrees with: {{targets}}',
+        conflictTypes: 'Over: {{types}}',
+        actionContractTitle: 'Execution contract',
+        actionContractMissingNote:
+          'A missing field means the document does not state it — not that no restriction applies.',
+        actionContractMissing: 'Not stated by the document',
+        actionContractExplicitNone: 'Explicitly none',
+        actionContractManual: 'No source quote',
+        actionContractMissingAuth: '{{count}} action(s) without authorization',
+        actionContractField: {
+          authorization: 'Authorization',
+          preconditions: 'Preconditions',
+          atomic_effects: 'Atomic effects',
+          follow_ups: 'Follow-ups',
+          failure_policy: 'Failure policy',
+          audit_required: 'Audit required',
+        },
+        actionContractEditTitle: 'Edit contract · {{name}}',
+        actionContractEditIntro:
+          'A value entered here replaces the document’s wording for that field: it becomes authoritative for execution, but no source text supports it, so it can no longer be quoted or cited. Leave a field empty to clear it.',
+        actionContractEditFromDoc: 'Read from the document',
+        actionContractReason: 'Reason (required, kept in the audit trail)',
+        actionContractReasonRequired:
+          'State why the contract is being changed.',
+        actionContractNoChange: 'Nothing changed.',
+        actionContractSaved: 'Contract updated.',
+        actionsTitle: 'Actions',
+        actionBindingUsable: 'Usable',
+        actionBindingUnusable: 'Not usable',
+        verdictAllow: 'Allowed',
+        verdictConfirm: 'Needs a confirmation',
+        verdictManual: 'Needs a person',
+        verdictRefuse: 'Refused',
+        reasonAllowed: 'Nothing blocks it',
+        reasonActionNotFound: 'The action is not in the compiled model',
+        reasonTemplateUnpublished: 'The model has not been published',
+        reasonUnbound: 'No MCP tool is bound to this action',
+        reasonBindingDisabled: 'The binding is switched off',
+        reasonToolUnavailable: 'The tool is not on this address',
+        reasonNotQACallable: 'The binding does not let an agent call it',
+        reasonNotReadOnly: 'The binding is not marked read-only',
+        reasonExecDisabled:
+          'execution is off for this deployment (RAGFLOW_ONTOLOGY_ACTION_EXEC)',
+        reasonAuthorizationMissing:
+          'the contract does not say who authorises it',
+        reasonAuthorizationPresent: 'The contract requires an authorisation',
+        reasonPreconditionsPresent: 'The contract lists preconditions',
+        actionsEmpty:
+          'This model compiled no actions. An action is an instance of the `action` class.',
+        actionsPickOne: 'Select an action.',
+        actionUnbound: 'Not bound',
+        actionToolMissing: 'Tool missing',
+        actionBindingTitle: 'Binding',
+        actionBindingAddress: 'MCP address',
+        actionBindingPickRegistered: 'Or pick a registered server',
+        actionBindingTool: 'Tool',
+        actionBindingMapping: 'Argument mapping (JSON: tool argument → source)',
+        actionBindingMappingHint:
+          'Sources: contract.<field>, action.name|description|type, attr.<name>, literal:<json>.',
+        actionBindingEnabled: 'Enabled',
+        actionBindingReadOnly: 'Read-only',
+        actionBindingQaCallable: 'Agent may call it',
+        actionBindingRiskAck:
+          'I understand: running this tool can change a system outside RAGFlow.',
+        actionBindingRequired: 'Enter an MCP address and a tool first.',
+        actionBindingToolsEmpty:
+          'This server returned no tools; type the tool name if you know it.',
+        actionBindingToolsLoading: 'Reading the tools this address exposes…',
+        actionBindingToolsRefresh: 'Retry',
+        actionBindingToolPick: 'Pick the tool this action calls',
+        actionPrivateHostHint:
+          'This deployment refuses private addresses. Set ALLOW_ANY_HOST=true in the backend environment and restart it to reach an endpoint on your own network.',
+        actionBindingToolHint:
+          'The list comes from the address above; the tool must be exposed by that server.',
+        actionModelEndpoints:
+          'MCP addresses (one per line, the first is the default)',
+        actionModelEndpointsHint:
+          'MCP is an external tool server (Model Context Protocol) an action can call to execute. Each binding picks one of these addresses (or enters its own); leaving it on the default means "follow the first line".',
+        actionModelEndpointSaved: 'Addresses saved.',
+        actionModelEndpointRequired:
+          'Set at least one model MCP address above the action list first.',
+        actionBindingAddressResolved: 'This action dials {{address}}',
+        actionBindingRiskRequired:
+          'Confirm the risk before running a tool that can change a system outside RAGFlow.',
+        actionBindingDeleted: 'Binding removed.',
+        actionBindingServerHint:
+          'The endpoint must already be registered under User settings → MCP.',
+        actionEditBinding: 'Edit binding',
+        actionEditBindingTitle: 'Edit binding · {{name}}',
+        actionRunTestIntro:
+          'The tool is called for real and the attempt is audited, refusals included. The exact arguments the mapping produced come back with the result.',
+        actionRunTestReadOnly:
+          'This tool only reads: calling it cannot change anything outside RAGFlow.',
+        actionRunTestResult: 'Result',
+        actionClearBinding: 'Clear binding',
+        actionBindingSectionTitle: 'MCP address binding',
+        actionBindAction: 'Bind',
+        actionBindTitle: 'Bind · {{name}}',
+        actionSaveBinding: 'Save binding',
+        actionSaveAndRun: 'Save and run',
+        actionBindingQaCallableToggle:
+          'Let an agent call this tool while answering. It still needs a read-only tool, execution switched on, and a contract that permits it.',
+        actionExecDisabledNotice:
+          'Execution is off for this deployment (RAGFLOW_ONTOLOGY_ACTION_EXEC), so only the binding can be saved — nothing will be called.',
+        actionBindingSaved: 'Binding saved.',
+        actionsTabActions: 'Actions',
+        actionsTabAudit: 'Attempts ({{count}})',
+        actionStatus_runnable: 'Runnable',
+        actionStatus_authorization_missing: 'Authorization unclear',
+        actionStatus_unbound: 'Not bound',
+        actionStatus_unreviewed: 'Awaiting review',
+        actionStatus_rejected: 'Rejected',
+        actionStatus_blocked: 'Cannot run',
+        actionStatus_manual: 'No quote',
+        actionReviewLink:
+          'Open the review queue filtered to this class of assertion',
+        actionGroupRows: '{{rows}} rows · {{judged}} judged',
+        actionScopeDoc: 'Per document',
+        actionScopeDataset: 'Dataset-wide',
+        reviewScopedToClass:
+          'Only {{class}} assertions are in this queue: the rows and the numbers above count the same ones.',
+        actionAuditIntro:
+          'Every attempt, including the ones the gates refused. A refusal is a fact about the model or the binding.',
+        actionAuditEmptyAll: 'No attempt has been made on this model yet.',
+        actionAuditArgs: 'Arguments (names only): {{args}}',
+        actionAuditConfirmed: 'Confirmed by {{by}}',
+        ontologyEntityList: 'Entities ({{count}})',
+        ontologyContractFields: 'Required contract fields',
+        ontologyContractFieldsHint:
+          'Nothing ticked means no requirement, which reads as all six. The class rule should also state that an action needs an actor and an object.',
+        actionBackfill: 'Backfill old rows',
+        actionBackfillDone: 'Stamped {{count}} row(s).',
+        actionArgsUnmapped: 'Unmapped required arguments: {{args}}',
+        actionMappingInvalid: 'The argument mapping is not valid JSON.',
+        actionReason: 'Reason for running (required)',
+        actionReasonRequired: 'State why this action is being run.',
+        actionAudit: 'Recent attempts',
+        actionAuditEmpty: 'Nobody has tried to run this action.',
+      },
+      ontologyModel: {
+        title: 'Models',
+        description:
+          'Each model shows the version in force, who published it, and how many datasets compile against it. The corpus is extracted with the published version, so an edit only takes effect once it is published.',
+        loading: 'Loading…',
+        empty: 'No models yet. Create one from the template editor first.',
+        status: {
+          draft: 'Draft',
+          review: 'In review',
+          published: 'Published',
+          retired: 'Retired',
+        },
+        unpublishedChanges: 'Unpublished changes',
+        history: 'Versions',
+        publishOrCheck: 'Publish',
+        submitForReview: 'Submit for review',
+        reject: 'Reject',
+        retire: 'Retire',
+        versionLine: 'v{{version}} · {{at}} by {{by}}',
+        notPublished: 'Never published — compilation reads the draft',
+        datasetCount: '{{count}} dataset(s) compiling against it',
+        impactTitle: 'Datasets compiling against {{name}}',
+        impactDescription:
+          'Publishing a new version does not recompile these datasets. They keep the knowledge extracted under the version they last ran on until someone recompiles them.',
+        impactEmpty: 'No dataset compiles against this model right now.',
+        impactDocs: '{{count}} document(s)',
+        openDataset: 'Open dataset',
+        modelLibraryLink: 'Models & versions',
+        reviewNote: 'Review note',
+        editModel: 'Edit this model',
+        publishChanges: 'This publish changes {{count}} declaration(s)',
+        changePath: 'Path',
+        changeKind: 'Change',
+        changeSource: 'Authorised by',
+        publishDrift:
+          'What the corpus would still disagree with ({{datasets}} dataset(s))',
+        driftUndeclared:
+          'Undeclared classes {{before}} → {{after}} after the next compile',
+        driftUnusedClasses: 'Declared classes with no instance: {{count}}',
+        driftUnusedRelations: 'Declared relations with no assertion: {{count}}',
+        publishDriftNote:
+          'Publishing does not rewrite existing rows; the datasets have to be recompiled before these numbers move.',
+        publishTitle: 'Publish {{name}}',
+        publishDescription:
+          'Publishing records v{{next}} and moves compilation onto it. The version in force now is v{{current}}.',
+        publishNote: 'What changed',
+        publishNotePlaceholder:
+          'Describe the change — it is what the version list shows later.',
+        cancel: 'Cancel',
+        publish: 'Publish',
+        publishAnyway: 'Publish anyway',
+        publishSucceeded: 'Published v{{version}}',
+        checkFailed: 'The pre-publish check failed.',
+        publishFailed: 'Publish failed',
+        reviewSubmitted: 'Submitted for review',
+        reviewSubmitFailed: 'Could not submit for review',
+        rejectPrompt: 'Why is this model being sent back?',
+        rejected: 'Sent back to draft',
+        rejectFailed: 'Could not reject the model',
+        retired: 'Model retired',
+        retireFailed: 'Could not retire the model',
+        checking: 'Checking the model…',
+        noFindings: 'No findings — nothing stands in the way of publishing.',
+        blockers: '{{count}} blocking finding(s) — publishing is refused',
+        warnings: '{{count}} warning(s) — publishing needs confirmation',
+        historyTitle: 'Versions of {{name}}',
+        historyDescription:
+          'Pick a version to see what it changed against the previous one.',
+        noVersions: 'This model has never been published.',
+        current: 'Current',
+        noChanges: 'No differences between v{{from}} and v{{to}}.',
+        diffHeading: 'v{{from}} → v{{to}}',
+      },
       addTemplateGroup: 'Add template',
       addTemplateGroupDescription:
         'Configure the template and save it to create a compilation template group.',
@@ -2900,6 +3275,412 @@ Example: Virtual Hosted Style`,
       description: 'Description',
       fieldDescriptionRequired: 'Please input description',
       fieldRule: 'Rule',
+      fieldDomain: 'Domain (class it runs from)',
+      fieldRange: 'Range (class it runs to)',
+      fieldLabel: 'Label (rdfs:label)',
+      fieldParent: 'Parent class (rdfs:subClassOf)',
+      fieldKind: 'Property kind (object / datatype)',
+      fieldDatatype: 'Datatype (literal range)',
+      ontology: 'Ontology',
+      ontologyInstanceCount: '{{count}} instance(s)',
+      ontologySearchClass: 'Find a class…',
+      ontologyGraphStats:
+        '{{classes}} classes · {{properties}} properties · {{entities}} entities · {{relations}} relations',
+      ontologyCountsTruncated:
+        'Counts stopped at the scan cap, so they are lower bounds.',
+      ontologyUnattributed:
+        '{{count}} relation(s) carry no class and are off the graph.',
+      ontologyDeclaredClass: 'Declared class',
+      ontologyUndeclaredClass: 'Observed, not declared',
+      ontologyProperties: 'Properties',
+      ontologyNoProperties: 'No property touches this class.',
+      ontologyAttributes: 'Attributes',
+      ontologyNoAttributes: 'No datatype property is declared for it.',
+      ontologyInheritedFrom: 'Inherited from {{name}}',
+      ontologyInheritance: 'Inheritance',
+      ontologyNoInheritance: 'No superclass and no subclass.',
+      ontologyShowInheritance: 'Inheritance',
+      ontologyInheritanceCount: '{{count}} inheritance link(s)',
+      ontologyViewInstances: 'View instances',
+      ontologyViewAssertions: 'View assertions',
+      ontologyDrilldownTotal: '{{count}} row(s) in scope',
+      ontologyDrilldownLoading: 'Loading…',
+      ontologyDrilldownEmpty: 'Nothing compiled for this yet.',
+      ontologyDrilldownMore: '{{count}} more not shown',
+      ontologyGoToClass: 'Go to the other class',
+      ontologyShowUndeclared: 'Show undeclared classes and properties',
+      ontologyFocusedOnly: 'Only the focused class’s edges',
+      ontologyNoInstancesToShow:
+        'No instance of this class was compiled in this scope, so there is no list to open.',
+      ontologyDrilldownFailed: 'The request failed: {{message}}',
+      ontologyDrilldownLoadMore: 'Load {{count}} more',
+      ontologyDrilldownAllShown: 'All {{count}} row(s) shown',
+      ontologyDrilldownCapped:
+        'Showing the first {{shown}} of {{total}} — open the class in a narrower scope to see the rest',
+      // ABox browser: the instances and assertions one dataset scope compiled.
+      ontologyInstancesEntities: 'Entities',
+      ontologyInstancesRelations: 'Relations',
+      ontologyInstancesEmpty: 'Nothing compiled for this filter yet.',
+      ontologyInstancesNoEvidence: 'No source text was kept for this row.',
+      ontologyInstancesPickOne: 'Select a row to read its source.',
+      ontologyInstancesPage: 'Instances & assertions — {{name}}',
+      // The editor's three workspaces. Entry and title share one name: the same
+      // panel under two labels is how "Actions" and "Actions & bindings" ended
+      // up looking like two different places.
+      ontologyOpenInstances: 'Instances & assertions',
+      // Bindings have no editor yet, so the entry names the thing on screen;
+      // binding shows up as a per-action state instead.
+      ontologyOpenActions: 'Actions',
+      ontologyOpenAudit: 'Audit',
+      ontologyOpenQuestions: 'Competency questions',
+      ontologyActionsPage: 'Actions — {{name}}',
+      // The two numbers are kept apart on purpose: a score does not tell an
+      // author whether to widen the declaration or compile more documents.
+      ontologyQuestionsPage: 'Competency questions — {{name}}',
+      ontologyQuestionsSummary:
+        '{{answered}} of {{total}} answerable · as of {{asOf}}',
+      ontologyQuestionsUnmeasured:
+        'This dataset has not been measured against the model yet.',
+      ontologyQuestionsChecked:
+        'Measured: {{answered}} of {{total}} answerable.',
+      ontologyInsightStale:
+        'The model has been published since this measurement; the numbers describe v{{version}}.',
+      ontologyOpenCanvas: 'Open in canvas',
+      ontologyCqRunCheck: 'Run check',
+      ontologyCqCreate: 'Add question',
+      ontologyCqCreateTitle: 'Add competency question',
+      ontologyCqEditTitle: 'Edit competency question',
+      ontologyCqEdit: 'Edit',
+      ontologyCqDelete: 'Delete',
+      ontologyCqId: 'ID',
+      ontologyCqIdDuplicate: 'This id is already used by another question.',
+      ontologyCqQuestion: 'Question',
+      ontologyCqElements: 'Required elements',
+      ontologyCqEmpty:
+        'This model has no competency questions yet. A question is what makes the model testable: it names the elements an answer needs.',
+      ontologyCqBlocked: 'Cannot answer',
+      ontologyCqPartial: 'Partial',
+      ontologyCqAnswerable: 'Answerable',
+      ontologyCqUnmeasured: 'Not measured',
+      ontologyCqProgress: '{{satisfied}}/{{required}} elements',
+      ontologyCqDeclaredElements: '{{count}} required elements',
+      ontologyCqObserved: '{{count}} rows',
+      ontologyCqReason_undeclared: 'Not declared',
+      ontologyCqReason_not_extracted: 'Declared, no rows',
+      ontologyCqNotMeasuredHint:
+        'Run a check to see which of these elements the corpus actually fills.',
+      // The element clause does not have to be typed: the question already
+      // names what it is about, and the model already knows every name.
+      ontologyCqTrace: 'Re-trace from question',
+      ontologyCqTraceFound:
+        'Matched {{classes}} class(es), {{properties}} attribute(s), {{relations}} relation(s).',
+      ontologyCqTraceEmpty:
+        'Nothing in this question matches a declared name, so nothing was derived. Pick the elements below instead — the list is the model itself.',
+      ontologyCqTraceUnmatched: 'Not matched: {{words}}',
+      ontologyCqDeriveHint:
+        'Required elements are derived from the question text: the classes, attributes and relations it names are the elements an answer needs. Edit a clause only to correct the guess.',
+      ontologyCqSuggestHint:
+        'Elements this model declares. Click to add or remove — nothing has to be typed as a clause.',
+      ontologyCqElementsRequired:
+        'No required element: without one this question cannot be checked, and its coverage would be an empty set rather than a pass.',
+      ontologyCqNoElements:
+        'This question declares no required element, so nothing measures whether the model can answer it.',
+      ontologyCqDerive: 'Derive elements',
+      ontologyCqDerived: 'Required elements derived and saved.',
+      ontologyCqStaleElements:
+        'This list was typed before elements were derived and no longer matches the question. Edit the question or press Re-trace to replace it.',
+      ontologyCqLocate: 'Locate {{name}} in canvas',
+      ontologyCqRunEvidence: 'Run and show evidence',
+      ontologyCqEvidence:
+        'Measured on {{label}} · {{satisfied}}/{{required}} elements satisfied',
+      ontologyCqSnapshot: 'v{{version}} · {{asOf}}',
+      ontologyCqGrammarHint:
+        'Elements are derived from the question text as {{grammar}}. A leading ? marks an optional element and does not lower coverage.',
+      ontologyDrift: 'Schema drift',
+      ontologyChangeUnpublished: 'Unpublished',
+      ontologyChangeCount: '{{count}} change(s) in the draft',
+      ontologyChangeView: 'View changes',
+      ontologyChangeSubmit: 'Submit for review',
+      ontologyChangeRecompileNote:
+        'Publishing is not enough: this dataset has to be recompiled before these rows change.',
+      ontologyChangeTitle: 'Changes in the draft',
+      ontologyChangeDescription:
+        'The draft against the published version. Publishing makes it the version the next compile reads; this dataset still holds the rows the previous one produced.',
+      ontologyChangeEmpty: 'The draft has no unpublished changes.',
+      ontologyChangePath: 'Path',
+      ontologyChangeKind: 'Change',
+      ontologyChangeSource: 'Authorised by',
+      ontologyChangeSubmitted: 'Submitted for review',
+      ontologyChangeSubmitFailed: 'Could not submit for review',
+      ontologyDriftTruncated: 'Partial scan',
+      ontologyDriftUnmeasured:
+        'This dataset has not been measured against the model yet. A check compares the compiled rows with the declaration.',
+      ontologyDriftRunning: 'Measuring...',
+      ontologyDriftDraftPending:
+        'The draft has unpublished edits. Only a published version is compiled, so recompiling changes nothing until you publish.',
+      ontologyDriftDone:
+        'Measured {{entities}} entities and {{relations}} relations.',
+      ontologyDriftFailed: 'Measurement failed.',
+      ontologyDriftDeclare: 'Declare {{name}}',
+      ontologyDriftRemoveClass: 'Delete class',
+      ontologyDriftRemoveProperty: 'Delete relation',
+      ontologyDriftDescribe: 'Describe',
+      ontologyDriftDescribeClassTitle: 'Describe “{{name}}”',
+      ontologyDriftDescribeClassDescription:
+        'A class with no instances is usually under-described: the description reaches the extraction prompt, so extraction starts looking for it. Delete the class instead if the corpus really has none.',
+      ontologyDriftDescribeTitle: 'Describe {{name}}',
+      ontologyDriftDescribeDescription:
+        'Fill rate rises when extraction knows what the value looks like. Both fields below reach the prompt; required does not.',
+      ontologyDriftDescribeText: 'Description',
+      ontologyDriftDescribePlaceholder:
+        'e.g. the date payment is due, as written in the contract',
+      ontologyDriftEnumLabel: 'Allowed values (comma separated, optional)',
+      ontologyDriftDescribeRequired:
+        'Write a description or a value set: nothing else on an attribute reaches the prompt.',
+      ontologyDriftDescribeConfirm: 'Write to draft',
+      ontologyDriftRemoveClassTitle: 'Delete class “{{name}}”?',
+      ontologyDriftRemoveClassBody:
+        'Properties that pointed at it keep their other end; they will show up as having a missing endpoint instead.',
+      ontologyDriftRemovePropertyTitle: 'Delete relation “{{name}}”?',
+      ontologyDriftRemovePropertyBody:
+        'Only the declaration goes; assertions already in the corpus stay as they are.',
+      ontologyDriftFixHint:
+        'Each action writes to the draft. These rows keep describing the published version until it is published and recompiled.',
+      ontologyDriftFixApplied:
+        'Written to the draft. Publish it and recompile this dataset — these rows describe the published version.',
+      ontologyDriftFixNoChange:
+        'The draft already says this; nothing was written.',
+      ontologyDriftRemoveConfirm: 'Delete from draft',
+      ontologyDriftTitle: 'Schema drift',
+      ontologyDriftFindingsCount: '{{count}} findings',
+      ontologyDriftGroupUndeclared: 'Not declared',
+      ontologyDriftGroupUnused: 'Declared, zero instances',
+      ontologyDriftGroupFields: 'Attribute fill problems',
+      ontologyDriftRowEntities: '{{count}} rows',
+      ontologyDriftUndeclaredField:
+        'Field {{field}} filled in {{percent}} · the class is not declared',
+      ontologyDriftUndeclaredNoField:
+        'These rows carry a type the model does not declare',
+      ontologyDriftUnusedWhy: 'Declared, but none of the {{count}} rows is one',
+      ontologyDriftRelationUnusedWhy: 'Declared, but produced no assertion',
+      ontologyDriftSeeSamples: 'See these {{count}}',
+      ontologyDriftSampleEmpty: 'No rows loaded for this class.',
+      ontologyDriftSnapshot: 'Snapshot v{{version}}',
+      ontologyDriftDismiss: 'Ignore with a reason',
+      ontologyDriftDismissTitle: 'Set aside “{{name}}”',
+      ontologyDriftDismissDescription:
+        'It stays in the measurement and is only hidden in this dataset. Recompiling does not clear the decision; lift it below to see the row again.',
+      ontologyDriftDismissPlaceholder:
+        'Why is this not a gap? e.g. the rows are invoices inside contracts, not a separate type',
+      ontologyDriftDismissConfirm: 'Record decision',
+      ontologyDriftDismissReasonRequired:
+        'A reason is required: without one nobody can tell whether the decision still holds.',
+      ontologyDriftDismissFailed: 'Could not record the dismissal',
+      ontologyDriftDismissed: 'Set aside',
+      ontologyDriftDismissedHint:
+        'Still in the measurement, hidden in this dataset only; recompiling does not clear them. Lift one to see its row again.',
+      ontologyDriftRestore: 'Lift',
+      ontologyDriftReview: 'Open review queue',
+      ontologyDriftRestoreFailed: 'Could not lift the decision',
+      ontologyDriftTotals: '{{entities}} entities · {{relations}} relations',
+      ontologyDriftDropped: '{{count}} dropped',
+      ontologyDriftUntyped: '{{count}} untyped',
+      fieldVia: 'Reified by class',
+      ontologyExport: 'Export',
+      ontologyExportTitle: 'Export contract — {{name}}',
+      ontologyExportVersion: 'Version',
+      ontologyExportCurrent: 'Published (current)',
+      ontologyExportProse: 'Human-readable',
+      ontologyExportMachine: 'Machine',
+      ontologyExportInstances: 'Instances',
+      ontologyExportYaml: 'Download .yaml',
+      ontologyExportSchema: 'Download schema.json',
+      ontologyExportJsonl: 'Download instances.jsonl',
+      ontologyExportInstancesHint:
+        'The compiled rows of one dataset, as JSON Lines. The file is written by the server as it streams, so it is bounded by the corpus rather than by memory.',
+      aboxRelationVia: 'Reified by',
+      ontologyInstancesNoDataset:
+        'No dataset compiles with this model yet, so there are no rows to read.',
+      aboxAllClasses: 'All classes',
+      aboxAllProperties: 'All properties',
+      aboxNoDataset: 'Pick a dataset to read its compiled rows.',
+      aboxSourceQuotes: 'Source quotes ({{count}})',
+      aboxSourceText: 'Source text ({{count}})',
+      aboxClassesTab: 'Classes',
+      aboxInstancesTab: 'Graph',
+      aboxRowsTab: 'Rows',
+      aboxRelationsTab: 'Relations',
+      aboxBudget: 'Canvas {{drawn}} / {{total}} instances',
+      aboxOpenRemainder: 'Rest in list →',
+      aboxExpandHop: 'One more ring',
+      aboxExpandHopHint: 'Widens the walk by one ring of neighbouring classes',
+      aboxEgoOnly: 'One hop only',
+      aboxEgoOnlyHint:
+        'Keeps only the selected node and the neighbours this canvas already drew',
+      aboxEgoHint:
+        'Showing one hop around the selected node, from what this canvas drew.',
+      aboxSearchPlaceholder: 'Search instances on this canvas',
+      aboxSearchNoMatch: 'Nothing on this canvas matches.',
+      aboxOpenInList: 'Open in list',
+      aboxSourceDocs: 'Sources',
+      ontologyTypeColumn: 'Class',
+      ontologyAliasColumn: 'Aliases',
+      ontologyDescriptionColumn: 'Description',
+      ontologyAttributeColumn: 'Values',
+      ontologyFromColumn: 'From',
+      ontologyPropertyColumn: 'Relation',
+      ontologyToColumn: 'To',
+      ontologyEndpointsColumn: 'Endpoints',
+      ontologyRelationsColumn: 'Relations',
+      ontologyMentionsColumn: 'Mentions',
+      ontologyOpenEvidence: 'View source',
+      ontologyMoreAttributes: '+{{count}} more attribute(s)',
+      ontologyResetLayout: 'Reset layout',
+      ontologyAddEntity: '+ Entity',
+      ontologyAddRelation: '+ Relation',
+      ontologyRailEntities: 'Entities',
+      ontologyRailRelations: 'Relations',
+      ontologyRailRules: 'Issues',
+      ontologyNoRelations: 'No relations yet.',
+      ontologyNoRules: 'No problems found.',
+      ontologyPolymorphicHidden:
+        '{{count}} relation(s) span several entities, so they are listed in Relations instead of drawn here.',
+      ontologyPolymorphicRow: 'Not drawn: several endpoints',
+      ontologyRelationsViaRail:
+        'Drag from an entity’s edge dot to another entity, or add one in the Relations tab.',
+      ontologyLinkAnchor: 'Drag to another entity to declare a relation.',
+      ontologyAutoArrange: 'Auto arrange',
+      ontologyDragHint:
+        'Drag an entity to move it; drag its edge dot onto another entity to connect them. Positions are not stored in the template.',
+      ontologyCanvas: 'Ontology canvas',
+      ontologySelectHint: 'Select an entity or a property on the canvas.',
+      ontologyClass: 'Entity',
+      ontologyProperty: 'Property',
+      ontologyDeleteClass: 'Delete entity',
+      ontologyDeleteProperty: 'Delete property',
+      ontologyPitfallCategory_logical: 'Logical issues',
+      ontologySaveBlocked:
+        '{{count}} ontology problem(s) must be fixed first — the canvas lists them.',
+      fieldAliases: 'Aliases (| separated)',
+      ontologyQualityTitle: 'Compile quality',
+      ontologyQualityLine:
+        'Compile quality: {{undeclared}} undeclared · {{rejected}} rejected · {{untyped}} untyped · {{findings}} findings · {{uncovered}} never exercised',
+      ontologyQualityWhereToFix:
+        'Tick the lines you accept, then press “Apply and re-compile”: these lines edit the **template declaration**, and compiling is what moves the numbers. Re-compiling the document alone changes nothing here.',
+      ontologyQualityApply: 'Edit template',
+      ontologyQualitySelect: 'Select',
+      ontologyQualityPending: '· {{count}} edit(s) selected, not applied yet',
+      ontologyQualityNothingMeasured:
+        '— no object-property assertion was compiled in this scope ({{entities}} instance(s) typed, 0 assertions): the zeros above are an **empty set**, not a clean compile.',
+      ontologyQualityApplyBatchHint:
+        '— writes the template first, then re-compiles; re-compiling the document alone has no effect.',
+      ontologyQualitySelected: '{{count}} selected',
+      ontologyQualityApplyBatch: 'Apply and re-compile',
+      ontologyQualityClearSelection: 'Clear selection',
+      ontologyQualityApplying: 'Writing the template…',
+      ontologyQualityApplied:
+        'Applied {{count}} edit(s); re-running compilation for the affected documents — the numbers update when it finishes.',
+      ontologyQualityApplyYes: 'Confirm changes',
+      ontologyQualityApplyFailed: 'The template was not changed: {{message}}',
+      ontologyQualityActionWiden:
+        'Add “{{class}}” to {{property}} {{side}} (currently declared: {{declared}}) — covers {{count}} assertion(s) at once',
+      ontologyQualityActionNothingDeclared: 'Undeclared',
+      ontologyQualityActionDeclare: 'Add a declaration:',
+      ontologyQualityActionDeclareAs: '— observed as {{domain}} → {{range}}',
+      ontologyQualityActionSeenTimes:
+        '{{count}} assertion(s) already use this name',
+      ontologyQualityShow: 'Show what to change',
+      ontologyQualityHide: 'Hide what to change',
+      ontologyQualityPass: '— nothing to fix in this scope.',
+      ontologyQualityScope:
+        'Counted over the current scope. Every fix below edits the template or re-reads the document; none edits a single row.',
+      ontologyQualityUndeclared: 'Undeclared properties',
+      ontologyQualityUndeclaredHint:
+        '— seen in the data, not declared in the template; each line is the declaration to add.',
+      ontologyQualityEndpointGaps: 'Undeclared endpoint pairs',
+      ontologyQualityEndpointGapsHint:
+        '— the property is declared but this endpoint pair is not; each line adds one side.',
+      ontologyQualityActionClassUndeclared:
+        '{{class}} itself is not declared; declare the class first.',
+      ontologyQualityDropped: 'Rejected assertions',
+      ontologyQualityDroppedHint:
+        '— the declaration was too narrow; each line is the change that lets it in.',
+      ontologyQualityDroppedMore:
+        'Only the first page is listed; the counts above are complete.',
+      ontologyQualityUntyped: 'Entities without a class',
+      ontologyQualityUntypedHint:
+        '— extraction gave no class, so these rows cannot be drawn; tighten the class rule and rerun.',
+      ontologyQualityPitfalls: 'Declaration issues',
+      ontologyQualityPitfallsHint:
+        '— problems in the template itself; fix them in the editor, no recompile needed.',
+      ontologyQualityCoverage: 'Never exercised',
+      ontologyQualityCoverageHint:
+        '— of {{declared}} declared endpoint pairs in this scope, {{exercised}} have edges; the list below names properties with **no assertion at all** (normal in a single document — check the dataset scope before changing).',
+      ontologyQualityNoSubjects: 'Nothing to list',
+      ontologyIssue_entity_without_type: 'An entity needs a name (type)',
+      ontologyIssue_duplicate_entity: 'Two entities share the same name',
+      ontologyIssue_no_entity:
+        'An ontology template must declare at least one entity',
+      ontologyIssue_entity_without_description:
+        'Entity is missing a description',
+      ontologyIssue_unknown_parent: 'Declared parent is not a declared class',
+      ontologyIssue_cyclic_parent: 'The parent chain is cyclic',
+      ontologyIssue_property_without_type: 'A property needs a name (type)',
+      ontologyIssue_duplicate_property: 'Two properties share the same name',
+      ontologyIssue_property_without_description:
+        'Property is missing a description',
+      ontologyIssue_invalid_kind: 'Property kind must be object or datatype',
+      ontologyIssue_missing_domain: 'Property declares no domain',
+      ontologyIssue_unknown_domain: 'Property domain is not a declared class',
+      ontologyIssue_missing_range: 'Object property declares no range',
+      ontologyIssue_unknown_range: 'Property range is not a declared class',
+      ontologyIssue_unsupported_datatype:
+        'Datatype is not in the supported list',
+      unsavedChanges: 'Unsaved changes',
+      ontologyOpenReview: 'Review',
+      ontologyMoreSettings: 'More settings',
+      ontologyOwnProperties: 'Properties of this entity',
+      ontologyNoOwnProperties: 'None yet.',
+      ontologyAddOwnAttribute: '+ Attribute',
+      ontologyBelongsTo: 'Belongs to',
+      ontologyBundleHeader: '{{count}} properties share this edge',
+      ontologyBundleHint: 'Pick one to edit it.',
+      ontologyResizePanel: 'Resize the panel',
+      ontologyNoDomain: 'No entity yet — the canvas draws nothing for it',
+      ontologyFoldMeta: 'Fold settings',
+      ontologyPitfallCategory_structural: 'Structural issues',
+      ontologyPitfallCategory_naming: 'Naming issues',
+      ontologyPitfallCategory_semantic: 'Semantic issues',
+      ontologyPitfall_dangling_property:
+        'A property names an endpoint class the template does not declare',
+      ontologyPitfall_dangling_parent:
+        'A class declares a parent that is not a declared class',
+      ontologyPitfall_redundant_parent:
+        "A class declares a parent and that parent's ancestor, so one edge says nothing",
+      ontologyPitfall_class_without_property:
+        'No property touches this class, own or inherited',
+      ontologyPitfall_orphan_class:
+        'This class has no property and no compiled instance, so it only ever draws an isolated node',
+      ontologyPitfall_single_child_parent:
+        'A parent class has a single subclass',
+      ontologyPitfall_disconnected_hierarchy:
+        'The hierarchy has more than one root, so it is split into separate trees',
+      ontologyPitfall_endpoint_ancestor_expansion:
+        'A property names an endpoint and one of its ancestors, which the ancestor already covers',
+      ontologyPitfall_property_name_hierarchy:
+        "One property's name nests inside another's between the same classes, so it reads as a sub-property",
+      ontologyPitfall_standard_vocabulary_property:
+        'The name is already owned by RDF/OWL vocabulary',
+      ontologyPitfall_range_in_property_name:
+        "The property's name repeats the class it points at",
+      ontologyPitfall_domain_in_property_name:
+        "The property's name repeats the class it starts from",
+      ontologyPitfall_overly_generic_class:
+        'The name is so general that an extraction model can file anything under it',
+      ontologyPitfall_class_property_name_collision:
+        'A class and a property share this name',
+      ontologyPitfall_datatype_is_class:
+        'The declared datatype is a class of this ontology, so it was meant to be an object property',
       addField: 'Add field',
       editField: 'Edit field',
       selectFieldType: 'Select or enter a field type',
@@ -2953,6 +3734,7 @@ Example: Virtual Hosted Style`,
       structureMindmap: 'Mind map',
       noWikiPages: 'No wiki yet',
       noSkills: 'No skills yet',
+      noOntologyInstances: 'No ontology instances yet',
       noStructureGraph: 'No graph yet',
       noStructureMindmap: 'No mind map yet',
       contents: 'Navigation',
@@ -3333,6 +4115,8 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'Complete all data operation entries before running',
       invokeVariablesIncomplete:
         'Complete all variable mappings before running',
+      invokeUrlMissing: 'Enter a URL before running',
+      invokeUrlInvalid: 'Enter a valid URL before running',
       addField: 'Add option',
       addMessage: 'Add message',
       loop: 'Loop',
@@ -3607,6 +4391,22 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      exaSearch: 'Exa',
+      exaSearchDescription:
+        'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',
+      exaSearchType: 'Search type',
+      exaSearchTypeTip:
+        'Auto balances quality and speed. Lite is a faster, lower-cost search for interactive agents.',
+      exaSearchTypeAuto: 'Auto',
+      exaSearchTypeLite: 'Lite',
+      exaIncludeDomains: 'Include domains',
+      exaIncludeDomainsTip:
+        'Only return results from these domains. An entry can be a domain, a domain with a path, or a wildcard subdomain such as *.example.com. Separate several domains with semicolons.',
+      exaExcludeDomains: 'Exclude domains',
+      exaExcludeDomainsTip:
+        'Never return results from these domains. Separate several domains with semicolons.',
+      exaDomainPlaceholder: 'example.com',
+      exaApiKeyTip: 'Required. Create an API Key at dashboard.exa.ai.',
       octenSearch: 'Octen',
       octenSearchDescription:
         'Search the live web with the Octen Web Search API. Each result carries a title, URL, an excerpt relevant to the query and, when known, a publication date. Requires an API Key.',
@@ -3618,6 +4418,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       octenTimeRangeMonth: 'Past month',
       octenTimeRangeYear: 'Past year',
       octenApiKeyTip: 'Required. Create an API Key at octen.ai.',
+      gainflowSearch: 'Gainflow',
+      gainflowSearchDescription:
+        'Search the live web with the Gainflow Search API. Each result carries a title, URL, a snippet relevant to the query and, when known, a publication date. Requires an API Key.',
+      gainflowFreshness: 'Freshness',
+      gainflowFreshnessTip: 'Restrict results to a recent time window.',
+      gainflowFreshnessAny: 'Any time',
+      gainflowFreshnessDay: 'Past day',
+      gainflowFreshnessWeek: 'Past week',
+      gainflowFreshnessMonth: 'Past month',
+      gainflowFreshnessYear: 'Past year',
+      gainflowApiKeyTip:
+        'Required. Create an API Key at app.gainflow.ai/api-keys.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
@@ -4033,6 +4845,25 @@ Best for: Documents with flowing, contextually connected content — such as boo
       input: 'Input',
       output: 'Output',
       parameter: 'Parameter',
+      invokeParamsHint:
+        'Keys are parameter names and values accept any JSON value. Reference an upstream variable with {"$ref": "variable"}.',
+      invokeParamsQueryHint:
+        'GET and DELETE append these parameters to the URL as query parameters.',
+      invokeParamsBodyHint:
+        'POST and PUT send these parameters as the JSON request body.',
+      invokeParamsInvalidJson: 'Parameters must be valid JSON.',
+      invokeParamsNotObject:
+        'Parameters must be a JSON object keyed by parameter name.',
+      invokeParamsBlankKey: 'Parameter name cannot be empty.',
+      invokeParamsNullValue: 'Value cannot be null.',
+      invokeParamsEmptyValue: 'Value cannot be an empty string.',
+      invokeParamsInvalidRef:
+        'A reference must be written as {"$ref": "variable"} with a non-empty variable name.',
+      invokeParamsInvalidRefType:
+        'The reference type must be "string" or "object".',
+      invokeParamsKeyDuplicate: 'Parameter name already exists.',
+      invokeParamsNameRequired: 'Enter a parameter name.',
+      invokeParamsRefRequired: 'Select a variable to reference.',
       howUseId: 'How to use agent ID?',
       content: 'Content',
       operationResults: 'Operation results',
@@ -4685,6 +5516,7 @@ Important structured information may include: names, dates, locations, events, k
       selectLocalePlaceholder: 'Select a locale',
     },
     language: {
+      portuguese: 'Portuguese',
       english: 'English',
       chinese: 'Chinese',
       spanish: 'Spanish',

@@ -231,7 +231,7 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
 
         return (
           <Card key={cardField.id}>
-            <CardHeader className="flex flex-row justify-between items-center py-3 px-4 border-b bg-muted/20">
+            <CardHeader className="flex flex-row justify-between items-center py-3 px-4 border-b bg-bg-canvas/20">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-sm">
                   {t('flow.rule', 'Rule')} {cardIndex + 1}

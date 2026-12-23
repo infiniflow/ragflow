@@ -32,22 +32,44 @@ import (
 	util "ragflow/internal/deepdoc/parser/pdf/util"
 )
 
-// recBatchNum is the maximum number of crops recognized in one ONNX Run. It
-// mirrors Python's TextRecognizer.rec_batch_num (=16, deepdoc/vision/ocr.py)
-// so the two code paths share the same sub-batch shape distribution and the
-// same CTC confidence behavior. The OCR loop sorts crops by aspect ratio and
-// chunks them into sub-batches of at most this size, padding each sub-batch
-// only to its own local max width — exactly what the Python reference does.
+// recBatchNum is the maximum number of crops recognized in one ONNX Run. The
+// OCR loop sorts crops by aspect ratio and chunks them into sub-batches of at
+// most this size, padding each sub-batch only to its own local max width so
+// narrow lines are not over-padded by wider lines on the same page.
 const recBatchNum = 16
+
+// RecognizeCrops returns results in input order for pre-segmented text.
+// A failed fallback must not silently turn a required table cell into a blank.
+func RecognizeCrops(ctx context.Context, doc pdf.OCRAnalyzer, pageNum int, crops []image.Image) ([][]pdf.OCRText, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if doc == nil || !doc.Health() {
+		return nil, fmt.Errorf("OCR analyzer is unavailable")
+	}
+	p := &Parser{}
+	var failure error
+	rows := p.ocrRecognizeBatchAligned(ctx, doc, pageNum, crops, func(_ int, c image.Image) ([]pdf.OCRText, error) {
+		result, err := p.inferOCRRecognize(ctx, doc, c)
+		if failure == nil {
+			failure = err
+		}
+		return result, err
+	})
+	if failure != nil {
+		return nil, failure
+	}
+	return rows, ctx.Err()
+}
 
 // OCRImage detects and recognizes text using the same de-skewing, rotation
 // selection, and batched recognition as PDF pages. zoom converts image pixels
 // to output coordinates; standalone images use 1.
-func OCRImage(ctx context.Context, img image.Image, doc pdf.DocAnalyzer, zoom float64) []pdf.TextBox {
+func OCRImage(ctx context.Context, img image.Image, doc pdf.OCRAnalyzer, zoom float64) []pdf.TextBox {
 	return (&Parser{}).ocrDetectAndRecognize(ctx, img, doc, 0, "image", zoom)
 }
 
-func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image, doc pdf.DocAnalyzer, pageNum int, logLabel string, zoom float64) []pdf.TextBox {
+func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image, doc pdf.OCRAnalyzer, pageNum int, logLabel string, zoom float64) []pdf.TextBox {
 	boxes, err := p.inferOCRDetect(ctx, doc, pageImg)
 	if err != nil || len(boxes) == 0 {
 		if err != nil {
@@ -139,14 +161,13 @@ func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image,
 	if len(cropAcc) == 0 {
 		return nil
 	}
-	// Recognize all crops aligned to Python: sort by aspect ratio and chunk
-	// into sub-batches of at most recBatchNum, each padded to its local max
-	// width. ocrRecognizeBatchAligned is built on top of the upstream batch
-	// API (docSupportsBatchOCR / inferOCRRecognizeBatch); it falls back to the
-	// per-crop canonical path for any sub-batch that fails. The fallback stamps
-	// the detect-box index so a replay DocAnalyzer routes each per-crop
-	// recognition back to the Python-dumped text for the same box; the
-	// production analyzer ignores the key.
+	// Recognize all crops in aspect-ratio-sorted sub-batches of at most
+	// recBatchNum, each padded to its local max width. ocrRecognizeBatchAligned
+	// builds on the batch API (docSupportsBatchOCR / inferOCRRecognizeBatch)
+	// and falls back to the per-crop canonical path for any sub-batch that
+	// fails. The fallback stamps the detect-box index so a replay DocAnalyzer
+	// routes each per-crop recognition back to the dumped text for that box;
+	// the production analyzer ignores the key.
 	allTexts := p.ocrRecognizeBatchAligned(ctx, doc, pageNum, cropAcc, func(ci int, c image.Image) ([]pdf.OCRText, error) {
 		recCtx := context.WithValue(ctx, ocrBoxIdxCtxKey, cropBoxIdx[ci])
 		return p.ocrRecognizeWithRotation(recCtx, doc, c)
@@ -209,7 +230,7 @@ func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image,
 //
 // The DeepDoc rec service surfaces the real recognition confidence, so the
 // orientation is picked by score rather than by a fixed rotation.
-func (p *Parser) ocrRecognizeWithRotation(ctx context.Context, doc pdf.DocAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
+func (p *Parser) ocrRecognizeWithRotation(ctx context.Context, doc pdf.OCRAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
 	b := cropped.Bounds()
 	// Short / wide crops are already horizontal — recognize once at 0 deg.
 	if float64(b.Dy()) < 1.5*float64(b.Dx()) {
@@ -248,8 +269,8 @@ func ocrBestScore(texts []pdf.OCRText) float64 {
 	return best
 }
 
-// cropAspectRatio returns a crop's width/height ratio. Python's
-// TextRecognizer argsorts crops by this ratio before sub-batching.
+// cropAspectRatio returns a crop's width/height ratio, used to sort crops
+// before sub-batching.
 func cropAspectRatio(img image.Image) float64 {
 	b := img.Bounds()
 	h := float64(b.Dy())
@@ -259,21 +280,20 @@ func cropAspectRatio(img image.Image) float64 {
 	return float64(b.Dx()) / h
 }
 
-// ocrRecognizeBatchAligned recognizes crops in sub-batches that mirror
-// Python's TextRecognizer.__call__ (deepdoc/vision/ocr.py): sort by aspect
-// ratio (W/H) ascending, then recognize chunks of at most recBatchNum (16),
-// each padded to that chunk's own local max width. This matches the Python
-// parity target — which pads only to each sub-batch's max rather than the
-// whole page's widest line — so CTC confidence is not diluted by over-padding
-// narrow lines (which also corrupts layer-2 rotation selection). It shrinks
-// the OCR-rec pool's distinct-shape space, keeping native RSS bounded.
+// ocrRecognizeBatchAligned recognizes crops in aspect-ratio-sorted sub-batches:
+// sort by aspect ratio (W/H) ascending, then recognize chunks of at most
+// recBatchNum (16), each padded only to that chunk's own local max width rather
+// than the whole page's widest line. Padding locally prevents CTC confidence
+// dilution on narrow lines (which would also corrupt layer-2 rotation
+// selection) and shrinks the OCR-rec pool's distinct-shape space, keeping
+// native RSS bounded.
 //
 // Results are returned aligned to the input crop order. A crop is left nil
 // when its sub-batch fails (analyzer error, count mismatch, or an analyzer
 // that does not implement batch OCR); the caller fills nils via fallback,
 // which stamps the box index the replay analyzer needs for routing. fallback
 // is invoked for every crop when doc does not support batch OCR.
-func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.DocAnalyzer, pageNum int, crops []image.Image, fallback func(ci int, c image.Image) ([]pdf.OCRText, error)) [][]pdf.OCRText {
+func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.OCRAnalyzer, pageNum int, crops []image.Image, fallback func(ci int, c image.Image) ([]pdf.OCRText, error)) [][]pdf.OCRText {
 	n := len(crops)
 	results := make([][]pdf.OCRText, n)
 	if n == 0 {
@@ -314,11 +334,8 @@ func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.DocAnalyz
 		if err != nil || len(recs) != len(chunk) {
 			// A sub-batch failure must not corrupt per-box indexing: fall back
 			// to per-crop for just this sub-batch instead of aborting.
-			if err != nil {
-				reportPageInferenceFailure(ctx, "ocr: sub-batch recognize failed; falling back per-crop", pageNum, err)
-			} else {
-				reportPageInferenceFailure(ctx, "ocr: sub-batch recognize returned unexpected count; falling back per-crop", pageNum, fmt.Errorf("got %d want %d", len(recs), len(chunk)))
-			}
+			common.Debug("ocr: retrying recognition per crop", zap.Int("page", pageNum),
+				zap.Int("expected", len(chunk)), zap.Int("received", len(recs)), zap.Error(err))
 			for _, ci := range chunk {
 				t, ferr := fallback(ci, crops[ci])
 				if ferr != nil {
@@ -337,19 +354,19 @@ func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.DocAnalyz
 }
 
 // ocrMergeChars runs full-page detect on a page that has embedded chars,
-// merges the chars into detect regions, and OCRs any regions without chars.
-// Matches Python's __ocr: detect → match chars to boxes → use char text
-// for boxes with embedded chars → OCR recognize only empty/garbled boxes.
+// merges the chars into detect regions, and OCRs only empty/garbled boxes:
+// detect → match chars to boxes → use char text for boxes with embedded chars
+// → OCR recognize only boxes lacking usable embedded text.
 type ocrDetectBox struct {
 	box            pdf.TextBox
 	x0, y0, x1, y1 float64
 	// srcIdx is the box's index in the OCRDetect result (before detectBoxes
 	// re-sorts). It routes per-box OCR fallback (buildTextBoxes) back to the
-	// same Python-dumped box in replay, matching ocrDetectAndRecognize.
+	// same recorded box in replay, matching ocrDetectAndRecognize.
 	srcIdx int
 }
 
-func (p *Parser) ocrMergeChars(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, doc pdf.DocAnalyzer, pageNum int, zoom float64) []pdf.TextBox {
+func (p *Parser) ocrMergeChars(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, doc pdf.OCRAnalyzer, pageNum int, zoom float64) []pdf.TextBox {
 	boxes, scale, err := p.detectBoxes(ctx, pageImg, doc, pageNum, zoom)
 	if err != nil || len(boxes) == 0 {
 		return nil
@@ -400,7 +417,7 @@ func ocrCoordinateScale(zoom float64) float64 {
 	return pdf.DlaScale
 }
 
-func (p *Parser) detectBoxes(ctx context.Context, pageImg image.Image, doc pdf.DocAnalyzer, pageNum int, zoom float64) ([]ocrDetectBox, float64, error) {
+func (p *Parser) detectBoxes(ctx context.Context, pageImg image.Image, doc pdf.OCRAnalyzer, pageNum int, zoom float64) ([]ocrDetectBox, float64, error) {
 	ocrDetectBoxes, err := p.inferOCRDetect(ctx, doc, pageImg)
 	if err != nil || len(ocrDetectBoxes) == 0 {
 		return nil, 0, err
@@ -484,14 +501,12 @@ func matchCharsToBoxes(boxes []ocrDetectBox, chars []pdf.TextChar) ([][]pdf.Text
 			area := (boxes[i].x1 - boxes[i].x0) * (boxes[i].y1 - boxes[i].y0)
 			// Tie-break: when a char is fully inside several boxes (a full-line
 			// box and a contained OCR fragment that over-segments it), prefer
-			// the LARGER container so the fragment cannot steal the glyph and
-			// truncate the container. Mirrors Python's Recognizer.find_overlapped
-			// (recognizer.py:223), which keeps the max-overlapped (largest-area)
-			// box on ties via a strict `>`. The previous `>=`-with-last-wins
-			// rule let the smaller fragment win, truncating the container; after
-			// DedupSubstringOverlaps could no longer recognise the fragment as a
-			// substring, NaiveVerticalMerge glued it back on and duplicated text
-			// (ocr_real RAG分词 doubling).
+			// the LARGER container (strict `>` on overlap, then larger area) so
+			// the smaller fragment cannot steal the glyph and truncate the
+			// container. Letting the smaller fragment win would truncate the
+			// container, prevent DedupSubstringOverlaps from recognizing the
+			// fragment as a substring, and cause NaiveVerticalMerge to glue it
+			// back on and duplicate text.
 			if overlap > bestOverlap || area > bestArea {
 				bestOverlap = overlap
 				bestArea = area
@@ -513,19 +528,17 @@ func matchCharsToBoxes(boxes []ocrDetectBox, chars []pdf.TextChar) ([][]pdf.Text
 			ch = 1
 		}
 		bh := boxes[bestIdx].y1 - boxes[bestIdx].y0
-		// Char-height filter (mirrors Python pdf_parser.py:798): drop chars
-		// whose height differs greatly from the box height — they belong to
-		// another line. A fully-contained small glyph (overlap >= 0.90,
-		// ratio < 0.9) is an inline-text candidate (e.g. a code span like
-		// "certifi", ~8pt, inside a tall two-line detect box ~36pt — the Python
-		// golden keeps it, plugin-daemon box[16]): it cannot be from an
-		// adjacent line because it lies almost entirely inside the box. The
-		// 0.90 bound (not 0.95) absorbs a sub-point detection overshoot where
-		// the glyph's top pokes ~0.6pt above the box edge (刑法's footnote ①,
-		// overlap 0.92) while still excluding a true partial-overlap adjacent
-		// line (overlap well below 0.90). It is deferred and re-kept only when
-		// the box also carries normal-height content, so an isolated small
-		// glyph cannot suppress the OCR fallback.
+		// Char-height filter: drop chars whose height differs greatly from the
+		// box height — they belong to another line. A fully-contained small
+		// glyph (overlap >= 0.90, ratio < 0.9) is an inline-text candidate
+		// (e.g. an ~8pt code span inside a tall ~36pt two-line detect box): it
+		// cannot be from an adjacent line because it lies almost entirely
+		// inside the box. The 0.90 bound (not 0.95) absorbs a sub-point
+		// detection overshoot where the glyph's top pokes ~0.6pt above the box
+		// edge (overlap ~0.92) while still excluding a true partial-overlap
+		// adjacent line (overlap well below 0.90). It is deferred and re-kept
+		// only when the box also carries normal-height content, so an isolated
+		// small glyph cannot suppress the OCR fallback.
 		ratio := math.Abs(ch-bh) / math.Max(ch, bh)
 		if ratio < 0.7 || c.Text == " " {
 			boxChars[bestIdx] = append(boxChars[bestIdx], c)
@@ -625,8 +638,7 @@ func boxIsCoveredLeftFragment(boxes []ocrDetectBox, boxChars [][]pdf.TextChar, i
 	return false
 }
 
-// sortCharsYFirstly sorts chars by Y (fuzzy group by threshold), then by X.
-// Matching Python Recognizer.sort_Y_firstly in recognizer.py:26-33:
+// sortCharsYFirstly sorts chars by Y (fuzzy group by threshold), then by X:
 //
 //	If two chars have Y diff < threshold → same line → sort by X.
 //	Otherwise → sort by Y.
@@ -640,9 +652,8 @@ func sortCharsYFirstly(chars []pdf.TextChar, threshold float64) {
 	})
 }
 
-// charBoxOverlapRatio computes overlap ratio between a char and a box,
-// from char perspective. Returns overlap_area / char_area.
-// Matching Python's Recognizer.overlapped_area(char, box, ratio=True).
+// charBoxOverlapRatio computes the overlap ratio between a char and a box
+// from the char's perspective: overlap_area / char_area.
 func charBoxOverlapRatio(c pdf.TextChar, x0, x1, y0, y1 float64) float64 {
 	cw := c.X1 - c.X0
 	ch := c.Bottom - c.Top
@@ -666,7 +677,7 @@ func charBoxOverlapRatio(c pdf.TextChar, x0, x1, y0, y1 float64) float64 {
 // canonical single-image recognition primitive. A nil or unhealthy
 // analyzer yields empty results for OCR-hungry regions instead of panicking.
 func (p *Parser) buildTextBoxes(ctx context.Context, pageImg image.Image,
-	boxes []ocrDetectBox, boxChars [][]pdf.TextChar, doc pdf.DocAnalyzer, scale float64, pageNum int,
+	boxes []ocrDetectBox, boxChars [][]pdf.TextChar, doc pdf.OCRAnalyzer, scale float64, pageNum int,
 ) []pdf.TextBox {
 	var result []pdf.TextBox
 	var needOCR []int

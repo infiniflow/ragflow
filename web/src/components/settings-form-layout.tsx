@@ -23,6 +23,12 @@ type SettingsFormLayoutProps = ComponentPropsWithoutRef<'section'> & {
   header?: ReactNode;
   actions?: ReactNode;
   scrollContainerRef?: Ref<HTMLDivElement>;
+  /**
+   * Width class for the inner column. Settings forms keep the default 780px
+   * reading column; a workspace whose main view is a canvas passes
+   * `max-w-none` so the view gets the whole width instead of a column.
+   */
+  contentClassName?: string;
 };
 
 export function SettingsFormLayout({
@@ -30,6 +36,7 @@ export function SettingsFormLayout({
   header,
   actions,
   scrollContainerRef,
+  contentClassName,
   className,
   ...props
 }: SettingsFormLayoutProps) {
@@ -42,7 +49,7 @@ export function SettingsFormLayout({
       {...props}
     >
       {header && (
-        <SettingsFormContainer className="shrink-0">
+        <SettingsFormContainer className={cn('shrink-0', contentClassName)}>
           {header}
         </SettingsFormContainer>
       )}
@@ -54,12 +61,14 @@ export function SettingsFormLayout({
         ref={scrollContainerRef}
         className="min-h-0 w-full flex-1 overflow-y-auto scrollbar-auto [scrollbar-gutter:stable_both-edges]"
       >
-        <SettingsFormContainer className="flex min-h-full flex-col">
+        <SettingsFormContainer
+          className={cn('flex min-h-full flex-col', contentClassName)}
+        >
           {children}
         </SettingsFormContainer>
       </div>
       {actions && (
-        <SettingsFormContainer>
+        <SettingsFormContainer className={contentClassName}>
           <footer className="flex w-full shrink-0 items-center justify-end gap-3 py-5 text-right">
             {actions}
           </footer>

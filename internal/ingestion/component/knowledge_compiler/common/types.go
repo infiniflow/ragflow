@@ -389,6 +389,25 @@ func (p Param) PlanEnabled() bool {
 	return p.Plan != nil && *p.Plan
 }
 
+// KindOntology is the compilation-template kind that declares a domain
+// ontology — the model layer the compiled assertions are held to.
+const KindOntology = "ontology"
+
+// IsOntologyKind reports whether a compilation-template kind names an ontology
+// template.
+//
+// The comparison is spelled once here because four layers ask the same question
+// of a raw kind string — template validation, the structure variant's prompt and
+// hypergraph selection, retrieval's structure filter, and the artifacts graph.
+// When any two of them disagree, an ontology template that passes validation
+// quietly stops narrowing retrieval or stops compiling as a hypergraph, and
+// nothing on screen says which layer disagreed. Kind is matched
+// case-insensitively after trimming, since it reaches these call sites both from
+// a stored config and from a request payload.
+func IsOntologyKind(kind string) bool {
+	return strings.EqualFold(strings.TrimSpace(kind), KindOntology)
+}
+
 // KindToVariant maps a compilation_template.kind to the Go compiler Variant.
 //
 // The model uses richer kind values (mind_map, page_index
@@ -398,8 +417,9 @@ func (p Param) PlanEnabled() bool {
 //	tree                            -> tree
 //	mind_map                        -> mindmap
 //	wiki                            -> wiki
-//	page_index / memory_facts /   -> structure (the graph/knowledge-graph path)
-//	knowledge_graph                 ->
+//	page_index / session_essence /  -> structure (the graph/knowledge-graph path)
+//	session_graph / memory_facts /  ->
+//	knowledge_graph / ontology      ->
 //
 // The canonical variant names are also accepted as identity (so a template kind
 // may equal the variant). Unknown kinds return ErrUnknownVariant; the caller
@@ -416,8 +436,8 @@ func KindToVariant(kind string) (Variant, error) {
 		return VariantMindmap, nil
 	case "wiki":
 		return VariantWiki, nil
-	case "page_index", "memory_facts",
-		"knowledge_graph", "structure", "knowledgegraph", "graph":
+	case "page_index", "session_essence", "session_graph",
+		"memory_facts", "knowledge_graph", "ontology", "structure", "knowledgegraph", "graph":
 		return VariantStructure, nil
 	default:
 		if _, ok := additionalKindTaskTypes[strings.ToLower(strings.TrimSpace(kind))]; ok {
@@ -437,7 +457,7 @@ func KindToTaskType(kind string) (string, error) {
 		return TaskTypeWiki, nil
 	case "tree":
 		return TaskTypeTree, nil
-	case "knowledge_graph", "knowledgegraph", "graph":
+	case "knowledge_graph", "knowledgegraph", "graph", "ontology":
 		return TaskTypeGraph, nil
 	case "mind_map", "mindmap":
 		return TaskTypeMindmap, nil

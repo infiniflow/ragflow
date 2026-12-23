@@ -275,7 +275,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
             enumValues.map((value) => (
               <div
                 key={`enum-string-${value}`}
-                className="flex items-center bg-muted/40 border rounded-md px-2 py-1 text-xs"
+                className="flex items-center bg-bg-canvas/40 border rounded-md px-2 py-1 text-xs"
               >
                 <span className="mr-1">{value}</span>
                 <button

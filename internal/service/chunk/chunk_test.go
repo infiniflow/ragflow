@@ -1951,6 +1951,21 @@ func TestRemoveChunksRejectsInvalidDatasetBeforeMutation(t *testing.T) {
 	}
 }
 
+func (e *familyDeleteEngine) DeleteChunks(ctx context.Context, condition map[string]any, index, kb string) (int64, error) {
+	n, err := e.parseTestDocEngine.DeleteChunks(ctx, condition, index, kb)
+	if ids, ok := condition["id"].([]any); ok {
+		n = 0
+		e.rows = slices.DeleteFunc(e.rows, func(row map[string]any) bool {
+			if row["doc_id"] == condition["doc_id"] && slices.Contains(ids, row["id"]) {
+				n++
+				return true
+			}
+			return false
+		})
+	}
+	return n, err
+}
+
 type familyDeleteEngine struct {
 	parseTestDocEngine
 	rows []map[string]any
@@ -1985,6 +2000,13 @@ func TestRemoveChunksParentScope(t *testing.T) {
 		ids, want []string
 		children  int64
 	}{
+		{"visible owner", []string{"direct"}, []string{"direct", "figure"}, 2},
+		{"partial description delete", []string{"direct"}, []string{"direct"}, 2},
+		{"description only", []string{"figure"}, []string{"figure"}, 1},
+		{"visible owner and child", []string{"direct", "figure"}, []string{"direct", "figure"}, 2},
+		{"body leaves only image descriptions", []string{"body"}, nil, 0},
+		{"description alone", []string{"desc"}, []string{"desc"}, 1},
+		{"whole image group", []string{"body", "desc"}, []string{"body", "desc", "group"}, 2},
 		{"parent alone", []string{"p"}, nil, 0},
 		{"incomplete family", []string{"p", "a"}, nil, 0},
 		{"edited parent with a surviving child", []string{"a"}, []string{"a"}, 1},
@@ -2010,6 +2032,11 @@ func TestRemoveChunksParentScope(t *testing.T) {
 			setChunkTestStats(t, "doc-1", "kb-1", 30, 3, 40, 4)
 			eng := &familyDeleteEngine{rows: []map[string]any{
 				{"id": "p", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase, "content_with_weight": "first\nsecond (edited)"},
+				{"id": "direct", "doc_id": "doc-1", "chunk_order_int": 2},
+				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "group", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 5, "available_int": 0},
+				{"id": "body", "doc_id": "doc-1", "mom_id": "group"},
+				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": `{"source_image_id":"kb-1-figure"}`},
 				{"id": "owner", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 2, "available_int": 0},
 				{"id": "only", "doc_id": "doc-1", "mom_id": "owner"},
 				{"id": unnumbered, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "unmarked"},
@@ -2027,7 +2054,7 @@ func TestRemoveChunksParentScope(t *testing.T) {
 			}}
 			for _, row := range eng.rows {
 				switch row["id"] {
-				case "p", "owner", "isolated":
+				case "p", "owner", "isolated", "group", "direct":
 					entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
 				}
 			}
@@ -2037,10 +2064,19 @@ func TestRemoveChunksParentScope(t *testing.T) {
 				map[string]any{"id": "x", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "one\n"},
 				map[string]any{"id": "z", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"},
 				map[string]any{"id": "y", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"})
-			eng.deleteChunksCount = int64(len(tc.want))
+			if tc.name == "partial description delete" {
+				eng.deleteChunksErr = errors.New("partial delete")
+			}
 			svc := &ChunkService{docEngine: eng, kbDAO: dao.NewKnowledgebaseDAO()}
 			ctx := chunkTestContext(t, "user-1", "tenant-1")
 			_, err := svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			if tc.name == "partial description delete" {
+				if err == nil || eng.deleteChunksCalls != 1 || fmt.Sprint(eng.deleteChunksCondition["id"]) != "[figure]" {
+					t.Fatalf("owner deletion attempted after child error: %v %v", eng.deleteChunksCondition, err)
+				}
+				eng.deleteChunksErr = nil
+				_, err = svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			}
 			if tc.want == nil {
 				if !errors.Is(err, service.ErrChunkHasChildren) || eng.deleteChunksCalls != 0 {
 					t.Fatalf("parent with surviving children was removed: %v, %d", err, eng.deleteChunksCalls)

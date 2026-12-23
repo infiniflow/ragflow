@@ -805,8 +805,7 @@ func MapMemoryMessageESUpdateFields(newValue map[string]interface{}) map[string]
 			doc[MapMemoryMessageESField(k, false)] = v
 		}
 	}
-	// Mirror Python memory/utils/es_conn.py update: writing content
-	// refreshes tokenized_content_ltks before write.
+	// Writing content must refresh tokenized_content_ltks before the update.
 	if content, ok := newValue["content"].(string); ok {
 		doc["tokenized_content_ltks"] = TokenizeMemoryMessageContent(content)
 	}

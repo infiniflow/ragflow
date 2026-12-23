@@ -32,7 +32,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
 )
@@ -160,7 +159,7 @@ func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnoti
 			continue
 		}
 		if record.rootIdentity != "" {
-			current := localfs.RootIdentity(record.root)
+			current := syncerconnector.RootIdentity(record.root)
 			if current == "" || current != record.rootIdentity {
 				if record.state != "replaced" {
 					setLocalSourceState(ctx, record.id, "replaced")

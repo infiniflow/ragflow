@@ -128,6 +128,9 @@ func TestMultiPDFThroughput(t *testing.T) {
 		t.Fatal(err)
 	}
 	parser := pdf.NewParser(pdftype.DefaultParserConfig())
+	pageParser := pdf.NewLocalPageParser(parser, func() (doctype.DocAnalyzer, bool) {
+		return analyzer, true
+	})
 
 	// Parse each document exactly once, timing the whole request and sampling
 	// peak resident memory. Each document's row is flushed to the shared CSV
@@ -143,7 +146,7 @@ func TestMultiPDFThroughput(t *testing.T) {
 	for _, d := range docs {
 		peakRSS, stopSampler := startPeakRSS(0)
 		start := time.Now()
-		res, err := parser.Parse(t.Context(), d.data, analyzer)
+		res, err := parser.ParsePageService(t.Context(), d.data, pageParser)
 		elapsed := time.Since(start)
 		peak := peakRSS()
 		stopSampler()

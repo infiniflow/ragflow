@@ -33,11 +33,11 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
+	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 // localSourceTypePrefix names the documents a local folder source produces.
@@ -161,7 +161,7 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 	if user != nil && user.ID != "" {
 		ownerID = user.ID
 	}
-	rootIdentity := localfs.RootIdentity(root)
+	rootIdentity := syncerconnector.RootIdentity(root)
 	if rootIdentity == "" {
 		common.RespondError(c, common.CodeDataError, "cannot identify the volume holding "+root+"; only local drives and UNC shares are supported")
 		return
@@ -385,7 +385,7 @@ func checkLocalSourceVolume(ctx context.Context, connector *entity.Connector) er
 	}
 	root, _ := config["root"].(string)
 	stored := connector.RootIdentity
-	current := localfs.RootIdentity(root)
+	current := syncerconnector.RootIdentity(root)
 	if stored == "" {
 		return fmt.Errorf("the source %s has no recorded volume identity; remove and re-add the folder", root)
 	}

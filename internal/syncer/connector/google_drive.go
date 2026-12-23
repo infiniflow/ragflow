@@ -90,7 +90,7 @@ type GoogleDriveConnector struct {
 	downloadFile             func(ctx context.Context, userEmail string, file googleDriveFile) ([]byte, string, error)
 }
 
-// NewGoogleDriveConnector creates a Google Drive connector from Python-compatible config.
+// NewGoogleDriveConnector creates a Google Drive connector from connector config.
 func NewGoogleDriveConnector(config map[string]any) (*GoogleDriveConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	specificRequests := stringConfig(config["shared_drive_urls"]) != "" || stringConfig(config["my_drive_emails"]) != "" || stringConfig(config["shared_folder_urls"]) != ""

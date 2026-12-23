@@ -21,7 +21,6 @@ package deepdoc
 import (
 	"context"
 	"fmt"
-	"os"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -50,21 +49,12 @@ func RegisterNativeDeepDoc(arguments *bootstrap.ServerArgs) error {
 	modelDir := resolveDeepDocModelDir()
 	dropScore := resolveDeepDocDropScore()
 
-	// Resolve the device policy. The default build accepts only cpu; a gpu
-	// request fails fast here via native.ParseDevice. CLI overrides env. No
-	// silent fallback to CPU.
-	cliDevice := ""
-	if arguments.DeepdocDevice != nil {
-		cliDevice = *arguments.DeepdocDevice
-	}
-	deviceSpec := resolveDeviceSpec(cliDevice, os.Getenv(common.EnvDeepDocDevice))
-	dev, err := native.ParseDevice(deviceSpec)
-	if err != nil {
-		return fmt.Errorf("invalid DeepDoc device: %w", err)
-	}
-	native.SetDevice(dev)
+	// The in-process backend is CPU-only by product design: the GPU execution
+	// provider is reserved for the standalone inference service. Set the zero
+	// value device policy (CPU) without reading any runtime device parameter.
+	native.SetDevice(native.DeviceConfig{})
 
-	if err = infnative.Register(modelDir, dropScore); err != nil {
+	if err := infnative.Register(modelDir, dropScore); err != nil {
 		common.Warn("in-process DeepDoc backend unavailable",
 			zap.String("reason", err.Error()))
 	}

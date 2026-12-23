@@ -31,7 +31,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
+
 	"ragflow/internal/testutil"
 )
 
@@ -52,7 +52,7 @@ func newFilesystemTestRoot(t *testing.T) string {
 
 func snapshotDocuments(t *testing.T, root string, importMode string) map[string]SourceDocument {
 	t.Helper()
-	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestFilesystemConnectorPruneFailsOnUnreadableDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
 
-	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestFilesystemConnectorPruneFailsOnUnreadableDir(t *testing.T) {
 // A locator from the database must never escape the root.
 func TestFilesystemConnectorRejectsEscapingLocator(t *testing.T) {
 	root := newFilesystemTestRoot(t)
-	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestFilesystemConnectorRejectsEscapingLocator(t *testing.T) {
 // Fetch reads the file behind a reference in copy mode.
 func TestFilesystemConnectorFetchReadsFile(t *testing.T) {
 	root := newFilesystemTestRoot(t)
-	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestFilesystemConnectorCanonicalizesSymlinkRoot(t *testing.T) {
 	}
 	connector, err := NewFilesystemConnector(map[string]any{
 		"root":          link,
-		"root_identity": localfs.RootIdentity(target),
+		"root_identity": RootIdentity(target),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ func TestFilesystemConnectorRejectsSymlinkEscape(t *testing.T) {
 	}
 	connector, err := NewFilesystemConnector(map[string]any{
 		"root":          root,
-		"root_identity": localfs.RootIdentity(root),
+		"root_identity": RootIdentity(root),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestFilesystemConnectorPreservesWhitespaceLocator(t *testing.T) {
 	}
 	connector, err := NewFilesystemConnector(map[string]any{
 		"root":          root,
-		"root_identity": localfs.RootIdentity(root),
+		"root_identity": RootIdentity(root),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -384,7 +384,7 @@ func TestLoadFilesystemConnectorUsesColumnRootIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	identity := localfs.RootIdentity(root)
+	identity := RootIdentity(root)
 	if identity == "" {
 		t.Skip("temp directory has no identifiable volume")
 	}

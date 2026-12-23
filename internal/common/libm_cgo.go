@@ -24,18 +24,18 @@ package common
 */
 import "C"
 
-// PyLog10 calls the C library's log10 (matching Python's math.log10).
+// PyLog10 calls the C library's log10.
 //
 // Go's pure-Go math.Log10 can differ from glibc's log10 by 1 ULP on
 // some inputs (e.g. log10(0.1) returns 0xbfefffffffffffff in Go vs
-// 0xbff0000000000000 in glibc), which breaks bit-exact parity tests
-// against Python scoring code. PyLog10 routes through cgo so the
-// result matches Python's math.log10 exactly.
+// 0xbff0000000000000 in glibc), which breaks bit-exact scoring parity
+// against libm. PyLog10 routes through cgo so the result matches
+// glibc's log10 exactly.
 func PyLog10(x float64) float64 {
 	return float64(C.log10(C.double(x)))
 }
 
-// PySqrt calls the C library's sqrt (matching Python's math.sqrt).
+// PySqrt calls the C library's sqrt.
 //
 // Go's math.Sqrt is a correctly-rounded pure-Go implementation, but
 // PySqrt exists for symmetry with PyLog10 and as a defensive guarantee

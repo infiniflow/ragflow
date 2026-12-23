@@ -29,7 +29,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
 
@@ -47,8 +47,8 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-func sessionHistoryQuery(c *gin.Context) (dao.ConversationHistoryOptions, error) {
-	var options dao.ConversationHistoryOptions
+func sessionHistoryQuery(c *gin.Context) (entity.ConversationHistoryOptions, error) {
+	var options entity.ConversationHistoryOptions
 	for name, target := range map[string]*bool{
 		"include_reference": &options.IncludeReference,
 		"include_prompt":    &options.IncludePrompt,

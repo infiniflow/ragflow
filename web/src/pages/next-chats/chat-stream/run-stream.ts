@@ -31,6 +31,7 @@ import { v4 as uuid } from 'uuid';
 import { AnswerFlushIntervalMs } from './constants';
 import { useChatStreamStore, type QueuedMessage } from './store';
 import { TurnStream } from './turn';
+import { mergeLocalFiles } from './utils';
 
 export type RunChatCompletionStreamParams = Omit<QueuedMessage, 'sessionId'> & {
   conversationId: string;
@@ -190,9 +191,17 @@ export async function checkQueuedMessage(item: QueuedMessage) {
     if (receipt.creation !== 'deleted' && !receipt.released) return;
     const messages = await fetchSessionHistory(chatId, id);
     if (!owns(id) || session(id).isStreaming || !findItem(id, key)) return;
+    const idAliases =
+      receipt.creation === 'created' && receipt.id
+        ? { [receipt.id]: key }
+        : undefined;
     changeQueue(id, key);
     store().patchSession(id, {
-      messages: buildMessageListWithUuid(messages) as IMessage[],
+      messages: mergeLocalFiles(
+        buildMessageListWithUuid(messages) as IMessage[],
+        session(id)?.messages ?? [],
+        idAliases,
+      ),
       dispatchBlocked: receipt.creation !== 'deleted' && !receipt.saved,
       priority: undefined,
       paused: true,
@@ -504,8 +513,16 @@ async function reconcile(
       () => undefined,
     );
     if (messages && active()) {
+      const idAliases =
+        receipt.creation === 'created' && receipt.id
+          ? { [receipt.id]: clientMessageId }
+          : undefined;
       store().patchSession(id, {
-        messages: buildMessageListWithUuid(messages) as IMessage[],
+        messages: mergeLocalFiles(
+          buildMessageListWithUuid(messages) as IMessage[],
+          session(id)?.messages ?? [],
+          idAliases,
+        ),
         paused: true,
         priority: undefined,
         dispatchBlocked: receipt.creation === 'created' && !receipt.saved,

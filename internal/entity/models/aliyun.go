@@ -93,7 +93,7 @@ func (a *AliyunModel) ChatWithMessages(ctx context.Context, modelName string, me
 
 	// For qwen3 models on DashScope, enable_thinking defaults to true when
 	// omitted. RAGFlow's default is to disable thinking unless explicitly
-	// enabled by the user, matching Python's chat_model.py behavior.
+	// enabled by the user.
 	applyQwen3ThinkingDefault(modelName, reqBody)
 
 	body, err := a.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
@@ -140,7 +140,7 @@ func (a *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 
 	// For qwen3 models on DashScope, enable_thinking defaults to true when
 	// omitted. RAGFlow's default is to disable thinking unless explicitly
-	// enabled by the user, matching Python's chat_model.py behavior.
+	// enabled by the user.
 	applyQwen3ThinkingDefault(modelName, reqBody)
 
 	return a.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
@@ -151,8 +151,7 @@ func (a *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 // applyQwen3ThinkingDefault ensures enable_thinking=false is sent for qwen3
 // models when it hasn't been explicitly configured. DashScope defaults
 // enable_thinking to true for qwen3 models, which produces reasoning output
-// that RAGFlow doesn't expect in most pipelines. Mirrors Python's
-// chat_model.py default of enable_thinking=False for qwen3.
+// that RAGFlow doesn't expect in most pipelines.
 func applyQwen3ThinkingDefault(modelName string, reqBody map[string]interface{}) {
 	if !strings.Contains(strings.ToLower(modelName), "qwen3") {
 		return
@@ -209,16 +208,14 @@ func (a *AliyunModel) Embed(ctx context.Context, modelName *string, request Embe
 
 	// Tongyi-Qianwen text embeddings are asymmetric (query vs document), and only
 	// the native API can express that distinction (text_type). Every call therefore
-	// goes to the native API, exactly as Python's QWenEmbed does
-	// (embedding_model.py): a recognized DashScope host is mapped onto its /api/v1
-	// root, and an unrecognized base URL is IGNORED — the dashscope SDK keeps its own
+	// goes to the native API: a recognized DashScope host is mapped onto its /api/v1
+	// root, and an unrecognized base URL is ignored in favour of the default native
 	// endpoint (DASHSCOPE_HTTP_BASE_URL, else
-	// https://dashscope.aliyuncs.com/api/<DASHSCOPE_API_VERSION|v1>) and QWenEmbed
-	// only warns once at construction time (:121-127, :134-138). There is
-	// deliberately no OpenAI-compatible fallback: that endpoint cannot send
-	// text_type, so it would encode query-side embeddings (dense seed / retrieval
-	// query) in document space. Use the OpenAI-API-Compatible / vLLM factory for a
-	// private gateway — Python requires the same choice.
+	// https://dashscope.aliyuncs.com/api/<DASHSCOPE_API_VERSION|v1>) while warning
+	// once per host. There is deliberately no OpenAI-compatible fallback: that
+	// endpoint cannot send text_type, so it would encode query-side embeddings
+	// (dense seed / retrieval query) in document space. Use the
+	// OpenAI-API-Compatible / vLLM factory for a private gateway.
 	if nativeRoot := aliyunNativeEmbeddingRoot(baseURL); nativeRoot != "" {
 		return a.embedNative(ctx, nativeRoot, *modelName, request, apiConfig, modelUsage)
 	}
@@ -237,8 +234,7 @@ var aliyunWarnSink = func(format string, args ...any) { common.StdLogger().Print
 
 // aliyunWarnIgnoredBaseURL reports, once per host and never per call, that the
 // configured base URL is not a DashScope host and is therefore ignored in favour
-// of the SDK default endpoint — Python QWenEmbed warns once at construction time
-// instead (embedding_model.py:121-127).
+// of the default native endpoint.
 func aliyunWarnIgnoredBaseURL(baseURL string) {
 	host := aliyunBaseURLHost(baseURL)
 	if host == "" {
@@ -254,11 +250,11 @@ func aliyunWarnIgnoredBaseURL(baseURL string) {
 			"native-compatible endpoint directly.", host, aliyunSDKDefaultNativeRoot())
 }
 
-// aliyunSDKDefaultNativeRoot mirrors the dashscope SDK's default native API root
-// (dashscope/common/env.py:14-23): DASHSCOPE_HTTP_BASE_URL when set, else
-// https://dashscope.aliyuncs.com/api/<DASHSCOPE_API_VERSION|v1>. It is where
-// Python's QWenEmbed ends up when the configured base URL is not a DashScope host,
-// and the only override that still carries text_type.
+// aliyunSDKDefaultNativeRoot returns the default DashScope native API root:
+// DASHSCOPE_HTTP_BASE_URL when set, else
+// https://dashscope.aliyuncs.com/api/<DASHSCOPE_API_VERSION|v1>. Used when the
+// configured base URL is not a DashScope host, and the only override that still
+// carries text_type.
 func aliyunSDKDefaultNativeRoot() string {
 	if root := strings.TrimSpace(os.Getenv("DASHSCOPE_HTTP_BASE_URL")); root != "" {
 		return strings.TrimRight(root, "/")
@@ -271,9 +267,7 @@ func aliyunSDKDefaultNativeRoot() string {
 }
 
 // aliyunBaseURLHost returns the lowercase host of a configured base URL for log
-// lines. Only the host is used, so credentials, path and query string cannot leak
-// (Python's _dashscope_base_url_for_log is strict the same way,
-// embedding_model.py:73-75).
+// lines. Only the host is used, so credentials, path and query string cannot leak.
 func aliyunBaseURLHost(baseURL string) string {
 	raw := strings.TrimSpace(baseURL)
 	if raw == "" {
@@ -291,15 +285,13 @@ func aliyunBaseURLHost(baseURL string) string {
 // appended to the native API root ("https://<host>/api/v1").
 const aliyunNativeEmbeddingPath = "services/embeddings/text-embedding/text-embedding"
 
-// aliyunNativeEmbedBatchSize mirrors Python QWenEmbed.encode's batch_size = 4.
+// aliyunNativeEmbedBatchSize caps the number of texts per DashScope native Embed request.
 const aliyunNativeEmbedBatchSize = 4
 
 // aliyunNativeEmbeddingRoot maps a configured DashScope base URL onto the native
-// API root, mirroring Python embedding_model._dashscope_native_http_api_url
-// (rag/llm/embedding_model.py:80-128): an already-native base is kept as-is,
-// known DashScope hosts (CN and international) are mapped to their /api/v1 root,
-// and anything else returns "" so the caller falls back to the dashscope SDK's
-// default native root (aliyunSDKDefaultNativeRoot), as Python QWenEmbed does.
+// API root: an already-native base is kept as-is, known DashScope hosts (CN and
+// international) are mapped to their /api/v1 root, and anything else returns ""
+// so the caller falls back to aliyunSDKDefaultNativeRoot.
 // Matching on the parsed hostname (never a substring of the full URL) prevents a
 // crafted query string from selecting the native API.
 func aliyunNativeEmbeddingRoot(baseURL string) string {
@@ -422,14 +414,9 @@ func (a *AliyunModel) embedNative(ctx context.Context, root, modelName string, r
 		if parsed.Code != "" {
 			return nil, fmt.Errorf("aliyun native embeddings API error: %s: %s", parsed.Code, parsed.Message)
 		}
-		// Mirror Python QWenEmbed.encode:
-		//   embds = [[] for _ in range(len(resp["output"]["embeddings"]))]
-		//   for e in resp["output"]["embeddings"]:
-		//       embds[e["text_index"]] = e["embedding"]
-		//   res.extend(embds)
-		// including Python list-assignment indexing: a negative text_index
-		// counts from the END of the chunk (embds[-1] is the last slot), and out
-		// of range in either direction raises.
+		// Place each embedding at its reported text_index; a negative text_index
+		// counts from the END of the batch (-1 is the last slot), and an
+		// out-of-range index in either direction fails.
 		embds := make([]EmbeddingData, len(parsed.Output.Embeddings))
 		for _, item := range parsed.Output.Embeddings {
 			if item.TextIndex == nil {

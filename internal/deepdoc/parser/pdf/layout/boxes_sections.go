@@ -63,10 +63,8 @@ func ResolvePageSpan(pageNum int, bottom float64, pageHeights map[int]float64) (
 // BoxesToSections converts layout boxes to section format with position tags.
 //
 // pageHeights provides the PDF-point height of each page (image height / zoom).
-// Boxes that extend beyond their page produce multi-page position tags
-// (Python's _line_tag while-loop detection via resolvePageSpan).
-//
-// Python equivalent: output consumed by naive.py::chunk()
+// Boxes that extend beyond their page produce multi-page position tags via
+// ResolvePageSpan.
 func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Section {
 	sections := make([]pdf.Section, 0, len(boxes))
 	for _, b := range boxes {
@@ -136,8 +134,8 @@ func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Sec
 // by parsing PositionTag when Positions is empty. Sections that already have
 // Positions populated are left unchanged.
 //
-// This mirrors the Python normalize_pdf_items_metadata — canonicalizing
-// position metadata from the string tag format into the typed []Position form.
+// This canonicalizes position metadata from the string tag format into the
+// typed []Position form.
 //
 // Callers should invoke this AFTER Parse() returns, just before consuming
 // Sections (e.g., before serialization to JSON or passing to the chunker).
@@ -181,13 +179,12 @@ func InlinePNGDataURL(raw string) string {
 	return "data:image/png;base64," + cleaned
 }
 
-// SectionsToJSON converts Sections to a Python-compatible JSON dict format.
+// SectionsToJSON converts Sections to the JSON dict format consumed by the
+// chunker.
 //
 // Each dict has keys: text, layout_type, doc_type_kwd, _pdf_positions, image.
-// The _pdf_positions key mirrors Python's PDF_POSITIONS_KEY constant —
-// the canonical position format consumed by the chunker's extract_pdf_positions.
-//
-// This mirrors the Python parser.py:662 set_output("json", bboxes) path.
+// _pdf_positions carries the canonical position tuples [[pages, left, right,
+// top, bottom], ...].
 func SectionsToJSON(sections []pdf.Section) []map[string]any {
 	result := make([]map[string]any, len(sections))
 	for i, s := range sections {

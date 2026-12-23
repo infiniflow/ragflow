@@ -22,7 +22,7 @@ import (
 )
 
 // TestTruncateRunesKeepsEllipsis pins that the caller-side ellipsis survives
-// the migration to utility.TruncateRunes: only truncated strings get "...",
+// the migration to common.TruncateRunes: only truncated strings get "...",
 // and CJK content is never cut mid-rune.
 func TestTruncateRunesKeepsEllipsis(t *testing.T) {
 	cases := []struct {

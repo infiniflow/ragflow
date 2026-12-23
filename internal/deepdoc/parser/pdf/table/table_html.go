@@ -64,10 +64,8 @@ func SimpleRowsToHTML(rows [][]string) string {
 }
 
 // RowsToStrings converts a grid to a string matrix. Cells covered by a span
-// (Label contains "covered") are omitted, matching Python's rendered output,
-// which drops covered cells entirely (HTML <td> skipped; desc_table sees
-// tbl[r][c] = None) — so a covered cell never appears in the row. Span-free
-// grids are unaffected.
+// (Label contains "covered") are omitted so covered cells never appear in the
+// row, matching rendered HTML output. Span-free grids are unaffected.
 func RowsToStrings(rows [][]pdf.TSRCell) [][]string {
 	out := make([][]string, len(rows))
 	for ri, row := range rows {
