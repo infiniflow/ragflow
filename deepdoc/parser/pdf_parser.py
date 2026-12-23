@@ -799,7 +799,10 @@ class RAGFlowPdfParser:
                     below = [b["top"] for b in cbs if boundary - 1 <= b["top"] < comp["bottom"] + 1]
                     if not below:
                         continue
-                    above = [b["bottom"] for b in cbs if boundary - 4 * gap_limit < b["bottom"] <= boundary + med_h / 2]
+                    # A box that starts above the boundary counts as preceding
+                    # evidence even when it runs past it; one that starts below
+                    # cannot.
+                    above = [b["bottom"] for b in cbs if boundary - 4 * gap_limit < b["bottom"] and b["top"] < boundary]
                     if above and min(below) - max(above) <= gap_limit:
                         tight_continuations += 1
                     else:
