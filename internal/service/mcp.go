@@ -465,8 +465,15 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, mcpID string, req Upda
 	updates := map[string]interface{}{
 		"id":        mcpID,
 		"tenant_id": server.TenantID,
-		"headers":   headers,
-		"variables": variables,
+	}
+	// Write only what the request supplied, plus the catalogue a refresh
+	// produced. Writing a field the caller omitted would overwrite a concurrent
+	// update to it with the value read before that update committed.
+	if _, ok := req["headers"]; ok {
+		updates["headers"] = headers
+	}
+	if _, ok := req["variables"]; ok || needsRefresh {
+		updates["variables"] = variables
 	}
 	if serverNameProvided {
 		updates["name"] = serverName

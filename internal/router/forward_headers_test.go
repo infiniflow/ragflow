@@ -87,33 +87,40 @@ func TestForwardHeadersMiddlewareSkipsWebhookIngress(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var forwarded map[string]string
+	reached := 0
+	record := func(c *gin.Context) {
+		reached++
+		forwarded = forwardheaders.From(c.Request.Context())
+		c.Status(http.StatusOK)
+	}
 	engine := gin.New()
 	engine.Use(forwardHeadersMiddleware([]string{"X-Request-Id"}))
-	engine.POST("/api/v1/agents/:canvas_id/webhook", func(c *gin.Context) {
-		forwarded = forwardheaders.From(c.Request.Context())
-		c.Status(http.StatusOK)
-	})
-	engine.POST("/api/v1/agents/:canvas_id/webhook/test", func(c *gin.Context) {
-		forwarded = forwardheaders.From(c.Request.Context())
-		c.Status(http.StatusOK)
-	})
-	engine.POST("/api/v1/agents/:canvas_id/run", func(c *gin.Context) {
-		forwarded = forwardheaders.From(c.Request.Context())
-		c.Status(http.StatusOK)
-	})
+	engine.POST("/api/v1/agents/:canvas_id/webhook", record)
+	engine.POST("/api/v1/agents/:canvas_id/webhook/test", record)
+	engine.POST("/api/v1/agents/:canvas_id/run", record)
 
 	for _, route := range []string{"/api/v1/agents/a1/webhook", "/api/v1/agents/a1/webhook/test"} {
+		reached, forwarded = 0, nil
 		request := httptest.NewRequest(http.MethodPost, route, nil)
 		request.Header.Set("X-Request-Id", "req-42")
-		engine.ServeHTTP(httptest.NewRecorder(), request)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		if reached != 1 || recorder.Code != http.StatusOK {
+			t.Fatalf("%s reached=%d status=%d, want the handler to run once with 200", route, reached, recorder.Code)
+		}
 		if forwarded != nil {
 			t.Fatalf("%s stored forwarded=%v, want nothing", route, forwarded)
 		}
 	}
 
+	reached, forwarded = 0, nil
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/run", nil)
 	request.Header.Set("X-Request-Id", "req-42")
-	engine.ServeHTTP(httptest.NewRecorder(), request)
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+	if reached != 1 || recorder.Code != http.StatusOK {
+		t.Fatalf("run reached=%d status=%d, want the handler to run once with 200", reached, recorder.Code)
+	}
 	if forwarded["X-Request-Id"] != "req-42" {
 		t.Fatalf("run stored forwarded=%v, want the inbound value", forwarded)
 	}
