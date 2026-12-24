@@ -58,3 +58,65 @@ func TestAssembleTableReleasesInferenceOnPanic(t *testing.T) {
 	}
 	doctype.ReleaseInference()
 }
+
+type probePostProcessAssembler struct {
+	t         *testing.T
+	finishPtr *bool
+	detectErr error
+	probed    bool
+}
+
+func (a *probePostProcessAssembler) detectCells(context.Context, image.Image) ([]pdf.TSRCell, error) {
+	return nil, a.detectErr
+}
+func (a *probePostProcessAssembler) groupCells([]pdf.TSRCell) [][]pdf.TSRCell { return nil }
+func (a *probePostProcessAssembler) finalizeGrid(g [][]pdf.TSRCell, _ []pdf.TextBox) [][]pdf.TSRCell {
+	a.probed = true
+	probeCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := doctype.AcquireInference(probeCtx); err != nil {
+		a.t.Errorf("inference permit still held during table post-processing: %v", err)
+	} else {
+		doctype.ReleaseInference()
+	}
+	if a.finishPtr != nil && !*a.finishPtr {
+		a.t.Error("TSR span still open during table post-processing")
+	}
+	return g
+}
+func (a *probePostProcessAssembler) attachSpanInfo(*pdf.TableItem) {}
+func (a *probePostProcessAssembler) rendersOwnHTML() bool          { return false }
+
+// The inference permit and the "TSR" span must end when detectCells returns,
+// before rotate-back, dedup, grid construction, header derivation and
+// annotation write-back begin.
+func TestAssembleTableReleasesInferenceAndSpanBeforePostProcessing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		detectErr error
+	}{
+		{name: "success"},
+		{name: "detectCells error", detectErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTableGate(t)
+			finishCalled := false
+			tracker := func(op string) func() {
+				if op != "TSR" {
+					t.Errorf("tracker op = %q, want TSR", op)
+				}
+				return func() { finishCalled = true }
+			}
+			ctx := doctype.WithModelCallTracker(context.Background(), tracker)
+			a := &probePostProcessAssembler{t: t, finishPtr: &finishCalled, detectErr: tc.detectErr}
+			match := pdf.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 10, Y1: 10}}
+			assembleTable(ctx, 1, image.NewRGBA(image.Rect(0, 0, 10, 10)), match, nil, a)
+			if !a.probed {
+				t.Fatal("finalizeGrid was not reached")
+			}
+			if !finishCalled {
+				t.Fatal("TSR span finish was not called")
+			}
+		})
+	}
+}

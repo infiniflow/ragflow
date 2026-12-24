@@ -54,25 +54,32 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 	cropOffX := math.Max(0, match.Region.X0-util.TSRRegionMarginPx)
 	cropOffY := math.Max(0, match.Region.Y0-util.TSRRegionMarginPx)
 
-	if err := doctype.AcquireInference(ctx); err != nil {
-		reportAssembleFailure(ctx, "TSR failed", pageNum, err)
+	// Scope the inference permit and the "TSR" span to the single detectCells
+	// call: both end before rotate-back, dedup, grid construction, header
+	// derivation, annotation write-back and span attachment. Deferred LIFO
+	// ordering closes the span before releasing the permit, on normal return,
+	// error and panic alike.
+	cells, tsrErr, acquireErr := func() ([]pdf.TSRCell, error, error) {
+		if err := doctype.AcquireInference(ctx); err != nil {
+			return nil, nil, err
+		}
+		defer doctype.ReleaseInference()
+		var finishModelCall func()
+		defer func() {
+			if finishModelCall != nil {
+				finishModelCall()
+			}
+		}()
+		if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
+			finishModelCall = tracker("TSR")
+		}
+		cells, err := a.detectCells(ctx, croppedImg)
+		return cells, err, nil
+	}()
+	if acquireErr != nil {
+		reportAssembleFailure(ctx, "TSR failed", pageNum, acquireErr)
 		return pdf.TableItem{}
 	}
-	defer doctype.ReleaseInference()
-	// Open the TSR model-call span inside the inference permit, immediately
-	// before detectCells, and close it right after. Deferred LIFO ordering
-	// matches the former inferTSR: finish runs before ReleaseInference, and
-	// both still run when detectCells panics.
-	var finishModelCall func()
-	defer func() {
-		if finishModelCall != nil {
-			finishModelCall()
-		}
-	}()
-	if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
-		finishModelCall = tracker("TSR")
-	}
-	cells, tsrErr := a.detectCells(ctx, croppedImg)
 	if tsrErr != nil {
 		reportAssembleFailure(ctx, "TSR failed", pageNum, tsrErr)
 	}
