@@ -317,6 +317,62 @@ func TestVerifyProviderModelNamesUnverifiableTypes(t *testing.T) {
 	}
 }
 
+// A successful /models lookup does not imply the selected model can run.
+func TestVerifyProviderModelWithOvisOCR3(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	const alias = "custom-ocr"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"custom-ocr"}]}`)
+		case "/v1/chat/completions":
+			var req struct {
+				Model    string
+				Messages []struct{ Content []struct{ Type, Text string } }
+				Template map[string]bool `json:"chat_template_kwargs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			thinking, set := req.Template["enable_thinking"]
+			if r.Method != http.MethodPost || req.Model != alias || !set || thinking || len(req.Messages) != 1 ||
+				len(req.Messages[0].Content) != 2 || req.Messages[0].Content[0].Type != "image_url" ||
+				!strings.Contains(req.Messages[0].Content[1].Text, "Markdown") {
+				t.Error("expected an image followed by the OvisOCR3 Markdown prompt for the selected alias")
+			}
+			if r.Header.Get("Authorization") != "Bearer test-key" {
+				http.Error(w, "denied", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	driver, err := modelModule.NewModelFactory().CreateModelDriver("OvisOCR3", nil, modelModule.URLSuffix{Chat: "chat/completions", Models: "models"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver = driver.NewInstance(map[string]string{"default": server.URL + "/v1"})
+	key := "read-only"
+	cfg := &modelModule.APIConfig{ApiKey: &key}
+	models, err := driver.ListModels(t.Context(), cfg)
+	if err != nil || len(models) != 1 || models[0].Name != alias || !reflect.DeepEqual(models[0].ModelTypes, []string{"ocr"}) {
+		t.Fatalf("discovery returned %+v, err=%v", models, err)
+	}
+	info := []CheckConnectionModelInfo{{ModelName: alias, ModelTypes: models[0].ModelTypes}}
+	if result, err := verifyProviderModel(t.Context(), driver, nil, cfg, info); err == nil || result[alias] != entity.ModelVerifyFail {
+		t.Fatalf("forbidden model: result=%v, err=%v", result, err)
+	}
+	key = "test-key"
+	if result, err := verifyProviderModel(t.Context(), driver, nil, cfg, info); err != nil || result[alias] != entity.ModelVerifySuccess {
+		t.Fatalf("authorized model: result=%v, err=%v", result, err)
+	}
+}
+
 func TestVerifyProviderModelWithPaddleOCR(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "true")
 

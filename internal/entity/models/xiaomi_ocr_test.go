@@ -93,7 +93,7 @@ func TestXiaomiOCRRejectsIncompletePage(t *testing.T) {
 			}))
 			defer srv.Close()
 			config := &APIConfig{BaseURL: &srv.URL}
-			driver := &xiaomiOCRModel{NewVllmModel(nil, URLSuffix{})}
+			driver := newXiaomiOCRModel(nil, URLSuffix{})
 			driver.baseModel.httpClient = srv.Client()
 			if text, err := driver.recognizePage(t.Context(), srv.URL, "served-model", "data:image/png;base64,test", config, &TokenUsage{}); err == nil || text != "" {
 				t.Fatalf("text=%q, err=%v", text, err)

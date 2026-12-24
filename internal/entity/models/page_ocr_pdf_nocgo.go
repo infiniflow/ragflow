@@ -24,6 +24,6 @@ import (
 	"image"
 )
 
-func xiaomiOCRPDF(context.Context, []byte, *OCRConfig, func(image.Image) (string, error)) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("XiaomiOCR PDF rendering requires cgo")
+func pageOCRPDF(_ context.Context, provider string, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return nil, fmt.Errorf("%s PDF rendering requires cgo", provider)
 }

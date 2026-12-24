@@ -412,6 +412,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
 	"xiaomiocr":       "xiaomiocr",
+	"ovisocr3":        "ovisocr3",
 }
 
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than

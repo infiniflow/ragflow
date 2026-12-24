@@ -1822,11 +1822,11 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
-			// A disabled XiaomiOCR model still identifies its provider. Keep
+			// A disabled whole-page OCR model still identifies its provider. Keep
 			// its reference out of generic VLM dispatch.
 			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
-				return "XiaomiOCR"
+			if lookupErr == nil {
+				return explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName))
 			}
 			return ""
 		}
@@ -1841,19 +1841,17 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		return "Mistral OCR"
 	case "minicpm-ocr":
 		return "MiniCPM-OCR"
-	case "xiaomiocr":
-		return "XiaomiOCR"
 	case "nace":
 		return "Nace"
 	default:
-		return ""
+		return explicitPDFOCRProvider(name)
 	}
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)

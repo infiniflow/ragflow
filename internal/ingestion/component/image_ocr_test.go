@@ -666,13 +666,14 @@ func TestImageOCRUnlimitedWithoutURLFailsEarly(t *testing.T) {
 	}
 }
 
-// TestImageOCRZhipuAndXiaomiSupported is a P1 guard: both drivers really parse
+// TestImageOCRSelectedDrivers verifies that the selected drivers can parse
 // images, so the image selector gate must admit them and route to their server.
-func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
+func TestImageOCRSelectedDrivers(t *testing.T) {
 	cases := []struct {
 		name, provider, path, response, wantText string
 	}{
 		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`, "zhipu text"},
+		{"ovisocr3", "OvisOCR3", "/v1/chat/completions", `{"choices":[{"message":{"content":"ovis text"}}]}`, "ovis text"},
 		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`, "xiaomi text"},
 	}
 	for _, tc := range cases {
