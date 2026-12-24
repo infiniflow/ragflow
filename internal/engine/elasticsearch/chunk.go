@@ -1291,7 +1291,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			// for its target: indices created before the `id` keyword
 			// dynamic template map `id` as `text` with an `id.keyword`
 			// sub-field, where a direct `id` sort fails with a fielddata
-			// error. Rewrite those entries to `id.keyword` (#19649).
+			// error. Rewrite those entries to `id.keyword`.
 			// Multi-index requests cannot pick one form consistently and
 			// keep the direct field. The resolved body flows into the
 			// search_after path unchanged, so every pagination page reuses
@@ -1710,8 +1710,8 @@ func searchAfterPaginate(
 			// ES returned hits but the cursor cannot advance (sort dropped
 			// from the request, missing from the documents, or non-unique
 			// across pages). With rows still to skip, the take phase would
-			// start from this unadvanced cursor and silently return page 0 —
-			// the data-loss shape behind #19649 — so fail loudly instead.
+			// start from this unadvanced cursor and silently return page 0,
+			// so fail loudly instead.
 			return nil, 0, fmt.Errorf(
 				"search_after pagination cannot advance past offset %d: Elasticsearch returned hits without a usable sort cursor (is the sort field mapped and unique across pages?)",
 				offset)
