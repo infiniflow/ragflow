@@ -191,3 +191,11 @@ func TestStripFences(t *testing.T) {
 		t.Fatalf("fences not stripped: %q", got)
 	}
 }
+
+func TestStripFences_KeepsInlineFencesInContent(t *testing.T) {
+	in := "```json\n{\"answer\": \"use ```go fmt.Println()``` here\", \"score\": 1}\n```"
+	want := "\n{\"answer\": \"use ```go fmt.Println()``` here\", \"score\": 1}\n"
+	if got := StripFences(in); got != want {
+		t.Fatalf("StripFences = %q, want %q", got, want)
+	}
+}

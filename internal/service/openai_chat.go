@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
@@ -236,7 +238,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		}
 	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	ctx, cancel := context.WithCancel(permission.NewBotExecutionContext(c.Request.Context()))
 	defer cancel()
 	dialogResp, err := s.chatSvc.GetChat(ctx, chatID)
 	if err != nil {
@@ -249,6 +251,16 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		return
 	}
 	dialog := dialogResp.Chat
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID})
+	if err != nil {
+		code := common.CodeServerError
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			code = coded.Code
+		}
+		common.RespondError(c, code, err.Error())
+		return
+	}
 	if err := validateChatDatasetAccess(ctx, dialog.KBIDs); err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(err)
 		common.RespondError(c, code, permissionErr.Error())

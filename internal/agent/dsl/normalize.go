@@ -64,6 +64,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 
 	"ragflow/internal/common"
 )
@@ -355,18 +356,26 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		}
 		nodes = append(nodes, node)
 
-		for _, dst := range downstream {
+		addEdge := func(dst, handle string) {
+			id := "xy-edge__" + key + "-" + dst
+			if handle != "start" {
+				// Component IDs may contain hyphens or end in a handle name.
+				id = "xy-switch__" + strconv.Itoa(len(key)) + "-" + key + "-" + handle + "-" + dst
+			}
 			edges = append(edges, map[string]any{
-				"id":     "xy-edge__" + key + "-" + dst,
-				"source": key,
-				"target": dst,
-				// Source/target handle ids match the front-end's React Flow
-				// convention (web/src/pages/agent/hooks/use-add-node.ts:114):
-				//   source node renders its OUTPUT handle with id = "start"
-				//   target node renders its INPUT  handle with id = "end"
-				"sourceHandle": "start",
+				"id":           id,
+				"source":       key,
+				"target":       dst,
+				"sourceHandle": handle,
 				"targetHandle": "end",
 			})
+		}
+		if name == "Switch" {
+			addSwitchEdges(params, downstream, addEdge)
+		} else {
+			for _, dst := range downstream {
+				addEdge(dst, "start")
+			}
 		}
 
 		flat := map[string]any{
@@ -388,6 +397,39 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		addNode(key)
 	}
 	return nodes, edges, normalized
+}
+
+// The canvas rebuilds Switch targets from source handles in edge order.
+// A downstream node may belong to multiple branches, each with its own edge.
+func addSwitchEdges(params map[string]any, downstream []string, addEdge func(string, string)) {
+	lastHandle := make(map[string]string, len(downstream))
+	for _, dst := range downstream {
+		lastHandle[dst] = ""
+	}
+	addBranch := func(handle string, targets []string) {
+		for _, dst := range targets {
+			if previous, ok := lastHandle[dst]; ok && previous != handle {
+				addEdge(dst, handle)
+				lastHandle[dst] = handle
+			}
+		}
+	}
+	conditions, _ := params["conditions"].([]any)
+	for i, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		targets := toStringSlice(condition["to"])
+		if dst, ok := condition["to"].(string); ok && dst != "" {
+			targets = []string{dst}
+		}
+		addBranch("Case "+strconv.Itoa(i+1), targets)
+	}
+	addBranch("end_cpn_ids", toStringSlice(params["end_cpn_ids"]))
+	for _, dst := range downstream {
+		if lastHandle[dst] == "" {
+			addEdge(dst, "start")
+			lastHandle[dst] = "start"
+		}
+	}
 }
 
 // extractComponent pulls (name, params, downstream) out of a component

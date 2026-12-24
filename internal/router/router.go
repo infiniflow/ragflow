@@ -57,7 +57,9 @@ type Router struct {
 
 	compilationTemplateHandler      *handler.CompilationTemplateHandler
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler
+	ontologyModelHandler            *handler.OntologyModelHandler
 	datasetArtifactHandler          *handler.DatasetArtifactHandler
+	ontologyABoxRetrievalHandler    *handler.OntologyABoxRetrievalHandler
 }
 
 // NewRouter create router
@@ -93,7 +95,9 @@ func NewRouter(
 	pipelineHandler *handler.PipelineHandler,
 	compilationTemplateHandler *handler.CompilationTemplateHandler,
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler,
+	ontologyModelHandler *handler.OntologyModelHandler,
 	datasetArtifactHandler *handler.DatasetArtifactHandler,
+	ontologyABoxRetrievalHandler *handler.OntologyABoxRetrievalHandler,
 ) *Router {
 	return &Router{
 		authHandler:          authHandler,
@@ -128,7 +132,9 @@ func NewRouter(
 
 		compilationTemplateHandler:      compilationTemplateHandler,
 		compilationTemplateGroupHandler: compilationTemplateGroupHandler,
+		ontologyModelHandler:            ontologyModelHandler,
 		datasetArtifactHandler:          datasetArtifactHandler,
+		ontologyABoxRetrievalHandler:    ontologyABoxRetrievalHandler,
 	}
 }
 
@@ -401,6 +407,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.GetDocumentGraph)
 				datasets.GET("/:dataset_id/documents/:document_id/structure/claims", r.datasetArtifactHandler.GetDocumentClaims)
 				datasets.DELETE("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.DeleteDocumentGraph)
+				registerDatasetOntologyRoutes(datasets, r)
 				datasets.POST("/:dataset_id/metadata/update", r.documentHandler.MetadataBatchUpdate)
 				datasets.PATCH("/:dataset_id/documents/metadatas", r.documentHandler.UpdateDocumentMetadatas)
 			}
@@ -439,7 +446,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
-				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
 				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
 				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
 				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
@@ -447,14 +453,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
 				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
-			}
-
-			// Internal memory routes: the ablation knobs, kept off the public
-			// contract. They exist so an offline experiment can hold one variable
-			// still; their values are not stable API.
-			internalMemory := v1.Group("/internal/memories", ToggleMemory())
-			{
-				internalMemory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 			}
 
 			// Message routes
@@ -573,6 +571,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Compilation template routes
 			v1.GET("/compilation-templates/builtins", r.compilationTemplateHandler.ListBuiltins)
 			v1.GET("/compilation-templates/wiki-presets", r.compilationTemplateHandler.ListWikiPresets)
+			registerOntologyRoutes(v1, r)
 
 			// Compilation template group routes
 			v1.GET("/compilation-template-groups", r.compilationTemplateGroupHandler.List)

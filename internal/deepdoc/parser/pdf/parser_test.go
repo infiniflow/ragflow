@@ -174,7 +174,7 @@ func TestOCR_FallbackIntegration_NoDeepDoc(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), mockEng, mockDLA)
+	result, err := p.ParseRawViaPageClient(t.Context(), mockEng, mockDLA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestNoDeepDoc_PdfOxideUnmapped_KeepsChars(t *testing.T) {
 	mockEng := &MockEngine{Chars: map[int][]pdf.TextChar{0: chars}, NumPages: 1}
 	mockDLA := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
-	result, err := p.ParseRaw(t.Context(), mockEng, mockDLA)
+	result, err := p.ParseRawViaPageClient(t.Context(), mockEng, mockDLA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestTableSectionCaptionInHTML(t *testing.T) {
 // text boxes that are mostly OUTSIDE the cell, even with cellIsEmpty=true.
 // The 0.3 threshold should not match a wide box that barely touches a
 // narrow cell — this would cause body text to leak into table cells.
-// TestParser_ConcurrentSafety verifies that Parser.ParseRaw() is safe for
+// TestParser_ConcurrentSafety verifies that Parser.ParseRawViaPageClient() is safe for
 // concurrent use. 8 goroutines each call Parse 5 times on the same Parser
 // instance. Run with -race.
 func TestParser_ConcurrentSafety(t *testing.T) {
@@ -544,7 +544,7 @@ func TestParser_ConcurrentSafety(t *testing.T) {
 		wg.Go(func() {
 			for range 5 {
 				eng := &MockEngine{NumPages: 2}
-				if _, err := p.ParseRaw(t.Context(), eng, mockDLA); err != nil {
+				if _, err := p.ParseRawViaPageClient(t.Context(), eng, mockDLA); err != nil {
 					t.Errorf("ParseRaw: %v", err)
 				}
 			}
@@ -563,7 +563,7 @@ func TestParseRaw_PageDimensions(t *testing.T) {
 	cfg := pdf.DefaultParserConfig()
 	cfg.Zoom = 3
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), eng, mockDLA)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mockDLA)
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -584,7 +584,7 @@ func TestParseRaw_ZeroZoom_NoNaN(t *testing.T) {
 	cfg := pdf.DefaultParserConfig()
 	cfg.Zoom = 0
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), eng, mockDLA)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mockDLA)
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}

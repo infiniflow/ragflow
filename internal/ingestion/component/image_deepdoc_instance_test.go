@@ -23,21 +23,32 @@ import (
 
 	"gorm.io/gorm"
 
+	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
+
+// recordingPageParser records the ParsePage call and returns an empty result.
+type recordingPageParser struct {
+	called int
+}
+
+func (r *recordingPageParser) ParsePage(_ context.Context, _ deepdoctype.PageInput) (deepdoctype.PageParseResult, error) {
+	r.called++
+	return deepdoctype.PageParseResult{}, nil
+}
 
 // TestRunImageOCRUsesInstanceResolver proves that an explicit
 // deepdoc_instance_id on the image family is passed to the resolver hook
 // instead of being ignored. The adversarial case uses an empty instance id to
 // prove the hook still receives it (so callers can distinguish "use default").
 func TestRunImageOCRUsesInstanceResolver(t *testing.T) {
-	prev := resolveImageDeepDocAnalyzerHook
-	t.Cleanup(func() { resolveImageDeepDocAnalyzerHook = prev })
+	prev := resolveImagePageServiceHook
+	t.Cleanup(func() { resolveImagePageServiceHook = prev })
 
 	var gotInstance string
-	resolveImageDeepDocAnalyzerHook = func(_ context.Context, _ *gorm.DB, _ string, instanceID string) (deepdoctype.DocAnalyzer, error) {
+	resolveImagePageServiceHook = func(_ context.Context, _ *gorm.DB, _ string, instanceID string) (deepdocpdf.PageParser, error) {
 		gotInstance = instanceID
-		return &pictureTableAnalyzer{}, nil
+		return &recordingPageParser{}, nil
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))

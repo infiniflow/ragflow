@@ -40,7 +40,7 @@ const recBatchNum = 16
 
 // RecognizeCrops returns results in input order for pre-segmented text.
 // A failed fallback must not silently turn a required table cell into a blank.
-func RecognizeCrops(ctx context.Context, doc pdf.DocAnalyzer, pageNum int, crops []image.Image) ([][]pdf.OCRText, error) {
+func RecognizeCrops(ctx context.Context, doc pdf.OCRAnalyzer, pageNum int, crops []image.Image) ([][]pdf.OCRText, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -65,11 +65,11 @@ func RecognizeCrops(ctx context.Context, doc pdf.DocAnalyzer, pageNum int, crops
 // OCRImage detects and recognizes text using the same de-skewing, rotation
 // selection, and batched recognition as PDF pages. zoom converts image pixels
 // to output coordinates; standalone images use 1.
-func OCRImage(ctx context.Context, img image.Image, doc pdf.DocAnalyzer, zoom float64) []pdf.TextBox {
+func OCRImage(ctx context.Context, img image.Image, doc pdf.OCRAnalyzer, zoom float64) []pdf.TextBox {
 	return (&Parser{}).ocrDetectAndRecognize(ctx, img, doc, 0, "image", zoom)
 }
 
-func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image, doc pdf.DocAnalyzer, pageNum int, logLabel string, zoom float64) []pdf.TextBox {
+func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image, doc pdf.OCRAnalyzer, pageNum int, logLabel string, zoom float64) []pdf.TextBox {
 	boxes, err := p.inferOCRDetect(ctx, doc, pageImg)
 	if err != nil || len(boxes) == 0 {
 		if err != nil {
@@ -230,7 +230,7 @@ func (p *Parser) ocrDetectAndRecognize(ctx context.Context, pageImg image.Image,
 //
 // The DeepDoc rec service surfaces the real recognition confidence, so the
 // orientation is picked by score rather than by a fixed rotation.
-func (p *Parser) ocrRecognizeWithRotation(ctx context.Context, doc pdf.DocAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
+func (p *Parser) ocrRecognizeWithRotation(ctx context.Context, doc pdf.OCRAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
 	b := cropped.Bounds()
 	// Short / wide crops are already horizontal — recognize once at 0 deg.
 	if float64(b.Dy()) < 1.5*float64(b.Dx()) {
@@ -293,7 +293,7 @@ func cropAspectRatio(img image.Image) float64 {
 // that does not implement batch OCR); the caller fills nils via fallback,
 // which stamps the box index the replay analyzer needs for routing. fallback
 // is invoked for every crop when doc does not support batch OCR.
-func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.DocAnalyzer, pageNum int, crops []image.Image, fallback func(ci int, c image.Image) ([]pdf.OCRText, error)) [][]pdf.OCRText {
+func (p *Parser) ocrRecognizeBatchAligned(ctx context.Context, doc pdf.OCRAnalyzer, pageNum int, crops []image.Image, fallback func(ci int, c image.Image) ([]pdf.OCRText, error)) [][]pdf.OCRText {
 	n := len(crops)
 	results := make([][]pdf.OCRText, n)
 	if n == 0 {
@@ -366,7 +366,7 @@ type ocrDetectBox struct {
 	srcIdx int
 }
 
-func (p *Parser) ocrMergeChars(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, doc pdf.DocAnalyzer, pageNum int, zoom float64) []pdf.TextBox {
+func (p *Parser) ocrMergeChars(ctx context.Context, pageImg image.Image, chars []pdf.TextChar, doc pdf.OCRAnalyzer, pageNum int, zoom float64) []pdf.TextBox {
 	boxes, scale, err := p.detectBoxes(ctx, pageImg, doc, pageNum, zoom)
 	if err != nil || len(boxes) == 0 {
 		return nil
@@ -417,7 +417,7 @@ func ocrCoordinateScale(zoom float64) float64 {
 	return pdf.DlaScale
 }
 
-func (p *Parser) detectBoxes(ctx context.Context, pageImg image.Image, doc pdf.DocAnalyzer, pageNum int, zoom float64) ([]ocrDetectBox, float64, error) {
+func (p *Parser) detectBoxes(ctx context.Context, pageImg image.Image, doc pdf.OCRAnalyzer, pageNum int, zoom float64) ([]ocrDetectBox, float64, error) {
 	ocrDetectBoxes, err := p.inferOCRDetect(ctx, doc, pageImg)
 	if err != nil || len(ocrDetectBoxes) == 0 {
 		return nil, 0, err
@@ -677,7 +677,7 @@ func charBoxOverlapRatio(c pdf.TextChar, x0, x1, y0, y1 float64) float64 {
 // canonical single-image recognition primitive. A nil or unhealthy
 // analyzer yields empty results for OCR-hungry regions instead of panicking.
 func (p *Parser) buildTextBoxes(ctx context.Context, pageImg image.Image,
-	boxes []ocrDetectBox, boxChars [][]pdf.TextChar, doc pdf.DocAnalyzer, scale float64, pageNum int,
+	boxes []ocrDetectBox, boxChars [][]pdf.TextChar, doc pdf.OCRAnalyzer, scale float64, pageNum int,
 ) []pdf.TextBox {
 	var result []pdf.TextBox
 	var needOCR []int

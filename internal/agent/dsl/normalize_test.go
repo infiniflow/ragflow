@@ -143,6 +143,51 @@ func TestNormalize_BuildsGraphFromComponents(t *testing.T) {
 	}
 }
 
+func TestNormalizeForCanvasSwitchRoutes(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"begin": map[string]any{"name": "Begin", "downstream": []any{"switch"}},
+		"switch": map[string]any{
+			"downstream": []any{"a", "b", "a", "a-end_cpn_ids"},
+			"obj": map[string]any{"component_name": "Switch", "params": map[string]any{
+				"conditions": []any{
+					map[string]any{"to": []any{"b", "a", "stale"}},
+					map[string]any{"to": []any{}},
+					map[string]any{"to": "a"},
+				},
+				"end_cpn_ids": []any{"a", "b"},
+			}},
+		},
+		"a":             map[string]any{"name": "Message"},
+		"b":             map[string]any{"name": "Message"},
+		"a-end_cpn_ids": map[string]any{"name": "Message"},
+	}}
+	graph := NormalizeForCanvas(in)["graph"].(map[string]any)
+	ids := map[string]bool{}
+	routes := map[string][]string{}
+	for _, raw := range graph["edges"].([]any) {
+		edge := raw.(map[string]any)
+		id := edge["id"].(string)
+		if id == "" || ids[id] {
+			t.Errorf("missing or duplicate edge id %q", id)
+		}
+		ids[id] = true
+		handle := edge["sourceHandle"].(string)
+		routes[handle] = append(routes[handle], edge["target"].(string))
+	}
+	want := map[string][]string{
+		"start":       {"switch", "a-end_cpn_ids"},
+		"Case 1":      {"b", "a"},
+		"Case 3":      {"a"},
+		"end_cpn_ids": {"a", "b"},
+	}
+	if !reflect.DeepEqual(routes, want) {
+		t.Errorf("routes = %v, want %v", routes, want)
+	}
+	if !reflect.DeepEqual(NormalizeForCanvas(in)["graph"], graph) {
+		t.Error("deriving the same graph produced different edges")
+	}
+}
+
 func TestNormalizeRestoresLoopGroupsFromComponents(t *testing.T) {
 	in := loadFixture(t, "all.json")
 	wantParents := buildParentMap(in)

@@ -394,6 +394,80 @@ func (e *Engine) ensureChunkDataColumn(table *infinity.Table, exists bool) error
 	return nil
 }
 
+// ensureCompiledVersionColumn adds the compiled-row model version column to a
+// table created before the column existed (see ensureChunkDataColumn for why an
+// existing table needs this at all).
+func (e *Engine) ensureCompiledVersionColumn(table *infinity.Table) error {
+	if _, err := table.AddColumns(infinity.TableSchema{
+		&infinity.ColumnDefinition{Name: "compilation_template_version_int", DataType: "integer", Default: "0"},
+	}); err != nil {
+		return fmt.Errorf("failed to add compilation_template_version_int column: %w", err)
+	}
+	return nil
+}
+
+// ensureReviewColumns adds the assertion review columns to a table created before
+// they existed (see ensureChunkDataColumn for why an existing table needs this at
+// all). They are reconciled together because a review action writes all four at
+// once: a table carrying only some of them cannot record an auditable decision.
+// Idempotent, so a half-applied column set (a crash between two AddColumns calls)
+// heals on the next write.
+func (e *Engine) ensureReviewColumns(table *infinity.Table) error {
+	wanted := []struct{ name, dataType, def string }{
+		{"review_status_kwd", "varchar", ""},
+		{"review_by_kwd", "varchar", ""},
+		{"review_at_flt", "float", "0.0"},
+		{"review_note", "varchar", ""},
+	}
+	var schema infinity.TableSchema
+	for _, col := range wanted {
+		exists, err := e.columnExists(table, col.name)
+		if err != nil {
+			return fmt.Errorf("failed to check %s column: %w", col.name, err)
+		}
+		if !exists {
+			schema = append(schema, &infinity.ColumnDefinition{Name: col.name, DataType: col.dataType, Default: col.def})
+		}
+	}
+	if len(schema) == 0 {
+		return nil
+	}
+	if _, err := table.AddColumns(schema); err != nil {
+		return fmt.Errorf("failed to add review columns: %w", err)
+	}
+	return nil
+}
+
+// ensureContractColumns adds the action-contract columns to a table created
+// before they existed (see ensureChunkDataColumn for why an existing table needs
+// this at all). They are one unit: the json column carries the values and the
+// keyword array is a projection of it, so a table with only the json would make
+// "which actions lack authorization" a full scan and a table with only the array
+// would have nothing to show.
+func (e *Engine) ensureContractColumns(table *infinity.Table) error {
+	wanted := []struct{ name, dataType, def string }{
+		{"contract", "json", "{}"},
+		{"contract_missing_kwd", "json", "[]"},
+	}
+	var schema infinity.TableSchema
+	for _, col := range wanted {
+		exists, err := e.columnExists(table, col.name)
+		if err != nil {
+			return fmt.Errorf("failed to check %s column: %w", col.name, err)
+		}
+		if !exists {
+			schema = append(schema, &infinity.ColumnDefinition{Name: col.name, DataType: col.dataType, Default: col.def})
+		}
+	}
+	if len(schema) == 0 {
+		return nil
+	}
+	if _, err := table.AddColumns(schema); err != nil {
+		return fmt.Errorf("failed to add contract columns: %w", err)
+	}
+	return nil
+}
+
 // InsertChunks inserts documents into a dataset table;
 // Table name format: {baseName}_{datasetID}
 // Auto-create the table if it doesn't exist
@@ -486,6 +560,31 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	if parserIDFromChunks(chunks) == "table" {
 		if err := e.ensureChunkDataColumn(table, hasChunkData); err != nil {
 			common.Warn("Failed to add chunk_data column", zap.Error(err))
+		}
+	}
+
+	// Same reconciliation for the compiled-row model version column: a table
+	// created before it existed rejects every compiled-row insert naming it.
+	if !columns["compilation_template_version_int"] {
+		if err := e.ensureCompiledVersionColumn(table); err != nil {
+			common.Warn("Failed to add compilation_template_version_int column", zap.Error(err))
+		}
+	}
+
+	// Same reconciliation for the review columns, which are written by an update
+	// rather than an insert and therefore only ever appear on rows that predate
+	// them until the review action lands.
+	if !columns["review_status_kwd"] {
+		if err := e.ensureReviewColumns(table); err != nil {
+			common.Warn("Failed to add review columns", zap.Error(err))
+		}
+	}
+
+	// Same reconciliation for the action contract: a table created before the
+	// column existed rejects the insert of any action row.
+	if !columns["contract"] {
+		if err := e.ensureContractColumns(table); err != nil {
+			common.Warn("Failed to add contract columns", zap.Error(err))
 		}
 	}
 
@@ -723,6 +822,20 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		// column). table.Update("1=1", ...) would rewrite every row of the
 		// dataset, so refuse instead — mirrors DeleteChunks/DeleteMetadata.
 		return fmt.Errorf("INFINITY update aborted: non-empty condition yielded unconstrained filter on table %s", tableName)
+	}
+
+	// The review columns are written by this call, so a table that predates them
+	// must be reconciled here rather than only on the insert path.
+	if _, ok := clmns["review_status_kwd"]; !ok {
+		if err := e.ensureReviewColumns(table); err != nil {
+			common.Warn("Failed to add review columns", zap.Error(err))
+		}
+	}
+	// A manual contract edit is an update, so the column has to exist here too.
+	if _, ok := clmns["contract"]; !ok {
+		if err := e.ensureContractColumns(table); err != nil {
+			common.Warn("Failed to add contract columns", zap.Error(err))
+		}
 	}
 
 	// Process remove operation first
@@ -1034,29 +1147,6 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	var outputColumns []string
-	if isSkillIndex {
-		outputColumns = []string{
-			"skill_id", "space_id", "folder_id", "name", "tags", "description", "content",
-			"version", "status", "create_time", "update_time",
-		}
-		outputColumns = convertSelectFields(outputColumns, true, false)
-	} else {
-		outputColumns = []string{
-			"id", "doc_id", "kb_id", "content_ltks", "content_with_weight",
-			"title_tks", "docnm_kwd", "img_id", "available_int", "important_kwd",
-			"position_int", "page_num_int", "top_int", "chunk_order_int",
-			"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
-			"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas",
-		}
-		outputColumns = convertSelectFields(outputColumns, false, isMemoryIndex)
-	}
-
-	// Allow caller to override output columns (used by KG search, etc.)
-	if len(req.SelectFields) > 0 {
-		outputColumns = convertSelectFields(req.SelectFields, false, isMemoryIndex)
-	}
-
 	hasTextMatch := false
 	hasVectorMatch := false
 	var matchText *types.MatchTextExpr
@@ -1089,43 +1179,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	// Infinity binds a "_score" projection to SCORE(), which it allows only with
-	// MATCH TEXT/TENSOR or Fusion — otherwise 3013. Elasticsearch tolerates
-	// "_score" for every shape, so callers pass it unconditionally (the nav
-	// cluster descent and navScan do): drop theirs and re-add the one form this
-	// shape accepts. calculateScores() materializes "_score" for readers either
-	// way.
-	outputColumns = stripScorePseudoColumns(outputColumns)
-
-	if hasTextMatch || hasVectorMatch {
-		if hasTextMatch {
-			outputColumns = append(outputColumns, "score()")
-		}
-		// similarity() is only allowed by Infinity when there is ONLY MATCH VECTOR.
-		// When both text and vector matches exist (hybrid search with Fusion),
-		// only score() is valid — Fusion produces a unified SCORE column.
-		if hasVectorMatch && !hasTextMatch {
-			outputColumns = append(outputColumns, "similarity()")
-		}
-		// Skill and memory indexes have no pagerank_fea / tag_feas columns
-		if !isSkillIndex && !isMemoryIndex {
-			if !slices.Contains(outputColumns, common.PAGERANK_FLD) {
-				outputColumns = append(outputColumns, common.PAGERANK_FLD)
-			}
-			if !slices.Contains(outputColumns, common.TAG_FLD) {
-				outputColumns = append(outputColumns, common.TAG_FLD)
-			}
-		}
-	}
-
-	if !slices.Contains(outputColumns, "row_id") && !slices.Contains(outputColumns, "row_id()") {
-		outputColumns = append(outputColumns, "row_id()")
-	}
-
-	outputColumns = convertSelectFields(outputColumns, isSkillIndex, isMemoryIndex)
-	if hasVectorMatch && matchDense != nil && matchDense.VectorColumnName != "" {
-		outputColumns = append(outputColumns, matchDense.VectorColumnName)
-	}
+	outputColumns := buildSearchOutputColumns(req, isSkillIndex, isMemoryIndex, hasTextMatch, hasVectorMatch)
 
 	var filterParts []string
 
@@ -2910,6 +2964,70 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 		scores[docID] = score
 	}
 	return scores
+}
+
+// buildSearchOutputColumns builds the projected column list for a chunk
+// search. Vector columns are projected only when the caller lists them in
+// SelectFields (q_<dim>_vec, or q_*_vec resolved per table); a dense match
+// alone does not add them.
+func buildSearchOutputColumns(req *types.SearchRequest, isSkillIndex, isMemoryIndex, hasTextMatch, hasVectorMatch bool) []string {
+	var outputColumns []string
+	if isSkillIndex {
+		outputColumns = []string{
+			"skill_id", "space_id", "folder_id", "name", "tags", "description", "content",
+			"version", "status", "create_time", "update_time",
+		}
+		outputColumns = convertSelectFields(outputColumns, true, false)
+	} else {
+		outputColumns = []string{
+			"id", "doc_id", "kb_id", "content_ltks", "content_with_weight",
+			"title_tks", "docnm_kwd", "img_id", "available_int", "important_kwd",
+			"position_int", "page_num_int", "top_int", "chunk_order_int",
+			"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
+			"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas",
+		}
+		outputColumns = convertSelectFields(outputColumns, false, isMemoryIndex)
+	}
+
+	// Allow caller to override output columns (used by KG search, etc.).
+	if len(req.SelectFields) > 0 {
+		outputColumns = convertSelectFields(req.SelectFields, false, isMemoryIndex)
+	}
+
+	// Infinity binds a "_score" projection to SCORE(), which it allows only with
+	// MATCH TEXT/TENSOR or Fusion — otherwise 3013. Elasticsearch tolerates
+	// "_score" for every shape, so callers pass it unconditionally (the nav
+	// cluster descent and navScan do): drop theirs and re-add the one form this
+	// shape accepts. calculateScores() materializes "_score" for readers either
+	// way.
+	outputColumns = stripScorePseudoColumns(outputColumns)
+
+	if hasTextMatch || hasVectorMatch {
+		if hasTextMatch {
+			outputColumns = append(outputColumns, "score()")
+		}
+		// similarity() is only allowed by Infinity when there is ONLY MATCH VECTOR.
+		// When both text and vector matches exist (hybrid search with Fusion),
+		// only score() is valid — Fusion produces a unified SCORE column.
+		if hasVectorMatch && !hasTextMatch {
+			outputColumns = append(outputColumns, "similarity()")
+		}
+		// Skill and memory indexes have no pagerank_fea / tag_feas columns
+		if !isSkillIndex && !isMemoryIndex {
+			if !slices.Contains(outputColumns, common.PAGERANK_FLD) {
+				outputColumns = append(outputColumns, common.PAGERANK_FLD)
+			}
+			if !slices.Contains(outputColumns, common.TAG_FLD) {
+				outputColumns = append(outputColumns, common.TAG_FLD)
+			}
+		}
+	}
+
+	if !slices.Contains(outputColumns, "row_id") && !slices.Contains(outputColumns, "row_id()") {
+		outputColumns = append(outputColumns, "row_id()")
+	}
+
+	return convertSelectFields(outputColumns, isSkillIndex, isMemoryIndex)
 }
 
 // convertSelectFields converts field names to Infinity format

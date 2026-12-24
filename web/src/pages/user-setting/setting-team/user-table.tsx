@@ -97,7 +97,7 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
     }
   };
   return (
-    <div className="rounded-lg scrollbar-auto overflow-hidden border border-border-default">
+    <div className="rounded-lg scrollbar-auto overflow-hidden">
       <Table rootClassName="rounded-lg">
         <TableHeader>
           <TableRow className="hover:bg-bg-title">

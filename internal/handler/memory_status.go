@@ -17,14 +17,17 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/service"
 )
 
 // memoryRetrieveLimitMax is the page cap every retrieval endpoint shares. Asking
@@ -33,69 +36,69 @@ import (
 // high.
 const memoryRetrieveLimitMax = 100
 
-// memoryRetrieveOverrides are the tuning knobs the internal endpoint accepts.
-//
-// They are ablations, not product parameters: arms/boosts/fusion/pool/quotas
-// exist so an offline experiment can hold one variable still, and each of them
-// changes what the page contains. Keeping them on a separate path means the
-// public contract is the small set of parameters a caller can reason about,
-// while the experiment harness keeps the knobs it needs.
-var memoryRetrieveOverrides = map[string]string{
-	"arms":              "string",
-	"boosts":            "string",
-	"fusion":            "enum:rrf,weighted_sum",
-	"pool":              "int",
-	"topic_quota":       "int",
-	"entity_quota":      "int",
-	"raw_quota":         "int",
-	"rule_quota":        "int",
-	"observation_quota": "ratio",
-	"evidence_floor":    "ratio",
-	"superseded_last":   "enum:on,off",
-}
+// Hybrid retrieval defaults shared by the query-string and body endpoints.
+const (
+	memorySimilarityThresholdDefault      = 0.2
+	memoryKeywordsSimilarityWeightDefault = 0.7
+)
 
-// memoryExperimentKnobs are the override names sorted, so the public endpoint
-// can name the offending one deterministically. One list feeds both the
-// rejection on GET /facts and the accepted vocabulary on the internal path;
-// TestMemoryExperimentKnobsMatchOverrides keeps them from drifting apart.
-var memoryExperimentKnobs = []string{
-	"arms", "boosts", "entity_quota", "evidence_floor", "fusion",
-	"observation_quota", "pool", "raw_quota", "rule_quota", "superseded_last",
-	"topic_quota",
-}
-
-// memoryExperimentQueryOverride returns the first experiment knob a legacy
-// request named, or "" when it named none.
-func memoryExperimentQueryOverride(c *gin.Context) string {
-	for _, key := range memoryExperimentKnobs {
-		if strings.TrimSpace(c.Query(key)) != "" {
-			return key
-		}
+// parseMemoryRetrievalWeights parses the two hybrid retrieval knobs from query
+// parameters. An omitted value takes the shared default; explicit 0 and 1 are
+// valid. Invalid or out-of-range values are rejected with the argument code.
+func parseMemoryRetrievalWeights(c *gin.Context) (float64, float64, bool) {
+	similarityThreshold, err := strconv.ParseFloat(
+		c.DefaultQuery("similarity_threshold", strconv.FormatFloat(memorySimilarityThresholdDefault, 'f', -1, 64)), 64)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
+		return 0, 0, false
 	}
-	return ""
+	if err := checkUnitInterval("similarity_threshold", similarityThreshold); err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return 0, 0, false
+	}
+	keywordsWeight, err := strconv.ParseFloat(
+		c.DefaultQuery("keywords_similarity_weight", strconv.FormatFloat(memoryKeywordsSimilarityWeightDefault, 'f', -1, 64)), 64)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
+		return 0, 0, false
+	}
+	if err := checkUnitInterval("keywords_similarity_weight", keywordsWeight); err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return 0, 0, false
+	}
+	return similarityThreshold, keywordsWeight, true
 }
 
-// memoryRetrieveRequest is the body of POST /memories/:id/retrieve.
-//
-// JSON rather than query parameters because the request has structure (types is
-// a list, valid_at is a window, overrides is a map); a query string with twenty
-// optional keys is where the old /facts endpoint ended up.
+// parseMemoryPageLimit parses a bounded page-size query parameter. A missing
+// value takes defaultLimit; a non-numeric or out-of-range value is rejected
+// with the same argument error for the key.
+func parseMemoryPageLimit(c *gin.Context, key string, defaultLimit int) (int, bool) {
+	limit, _ := strconv.Atoi(c.DefaultQuery(key, strconv.Itoa(defaultLimit)))
+	if limit <= 0 || limit > memoryRetrieveLimitMax {
+		common.RespondError(c, common.CodeArgumentError,
+			fmt.Sprintf("%s must be between 1 and %d", key, memoryRetrieveLimitMax))
+		return 0, false
+	}
+	return limit, true
+}
+
+// memoryRetrieveRequest binds the JSON body of POST /memories/:memory_id/retrieve.
 type memoryRetrieveRequest struct {
-	Query               string                 `json:"query"`
-	Limit               int                    `json:"limit"`
-	Offset              int                    `json:"offset"`
-	Types               []string               `json:"types"`
-	AgentID             string                 `json:"agent_id"`
-	SessionID           string                 `json:"session_id"`
-	UserID              string                 `json:"user_id"`
-	AsOf                string                 `json:"as_of"`
-	ValidAtFrom         string                 `json:"valid_at_from"`
-	ValidAtTo           string                 `json:"valid_at_to"`
-	QueryDate           string                 `json:"query_date"`
-	Profile             string                 `json:"profile"`
-	SimilarityThreshold *float64               `json:"similarity_threshold"`
-	KeywordsSimilarityW *float64               `json:"keywords_similarity_weight"`
-	Overrides           map[string]interface{} `json:"overrides"`
+	Query               string                      `json:"query"`
+	Limit               int                         `json:"limit"`
+	Offset              int                         `json:"offset"`
+	Types               []string                    `json:"types"`
+	AgentID             string                      `json:"agent_id"`
+	SessionID           string                      `json:"session_id"`
+	UserID              string                      `json:"user_id"`
+	AsOf                string                      `json:"as_of"`
+	ValidAtFrom         string                      `json:"valid_at_from"`
+	ValidAtTo           string                      `json:"valid_at_to"`
+	QueryDate           string                      `json:"query_date"`
+	SimilarityThreshold *float64                    `json:"similarity_threshold"`
+	KeywordsSimilarityW *float64                    `json:"keywords_similarity_weight"`
+	RawAgentChars       optionalMemoryRawAgentChars `json:"raw_agent_chars"`
+	Overrides           map[string]interface{}      `json:"overrides"`
 }
 
 // GetMemoryStatus handles GET /api/v1/memories/:memory_id/status.
@@ -127,28 +130,26 @@ func (h *MemoryHandler) GetMemoryStatus(c *gin.Context) {
 }
 
 // RetrieveMemoryFacts handles POST /api/v1/memories/:memory_id/retrieve.
-//
-// It is the same recall the /facts endpoint runs, addressed as a request body
-// instead of a query string. The public path accepts the product parameters and
-// rejects `overrides`; the internal path (registered under /internal) accepts
-// the override map and nothing about its values is part of the API contract.
 func (h *MemoryHandler) RetrieveMemoryFacts(c *gin.Context) {
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
 		return
 	}
-	internal := strings.Contains(c.FullPath(), "/internal/")
 	var request memoryRetrieveRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		if errors.Is(err, errInvalidRawAgentChars) {
+			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
+			return
+		}
 		common.RespondError(c, common.CodeArgumentError, "body is required: "+err.Error())
 		return
 	}
-	filterDict, params, ok := memoryRetrieveParams(c, &request, internal)
+	req, ok := memoryRetrieveParams(c, &request)
 	if !ok {
 		return
 	}
-	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
+	res, code, err := h.memoryService.Retrieve(c.Request.Context(), memoryID, req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -156,9 +157,8 @@ func (h *MemoryHandler) RetrieveMemoryFacts(c *gin.Context) {
 	common.RespondSuccessList(c, res, "success")
 }
 
-// memoryRetrieveParams turns a retrieve request into the filter and parameter
-// maps SearchFacts already understands, validating every field up front.
-func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, internal bool) (map[string]interface{}, map[string]interface{}, bool) {
+func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest) (service.MemoryRetrieveRequest, bool) {
+	var req service.MemoryRetrieveRequest
 	limit := request.Limit
 	if limit <= 0 {
 		limit = 20
@@ -168,129 +168,104 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 	}
 	if request.Offset < 0 {
 		common.RespondError(c, common.CodeArgumentError, "offset must be greater than or equal to 0")
-		return nil, nil, false
+		return req, false
 	}
-	similarityThreshold := 0.2
+	similarityThreshold := memorySimilarityThresholdDefault
 	if request.SimilarityThreshold != nil {
 		similarityThreshold = *request.SimilarityThreshold
 	}
-	keywordsWeight := 0.7
+	keywordsWeight := memoryKeywordsSimilarityWeightDefault
 	if request.KeywordsSimilarityW != nil {
 		keywordsWeight = *request.KeywordsSimilarityW
 	}
 	if err := checkUnitInterval("similarity_threshold", similarityThreshold); err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
-		return nil, nil, false
+		return req, false
 	}
 	if err := checkUnitInterval("keywords_similarity_weight", keywordsWeight); err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
-		return nil, nil, false
+		return req, false
 	}
-	filterDict := map[string]interface{}{}
-	if len(request.Types) > 0 {
-		filterDict["message_type"] = request.Types
-	}
-	// The body is the POST form of the same filters /facts takes; dropping
-	// them silently would make a POST request answer a different question than
-	// the same parameters on GET.
-	for key, value := range map[string]string{
-		"agent_id":   request.AgentID,
-		"session_id": request.SessionID,
-		"user_id":    request.UserID,
-	} {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			filterDict[key] = trimmed
+	for _, item := range request.Types {
+		if !service.IsValidMemoryMessageType(item) {
+			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("message_type '%s' is not supported", item))
+			return req, false
 		}
 	}
-	params := map[string]interface{}{
-		"query":                      request.Query,
-		"similarity_threshold":       similarityThreshold,
-		"keywords_similarity_weight": keywordsWeight,
-		"top_n":                      limit,
-		"offset":                     request.Offset,
+	req = service.MemoryRetrieveRequest{
+		Query: request.Query, Limit: limit, Offset: request.Offset, Types: request.Types,
+		AgentID: request.AgentID, SessionID: request.SessionID, UserID: request.UserID,
+		AsOf: strings.TrimSpace(request.AsOf), ValidAtFrom: strings.TrimSpace(request.ValidAtFrom),
+		ValidAtTo: strings.TrimSpace(request.ValidAtTo), QueryDate: strings.TrimSpace(request.QueryDate),
+		SimilarityThreshold: &similarityThreshold, KeywordsSimilarityWeight: &keywordsWeight,
+		RawAgentChars: request.RawAgentChars.value,
 	}
-	// Only the default profile exists today. Accepting a name that selects
-	// nothing is worse than rejecting it: the caller would believe a preset
-	// was applied.
-	if profile := strings.TrimSpace(request.Profile); profile != "" && profile != "default" {
-		common.RespondError(c, common.CodeArgumentError, "unknown profile: "+profile)
-		return nil, nil, false
-	}
-	for key, value := range map[string]string{
-		"as_of":         request.AsOf,
-		"valid_at_from": request.ValidAtFrom,
-		"valid_at_to":   request.ValidAtTo,
-		"query_date":    request.QueryDate,
-		"profile":       request.Profile,
-	} {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			params[key] = trimmed
-		}
+	if c.Request != nil {
+		req.FactTraceID = strings.TrimSpace(c.GetHeader(memoryFactTraceHeader))
 	}
 	if len(request.Overrides) > 0 {
-		if !internal {
-			common.RespondError(c, common.CodeArgumentError, "overrides are only accepted on the internal retrieve endpoint")
-			return nil, nil, false
-		}
-		if !applyMemoryRetrieveOverrides(c, params, request.Overrides) {
-			return nil, nil, false
+		if err := parseMemoryOverrides(&req.Overrides, request.Overrides); err != nil {
+			common.RespondError(c, common.CodeArgumentError, err.Error())
+			return req, false
 		}
 	}
-	return filterDict, params, true
+	return req, true
 }
 
-// applyMemoryRetrieveOverrides validates and copies the ablation knobs. Unknown
-// keys are rejected: a typo in an experiment flag must not quietly mean "use the
-// default", which is how a knob ends up measured as "no effect".
-func applyMemoryRetrieveOverrides(c *gin.Context, params map[string]interface{}, overrides map[string]interface{}) bool {
+// The experiment object is strict even though unknown top-level fields are ignored.
+func parseMemoryOverrides(o *service.MemoryRetrieveOverrides, overrides map[string]any) error {
+	targets := map[string]any{
+		"arms":              &o.Arms,
+		"boosts":            &o.Boosts,
+		"fusion":            &o.Fusion,
+		"topic_quota":       &o.TopicQuota,
+		"overview_quota":    &o.OverviewQuota,
+		"entity_quota":      &o.EntityQuota,
+		"raw_quota":         &o.RawQuota,
+		"observation_quota": &o.ObservationQuota,
+		"evidence_floor":    &o.EvidenceFloor,
+		"superseded_last":   &o.SupersededLast,
+	}
 	for key, raw := range overrides {
-		kind, known := memoryRetrieveOverrides[key]
-		if !known {
-			common.RespondError(c, common.CodeArgumentError, "unknown override: "+key)
-			return false
+		target, ok := targets[key]
+		if !ok {
+			return fmt.Errorf("unknown override: %s", key)
 		}
 		if raw == nil {
 			continue
 		}
-		switch {
-		case kind == "string":
-			params[key] = strings.TrimSpace(memoryOverrideString(raw))
-		case strings.HasPrefix(kind, "enum:"):
-			value := strings.ToLower(strings.TrimSpace(memoryOverrideString(raw)))
-			allowed := strings.Split(strings.TrimPrefix(kind, "enum:"), ",")
-			valid := false
-			for _, option := range allowed {
-				if value == option {
-					valid = true
-					break
+		value := strings.TrimSpace(memoryOverrideString(raw))
+		switch dst := target.(type) {
+		case **string:
+			if key == "fusion" || key == "superseded_last" {
+				value = strings.ToLower(value)
+				choices := []string{"rrf", "weighted_sum"}
+				if key == "superseded_last" {
+					choices = []string{"on", "off"}
+				}
+				if value != choices[0] && value != choices[1] {
+					return fmt.Errorf("%s must be one of %s", key, strings.Join(choices, ", "))
 				}
 			}
-			if !valid {
-				common.RespondError(c, common.CodeArgumentError, key+" must be one of "+strings.Join(allowed, ", "))
-				return false
+			*dst = &value
+		case **int:
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 {
+				return fmt.Errorf("%s must be a non-negative integer", key)
 			}
-			params[key] = value
-		case kind == "int":
-			value, err := strconv.Atoi(strings.TrimSpace(memoryOverrideString(raw)))
-			if err != nil || value < 0 {
-				common.RespondError(c, common.CodeArgumentError, key+" must be a non-negative integer")
-				return false
-			}
-			params[key] = value
-		case kind == "ratio":
-			value, err := strconv.ParseFloat(strings.TrimSpace(memoryOverrideString(raw)), 64)
+			*dst = &n
+		case **float64:
+			n, err := strconv.ParseFloat(value, 64)
 			if err != nil {
-				common.RespondError(c, common.CodeArgumentError, key+" must be a number between 0 and 1")
-				return false
+				return fmt.Errorf("%s must be a number between 0 and 1", key)
 			}
-			if err := checkUnitInterval(key, value); err != nil {
-				common.RespondError(c, common.CodeArgumentError, err.Error())
-				return false
+			if err := checkUnitInterval(key, n); err != nil {
+				return err
 			}
-			params[key] = value
+			*dst = &n
 		}
 	}
-	return true
+	return nil
 }
 
 func memoryOverrideString(raw interface{}) string {

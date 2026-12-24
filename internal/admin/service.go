@@ -257,7 +257,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 		Location:  &fileLocation,
 	}
 
-	if _, err = transaction.CreateUser(ctx, dao.DB, user, tenant, userTenant, file, s.tenantDAO); err != nil {
+	if _, err = transaction.CreateUser(ctx, dao.DB, user, tenant, userTenant, file, s.tenantDAO, nil); err != nil {
 		return nil, err
 	}
 

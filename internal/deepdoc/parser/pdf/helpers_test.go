@@ -26,7 +26,6 @@ import (
 	"ragflow/internal/deepdoc/native"
 	infnative "ragflow/internal/deepdoc/parser/pdf/inference/native_analyzer"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
-	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // mustConnectInProcessAnalyzer builds the in-process NativeAnalyzer (real ONNX
@@ -35,7 +34,7 @@ import (
 // should exercise the same backend. The test is skipped (not failed) when
 // MODEL_DIR is unset (ONNX Runtime is statically linked and resolved via
 // dlopen(NULL)); native.InitORT is idempotent across tests.
-func mustConnectInProcessAnalyzer(t *testing.T) deepdoctype.DocAnalyzer {
+func mustConnectInProcessAnalyzer(t *testing.T) *infnative.NativeAnalyzer {
 	t.Helper()
 	modelDir := os.Getenv("MODEL_DIR")
 	if modelDir == "" {

@@ -48,6 +48,7 @@ import (
 	"net/url"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"strconv"
 	"strings"
 	"time"
 
@@ -209,6 +210,16 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// Form variables supply request fields unless an explicit body is configured.
 	if _, explicit := inputs["body"]; !explicit {
 		fields := map[string]any{}
+		// fromRef records which fields were resolved through a
+		// variable ref. Only ref-resolved values may carry
+		// upstream JSON text that needs structural embedding;
+		// a literal string stays a string even when its text
+		// happens to parse as a JSON array.
+		fromRef := map[string]bool{}
+		// explicitString records rows declaring type "string": their
+		// ref-resolved JSON-array text stays a string instead of
+		// embedding structurally (the parameter-type contract).
+		explicitString := map[string]bool{}
 		variables, _ := inputs["variables"].([]any)
 		for _, raw := range variables {
 			variable, ok := raw.(map[string]any)
@@ -217,19 +228,30 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			}
 			key, _ := variable["key"].(string)
 			value := variable["value"]
-			if ref, _ := variable["ref"].(string); ref != "" {
-				var found bool
-				value, found = inputs[ref]
-				if !found {
-					state, err := runtime.GetStateFromContext(ctx)
-					if err != nil || state == nil {
-						return nil, fmt.Errorf("Invoke: cannot resolve variable %q", key)
-					}
+			// Provenance follows the winning row: a later row
+			// with the same key replaces both the value and its
+			// provenance, so a literal that overwrites a
+			// ref-resolved value stays a literal.
+			ref, _ := variable["ref"].(string)
+			fromRef[key] = ref != ""
+			explicitString[key] = variable["type"] == "string"
+			if ref != "" {
+				// Presence-based resolution: an explicit input wins
+				// (even an explicit null), then a value present in
+				// canvas state (again, explicit null included), and
+				// only a ref absent from both falls back to the
+				// configured static value.
+				if inputValue, found := inputs[ref]; found {
+					value = inputValue
+				} else if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil && invokeStateHasRef(state, ref) {
 					value, err = state.GetVar(ref)
 					if err != nil {
 						return nil, fmt.Errorf("Invoke: variable %q: %w", key, err)
 					}
+				} else if _, hasStatic := variable["value"]; !hasStatic {
+					return nil, fmt.Errorf("Invoke: cannot resolve variable %q", key)
 				}
+				// Otherwise value already holds the static fallback.
 			}
 			if variable["type"] == "object" {
 				if text, ok := value.(string); ok {
@@ -250,12 +272,48 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 				u, _ := url.Parse(rawURL)
 				query := u.Query()
 				for key, value := range fields {
-					query.Set(key, fmt.Sprint(value))
+					// Slice values expand to repeated parameters; the
+					// first scalar replaces any pre-existing parameter
+					// of the same name.
+					for i, scalar := range invokeScalarStrings(value) {
+						if i == 0 {
+							query.Set(key, scalar)
+						} else {
+							query.Add(key, scalar)
+						}
+					}
 				}
 				u.RawQuery = query.Encode()
 				rawURL = u.String()
+			} else if strings.EqualFold(strings.TrimSpace(invokeStringParam(inputs["datatype"])), "form") {
+				// datatype "form": variables travel as an
+				// application/x-www-form-urlencoded body, slice
+				// values as repeated fields.
+				form := url.Values{}
+				for key, value := range fields {
+					for _, scalar := range invokeScalarStrings(value) {
+						form.Add(key, scalar)
+					}
+				}
+				inputs["body"] = form.Encode()
+				// An empty configured Content-Type is unspecified,
+				// not an override: the JSON default selected above
+				// must not ride on a form-encoded body.
+				if strings.TrimSpace(invokeStringParam(inputs["content_type"])) == "" {
+					contentType = "application/x-www-form-urlencoded"
+				}
 			} else {
-				encoded, err := json.Marshal(fields)
+				// JSON body: structured values keep their types
+				// instead of being stringified into opaque strings.
+				payload := make(map[string]any, len(fields))
+				for key, value := range fields {
+					if fromRef[key] && !explicitString[key] {
+						payload[key] = invokeJSONValue(value)
+					} else {
+						payload[key] = value
+					}
+				}
+				encoded, err := json.Marshal(payload)
 				if err != nil {
 					return nil, fmt.Errorf("Invoke: encode variables: %w", err)
 				}
@@ -514,6 +572,156 @@ func (i *InvokeComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[st
 	return ch, nil
 }
 
+// invokeStateHasRef reports whether ref is present in canvas state,
+// distinguishing an explicitly stored null from an absent ref (GetVar
+// returns (nil, nil) for both). It mirrors getVarLocked's ref forms:
+// cpn_id@param[.path], sys.x[.path], env.x[.path], and the item/index
+// iteration aliases. Unrecognized forms report present so GetVar
+// surfaces its invalid-reference error.
+func invokeStateHasRef(state *runtime.CanvasState, ref string) bool {
+	sys, env, globals := state.SnapshotNamespaces()
+	switch {
+	case ref == "item":
+		_, ok := globals["__item__"]
+		return ok
+	case ref == "index":
+		_, ok := globals["__index__"]
+		return ok
+	case strings.HasPrefix(ref, "sys."):
+		return invokePathPresent(sys, strings.TrimPrefix(ref, "sys."))
+	case strings.HasPrefix(ref, "env."):
+		return invokePathPresent(env, strings.TrimPrefix(ref, "env."))
+	case strings.Contains(ref, "@"):
+		idx := strings.Index(ref, "@")
+		outputs, ok := state.Snapshot()[ref[:idx]]
+		if !ok {
+			return false
+		}
+		return invokePathPresent(outputs, ref[idx+1:])
+	default:
+		return true
+	}
+}
+
+// invokePathPresent walks a dot-path with the same intermediate-type
+// rules as the runtime's dotTraverse (maps by key, JSON text parsed,
+// lists by index), reporting presence rather than the value so an
+// explicit null at the leaf counts as present.
+func invokePathPresent(root any, path string) bool {
+	if path == "" {
+		return true
+	}
+	cur := root
+	for _, part := range strings.Split(path, ".") {
+		switch v := cur.(type) {
+		case map[string]any:
+			next, ok := v[part]
+			if !ok {
+				return false
+			}
+			cur = next
+		case string:
+			var parsed any
+			if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+				return false
+			}
+			// Re-walk this segment against the parsed value.
+			if !invokePathPresent(parsed, part) {
+				return false
+			}
+			// Recover the parsed child for the remaining segments.
+			switch pv := parsed.(type) {
+			case map[string]any:
+				cur = pv[part]
+			case []any:
+				i, _ := strconv.Atoi(part)
+				cur = pv[i]
+			default:
+				return false
+			}
+		case []any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(v) {
+				return false
+			}
+			cur = v[i]
+		case []map[string]any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(v) {
+				return false
+			}
+			cur = v[i]
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// invokeStringParam reads a string input, returning "" for absent or
+// non-string values.
+func invokeStringParam(value any) string {
+	s, _ := value.(string)
+	return s
+}
+
+// invokeJSONValue preserves structured values in a JSON variable body: a
+// string holding a JSON array is embedded as that array, since variables
+// have no array type channel and JSON text is how array outputs arrive.
+// Callers pass only ref-resolved values here, so a literal string that
+// happens to parse as a JSON array is never rewritten. JSON objects stay
+// strings unless the variable declares type "object" (handled during
+// variable resolution), and plain strings (including numeric-looking
+// ones) stay strings.
+func invokeJSONValue(value any) any {
+	s, ok := value.(string)
+	if !ok {
+		return value
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return s
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return s
+	}
+	if _, isArray := decoded.([]any); isArray {
+		// Embed the validated text verbatim: decoding into any
+		// would route numbers through float64 and rewrite
+		// large integers (9007199254740993 -> ...992).
+		return json.RawMessage(trimmed)
+	}
+	return s
+}
+
+// invokeScalarStrings flattens a variable value into the scalar strings
+// used for URL query parameters and form fields. Slice values expand to
+// repeated parameters; nil becomes one empty value so an explicit null
+// stays present instead of rendering as "<nil>".
+func invokeScalarStrings(value any) []string {
+	switch v := value.(type) {
+	case nil:
+		return []string{""}
+	case string:
+		return []string{v}
+	case []string:
+		out := make([]string, 0, len(v))
+		return append(out, v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			out = append(out, invokeScalarStrings(item)...)
+		}
+		return out
+	default:
+		if encoded, err := json.Marshal(v); err == nil {
+			return []string{string(encoded)}
+		}
+		return []string{fmt.Sprintf("%v", v)}
+	}
+}
+
 // Inputs returns the public parameter surface.
 func (i *InvokeComponent) Inputs() map[string]string {
 	return map[string]string{
@@ -525,8 +733,8 @@ func (i *InvokeComponent) Inputs() map[string]string {
 		"proxy":        "Optional proxy URL (e.g. http://host:3128).",
 		"content_type": "Optional Content-Type; default 'application/json' for POST/PUT.",
 		"clean_html":   "When true, strip HTML tags from the response body.",
-		"datatype":     "Expected response datatype: 'json', 'text', or 'html'. Default 'json'.",
-		"variables":    "Optional template variables for URL/body interpolation.",
+		"datatype":     "Expected response datatype: 'json' (default), 'text', or 'html'. Also selects the POST/PUT variable-body encoding when no raw body is set: 'form' sends variables as 'application/x-www-form-urlencoded', anything else sends them as a JSON object.",
+		"variables":    "Optional template variables: sent as URL query parameters for GET/DELETE, or as a JSON/form request body for POST/PUT (a raw body takes precedence).",
 	}
 }
 
