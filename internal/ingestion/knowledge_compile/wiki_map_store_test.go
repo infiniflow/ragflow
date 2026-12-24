@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -113,7 +114,36 @@ func matchesStoredCompilationRow(row, filter map[string]interface{}) bool {
 				return false
 			}
 		default:
-			if expected, ok := value.([]string); ok {
+			if bounds, ok := value.(map[string]interface{}); ok {
+				number, ok := row[field].(float64)
+				if !ok {
+					return false
+				}
+				for op, raw := range bounds {
+					bound, ok := raw.(float64)
+					if !ok {
+						return false
+					}
+					switch op {
+					case "gt":
+						if !(number > bound) {
+							return false
+						}
+					case "gte":
+						if !(number >= bound) {
+							return false
+						}
+					case "lt":
+						if !(number < bound) {
+							return false
+						}
+					case "lte":
+						if !(number <= bound) {
+							return false
+						}
+					}
+				}
+			} else if expected, ok := value.([]string); ok {
 				matched := false
 				for _, v := range expected {
 					matched = matched || mapStoreString(row[field]) == v
@@ -146,28 +176,22 @@ func (e *wikiMapStoreEngine) InsertChunks(_ context.Context, chunks []map[string
 	return nil, nil
 }
 
-func TestWikiMapVersionStorePersistsRewriteResult(t *testing.T) {
-	engine := &wikiMapStoreEngine{rows: map[string]map[string]interface{}{}}
-	store := &wikiMapVersionStore{engine: engine}
-	if err := store.PutWikiRewriteResult(t.Context(), "tenant-1", "kb-1", "kb-1", "rewrite-key", []byte(`{"content":"# Alpha"}`)); err != nil {
-		t.Fatalf("PutWikiRewriteResult: %v", err)
+func (e *wikiMapStoreEngine) DeleteChunks(_ context.Context, condition map[string]interface{}, _, _ string) (int64, error) {
+	var ids []string
+	switch value := condition["id"].(type) {
+	case []string:
+		ids = value
+	case string:
+		ids = []string{value}
 	}
-	payload, hit, err := store.GetWikiRewriteResult(t.Context(), "tenant-1", "kb-1", "rewrite-key")
-	if err != nil || !hit {
-		t.Fatalf("GetWikiRewriteResult = hit=%v err=%v", hit, err)
+	var deleted int64
+	for _, id := range ids {
+		if _, ok := e.rows[id]; ok {
+			delete(e.rows, id)
+			deleted++
+		}
 	}
-	if string(payload) != `{"content":"# Alpha"}` {
-		t.Fatalf("payload = %q", payload)
-	}
-	if len(engine.inserted) != 1 || engine.inserted[0]["type_kwd"] != wikiRewriteResultCompileKWD {
-		t.Fatalf("inserted rows = %#v", engine.inserted)
-	}
-	if err := store.PutWikiRewriteResult(t.Context(), "tenant-1", "kb-1", "kb-1", "rewrite-key", []byte(`{"content":"changed"}`)); err != nil {
-		t.Fatalf("duplicate PutWikiRewriteResult: %v", err)
-	}
-	if len(engine.inserted) != 1 {
-		t.Fatalf("immutable duplicate inserted; rows = %d, want 1", len(engine.inserted))
-	}
+	return deleted, nil
 }
 
 func TestWikiMapVersionStoreUsesNonSearchableDocStoreRows(t *testing.T) {
@@ -298,5 +322,44 @@ func TestWikiMapActiveStateRequiresResolverOnlyWhenInfinityStoreMissing(t *testi
 	err := store.PutWikiMapActiveState(t.Context(), state)
 	if err == nil || !strings.Contains(err.Error(), "vector-size resolver is not configured") {
 		t.Fatalf("PutWikiMapActiveState() error = %v", err)
+	}
+}
+
+func TestWikiMapVersionStorePrunesOldInactiveVersions(t *testing.T) {
+	now := time.Now().Unix()
+	activeKey := "old-active"
+	engine := &wikiMapStoreEngine{rows: map[string]map[string]interface{}{
+		activeKey: {
+			"id": activeKey, "compile_kwd": "wiki", "type_kwd": wikiMapExtractCompileKWD,
+			"available_int": 0, "create_timestamp_flt": float64(now - 100*86400), "content_with_weight": "{}",
+		},
+		"old-inactive": {
+			"id": "old-inactive", "compile_kwd": "wiki", "type_kwd": wikiMapExtractCompileKWD,
+			"available_int": 0, "create_timestamp_flt": float64(now - 100*86400), "content_with_weight": "{}",
+		},
+		"fresh": {
+			"id": "fresh", "compile_kwd": "wiki", "type_kwd": wikiMapExtractCompileKWD,
+			"available_int": 0, "create_timestamp_flt": float64(now), "content_with_weight": "{}",
+		},
+		"active-state": {
+			"id": "active-state", "compile_kwd": "wiki", "type_kwd": wikiMapActiveCompileKWD,
+			"available_int": 0, "content_with_weight": `{"chunks":{"c1":{"key":"old-active"}}}`,
+		},
+	}}
+	store := &wikiMapVersionStore{engine: engine}
+	deleted, err := store.PruneWikiMapState(t.Context(), "tenant-1", "kb-1", 24*time.Hour)
+	if err != nil {
+		t.Fatalf("PruneWikiMapState: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", deleted)
+	}
+	if _, ok := engine.rows["old-inactive"]; ok {
+		t.Fatal("old inactive MAP version was not pruned")
+	}
+	for _, keep := range []string{activeKey, "fresh", "active-state"} {
+		if _, ok := engine.rows[keep]; !ok {
+			t.Fatalf("row %q was unexpectedly pruned", keep)
+		}
 	}
 }

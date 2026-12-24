@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/llmcache"
 )
 
 // refineChatStub returns per-page Markdown keyed by the page title in the
@@ -178,73 +179,6 @@ func TestShouldReportRefineProgress(t *testing.T) {
 	}
 }
 
-type memoryRefineCacheStore struct {
-	mu       sync.Mutex
-	payloads map[string][]byte
-}
-
-func (s *memoryRefineCacheStore) GetWikiMapVersions(_ context.Context, _, _ string, keys []string) (map[string][]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[string][]byte, len(keys))
-	for _, key := range keys {
-		if payload, ok := s.payloads[key]; ok {
-			out[key] = append([]byte(nil), payload...)
-		}
-	}
-	return out, nil
-}
-
-func (s *memoryRefineCacheStore) PutWikiMapVersions(_ context.Context, versions []common.WikiMapVersion) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.payloads == nil {
-		s.payloads = map[string][]byte{}
-	}
-	for _, version := range versions {
-		if _, exists := s.payloads[version.Key]; !exists {
-			s.payloads[version.Key] = append([]byte(nil), version.Payload...)
-		}
-	}
-	return nil
-}
-
-func TestRunRefinePageReusesCachedLLMCall(t *testing.T) {
-	store := &memoryRefineCacheStore{}
-	calls := 0
-	p := refinePipeline()
-	p.deps.WikiMapVersions = store
-	p.deps.Chat = chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
-		calls++
-		return &common.ChatResponse{Content: "# Alpha\n\nAlpha exists.\n"}, nil
-	})
-	first, err := refineTestPage(p)
-	if err != nil {
-		t.Fatalf("first refine: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("first refine calls = %d, want 1", calls)
-	}
-	if len(store.payloads) != 1 {
-		t.Fatalf("cached LLM call responses = %d, want 1", len(store.payloads))
-	}
-
-	secondP := refinePipeline()
-	secondP.deps.WikiMapVersions = store
-	secondP.deps.Chat = chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
-		t.Fatal("LLM response cache hit must not call the writer again")
-		return nil, nil
-	})
-	second, err := refineTestPage(secondP)
-	if err != nil {
-		t.Fatalf("second refine: %v", err)
-	}
-	if second.Content != first.Content || second.ContentRaw != first.ContentRaw || !reflect.DeepEqual(second.SourceChunkIDs, first.SourceChunkIDs) {
-		t.Fatalf("replayed page mismatch: first=%#v second=%#v", first, second)
-	}
-}
-
-// Counting bytes makes the budget tests deterministic.
 type refineByteTokenizer struct{}
 
 func (refineByteTokenizer) NumTokens(text string) int { return len(text) }
@@ -654,49 +588,16 @@ func TestRunRefinePage_TruncatesOversizedSingleSourceChunk(t *testing.T) {
 	}
 }
 
-func TestRunRefinePageCacheKeyIncludesTemplatePrompt(t *testing.T) {
-	store := &memoryRefineCacheStore{}
-	calls := 0
-	newPipeline := func(instruction string) *wikiPipeline {
-		p := refinePipeline()
-		p.deps.WikiMapVersions = store
-		p.deps.Chat = chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
-			calls++
-			if strings.Contains(req.SystemPrompt, "RULE-B") {
-				return &common.ChatResponse{Content: "# Alpha\n\nRule B output.\n"}, nil
-			}
-			return &common.ChatResponse{Content: "# Alpha\n\nRule A output.\n"}, nil
-		})
-		p.param.TemplateID = "tpl-1"
-		p.param.TemplateConfig = map[string]any{"instruction": instruction}
-		return p
-	}
-	first, err := refineTestPage(newPipeline("RULE-A"))
-	if err != nil {
-		t.Fatalf("first refine: %v", err)
-	}
-	second, err := refineTestPage(newPipeline("RULE-B"))
-	if err != nil {
-		t.Fatalf("second refine: %v", err)
-	}
-	if calls != 2 {
-		t.Fatalf("writer calls = %d, want 2 (changed template prompt must miss the cache)", calls)
-	}
-	if first.Content == second.Content {
-		t.Fatalf("second page reused the first template prompt output: %q", second.Content)
-	}
-}
-
-func TestRunRefinePageResumesCompletedRoundAfterInterruption(t *testing.T) {
-	store := &memoryRefineCacheStore{payloads: map[string][]byte{}}
+func TestRunRefinePageResumesCompletedRoundWithLLMCache(t *testing.T) {
+	cache := llmcache.New(llmcache.NewMemoryBackend(), llmcache.WithTTL(time.Hour))
 	chunks := []common.Chunk{
 		{ID: "c1", Text: strings.Repeat("alpha ", 1000), Meta: map[string]any{"doc_id": "doc-1"}},
 		{ID: "c2", Text: strings.Repeat("beta ", 1200), Meta: map[string]any{"doc_id": "doc-1"}},
 	}
 	newPipeline := func(chat common.ChatInvoker) *wikiPipeline {
 		p := refinePipeline()
-		p.deps.WikiMapVersions = store
-		p.deps.Chat = chat
+		p.deps.WikiMapVersions = nil
+		p.deps.Chat = common.WithLLMCache(chat, cache, common.LLMCacheScope{TenantID: "t1", ModelIdentity: "llm1"})
 		p.deps.Tokenizer = refineByteTokenizer{}
 		p.deps.ModelContextLen = 9000
 		p.deps.ModelMaxOutput = 500

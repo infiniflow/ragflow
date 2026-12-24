@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/llmcache"
 
 	"ragflow/internal/service/nav"
 
@@ -83,6 +84,8 @@ type Consumer struct {
 
 	// rebuildPause suppresses local claims while this consumer rebuilds a dataset.
 	rebuildPause map[string]bool
+	// wikiGCLast throttles DocEngine Wiki MAP history pruning per dataset.
+	wikiGCLast map[string]time.Time
 
 	// db is the injected MySQL handle (wired by WithStorage). It backs the doc
 	// enumeration used by RebuildDataset and the dataset compile log. A consumer
@@ -628,6 +631,17 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// flush records a single dataset version once the batch is done.
 	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
 	defer flushArtifactVersion()
+	cacheBefore := llmcache.Snapshot()
+	defer func() {
+		delta := llmcache.Snapshot().Sub(cacheBefore)
+		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
+			common.Info("knowledge_compile: LLM cache stats",
+				zap.String("dataset_id", kb),
+				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
+				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),
+				zap.Int64("lookup_errors", delta.LookupErrors), zap.Int64("evictions", delta.Evictions))
+		}
+	}()
 	if len(taskTypes) == 0 {
 		taskTypes = taskTypesForEntries(entries)
 	}
@@ -1277,7 +1291,44 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		zap.Int("deleted_docs", len(deleted)),
 		zap.Int("merged_rows_written", len(mergedFinal)))
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", fmt.Sprintf("Knowledge compilation completed: %d merged products", len(mergedFinal)))
+	c.maybePruneWikiMapState(ctx, tenant, kb)
 	return nil
+}
+
+const defaultWikiMapRetentionDays = 90
+
+func (c *Consumer) maybePruneWikiMapState(ctx context.Context, tenant, kb string) {
+	if c == nil || c.docEngine == nil || tenant == "" || kb == "" {
+		return
+	}
+	days := common.GetEnvInt(common.EnvWikiMapRetentionDays, defaultWikiMapRetentionDays)
+	if days <= 0 {
+		return
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if c.wikiGCLast == nil {
+		c.wikiGCLast = map[string]time.Time{}
+	}
+	if last, ok := c.wikiGCLast[kb]; ok && now.Sub(last) < 24*time.Hour {
+		c.mu.Unlock()
+		return
+	}
+	c.wikiGCLast[kb] = now
+	c.mu.Unlock()
+	store := &wikiMapVersionStore{engine: c.docEngine, db: c.db}
+	pruneCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	deleted, err := store.PruneWikiMapState(pruneCtx, tenant, kb, time.Duration(days)*24*time.Hour)
+	if err != nil {
+		common.Warn("knowledge_compile: prune Wiki MAP state failed",
+			zap.String("tenant_id", tenant), zap.String("dataset_id", kb), zap.Error(err))
+		return
+	}
+	if deleted > 0 {
+		common.Info("knowledge_compile: pruned stale Wiki MAP versions",
+			zap.String("tenant_id", tenant), zap.String("dataset_id", kb), zap.Int("deleted", deleted))
+	}
 }
 
 func completedDocsWithoutNavInput(completed []BacklogEntry, inputs []nav.UpsertDocInput) []string {
@@ -1451,12 +1502,6 @@ func wikiTemplateModelRefs(ctx context.Context, db *gorm.DB, products []kccommon
 	return llmID, embeddingModel
 }
 
-const wikiPageRewriteCacheSchemaVersion = "wiki-page-rewrite-v1"
-
-type wikiPageRewriteCacheEntry struct {
-	Content string `json:"content"`
-}
-
 func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID string, pages []kccommon.Product, indexes []int, truncated []bool) error {
 	if len(indexes) == 0 {
 		return nil
@@ -1507,10 +1552,6 @@ func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID
 			zap.String("tenant_id", tenant), zap.Int("context_window", contextLen), zap.Int("output_reserve", outputReserve))
 		return nil
 	}
-	var cache *wikiMapVersionStore
-	if c != nil && c.docEngine != nil {
-		cache = &wikiMapVersionStore{engine: c.docEngine, db: c.db}
-	}
 	jobs := make([]CompilerJob, 0, len(indexes))
 	for _, idx := range indexes {
 		idx := idx
@@ -1543,21 +1584,6 @@ func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID
 				UserPrompt:   prompt,
 				Temperature:  floatPtr(0.1),
 			}
-			cacheKey := wikiLLMCacheKey(wikiPageRewriteCacheSchemaVersion, tenant, datasetID, llmID, req.SystemPrompt, req.UserPrompt, "0.1")
-			if cache != nil {
-				if payload, hit, err := cache.GetWikiRewriteResult(ctx, tenant, datasetID, cacheKey); err != nil {
-					common.Warn("knowledge_compile: read Wiki page rewrite cache failed; recomputing",
-						zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
-				} else if hit {
-					var entry wikiPageRewriteCacheEntry
-					if err := json.Unmarshal(payload, &entry); err == nil && strings.TrimSpace(entry.Content) != "" {
-						pages[idx].Content = kccommon.DeduplicateMarkdownBlocks(entry.Content)
-						return nil
-					}
-					common.Warn("knowledge_compile: decode Wiki page rewrite cache failed; recomputing",
-						zap.String("tenant_id", tenant), zap.String("slug", slug))
-				}
-			}
 			response, err := deps.Chat.Chat(ctx, req)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1588,21 +1614,6 @@ func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID
 				return nil
 			}
 			pages[idx].Content = content
-			if cache != nil {
-				// Cache the raw LLM response, not the post-processed page body.
-				if payload, err := json.Marshal(wikiPageRewriteCacheEntry{Content: response.Content}); err != nil {
-					common.Warn("knowledge_compile: encode Wiki page rewrite cache failed",
-						zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
-				} else {
-					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-					err := cache.PutWikiRewriteResult(saveCtx, tenant, datasetID, datasetID, cacheKey, payload)
-					cancel()
-					if err != nil {
-						common.Warn("knowledge_compile: save Wiki page rewrite cache failed; continuing",
-							zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
-					}
-				}
-			}
 			return nil
 		})
 	}

@@ -118,6 +118,7 @@ func GenJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, retryMax ..
 // accepted and wrapped into {"items": [...]} for callers whose contract is a
 // homogeneous item list.
 func GenJSONOrArray(ctx context.Context, chat ChatInvoker, req ChatRequest, retryMax ...int) (map[string]any, error) {
+	req.JSONArray = true
 	return genJSON(ctx, chat, req, tryUnmarshalJSONOrArrayErr, retryMax...)
 }
 

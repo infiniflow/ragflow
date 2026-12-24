@@ -22,8 +22,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/llmcache"
 )
 
 type rewriteChatStub struct {
@@ -59,15 +61,17 @@ func (s *rewriteChatStub) callCount() int {
 	return s.calls
 }
 
-func rewriteMergeFixture(t *testing.T) (*wikiMapStoreEngine, *rewriteChatStub) {
+func installRewriteChatResolver(t *testing.T, chat *rewriteChatStub) *llmcache.Cache {
 	t.Helper()
-	engine := &wikiMapStoreEngine{rows: map[string]map[string]interface{}{}}
-	chat := &rewriteChatStub{content: "# Rewritten\n\nMerged by cache.\n"}
+	cache := llmcache.New(llmcache.NewMemoryBackend(), llmcache.WithTTL(time.Hour))
 	kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
-		return kccommon.Deps{Chat: chat, ModelContextLen: 8192, ModelMaxOutput: 1024}, nil
+		return kccommon.Deps{
+			Chat:            kccommon.WithLLMCache(chat, cache, kccommon.LLMCacheScope{TenantID: "tenant-1", ModelIdentity: "llm-1"}),
+			ModelContextLen: 8192, ModelMaxOutput: 1024,
+		}, nil
 	})
 	t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
-	return engine, chat
+	return cache
 }
 
 func rewriteMergePages() []kccommon.Product {
@@ -83,9 +87,10 @@ func rewriteMergePages() []kccommon.Product {
 	}
 }
 
-func TestMergeWikiProductsBySlugCachesPageRewrite(t *testing.T) {
-	engine, chat := rewriteMergeFixture(t)
-	consumer := &Consumer{docEngine: engine}
+func TestMergeWikiProductsBySlugReusesCachedRewriteResponse(t *testing.T) {
+	chat := &rewriteChatStub{content: "# Rewritten\n\nMerged by cache.\n"}
+	installRewriteChatResolver(t, chat)
+	consumer := &Consumer{}
 	merged, err := consumer.mergeWikiProductsBySlug(t.Context(), "tenant-1", "kb-1", rewriteMergePages())
 	if err != nil {
 		t.Fatalf("first mergeWikiProductsBySlug: %v", err)
@@ -93,55 +98,29 @@ func TestMergeWikiProductsBySlugCachesPageRewrite(t *testing.T) {
 	if chat.callCount() != 1 || len(merged) != 1 || !strings.Contains(merged[0].Content, "Merged by cache") {
 		t.Fatalf("first merge calls=%d content=%q", chat.callCount(), merged[0].Content)
 	}
-	cacheRows := 0
-	for _, row := range engine.rows {
-		if mapStoreString(row["type_kwd"]) == wikiRewriteResultCompileKWD {
-			cacheRows++
-		}
-	}
-	if cacheRows != 1 {
-		t.Fatalf("rewrite cache rows = %d, want 1", cacheRows)
-	}
-
-	cachedConsumer := &Consumer{docEngine: engine}
-	cachedChat := &rewriteChatStub{onCall: func() { t.Fatal("cached rewrite must not call the LLM again") }}
-	kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
-		return kccommon.Deps{Chat: cachedChat, ModelContextLen: 8192, ModelMaxOutput: 1024}, nil
-	})
-	second, err := cachedConsumer.mergeWikiProductsBySlug(t.Context(), "tenant-1", "kb-1", rewriteMergePages())
+	// A second identical merge must replay the cached raw LLM response. Make
+	// any new LLM call fail so a cache miss cannot silently pass.
+	chat.mu.Lock()
+	chat.err = errors.New("unexpected LLM call")
+	chat.mu.Unlock()
+	second, err := consumer.mergeWikiProductsBySlug(t.Context(), "tenant-1", "kb-1", rewriteMergePages())
 	if err != nil {
-		t.Fatalf("cached mergeWikiProductsBySlug: %v", err)
+		t.Fatalf("second mergeWikiProductsBySlug: %v", err)
 	}
-	if cachedChat.callCount() != 0 {
-		t.Fatalf("cached merge LLM calls = %d, want 0", cachedChat.callCount())
+	if chat.callCount() != 1 {
+		t.Fatalf("cached rewrite called LLM again; calls=%d want 1", chat.callCount())
 	}
 	if len(second) != 1 || second[0].Content != merged[0].Content {
-		t.Fatalf("cached merge content = %q, want %q", second[0].Content, merged[0].Content)
+		t.Fatalf("second content = %q, want %q", second[0].Content, merged[0].Content)
 	}
 }
 
-func TestMergeWikiProductsBySlugResumesRewriteAfterCancellation(t *testing.T) {
-	engine, chat := rewriteMergeFixture(t)
+func TestRewriteMergedWikiPagesPropagatesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	chat.onCall = cancel
-	chat.err = context.Canceled
-	consumer := &Consumer{docEngine: engine}
+	chat := &rewriteChatStub{onCall: cancel, err: context.Canceled}
+	installRewriteChatResolver(t, chat)
+	consumer := &Consumer{}
 	if _, err := consumer.mergeWikiProductsBySlug(ctx, "tenant-1", "kb-1", rewriteMergePages()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled merge error = %v, want context.Canceled", err)
-	}
-	if len(engine.inserted) != 0 {
-		t.Fatalf("cancelled rewrite cached %d rows, want 0", len(engine.inserted))
-	}
-
-	retryChat := &rewriteChatStub{content: "# Rewritten\n\nAfter retry.\n"}
-	kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
-		return kccommon.Deps{Chat: retryChat, ModelContextLen: 8192, ModelMaxOutput: 1024}, nil
-	})
-	merged, err := (&Consumer{docEngine: engine}).mergeWikiProductsBySlug(t.Context(), "tenant-1", "kb-1", rewriteMergePages())
-	if err != nil {
-		t.Fatalf("retry mergeWikiProductsBySlug: %v", err)
-	}
-	if retryChat.callCount() != 1 || len(merged) != 1 || !strings.Contains(merged[0].Content, "After retry") {
-		t.Fatalf("retry merge calls=%d content=%q", retryChat.callCount(), merged[0].Content)
 	}
 }

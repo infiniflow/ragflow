@@ -59,6 +59,9 @@ type ChatRequest struct {
 	// transient-error retries (GenJSON is such a caller). It is internal
 	// plumbing and is not part of the user-facing model request.
 	DisableRetry bool
+	// JSONArray marks callers whose JSON reply may be a top-level array
+	// (GenJSONOrArray). It is internal cache-validation plumbing.
+	JSONArray bool
 }
 
 // ChatSettings are caller-provided LLM overrides for every request in one

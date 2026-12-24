@@ -29,12 +29,14 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
+	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
@@ -69,6 +71,7 @@ import (
 var kcWiringDeps struct {
 	DB     *gorm.DB
 	Engine engine.DocEngine
+	KV     *kvrocks.Client
 }
 
 // InitKnowledgeCompilerDeps binds the relational handle and document engine used
@@ -77,9 +80,13 @@ var kcWiringDeps struct {
 // point passes the process-wide db and engine here instead of the wiring reading
 // kcWiringDeps.DB / kcWiringDeps.Engine directly. Call it once during server startup, before any
 // ingestion run.
-func InitKnowledgeCompilerDeps(db *gorm.DB, eng engine.DocEngine) {
+func InitKnowledgeCompilerDeps(db *gorm.DB, eng engine.DocEngine, kv ...*kvrocks.Client) {
 	kcWiringDeps.DB = db
 	kcWiringDeps.Engine = eng
+	kcWiringDeps.KV = nil
+	if len(kv) > 0 {
+		kcWiringDeps.KV = kv[0]
+	}
 }
 
 func init() {
@@ -953,10 +960,19 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 		mapStore := knowledge_compile.NewWikiMapVersionStoreWithVectorSizeResolver(kcWiringDeps.DB, kcWiringDeps.Engine, func(ctx context.Context) (int, error) {
 			return embedderVectorSize(ctx, embedder)
 		})
+		chatInvoker := kc.ChatInvoker(&kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB})
+		if kcWiringDeps.KV != nil {
+			if cache := llmcache.New(kcWiringDeps.KV); cache != nil {
+				chatInvoker = kc.WithLLMCache(chatInvoker, cache, kc.LLMCacheScope{
+					TenantID:      tenantID,
+					ModelIdentity: llmCacheModelIdentity(llmID, modelInfo),
+				})
+			}
+		}
 
 		return kc.Deps{
 			BatchSubmitter:  knowledge_compile.SubmitCompilerLLMJobs,
-			Chat:            &kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB},
+			Chat:            chatInvoker,
 			Embed:           embedder,
 			WikiPages:       &kcWikiPageStore{docEngine: kcWiringDeps.Engine},
 			WikiMapVersions: mapStore,
@@ -967,6 +983,14 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 			ModelMaxOutput:  llmMaxOutput,
 		}, nil
 	}
+}
+
+func llmCacheModelIdentity(llmID string, info *models.ModelInfo) string {
+	parts := []string{strings.TrimSpace(llmID)}
+	if info != nil {
+		parts = append(parts, strings.TrimSpace(info.ID), strings.TrimSpace(info.Name), strings.TrimSpace(info.ProviderName), strings.TrimSpace(info.InstanceName))
+	}
+	return strings.Join(parts, "|")
 }
 
 // kcChatInvoker adapts a factory-created ChatModel to the knowledge compiler.

@@ -20,9 +20,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -33,10 +35,9 @@ import (
 )
 
 const (
-	wikiMapExtractCompileKWD    = "wiki_map_extract"
-	wikiMapActiveCompileKWD     = "wiki_map_active"
-	wikiRewriteResultCompileKWD = "wiki_rewrite_result"
-	wikiMapStoreBatchSize       = 500
+	wikiMapExtractCompileKWD = "wiki_map_extract"
+	wikiMapActiveCompileKWD  = "wiki_map_active"
+	wikiMapStoreBatchSize    = 500
 )
 
 type wikiMapVersionStore struct {
@@ -101,96 +102,97 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	return err
 }
 
-func (s *wikiMapVersionStore) getCachedWikiResult(ctx context.Context, tenantID, datasetID, key, rowType, label string) ([]byte, bool, error) {
+// PruneWikiMapState removes MAP extract versions older than retention that are
+// not referenced by any active MAP snapshot of the dataset. Active snapshots
+// are current compile state and stay until they are replaced.
+func (s *wikiMapVersionStore) PruneWikiMapState(ctx context.Context, tenantID, datasetID string, retention time.Duration) (int, error) {
 	if s == nil || s.engine == nil {
-		return nil, false, fmt.Errorf("wiki %s DocStore is not initialized", label)
+		return 0, fmt.Errorf("wiki MAP version DocStore is not initialized")
 	}
-	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" || strings.TrimSpace(key) == "" {
-		return nil, false, nil
+	if retention <= 0 || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" {
+		return 0, nil
 	}
-	result, err := s.engine.Search(ctx, &types.SearchRequest{
-		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
+	indexName := fmt.Sprintf("ragflow_%s", tenantID)
+	activeKeys := make(map[string]struct{})
+	activeResult, err := s.engine.Search(ctx, &types.SearchRequest{
+		IndexNames:   []string{indexName},
 		KbIDs:        []string{datasetID},
-		Limit:        1,
+		Limit:        5000,
 		SelectFields: []string{"id", "compile_kwd", "type_kwd", "content_with_weight"},
 		Filter: map[string]interface{}{
-			"id":            []string{key},
-			"type_kwd":      rowType,
+			"type_kwd":      wikiMapActiveCompileKWD,
 			"available_int": 0,
 		},
 	})
 	if err != nil {
-		return nil, false, err
+		return 0, fmt.Errorf("prune wiki MAP state: load active state: %w", err)
 	}
-	if result == nil || len(result.Chunks) == 0 {
-		return nil, false, nil
+	if activeResult != nil {
+		for _, row := range activeResult.Chunks {
+			if types.CompilationRowType(row) != wikiMapActiveCompileKWD {
+				continue
+			}
+			payload := mapStoreString(row["content_with_weight"])
+			if payload == "" {
+				continue
+			}
+			var snapshot struct {
+				Chunks map[string]struct {
+					Key string `json:"key"`
+				} `json:"chunks"`
+			}
+			if err := json.Unmarshal([]byte(payload), &snapshot); err != nil {
+				continue
+			}
+			for _, chunk := range snapshot.Chunks {
+				if chunk.Key != "" {
+					activeKeys[chunk.Key] = struct{}{}
+				}
+			}
+		}
 	}
-	row := result.Chunks[0]
-	if types.CompilationRowType(row) != rowType {
-		return nil, false, nil
-	}
-	payload := mapStoreString(row["content_with_weight"])
-	if payload == "" {
-		return nil, false, nil
-	}
-	return []byte(payload), true, nil
-}
-
-func (s *wikiMapVersionStore) putCachedWikiResult(ctx context.Context, tenantID, datasetID, documentID, key, rowType, docPrefix, scopeKWD, label string, payload []byte) error {
-	if s == nil || s.engine == nil {
-		return fmt.Errorf("wiki %s DocStore is not initialized", label)
-	}
-	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" ||
-		strings.TrimSpace(documentID) == "" || strings.TrimSpace(key) == "" || len(payload) == 0 {
-		return fmt.Errorf("save Wiki %s: scope, key, and payload are required", label)
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if _, exists, err := s.getCachedWikiResult(ctx, tenantID, datasetID, key, rowType, label); err != nil {
-		return err
-	} else if exists {
-		return nil
-	}
-	if err := s.ensureInfinityChunkStore(ctx, tenantID, datasetID); err != nil {
-		return err
-	}
-	row := map[string]interface{}{
-		"id":                  key,
-		"doc_id":              docPrefix + documentID,
-		"kb_id":               datasetID,
-		"compile_kwd":         "wiki",
-		"type_kwd":            rowType,
-		"scope_kwd":           scopeKWD,
-		"source_doc_ids":      []string{documentID},
-		"content_with_weight": string(payload),
-		"available_int":       0,
-	}
-	_, err := s.engine.InsertChunks(ctx, []map[string]interface{}{row}, fmt.Sprintf("ragflow_%s", tenantID), datasetID, "")
+	cutoff := float64(time.Now().Add(-retention).Unix())
+	oldResult, err := s.engine.Search(ctx, &types.SearchRequest{
+		IndexNames:   []string{indexName},
+		KbIDs:        []string{datasetID},
+		Limit:        2000,
+		SelectFields: []string{"id", "compile_kwd", "type_kwd", "create_timestamp_flt"},
+		Filter: map[string]interface{}{
+			"type_kwd":      wikiMapExtractCompileKWD,
+			"available_int": 0,
+			"create_timestamp_flt": map[string]interface{}{
+				"gt": 0.0,
+				"lt": cutoff,
+			},
+		},
+	})
 	if err != nil {
-		return fmt.Errorf("save Wiki %s: %w", label, err)
+		return 0, fmt.Errorf("prune wiki MAP state: load old versions: %w", err)
 	}
-	return nil
-}
-
-// GetWikiRewriteResult reads one cached dataset-level wiki page rewrite LLM
-// response. The response is keyed by its prompt; callers apply post-processing.
-func (s *wikiMapVersionStore) GetWikiRewriteResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
-	return s.getCachedWikiResult(ctx, tenantID, datasetID, key, wikiRewriteResultCompileKWD, "rewrite cache")
-}
-
-// PutWikiRewriteResult stores one dataset-level wiki page rewrite LLM response.
-func (s *wikiMapVersionStore) PutWikiRewriteResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
-	return s.putCachedWikiResult(ctx, tenantID, datasetID, documentID, key,
-		wikiRewriteResultCompileKWD, "wiki_rewrite_cache:", "dataset", "Wiki rewrite result", payload)
-}
-
-func wikiLLMCacheKey(version string, parts ...string) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(version))
-	for _, part := range parts {
-		_, _ = fmt.Fprintf(h, "\x00%d:%s", len(part), part)
+	if oldResult == nil || len(oldResult.Chunks) == 0 {
+		return 0, nil
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	ids := make([]string, 0, len(oldResult.Chunks))
+	for _, row := range oldResult.Chunks {
+		if types.CompilationRowType(row) != wikiMapExtractCompileKWD {
+			continue
+		}
+		id := mapStoreString(row["id"])
+		if id == "" {
+			continue
+		}
+		if _, active := activeKeys[id]; active {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if _, err := s.engine.DeleteChunks(ctx, map[string]interface{}{"id": ids, "kb_id": datasetID}, indexName, datasetID); err != nil {
+		return 0, fmt.Errorf("prune wiki MAP state: delete versions: %w", err)
+	}
+	return len(ids), nil
 }
 
 // NewWikiMapVersionStoreWithVectorSizeResolver creates a Wiki MAP store that
@@ -365,17 +367,18 @@ func wikiMapVersionRow(version kccommon.WikiMapVersion) map[string]interface{} {
 		"id": version.Key,
 		// Keep immutable MAP history in a separate document namespace so source
 		// document deletion cannot remove a reusable chunk/hash version.
-		"doc_id":              wikiMapCacheDocID(version.DocumentID),
-		"kb_id":               version.DatasetID,
-		"compile_kwd":         "wiki",
-		"type_kwd":            wikiMapExtractCompileKWD,
-		"scope_kwd":           "doc",
-		"source_chunk_ids":    []string{version.ChunkID},
-		"source_doc_ids":      []string{version.DocumentID},
-		"chunk_hash_kwd":      version.ContentHash,
-		"input_hash_kwd":      wikiMapInputFingerprint(version),
-		"content_with_weight": string(version.Payload),
-		"available_int":       0,
+		"doc_id":               wikiMapCacheDocID(version.DocumentID),
+		"kb_id":                version.DatasetID,
+		"compile_kwd":          "wiki",
+		"type_kwd":             wikiMapExtractCompileKWD,
+		"scope_kwd":            "doc",
+		"source_chunk_ids":     []string{version.ChunkID},
+		"source_doc_ids":       []string{version.DocumentID},
+		"chunk_hash_kwd":       version.ContentHash,
+		"input_hash_kwd":       wikiMapInputFingerprint(version),
+		"content_with_weight":  string(version.Payload),
+		"create_timestamp_flt": float64(time.Now().Unix()),
+		"available_int":        0,
 	}
 }
 
