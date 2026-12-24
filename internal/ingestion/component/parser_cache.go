@@ -35,8 +35,14 @@ import (
 )
 
 const (
-	parserCacheSchemaVersion = "parser-output-v3"
+	parserCacheSchemaVersion = "parser-output-v5"
 	parserCacheImageMarker   = "_parser_cache_image"
+	// parserCacheImageRefPrefix marks an image the parser originally emitted
+	// through the run media cache. Preserving that representation on a cache hit
+	// keeps media-backed chunk identities and downstream cache keys stable.
+	parserCacheImageRefPrefix = "ref:"
+	// parserCacheImageRawPrefix marks a bare base64 inline image (no data: URI).
+	parserCacheImageRawPrefix = "raw:"
 )
 
 type parserCacheVisionConfig struct {
@@ -165,7 +171,7 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 		fileTypeStr = string(fileType)
 	}
 	payload := parserCachePayload{
-		Version:  3,
+		Version:  5,
 		FileType: fileTypeStr,
 		Warnings: append([]string(nil), warnings...),
 	}
@@ -190,6 +196,7 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 				data                 []byte
 				format, mime, digest string
 				size                 int64
+				markerValue          string
 			)
 			if ref != nil {
 				resolved, _, err := ResolveMediaRef(ctx, item)
@@ -201,6 +208,7 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 				mime = ref.MIME
 				digest = ref.SHA256
 				size = ref.Size
+				markerValue = parserCacheImageRefPrefix
 			} else {
 				decoded, detectedMIME, err := decodeParserCacheImage(imagePayload)
 				if err != nil {
@@ -210,6 +218,11 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 				mime = detectedMIME
 				format = fileTypeStr
 				digest = parserCacheImageDigest(data)
+				if isInlineDataURIPayload(imagePayload) {
+					markerValue = ""
+				} else {
+					markerValue = parserCacheImageRawPrefix
+				}
 			}
 			if len(data) == 0 {
 				return nil, fmt.Errorf("parser cache: empty image bytes")
@@ -250,12 +263,29 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 			}
 			delete(item, "image")
 			delete(item, "media_ref")
-			item[parserCacheImageMarker] = digest
+			item[parserCacheImageMarker] = markerValue + digest
 		}
 		encodedItems = append(encodedItems, item)
 	}
 	payload.JSON = encodedItems
 	return json.Marshal(payload)
+}
+
+func isInlineDataURIPayload(payload string) bool {
+	payload = strings.TrimSpace(payload)
+	return strings.HasPrefix(strings.ToLower(payload), "data:") ||
+		strings.Contains(strings.ToLower(payload), ";base64,")
+}
+
+func parserCacheImageMarkerKind(marker string) (kind, digest string) {
+	switch {
+	case strings.HasPrefix(marker, parserCacheImageRefPrefix):
+		return "ref", strings.TrimPrefix(marker, parserCacheImageRefPrefix)
+	case strings.HasPrefix(marker, parserCacheImageRawPrefix):
+		return "raw", strings.TrimPrefix(marker, parserCacheImageRawPrefix)
+	default:
+		return "inline", marker
+	}
 }
 
 func parserCacheImageDigest(data []byte) string {
@@ -354,7 +384,7 @@ func decodeParserCachePayload(
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, false
 	}
-	if payload.Version != 3 || payload.FileType == "" || payload.JSON == nil {
+	if payload.Version != 5 || payload.FileType == "" || payload.JSON == nil {
 		return nil, nil, false
 	}
 	items := make([]map[string]any, 0, len(payload.JSON))
@@ -363,7 +393,8 @@ func decodeParserCachePayload(
 			continue
 		}
 		item := copyStringAnyMap(source)
-		if digest, ok := item[parserCacheImageMarker].(string); ok {
+		if marker, ok := item[parserCacheImageMarker].(string); ok {
+			kind, digest := parserCacheImageMarkerKind(marker)
 			if digest == "" || cacheStore == nil {
 				return nil, nil, false
 			}
@@ -390,9 +421,29 @@ func decodeParserCachePayload(
 			if mime == "" {
 				mime = "application/octet-stream"
 			}
+			format := image.Format
+			if format == "" {
+				format = "parser"
+			}
 			delete(item, parserCacheImageMarker)
+			delete(item, "image")
 			delete(item, "media_ref")
-			item["image"] = encodeMediaDataURI(mime, data)
+			restoredRef := false
+			if kind == "ref" {
+				if cache := media.CacheFromContext(ctx); cache != nil {
+					if ref, err := cache.Put(ctx, format, mime, data); err == nil {
+						item["media_ref"] = &ref
+						restoredRef = true
+					}
+				}
+			}
+			if !restoredRef {
+				if kind == "raw" {
+					item["image"] = base64.StdEncoding.EncodeToString(data)
+				} else {
+					item["image"] = encodeMediaDataURI(mime, data)
+				}
+			}
 		}
 		items = append(items, item)
 	}

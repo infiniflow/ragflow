@@ -56,7 +56,7 @@ func TestParserComponentInvokeUsesCachedOutput(t *testing.T) {
 	// Replace the cached value with a sentinel: a cache hit must return it
 	// without invoking the parser again.
 	for key := range store.data {
-		store.data[key] = `{"version":3,"file_type":"txt","json":[{"text":"cached text","doc_type_kwd":"text"}]}`
+		store.data[key] = `{"version":5,"file_type":"txt","json":[{"text":"cached text","doc_type_kwd":"text"}]}`
 	}
 	out, err = component.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -161,14 +161,28 @@ func TestParserCachePayloadStoresImagesInChunkCache(t *testing.T) {
 }
 
 type parserCacheMediaStub struct {
-	data []byte
+	data      []byte
+	puts      int
+	putFormat string
+	putMIME   string
 }
 
-func (s parserCacheMediaStub) Put(context.Context, string, string, []byte) (entity.MediaRef, error) {
-	return entity.MediaRef{}, nil
+func (s *parserCacheMediaStub) Put(_ context.Context, format, mime string, data []byte) (entity.MediaRef, error) {
+	s.puts++
+	s.putFormat = format
+	s.putMIME = mime
+	sum := sha256.Sum256(data)
+	return entity.MediaRef{
+		Format: format,
+		Kind:   entity.MediaKindKV,
+		Scope:  "new-task-scope",
+		SHA256: hex.EncodeToString(sum[:]),
+		MIME:   mime,
+		Size:   int64(len(data)),
+	}, nil
 }
 
-func (s parserCacheMediaStub) Get(context.Context, entity.MediaRef) ([]byte, error) {
+func (s *parserCacheMediaStub) Get(context.Context, entity.MediaRef) ([]byte, error) {
 	return append([]byte(nil), s.data...), nil
 }
 
@@ -189,22 +203,51 @@ func TestParserCachePayloadRehydratesMediaRefImage(t *testing.T) {
 		"file_type": "html",
 		"json":      []parser.DocItem{parser.ImageItem{Text: "alt", Media: ref}},
 	}
-	ctx := media.WithCache(t.Context(), parserCacheMediaStub{data: imageBytes})
+	mediaCache := &parserCacheMediaStub{data: imageBytes}
+	ctx := media.WithCache(t.Context(), mediaCache)
 	payload, err := encodeParserCachePayload(ctx, store, "cache-key-2", utility.FileType("html"), out, nil)
+	if err != nil {
+		t.Fatalf("encodeParserCachePayload: %v", err)
+	}
+	restored, _, ok := decodeParserCachePayload(ctx, store, payload, "a.html", "English", "doc-1", "", "")
+	if !ok {
+		t.Fatal("decodeParserCachePayload rejected media_ref image payload")
+	}
+	mapped := restored["json"].([]parser.DocItem)[0].ToMap()
+	if _, has := mapped["image"]; has {
+		t.Fatal("media_ref image was restored as inline image, changing chunk identity")
+	}
+	restoredRef := entity.MediaRefFromAny(mapped["media_ref"])
+	if restoredRef == nil || restoredRef.Scope != "new-task-scope" || restoredRef.SHA256 != digest || restoredRef.Format != "html" || restoredRef.MIME != "image/png" {
+		t.Fatalf("restored media_ref = %#v, want re-materialized run-scoped reference", mapped["media_ref"])
+	}
+	if mediaCache.puts != 1 || mediaCache.putFormat != "html" || mediaCache.putMIME != "image/png" {
+		t.Fatalf("media cache put = %d (%q/%q), want one html image/png put", mediaCache.puts, mediaCache.putFormat, mediaCache.putMIME)
+	}
+}
+
+func TestParserCachePayloadPreservesBareInlineImageRepresentation(t *testing.T) {
+	store := newMemCacheStore()
+	imageBytes := []byte("bare-base64-image")
+	bare := base64.StdEncoding.EncodeToString(imageBytes)
+	out := map[string]any{
+		"file_type": "html",
+		"json": []parser.DocItem{parser.ImageItem{
+			Text:  "caption",
+			Image: bare,
+		}},
+	}
+	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-bare", utility.FileType("html"), out, nil)
 	if err != nil {
 		t.Fatalf("encodeParserCachePayload: %v", err)
 	}
 	restored, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", "")
 	if !ok {
-		t.Fatal("decodeParserCachePayload rejected media_ref image payload")
+		t.Fatal("decodeParserCachePayload rejected bare inline image payload")
 	}
 	mapped := restored["json"].([]parser.DocItem)[0].ToMap()
-	got, _ := mapped["image"].(string)
-	if !strings.HasPrefix(got, "data:image/png;base64,") {
-		t.Fatalf("restored image = %q, want inline data URI", got)
-	}
-	if _, has := mapped["media_ref"]; has {
-		t.Fatal("restored item kept old task-scoped media_ref")
+	if got, _ := mapped["image"].(string); got != bare {
+		t.Fatalf("restored bare inline image = %q, want %q", got, bare)
 	}
 }
 

@@ -31,6 +31,7 @@ import (
 type memoryWikiMapVersionStore struct {
 	mu       sync.Mutex
 	payloads map[string][]byte
+	chunkIDs map[string]string
 }
 
 func (s *memoryWikiMapVersionStore) GetWikiMapVersions(_ context.Context, _, _ string, keys []string) (map[string][]byte, error) {
@@ -51,12 +52,28 @@ func (s *memoryWikiMapVersionStore) PutWikiMapVersions(_ context.Context, versio
 	if s.payloads == nil {
 		s.payloads = map[string][]byte{}
 	}
+	if s.chunkIDs == nil {
+		s.chunkIDs = map[string]string{}
+	}
 	for _, version := range versions {
 		if _, exists := s.payloads[version.Key]; !exists {
 			s.payloads[version.Key] = append([]byte(nil), version.Payload...)
+			s.chunkIDs[version.Key] = version.ChunkID
 		}
 	}
 	return nil
+}
+
+func (s *memoryWikiMapVersionStore) countChunkVersions() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for key := range s.payloads {
+		if id := s.chunkIDs[key]; id != "" && !strings.Contains(id, ":") {
+			n++
+		}
+	}
+	return n
 }
 
 type countingWikiMapChat struct {
@@ -446,8 +463,8 @@ func TestRunWithVersionedMapStoreStillBuildsDocumentPages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	if len(store.payloads) != 1 {
-		t.Fatalf("stored MAP versions = %d, want 1", len(store.payloads))
+	if got := store.countChunkVersions(); got != 1 {
+		t.Fatalf("stored MAP versions = %d, want 1", got)
 	}
 	if len(out.Products) == 0 {
 		t.Fatal("Run() returned no document Wiki pages")
@@ -513,5 +530,171 @@ func TestWikiMapFingerprintPreservesGlobalLanguage(t *testing.T) {
 	}
 	if fingerprints["Chinese"] == fingerprints["zh"] {
 		t.Fatal("distinct global rules share a MAP cache identity")
+	}
+}
+
+type countingPlanChat struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *countingPlanChat) Chat(ctx context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	return batchPlanChatStub{}.Chat(ctx, req)
+}
+
+func (c *countingPlanChat) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func TestRunPlanReusesCompletedBatchesAfterInterruption(t *testing.T) {
+	store := &memoryWikiMapVersionStore{payloads: map[string][]byte{}}
+	chat := &countingPlanChat{}
+	newPipeline := func(submit common.BatchSubmitter) *wikiPipeline {
+		return &wikiPipeline{
+			ctx: t.Context(),
+			param: func() common.Param {
+				param := topicModeParam()
+				param.TemplateID = "tpl-topic"
+				param.Language = "English"
+				return param
+			}(),
+			deps: common.Deps{
+				Chat:            chat,
+				Embed:           topicOrderEmbedStub{},
+				BatchSubmitter:  submit,
+				WikiMapVersions: store,
+			},
+			reduced: wikiExtract{Entities: []wikiEntity{
+				{Name: "Alpha"}, {Name: "Beta"}, {Name: "Gamma"},
+			}},
+			docID: "doc-1", tenantID: "tenant-1", datasetID: "kb-1", llmID: "llm-1",
+		}
+	}
+	interrupted := func(_ context.Context, jobs []func() error) error {
+		if len(jobs) < 2 {
+			return fmt.Errorf("jobs = %d, want multiple PLAN batches", len(jobs))
+		}
+		if err := jobs[0](); err != nil {
+			return err
+		}
+		return errors.New("interrupted after first plan batch")
+	}
+	if _, err := newPipeline(interrupted).runPlan(); err == nil {
+		t.Fatal("runPlan() succeeded despite interrupted batch")
+	}
+	if got := chat.callCount(); got != 1 {
+		t.Fatalf("first run PLAN calls = %d, want 1", got)
+	}
+	if got := len(store.payloads); got != 1 {
+		t.Fatalf("cached PLAN payloads = %d, want 1", got)
+	}
+
+	serial := func(_ context.Context, jobs []func() error) error {
+		for _, job := range jobs {
+			if err := job(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	retry := newPipeline(serial)
+	plan, err := retry.runPlan()
+	if err != nil {
+		t.Fatalf("retry runPlan() error = %v", err)
+	}
+	if got := chat.callCount(); got != 3 {
+		t.Fatalf("retry PLAN calls = %d, want 3 total (cached batch skipped)", got)
+	}
+	if len(plan.Pages) != 3 {
+		t.Fatalf("plan pages = %d, want 3", len(plan.Pages))
+	}
+	for i, want := range []string{"Alpha", "Beta", "Gamma"} {
+		if plan.Pages[i].Title != want {
+			t.Fatalf("retry plan pages[%d].Title = %q, want %q", i, plan.Pages[i].Title, want)
+		}
+	}
+
+	cached := newPipeline(serial)
+	again, err := cached.runPlan()
+	if err != nil {
+		t.Fatalf("fully cached runPlan() error = %v", err)
+	}
+	if got := chat.callCount(); got != 3 {
+		t.Fatalf("fully cached PLAN calls = %d, want 3 total", got)
+	}
+	if len(again.Pages) != len(plan.Pages) {
+		t.Fatalf("fully cached plan pages = %d, want %d", len(again.Pages), len(plan.Pages))
+	}
+	for i := range plan.Pages {
+		if again.Pages[i].Slug != plan.Pages[i].Slug || again.Pages[i].Title != plan.Pages[i].Title {
+			t.Fatalf("cached plan page[%d] = %#v, want %#v", i, again.Pages[i], plan.Pages[i])
+		}
+	}
+}
+
+func TestResolveMaybePlanPageUsesCachedDecision(t *testing.T) {
+	store := &memoryWikiMapVersionStore{payloads: map[string][]byte{}}
+	const response = `{"action":"UPDATE","slug":"entity/existing","topic":"Existing Topic","entity_names":["Alpha Prime"]}`
+	calls := 0
+	newPipeline := func(chat common.ChatInvoker) *wikiPipeline {
+		return &wikiPipeline{
+			ctx:       t.Context(),
+			tenantID:  "t1",
+			datasetID: "kb1",
+			docID:     "doc-1",
+			llmID:     "llm1",
+			param:     common.Param{TemplateID: "tpl-1", Language: "English"},
+			deps: common.Deps{
+				Chat:            chat,
+				WikiMapVersions: store,
+			},
+		}
+	}
+	page := wikiPlanPage{
+		Slug:        "entity/new-alpha",
+		Title:       "Alpha",
+		PageType:    "entity",
+		Topic:       "Alpha",
+		EntityNames: []string{"Alpha Prime"},
+	}
+	candidates := []common.WikiPageCandidate{{
+		Slug:  "entity/existing",
+		Title: "Existing",
+		Score: 0.81,
+	}}
+	firstChat := chatFunc(func(context.Context, common.ChatRequest) (*common.ChatResponse, error) {
+		calls++
+		return &common.ChatResponse{Content: response}, nil
+	})
+	got, err := newPipeline(firstChat).resolveMaybePlanPage(page, append([]common.WikiPageCandidate(nil), candidates...))
+	if err != nil {
+		t.Fatalf("first resolveMaybePlanPage: %v", err)
+	}
+	if calls != 1 || got == nil || got.Slug != "entity/existing" {
+		t.Fatalf("first decision = %#v (calls=%d), want entity/existing", got, calls)
+	}
+	if got.RoutedTopic != "Existing Topic" || len(got.RoutedEntityNames) != 1 || got.RoutedEntityNames[0] != "Alpha Prime" {
+		t.Fatalf("first routed decision = %#v", got)
+	}
+
+	secondChat := chatFunc(func(context.Context, common.ChatRequest) (*common.ChatResponse, error) {
+		t.Fatal("cached from the first run")
+		return nil, nil
+	})
+	again, err := newPipeline(secondChat).resolveMaybePlanPage(page, append([]common.WikiPageCandidate(nil), candidates...))
+	if err != nil {
+		t.Fatalf("cached resolveMaybePlanPage: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("LLM calls after cache hit = %d, want 1", calls)
+	}
+	if again == nil || again.Slug != got.Slug || again.RoutedTopic != got.RoutedTopic ||
+		len(again.RoutedEntityNames) != len(got.RoutedEntityNames) || again.RoutedEntityNames[0] != got.RoutedEntityNames[0] {
+		t.Fatalf("cached decision = %#v, want %#v", again, got)
 	}
 }

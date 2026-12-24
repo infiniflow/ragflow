@@ -179,15 +179,34 @@ func TestShouldReportRefineProgress(t *testing.T) {
 }
 
 type memoryRefineCacheStore struct {
-	mu      sync.Mutex
-	results map[string][]byte
+	mu       sync.Mutex
+	results  map[string][]byte
+	payloads map[string][]byte
 }
 
-func (s *memoryRefineCacheStore) GetWikiMapVersions(context.Context, string, string, []string) (map[string][]byte, error) {
-	return map[string][]byte{}, nil
+func (s *memoryRefineCacheStore) GetWikiMapVersions(_ context.Context, _, _ string, keys []string) (map[string][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		if payload, ok := s.payloads[key]; ok {
+			out[key] = append([]byte(nil), payload...)
+		}
+	}
+	return out, nil
 }
 
-func (s *memoryRefineCacheStore) PutWikiMapVersions(context.Context, []common.WikiMapVersion) error {
+func (s *memoryRefineCacheStore) PutWikiMapVersions(_ context.Context, versions []common.WikiMapVersion) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.payloads == nil {
+		s.payloads = map[string][]byte{}
+	}
+	for _, version := range versions {
+		if _, exists := s.payloads[version.Key]; !exists {
+			s.payloads[version.Key] = append([]byte(nil), version.Payload...)
+		}
+	}
 	return nil
 }
 
@@ -655,5 +674,98 @@ func TestRunRefinePage_TruncatesOversizedSingleSourceChunk(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "[…truncated]") {
 		t.Fatalf("expected truncated source marker in prompt: %q", prompt)
+	}
+}
+
+func TestRunRefinePageCacheKeyIncludesTemplatePrompt(t *testing.T) {
+	store := &memoryRefineCacheStore{results: map[string][]byte{}}
+	calls := 0
+	newPipeline := func(instruction string) *wikiPipeline {
+		p := refinePipeline()
+		p.deps.WikiMapVersions = store
+		p.deps.Chat = chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+			calls++
+			if strings.Contains(req.SystemPrompt, "RULE-B") {
+				return &common.ChatResponse{Content: "# Alpha\n\nRule B output.\n"}, nil
+			}
+			return &common.ChatResponse{Content: "# Alpha\n\nRule A output.\n"}, nil
+		})
+		p.param.TemplateID = "tpl-1"
+		p.param.TemplateConfig = map[string]any{"instruction": instruction}
+		return p
+	}
+	first, err := refineTestPage(newPipeline("RULE-A"))
+	if err != nil {
+		t.Fatalf("first refine: %v", err)
+	}
+	second, err := refineTestPage(newPipeline("RULE-B"))
+	if err != nil {
+		t.Fatalf("second refine: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("writer calls = %d, want 2 (changed template prompt must miss the cache)", calls)
+	}
+	if first.Content == second.Content {
+		t.Fatalf("second page reused the first template prompt output: %q", second.Content)
+	}
+}
+
+func TestRunRefinePageResumesCompletedRoundAfterInterruption(t *testing.T) {
+	store := &memoryRefineCacheStore{results: map[string][]byte{}, payloads: map[string][]byte{}}
+	chunks := []common.Chunk{
+		{ID: "c1", Text: strings.Repeat("alpha ", 1000), Meta: map[string]any{"doc_id": "doc-1"}},
+		{ID: "c2", Text: strings.Repeat("beta ", 1200), Meta: map[string]any{"doc_id": "doc-1"}},
+	}
+	newPipeline := func(chat common.ChatInvoker) *wikiPipeline {
+		p := refinePipeline()
+		p.deps.WikiMapVersions = store
+		p.deps.Chat = chat
+		p.deps.Tokenizer = refineByteTokenizer{}
+		p.deps.ModelContextLen = 9000
+		p.deps.ModelMaxOutput = 500
+		p.inputs.Chunks = chunks
+		p.reduced = wikiExtract{
+			Entities: []wikiEntity{{Name: "Alpha", SourceChunkIDs: []string{"c1", "c2"}}},
+			Claims: []wikiClaim{
+				{Statement: "Alpha exists in one", Subject: "Alpha", SourceChunkIDs: []string{"c1"}},
+				{Statement: "Alpha exists in two", Subject: "Alpha", SourceChunkIDs: []string{"c2"}},
+			},
+		}
+		return p
+	}
+	firstCalls := 0
+	firstChat := chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
+		firstCalls++
+		if firstCalls == 2 {
+			return nil, errors.New("interrupted mid-page")
+		}
+		return &common.ChatResponse{Content: "# Alpha\n\nFirst round draft.\n"}, nil
+	})
+	if _, err := refineTestPage(newPipeline(firstChat)); err == nil {
+		t.Fatal("batched refine succeeded despite second-round interruption")
+	}
+	if firstCalls != 2 {
+		t.Fatalf("first run calls = %d, want 2 batched rounds attempted", firstCalls)
+	}
+
+	retryCalls := 0
+	var retryPrompt string
+	retryChat := chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+		retryCalls++
+		retryPrompt = req.UserPrompt
+		return &common.ChatResponse{Content: "# Alpha\n\nSecond round draft.\n"}, nil
+	})
+	result, err := refineTestPage(newPipeline(retryChat))
+	if err != nil {
+		t.Fatalf("retry refine: %v", err)
+	}
+	if retryCalls != 1 {
+		t.Fatalf("retry writer calls = %d, want 1 (completed round reused from cache)", retryCalls)
+	}
+	if !strings.Contains(retryPrompt, "First round draft.") {
+		t.Fatalf("retry prompt lost the cached first-round draft: %q", retryPrompt)
+	}
+	if !strings.Contains(result.Content, "Second round draft.") {
+		t.Fatalf("retry content = %q, want final round draft", result.Content)
 	}
 }
