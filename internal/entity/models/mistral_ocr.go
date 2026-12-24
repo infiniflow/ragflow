@@ -190,10 +190,10 @@ func (m *MistralModel) OCRFile(ctx context.Context, modelName *string, content [
 	return result.fileResponse()
 }
 
-// mistralOCRCredentials returns apiConfig with the bare Mistral key. Instances
-// created by Python's "Mistral OCR" factory store a JSON api_key:
+// mistralOCRCredentials returns apiConfig with the bare Mistral key. Legacy
+// "Mistral OCR" instances store a JSON api_key:
 // {"MISTRAL_OCR_API_KEY", "MISTRAL_OCR_BASE_URL", ...} when provisioned from
-// the environment, or {"api_key", "mistral_ocr_base_url", ...} from its form.
+// the environment, or {"api_key", "mistral_ocr_base_url", ...} from the UI form.
 // The key is read from it, and its base URL is used when the instance has none.
 func mistralOCRCredentials(apiConfig *APIConfig) *APIConfig {
 	if apiConfig == nil || apiConfig.ApiKey == nil {
@@ -419,4 +419,11 @@ func (p mistralOCRPage) resolvedMarkdown(tables map[string]string) string {
 		return link
 	})
 	return strings.TrimSpace(mistralOCRBlankLines.ReplaceAllString(md, "\n\n"))
+}
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver: a credential
+// endpoint wins; a bare key falls back to the catalog URL map.
+func (m *MistralModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	resolved := mistralOCRCredentials(apiConfig)
+	return m.baseModel.GetBaseURL(resolved)
 }

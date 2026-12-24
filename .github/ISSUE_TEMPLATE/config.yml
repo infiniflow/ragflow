@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://ragflow.io/docs/dev/
+    about: Installation, configuration and usage answers before filing an issue.
+  - name: Questions and proposals
+    url: https://github.com/infiniflow/ragflow/discussions
+    about: Ask how to use RAGFlow, or discuss an idea before it becomes an issue.

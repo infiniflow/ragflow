@@ -52,9 +52,9 @@ const codeExecToolDescription = "This tool has a sandbox that can execute code w
 	"Example: `plt.savefig('artifacts/chart.png', dpi=150, bbox_inches='tight')`. " +
 	"Supported artifact file types: .png, .jpg, .jpeg, .svg, .pdf, .csv, .json, .html."
 
-// codeExecArgs is the JSON shape the model sends in. The Python
-// tool accepts "lang" + "script"; we also accept "code" as a
-// synonym since some DSLs and tests use that spelling.
+// codeExecArgs is the JSON shape the model sends in. It accepts
+// "lang" + "script", plus "code" as a synonym since some DSLs and
+// tests use that spelling.
 type codeExecArgs struct {
 	Language string         `json:"language,omitempty" schema:"-"`
 	Lang     string         `json:"lang,omitempty" doc:"The programming language of this piece of code." enum:"python,javascript" required:"true"`
@@ -63,19 +63,17 @@ type codeExecArgs struct {
 	Args     map[string]any `json:"arguments,omitempty" schema:"-"`
 	// Timeout is the per-execution wall-clock budget in seconds. 0
 	// (the default) defers to the sandbox provider's own default
-	// (typically 30s). Mirrors Python's
-	// `code_exec.py:358 timeout_seconds = int(os.environ.get(...))`
-	// but the value flows per-call rather than per-process, which
+	// (typically 30s). Passing it per-call rather than per-process
 	// lets the model dial up/down for known-fast vs. known-slow
 	// scripts.
 	Timeout int `json:"timeout,omitempty" schema:"-"`
 }
 
-// codeExecResult is the JSON envelope returned to the model. The output
-// shape mirrors the Python tool's `content` / `_ERROR` / `actual_type`
-// fields so downstream nodes can pattern-match unchanged. Artifacts and
-// Attachments are surfaced for the model and downstream component
-// consumption (e.g. Message component's artifact Markdown formatter).
+// codeExecResult is the JSON envelope returned to the model, carrying
+// `content` / `_ERROR` / `actual_type` fields so downstream nodes can
+// pattern-match uniformly. Artifacts and Attachments are surfaced for
+// the model and downstream component consumption (e.g. Message
+// component's artifact Markdown formatter).
 type codeExecResult struct {
 	Content     string           `json:"content,omitempty"`
 	ActualType  string           `json:"actual_type,omitempty"`
@@ -161,14 +159,13 @@ func (c *CodeExecTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 }
 
 // codeExecResultJSON serializes a SandboxResponse into the envelope
-// the eino tool contract returns. Field mapping mirrors the Python
-// tool's `code_exec.py:385-490` `_process_execution_result`:
+// the eino tool contract returns:
 //
 //   - Stdout / Stderr / ExitCode: stream directly through.
 //   - Returned → Content (the model's natural "what did main() give
 //     us back" field).
-//   - StructuredResult["actual_type"] → ActualType (Python
-//     `infer_actual_type` surface for downstream Message component).
+//   - StructuredResult["actual_type"] → ActualType (surface for
+//     downstream Message component).
 //   - Metadata["artifacts"] → Artifacts, published to the sandbox
 //     artifact bucket and exposed as `_ARTIFACTS` references
 //     ({name, url, mime_type, size}); the blob payload stays out of
@@ -179,8 +176,7 @@ func (c *CodeExecTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 //
 // Artifacts / Attachments with the wrong element type (anything
 // other than map[string]any) are silently dropped with a log
-// warning. This matches the Python tool's "skip on shape mismatch"
-// semantics — better to lose one artifact than to abort the run.
+// warning — better to lose one artifact than to abort the run.
 func codeExecResultJSON(ctx context.Context, r *SandboxResponse) (string, error) {
 	if r == nil {
 		return codeExecStubResult("empty response"), nil

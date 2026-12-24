@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -54,7 +70,7 @@ func newFakeSessionStore() *fakeSessionStore {
 	}
 }
 
-func (f *fakeSessionStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error) {
+func (f *fakeSessionStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
 	if f.getByIDErr != nil {
 		return nil, f.getByIDErr
 	}
@@ -66,7 +82,7 @@ func (f *fakeSessionStore) GetByID(ctx context.Context, db *gorm.DB, id string, 
 	return &clone, nil
 }
 
-func (f *fakeSessionStore) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error) {
+func (f *fakeSessionStore) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
 	s, err := f.GetByID(ctx, db, sessionID)
 	if err != nil {
 		return nil, err
@@ -156,7 +172,7 @@ func (f *fakeSessionStore) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 	return nil
 }
 
-func (f *fakeSessionStore) ListByResourceIDs(_ context.Context, _ *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, _ []dao.OrderTerm, _, pageSize int, _ ...dao.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
+func (f *fakeSessionStore) ListByResourceIDs(_ context.Context, _ *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, _ []dao.OrderTerm, _, pageSize int, _ ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
 	allowedIDs := make(map[string]struct{}, len(sessionIDs))
 	for _, id := range sessionIDs {
 		allowedIDs[id] = struct{}{}
@@ -430,7 +446,7 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 						}
 					}
 				}
-				payload, code, err := svc.GetSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
+				payload, code, err := svc.GetSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", entity.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
 				if err != nil || code != common.CodeSuccess {
 					t.Fatalf("GetSession: code=%v err=%v", code, err)
 				}
@@ -631,14 +647,14 @@ func TestListChatSessions_Success(t *testing.T) {
 	store.dialogExists["tenant-1|chat-1"] = true
 
 	svc := &ChatSessionService{
-		chatSessionDAO:    dao.NewChatSessionDAO(),
+		chatSessionDAO:    NewChatSessionHistoryStore(),
 		permissionChecker: store,
 		pipeline:          &fakePipeline{},
 	}
 
 	ctx := permission.WithIdentity(t.Context(), "tenant-1", "tenant-1")
 	terms := []dao.OrderTerm{{Column: "create_time", Desc: true}}
-	resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 30, entity.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -651,7 +667,7 @@ func TestListChatSessions_Success(t *testing.T) {
 		}
 	}
 	for page, wantCount := range map[int]int{4: 10, 5: 1, 6: 0} {
-		resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, page, 10, dao.ConversationHistoryOptions{NoHistory: true})
+		resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, page, 10, entity.ConversationHistoryOptions{NoHistory: true})
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -659,11 +675,11 @@ func TestListChatSessions_Success(t *testing.T) {
 			t.Fatalf("page %d: got total=%d and %d sessions, want total=41 and %d sessions", page, resp.Total, len(resp.Sessions), wantCount)
 		}
 	}
-	resp, err = svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 0, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err = svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 0, entity.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || resp.Total != 41 || len(resp.Sessions) != 0 {
 		t.Fatalf("zero page size: got response=%+v err=%v, want total=41 and no sessions", resp, err)
 	}
-	resp, err = svc.ListChatSessions(ctx, "chat-1", "session-01", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err = svc.ListChatSessions(ctx, "chat-1", "session-01", "", "", terms, 1, 30, entity.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || resp.Total != 1 || len(resp.Sessions) != 1 {
 		t.Fatalf("ID filter: got response=%+v err=%v, want total=1 and one session", resp, err)
 	}
@@ -709,7 +725,7 @@ func TestGetSession_Success(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	resp, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
+	resp, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", entity.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -928,7 +944,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 	if _, ok := resp.Messages[2]["reference"]; ok {
 		t.Fatalf("delete response contains reference: %#v", resp.Messages[2])
 	}
-	resp, code, err = svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true})
+	resp, code, err = svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("GetSession: code=%v err=%v", code, err)
 	}
@@ -1532,32 +1548,6 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	}
 }
 
-func TestStructureAnswerWithConv_ParsesArrayMessages(t *testing.T) {
-	session := &entity.ChatSession{
-		ID:      "session-1",
-		Message: json.RawMessage(`[{"role":"assistant","content":"Welcome!"}]`),
-	}
-	svc := &ChatSessionService{}
-
-	ans := svc.structureAnswerWithConv(session, map[string]interface{}{
-		"answer":    "Final answer",
-		"reference": map[string]interface{}{"chunks": []interface{}{}},
-		"final":     true,
-	}, "msg-1", "session-1", []interface{}{map[string]interface{}{"chunks": []interface{}{}, "doc_aggs": []interface{}{}}})
-
-	if ans["id"] != "msg-1" || ans["session_id"] != "session-1" {
-		t.Fatalf("ans=%#v", ans)
-	}
-
-	got := parseMessages(session.Message)
-	if len(got) != 1 {
-		t.Fatalf("stored messages=%#v", got)
-	}
-	if got[0]["role"] != "assistant" || got[0]["content"] != "Final answer" || got[0]["id"] != "msg-1" {
-		t.Fatalf("stored assistant message=%#v", got[0])
-	}
-}
-
 func TestParseMessages_LegacyWrappedObject(t *testing.T) {
 	got := parseMessages(json.RawMessage(`{"messages":[{"role":"assistant","content":"legacy"}]}`))
 	if !reflect.DeepEqual(got, []map[string]interface{}{{"role": "assistant", "content": "legacy"}}) {
@@ -1567,7 +1557,7 @@ func TestParseMessages_LegacyWrappedObject(t *testing.T) {
 
 func TestBuildSessionPayload_EmptyCollectionsEncodeAsEmptyArrays(t *testing.T) {
 	svc := &ChatSessionService{}
-	payload := svc.buildSessionPayload(&entity.ChatSession{
+	payload := svc.buildSessionPayload(t.Context(), &entity.ChatSession{
 		ID:       "session-1",
 		DialogID: "chat-1",
 		Message:  nil,
@@ -1824,10 +1814,21 @@ func drainResults(events []AsyncChatResult) <-chan AsyncChatResult {
 	return ch
 }
 
+func collectTestAnswer(t *testing.T, results <-chan AsyncChatResult) map[string]any {
+	t.Helper()
+	writer := &completionWriter{ctx: t.Context()}
+	svc := ChatSessionService{pipeline: &fakePipeline{resultChan: results}}
+	answer, err := svc.runCompletion(writer, &entity.Chat{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
 func TestAccumulateNonStreamAnswer_MetadataFromFinalEventOnly(t *testing.T) {
 	// Intermediate events carry conflicting metadata; the response must
 	// reflect only the final event's values.
-	ans := accumulateNonStreamAnswer(drainResults([]AsyncChatResult{
+	ans := collectTestAnswer(t, drainResults([]AsyncChatResult{
 		{Answer: "partial ", AudioBinary: "intermediate-audio", Prompt: "intermediate-prompt", CreatedAt: 111},
 		{Answer: "answer", Final: true, AudioBinary: "final-audio", Prompt: "final-prompt", CreatedAt: 222},
 	}))
@@ -1848,7 +1849,7 @@ func TestAccumulateNonStreamAnswer_MetadataFromFinalEventOnly(t *testing.T) {
 func TestAccumulateNonStreamAnswer_FinalEventOmitsMetadata(t *testing.T) {
 	// The final event omits metadata; it must be assigned as-is (nil/zero)
 	// rather than leaking values from intermediate events.
-	ans := accumulateNonStreamAnswer(drainResults([]AsyncChatResult{
+	ans := collectTestAnswer(t, drainResults([]AsyncChatResult{
 		{Answer: "partial ", AudioBinary: "intermediate-audio", Prompt: "intermediate-prompt", CreatedAt: 111},
 		{Answer: "full answer", Final: true},
 	}))
@@ -1864,7 +1865,7 @@ func TestAccumulateNonStreamAnswer_FinalEventOmitsMetadata(t *testing.T) {
 }
 
 func TestAccumulateNonStreamAnswer_AccumulatesDeltasUntilFinal(t *testing.T) {
-	ans := accumulateNonStreamAnswer(drainResults([]AsyncChatResult{
+	ans := collectTestAnswer(t, drainResults([]AsyncChatResult{
 		{Answer: "Hello, "},
 		{Answer: "world"},
 	}))
@@ -2040,17 +2041,9 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 		false, false, nil,
 	)
 
-	// The initial user question is saved (1 update), but no assistant turn
-	// should be persisted via updateSessionMessages when context is cancelled.
-	if len(store.updateCalled) != 1 {
-		t.Fatalf("expected 1 updateByID call for user question, got %d", len(store.updateCalled))
-	}
-	for _, call := range store.updateCalled {
-		if hu, ok := call.updates["history_update"].(dao.ConversationHistoryUpdate); ok {
-			if hu.Message["role"] == "assistant" {
-				t.Fatalf("assistant message should not be persisted on cancelled context: %v", hu.Message)
-			}
-		}
+	messages := parseMessages(store.sessions["session-1"].Message)
+	if len(messages) != 2 || messages[1]["role"] != "user" {
+		t.Fatalf("unexpected messages after cancellation: %v", messages)
 	}
 }
 

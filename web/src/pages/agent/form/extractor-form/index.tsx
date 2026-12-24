@@ -31,9 +31,9 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { FormLayout } from '@/constants/form';
 import {
-  ExtractorResumeField,
-  useExtractorResumeExclusive,
-} from '@/ee/pages/agent/form/extractor-resume-field';
+  ExtractorTemplateField,
+  useExtractorTemplateExclusive,
+} from '@/ee/pages/agent/form/extractor-template-field';
 import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import {
   useRevalidateUnavailableValue,
@@ -183,7 +183,7 @@ const ExtractorForm = ({
 
   // The overlay hook decides whether the standard extraction groups stay
   // visible; a build without an overlay-registered mode answers false.
-  const resumeExclusive = useExtractorResumeExclusive(form.control);
+  const templateExclusive = useExtractorTemplateExclusive(form.control);
 
   useSyncExternalFormErrors(form, externalErrors);
 
@@ -232,7 +232,7 @@ const ExtractorForm = ({
     metadataEnabledRaw === true || metadataEnabledRaw === 1;
 
   useEffect(() => {
-    if (resumeExclusive) return;
+    if (templateExclusive) return;
     if (!form.getValues('keywords.system_prompt')) {
       form.setValue(
         'keywords.system_prompt',
@@ -248,7 +248,7 @@ const ExtractorForm = ({
     if (!form.getValues('summary.system_prompt')) {
       form.setValue('summary.system_prompt', t('flow.prompts.system.summary'));
     }
-  }, [form, t, resumeExclusive]);
+  }, [form, t, templateExclusive]);
 
   const handleKeywordsSwitch = useCallback(
     (checked: boolean) => {
@@ -291,12 +291,12 @@ const ExtractorForm = ({
         <LargeModelFormField />
 
         <div className="space-y-4">
-          <ExtractorResumeField
+          <ExtractorTemplateField
             fixed={fixedExtractionMode}
-            enabled={resumeExclusive}
+            enabled={templateExclusive}
           />
 
-          {!resumeExclusive && (
+          {!templateExclusive && (
             <>
               <Collapse
                 title={t('flow.keywords')}

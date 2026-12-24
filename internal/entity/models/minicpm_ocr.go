@@ -417,3 +417,10 @@ func (m *MiniCPMOCRModel) ShowTask(ctx context.Context, taskID string, apiConfig
 func (m *MiniCPMOCRModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	return nil, fmt.Errorf("%s: no such method: Decide", m.Name())
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. The endpoint
+// comes from the instance URL or the catalog URL map; neither is a process
+// environment or localhost fallback.
+func (m *MiniCPMOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	return m.baseModel.GetBaseURL(apiConfig)
+}

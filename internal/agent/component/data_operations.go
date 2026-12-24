@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — DataOperations (T3, plan §2.11.3 row 16).
+// Package component — DataOperations.
 //
 // DataOperations applies one of seven dict/list transforms to a list
 // of dicts pulled from the canvas state. It is pure: no state writes;
@@ -23,18 +23,14 @@
 // Operations:
 //   - select_keys     : keep only the listed keys per dict
 //   - literal_eval    : walk input_objects; try to parse JSON-like
-//     string leaves (the Go port uses json.Unmarshal
-//     as a stand-in for Python's ast.literal_eval —
-//     tuples/sets are NOT supported, matching the
-//     JSON-shaped LLM output the canvas typically
-//     consumes).
+//     string leaves with json.Unmarshal (tuples/sets are NOT
+//     supported, matching the JSON-shaped LLM output the canvas
+//     typically consumes).
 //   - combine         : merge all input dicts into one
 //   - filter_values   : keep dicts matching all rules
 //   - append_or_update: apply updates [{key, value}] per dict
 //   - remove_keys     : drop the listed keys per dict
 //   - rename_keys     : rename per [{old_key, new_key}] per dict
-//
-// Mirrors agent/component/data_operations.py.
 package component
 
 import (
@@ -447,7 +443,7 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 	target := normValue(rule["value"])
 	// Try to resolve {{...}} in target via state.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
-		if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
+		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
 			target = resolved
 		}
 	}

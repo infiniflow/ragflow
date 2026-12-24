@@ -104,10 +104,16 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")
 
         if stream:
-            for line in res.iter_lines(decode_unicode=True):
-                if not line:
+            # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
+            # response encoding, which falls back to ISO-8859-1 when the
+            # Content-Type omits a charset parameter. Decode the raw bytes here
+            # instead: requests would also split an already-decoded stream on
+            # Unicode line boundaries such as U+0085 inside a JSON string, which
+            # cuts one event into fragments that fail to parse and are dropped.
+            for raw_line in res.iter_lines(decode_unicode=False):
+                if not raw_line:
                     continue  # Skip empty lines
-                line = line.strip()
+                line = raw_line.decode("utf-8", errors="replace").strip()
                 if line.startswith("data:"):
                     content = line[len("data:") :].strip()
                     if content == "[DONE]":
@@ -125,7 +131,7 @@ class Session(Base):
 
                 event = json_data.get("event", None)
                 if event:
-                    if self.__session_type == "agent" and event not in {"message", "message_end"}:
+                    if self.__session_type == "agent" and event not in {"message", "message_end", "waiting_for_user"}:
                         continue
                     if self.__session_type == "chat" and event != "message":
                         continue
@@ -133,6 +139,14 @@ class Session(Base):
                 if self.__session_type == "chat" and json_data.get("data") is True:
                     return
                 if self.__session_type == "agent":
+                    if event == "waiting_for_user":
+                        # An interrupted workflow may end the stream without any text.
+                        request = json_data.get("data")
+                        if isinstance(request, dict):
+                            message = Message(self.rag, {"id": json_data.get("message_id"), "content": request.get("tips", "")})
+                            message.waiting_for_user = request
+                            yield message
+                        continue
                     message = self._structure_answer(json_data)
                     if event == "message_end":
                         message.content = ""
@@ -211,5 +225,6 @@ class Message(Base):
         self.reference = None
         self.role = "assistant"
         self.prompt = None
+        self.waiting_for_user = None
         self.id = None
         super().__init__(rag, res_dict)

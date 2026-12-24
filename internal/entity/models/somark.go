@@ -526,3 +526,10 @@ func (s *SoMarkModel) ListTasks(ctx context.Context, apiConfig *APIConfig) ([]Li
 func (s *SoMarkModel) ShowTask(ctx context.Context, taskID string, apiConfig *APIConfig) (*TaskResponse, error) {
 	return nil, fmt.Errorf("%s: no such method: ShowTask", s.Name())
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. The endpoint
+// comes from the instance URL or the catalog URL map; neither is a process
+// environment or localhost fallback.
+func (s *SoMarkModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	return s.baseModel.GetBaseURL(apiConfig)
+}

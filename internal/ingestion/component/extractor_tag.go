@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -20,6 +36,8 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
@@ -73,7 +91,7 @@ Add tags (labels) to a given piece of text content based on the examples and the
 ## Requirements
 - The tags MUST be from the tag set.
 - The output MUST be in JSON format only, the key is tag and the value is its relevance score.
-- The relevance score must range from 1 to 10.
+- The relevance score must be greater than 0 and at most 10. Decimals are allowed.
 - Output keywords ONLY.
 
 # TAG SET
@@ -97,37 +115,56 @@ Output:
 
 // OrderedTagWeights represents a tag-to-weight mapping that preserves
 // score-descending order when marshaled to JSON for Elasticsearch storage.
-type OrderedTagWeights map[string]int
+type OrderedTagWeights map[string]float64
+
+type tagScore struct {
+	name  string
+	score float64
+}
+
+func validTagScore(score float64) bool {
+	// Lucene rank_features requires a positive normal float32. Keep the
+	// original float64 for ranking and serialization.
+	const minNormalFloat32 = 0x1p-126
+	return float32(score) >= minNormalFloat32 && score <= 10
+}
+
+func sortTagScores(scores []tagScore) {
+	sort.Slice(scores, func(i, j int) bool {
+		if scores[i].score != scores[j].score {
+			return scores[i].score > scores[j].score
+		}
+		return scores[i].name < scores[j].name
+	})
+}
+
+func (m OrderedTagWeights) ranked() []tagScore {
+	scores := make([]tagScore, 0, len(m))
+	for name, score := range m {
+		scores = append(scores, tagScore{name: name, score: score})
+	}
+	sortTagScores(scores)
+	return scores
+}
 
 func (m OrderedTagWeights) MarshalJSON() ([]byte, error) {
 	if m == nil {
 		return []byte("null"), nil
 	}
-	type kv struct {
-		k string
-		v int
-	}
-	kvs := make([]kv, 0, len(m))
-	for k, v := range m {
-		kvs = append(kvs, kv{k, v})
-	}
-	sort.Slice(kvs, func(i, j int) bool {
-		if kvs[i].v != kvs[j].v {
-			return kvs[i].v > kvs[j].v
-		}
-		return kvs[i].k < kvs[j].k
-	})
-
 	var buf bytes.Buffer
 	buf.WriteByte('{')
-	for i, item := range kvs {
+	for i, item := range m.ranked() {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		keyBytes, _ := json.Marshal(item.k)
+		keyBytes, _ := json.Marshal(item.name)
 		buf.Write(keyBytes)
 		buf.WriteByte(':')
-		buf.WriteString(strconv.Itoa(item.v))
+		value, err := json.Marshal(item.score)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(value)
 	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil
@@ -257,7 +294,7 @@ func matchAndTagChunk(
 		return nil
 	}
 
-	// 4. Score calculation: Rank-decay gradient model ensuring healthy [8/9, 7, 6, 5, 4] distribution.
+	// 4. Compute the score from rank, coverage and relative tag weight.
 	// topK acts as a normalization denominator for average coverage across top matched slots.
 	avgCov := totalWeightSum / float64(topK)
 	type tagCandidate struct {
@@ -300,11 +337,7 @@ func matchAndTagChunk(
 		return candidates[i].name < candidates[j].name
 	})
 
-	type tagScore struct {
-		name  string
-		score int
-	}
-	var scored []tagScore
+	scored := make([]tagScore, 0, len(candidates))
 	effectiveRank := 0
 	covFactor := min(1.0, math.Sqrt(max(0.0, avgCov)))
 	for i, c := range candidates {
@@ -317,21 +350,15 @@ func matchAndTagChunk(
 		rankBase := max(rankDecayBaseMin, rankDecayBaseMax-rankDecayStep*float64(effectiveRank))
 		relWeight := c.weightedC / maxWeightedC
 		raw := rankBase * covFactor * math.Pow(relWeight, rankDecayWeightPower)
-		// Upper bounded by 10 as a defensive clamp; maximum expected rank score is 9.
-		s := min(10, max(1, roundInt(raw)))
-		scored = append(scored, tagScore{name: c.name, score: s})
+		if validTagScore(raw) {
+			scored = append(scored, tagScore{name: c.name, score: raw})
+		}
 	}
-
 	if len(scored) == 0 {
 		return nil
 	}
 
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].score != scored[j].score {
-			return scored[i].score > scored[j].score
-		}
-		return scored[i].name < scored[j].name
-	})
+	sortTagScores(scored)
 	if len(scored) > topN {
 		scored = scored[:topN]
 	}
@@ -357,7 +384,7 @@ func isHighConfidenceMatch(matched *schema.TaggedChunk) bool {
 		return false
 	}
 	for _, score := range matched.TagWeights {
-		if score >= 6 {
+		if score >= 5.5 {
 			return true
 		}
 	}
@@ -430,7 +457,7 @@ func (c *ExtractorComponent) runLLMTags(ctx context.Context, db *gorm.DB, in ext
 	if len(chunks) == 0 {
 		return nil
 	}
-	driver, model, _, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
+	driver, model, memberID, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
 	if err != nil {
 		common.Warn("extractor tag: resolve model failed, skipping LLM tagging", zap.Error(err))
 	}
@@ -442,7 +469,7 @@ func (c *ExtractorComponent) runLLMTags(ctx context.Context, db *gorm.DB, in ext
 	futs := make([]utility.WorkerPoolFuture[extractorJob, struct{}], 0, len(chunks))
 	for _, chunk := range chunks {
 		f, err := extractorPool.Submit(ctx, func() error {
-			llmTagChunk(ctx, db, inv, chunk, indexed.allTags, examples, in.cache, in.llmID, in.modelID, driver, model, apiKey, baseURL, topN, indexed)
+			llmTagChunk(ctx, db, inv, chunk, indexed.allTags, examples, in.cache, in.llmID, in.modelID, memberID, driver, model, apiKey, baseURL, topN, indexed)
 			return nil
 		})
 		if err != nil {
@@ -627,13 +654,6 @@ func detectTextLanguage(chunks []map[string]any) string {
 	return "English"
 }
 
-// roundInt mirrors round() on a float, which is round-half-to-even
-// (banker's rounding): round(2.5) == 2 and round(3.5) == 4. The previous
-// int(f+0.5) form rounded halves away from zero and returned 3 for 2.5.
-func roundInt(f float64) int {
-	return int(math.RoundToEven(f))
-}
-
 // ----------------------------------------------------------------------
 // Phase 2 LLM tagging with real example cold-start and dot sanitization
 // ----------------------------------------------------------------------
@@ -646,7 +666,7 @@ func llmTagChunk(
 	allTags map[string]float64,
 	examples []schema.TaggedChunk,
 	cache chunkcache.Store,
-	llmID, modelID, driver, model, apiKey, baseURL string,
+	llmID, modelID, memberID, driver, model, apiKey, baseURL string,
 	topN int,
 	idx *MemoryTagIndex,
 ) {
@@ -676,8 +696,7 @@ func llmTagChunk(
 			ex := idx.examples[idxDoc]
 			weights := make(OrderedTagWeights, len(ex.Tags))
 			for tagRank, t := range ex.Tags {
-				score := max(3, 9-tagRank*3)
-				weights[t] = score
+				weights[t] = float64(max(3, 9-tagRank*3))
 			}
 			picked = append(picked, schema.TaggedChunk{
 				Content:    ex.Content,
@@ -714,24 +733,52 @@ func llmTagChunk(
 
 	temperature := 0.5
 	var result OrderedTagWeights
-	timeoutErr := runtime.WithTimeout(ctx, taggerTimeout, func(timeoutCtx context.Context) error {
-		resp, err := inv.Chat(timeoutCtx, extractorChatRequest{
-			Driver:      driver,
-			ModelName:   model,
-			APIKey:      apiKey,
-			BaseURL:     baseURL,
-			Messages:    msgs,
-			Temperature: &temperature,
-		})
-		if err != nil {
-			common.Error("extractor tags: LLM call failed", err)
-			return nil
+	// The target was resolved once by runLLMTags and passed down; the first
+	// attempt reuses it. After a flip the re-resolver must go through the
+	// uncached resolver so the retired member is not served from the run cache,
+	// which would stall the cascade on the first failure.
+	resolveFirst := func(context.Context) (extractorChatTarget, error) {
+		return extractorChatTarget{driver: driver, modelName: model, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, nil
+	}
+	resolveAfterFlip := func(c context.Context) (extractorChatTarget, error) {
+		if cache := extractorModelCacheFromCtx(c); cache != nil {
+			cache.invalidate(llmID)
 		}
-		result = parseTaggerResponse(resp.Content, topN)
-		return nil
-	})
-	if timeoutErr != nil {
-		common.Error("extractor tags: LLM timeout", timeoutErr)
+		d, m, mid, k, u, rerr := resolveExtractorChatTargetUncached(c, db, llmID)
+		return extractorChatTarget{driver: d, modelName: m, memberID: mid, apiKey: k, baseURL: u}, rerr
+	}
+	chatErr := dao.InvokeWithGroupFailover(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, llmID,
+		resolveFirst, resolveAfterFlip,
+		func(c context.Context, target extractorChatTarget) error {
+			var resp *extractorChatResponse
+			timeoutErr := runtime.WithTimeout(c, taggerTimeout, func(timeoutCtx context.Context) error {
+				r, e := inv.Chat(timeoutCtx, extractorChatRequest{
+					Driver:      target.driver,
+					ModelName:   target.modelName,
+					APIKey:      target.apiKey,
+					BaseURL:     target.baseURL,
+					Messages:    msgs,
+					Temperature: &temperature,
+				})
+				if e != nil {
+					return e
+				}
+				resp = r
+				return nil
+			})
+			if timeoutErr != nil {
+				return timeoutErr
+			}
+			if resp == nil {
+				return fmt.Errorf("extractor tags: nil response from invoker")
+			}
+			result = parseTaggerResponse(resp.Content, topN)
+			return nil
+		},
+		func(t extractorChatTarget) string { return t.memberID },
+		groupModelFailoverCanRetry)
+	if chatErr != nil {
+		common.Error("extractor tags: LLM call failed", chatErr)
 	}
 
 	if len(result) > 0 {
@@ -766,39 +813,19 @@ func parseTaggerResponse(raw string, topN int) OrderedTagWeights {
 
 	result := make(OrderedTagWeights, len(obj))
 	for k, v := range obj {
-		score := 0
-		switch n := v.(type) {
-		case float64:
-			score = int(n)
-		case int:
-			score = n
+		score, ok := v.(float64)
+		if !ok || !validTagScore(score) {
+			continue
 		}
 		cleanKey := strings.ReplaceAll(strings.TrimSpace(k), ".", "_")
-		if score > 0 && cleanKey != "" {
-			if existing, ok := result[cleanKey]; !ok || score > existing {
-				result[cleanKey] = score
-			}
+		if cleanKey != "" && score > result[cleanKey] {
+			result[cleanKey] = score
 		}
 	}
 
 	if len(result) > topN {
-		type kv struct {
-			k string
-			v int
-		}
-		sorted := make([]kv, 0, len(result))
-		for k, v := range result {
-			sorted = append(sorted, kv{k, v})
-		}
-		sort.Slice(sorted, func(i, j int) bool {
-			if sorted[i].v != sorted[j].v {
-				return sorted[i].v > sorted[j].v
-			}
-			return sorted[i].k < sorted[j].k
-		})
-		result = make(OrderedTagWeights, topN)
-		for i := 0; i < topN && i < len(sorted); i++ {
-			result[sorted[i].k] = sorted[i].v
+		for _, item := range result.ranked()[topN:] {
+			delete(result, item.name)
 		}
 	}
 	return result
@@ -827,8 +854,8 @@ func jsonRepairExtract(raw string) map[string]any {
 // — which changes the tagging prompt — busts the cache instead of serving stale
 // tags for up to the cache TTL.
 func taggerCacheKey(modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int) string {
-	config := make([]string, 0, 2*len(examples)+3)
-	config = append(config, strings.Join(sortedTagNames(allTags), ","))
+	config := make([]string, 0, 2*len(examples)+4)
+	config = append(config, taggerPromptTmpl, strings.Join(sortedTagNames(allTags), ","))
 	for _, ex := range examples {
 		tagsJSON, _ := json.Marshal(ex.TagWeights)
 		config = append(config, ex.Content, string(tagsJSON))
@@ -838,19 +865,27 @@ func taggerCacheKey(modelID, chunkID, chunkText string, allTags map[string]float
 	return chunkcache.Key("tagger", modelID, chunkID, config...)
 }
 
-func getTaggerLLMCache(ctx context.Context, store chunkcache.Store, modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int) map[string]int {
+func getTaggerLLMCache(ctx context.Context, store chunkcache.Store, modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int) OrderedTagWeights {
 	data, hit := chunkcache.Get(ctx, store, taggerCacheKey(modelID, chunkID, chunkText, allTags, examples, topN))
 	if !hit {
 		return nil
 	}
-	var result map[string]int
+	var result OrderedTagWeights
 	if err := json.Unmarshal([]byte(data), &result); err != nil {
+		return nil
+	}
+	for tag, score := range result {
+		if !validTagScore(score) {
+			delete(result, tag)
+		}
+	}
+	if len(result) == 0 {
 		return nil
 	}
 	return result
 }
 
-func setTaggerLLMCache(ctx context.Context, store chunkcache.Store, modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int, result map[string]int) {
+func setTaggerLLMCache(ctx context.Context, store chunkcache.Store, modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int, result OrderedTagWeights) {
 	if result == nil {
 		return
 	}

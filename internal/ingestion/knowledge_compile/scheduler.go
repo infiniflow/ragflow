@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -38,7 +39,7 @@ import (
 // sweeper reclaimed it). The caller must abort without writing.
 var ErrClaimTokenMismatch = errors.New("knowledge_compile: claim token mismatch")
 
-// notifySubject is the Option E wake-up channel (§11.4): publishers push a
+// notifySubject is the NATS wake-up channel: publishers push a
 // {dataset_id} payload here after appending to a KB's backlog; workers
 // subscribe to wake promptly. It carries no routing payload — MySQL is the
 // scheduling truth.
@@ -53,8 +54,8 @@ const (
 	DatasetStateCompleted = entity.DatasetStateCompleted
 )
 
-// BacklogEntry is one scheduling unit appended to a KB's backlog (Option E
-// §11.4). It carries the doc id plus the original event kind so the consumer
+// BacklogEntry is one scheduling unit appended to a KB's backlog.
+// It carries the doc id plus the original event kind so the consumer
 // can re-apply the same tombstone handling as the broker-based design without
 // re-reading the queue. The backlog is an ordered log; the last event for a
 // given doc (by queue position) wins.
@@ -83,7 +84,7 @@ type ClaimResult struct {
 	Token     string
 }
 
-// Publisher is the producer-side role (Option E §11.4). It appends a document
+// Publisher is the producer-side role. It appends a document
 // event to the dataset's durable backlog and wakes idle workers. MySQL is the
 // system of record; NATS notify is only a best-effort wake-up. Publish is the
 // single producer entry point so a publisher never forgets to Notify after
@@ -100,7 +101,7 @@ type Publisher interface {
 	Publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error
 }
 
-// Claimer is the consumer-side role (Option E §11.5). A cluster of competing
+// Claimer is the consumer-side role. A cluster of competing
 // workers claims closed batches (backlog -> inflight, a move not a copy) per
 // dataset, keeps the lease alive while processing, and acks when done. The claim
 // is per-KB, so the same dataset is serialized by its single live lease.
@@ -511,13 +512,6 @@ func (s *mysqlScheduler) SetError(ctx context.Context, datasetID, token, errMsg 
 }
 
 const progressMessageMaxLength = 3000
-
-func timestampProgressMessage(message string) string {
-	if message == "" {
-		return ""
-	}
-	return time.Now().Format("15:04:05") + " " + message
-}
 
 func appendProgressMessage(previous, message string) string {
 	if message == "" {

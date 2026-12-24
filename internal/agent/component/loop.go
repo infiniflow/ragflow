@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — Loop component (T3, plan §2.11.3 row 11).
+// Package component — Loop component.
 //
 // Loop is the parent node for a conditional loop subgraph. The Go port
 // implements a single-node loop driven by workflowx.AddLoopNode: when
@@ -64,8 +64,7 @@ type LoopComponent struct {
 
 // loopParam captures the (resolved) DSL parameters for a Loop node.
 // Only `loop_variables` and `loop_termination_condition` are
-// meaningful; the parent.get_start() walk that the Python version
-// performs (loop.py:46-51) is an engine concern handled by
+// meaningful; parent start resolution is an engine concern handled by
 // canvas.buildLoopExpansion at BuildWorkflow time.
 type loopParam struct {
 	// LoopVariables is the list of variable initializers. Each entry is
@@ -109,8 +108,7 @@ func (p *loopParam) Update(conf map[string]any) error {
 	return nil
 }
 
-// Check performs shallow validation. The Python check() at loop.py:39
-// always returns True; we mirror that.
+// Check performs shallow validation (always succeeds).
 func (p *loopParam) Check() error {
 	return nil
 }

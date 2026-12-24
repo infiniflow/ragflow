@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -39,9 +55,6 @@ var extractorValidParamKeys = func() map[string]struct{} {
 	}
 	return keys
 }()
-
-// Extractor fields owned by the pipeline definition are excluded from per-run and saved overrides.
-var extractorDefinitionKeys []string
 
 // extractorParamCloneKeys lists the modular Extractor sub-objects that
 // normalizeExtractorOverrides clones one level deep.
@@ -148,11 +161,14 @@ func NormalizeParserConfigSetups(parserConfig map[string]any) map[string]any {
 // dropped with a warning.
 func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]interface{}) map[string]interface{} {
 	validCPNs := make(map[string]map[string]struct{}, len(schemas))
-	componentNames := make(map[string]string, len(schemas))
+	components := make(map[string]ComponentParamsSchema, len(schemas))
 	for _, s := range schemas {
 		keys := make(map[string]struct{}, len(s.ParamsDefaults))
 		for k := range s.ParamsDefaults {
 			keys[k] = struct{}{}
+		}
+		if strings.HasSuffix(s.ComponentName, "Chunker") {
+			keys[schema.ImageStrategyKey] = struct{}{}
 		}
 		if s.ComponentName == schema.ComponentNameGeneralChunker {
 			keys["delimiters"] = struct{}{}
@@ -173,7 +189,7 @@ func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]
 			keys[k] = struct{}{}
 		}
 		validCPNs[s.CpnID] = keys
-		componentNames[s.CpnID] = s.ComponentName
+		components[s.CpnID] = s
 	}
 
 	result := make(map[string]interface{}, len(rawConfig))
@@ -193,22 +209,23 @@ func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]
 		if !ok {
 			continue
 		}
-		if componentNames[key] == schema.ComponentNameGeneralChunker {
+		component := components[key]
+		if component.ComponentName == schema.ComponentNameGeneralChunker {
 			params = normalizeGeneralComponentParams(params)
 		}
 		// Legacy parser_config rows (or canvases) saved by the -era
 		// frontend nest the Parser's setups under a "setups" key; lift them
 		// before filtering, otherwise the families are dropped as unknown
 		// params against the flat DSL schema keys.
-		isParser := common.IsParserComponent(key, componentNames[key])
+		isParser := common.IsParserComponent(key, component.ComponentName)
 		if isParser {
 			params = schema.FlattenLegacyParserSetups(params)
 		}
 		var dynamicWhitelist map[string]struct{}
 		switch {
-		case common.IsExtractorComponent(key, componentNames[key]):
+		case common.IsExtractorComponent(key, component.ComponentName):
 			dynamicWhitelist = extractorValidParamKeys
-			params = normalizeExtractorOverrides(params)
+			params = normalizeExtractorOverrides(params, component.ParamsDefaults)
 		case common.IsCompilerComponentID(key):
 			dynamicWhitelist = llmRuntimeParamKeys
 		}
@@ -294,7 +311,7 @@ func normalizeGeneralComponentParams(params map[string]any) map[string]any {
 }
 
 // normalizeExtractorOverrides normalizes a raw Extractor parameters map into the canonical modular format.
-func normalizeExtractorOverrides(raw map[string]any) map[string]any {
+func normalizeExtractorOverrides(raw, defaults map[string]any) map[string]any {
 	if raw == nil {
 		return map[string]any{}
 	}
@@ -316,9 +333,7 @@ func normalizeExtractorOverrides(raw map[string]any) map[string]any {
 		}
 	}
 
-	for _, key := range extractorDefinitionKeys {
-		delete(out, key)
-	}
+	applyEditionExtractorOverrides(out, defaults)
 	return out
 }
 
@@ -327,7 +342,7 @@ func normalizeExtractorOverrides(raw map[string]any) map[string]any {
 // This ensures all components from the current pipeline are present while
 // stripping stale params from other pipelines. Invalid DSL returns an error.
 func BuildParserConfig(dslJSON []byte, rawConfig map[string]interface{}) (entity.JSONMap, error) {
-	schemas, err := ExtractAllComponentParams(dslJSON)
+	schemas, err := extractComponentParams(dslJSON, rawConfig)
 	if err != nil {
 		return nil, err
 	}

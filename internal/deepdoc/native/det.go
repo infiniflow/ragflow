@@ -20,25 +20,15 @@ package native
 
 // det.go — OCR text detection (DB) geometry path.
 //
-// Ports deepdoc/vision/ocr.py TextDetector and deepdoc/vision/postprocess.py
-// DBPostProcess (box_type="quad"). The shared entry point, types, the
-// true round-offset unclip, and the wire format live in det_core.go.
-//
-// Inference is near-bit-exact with the Python service (same ONNX Runtime
-// build): the raw pred map matches to mean|Δ|≈1.3e-3, with the few >0.1
-// pixels confined to high-contrast text edges (bilinear-resize interpolation
-// differences between Go's bilinearResize and cv2.resize, not a channel/shift
-// bug). Verified stage-by-stage via TestDumpStages + cmp_stages.py +
-// diff_stages.py.
+// Implements TextDetector and DBPostProcess (box_type="quad"). The shared
+// entry point, types, the true round-offset unclip, and the wire format live
+// in det_core.go.
 //
 // The DB geometry — Moore-neighbour (Suzuki-Abe style) contour following,
 // rotating-calipers minAreaRect, and a scanline fillPoly for box_score_fast —
-// is reimplemented in Go. On mp_physics_p5 Go yields 21 == 21 final boxes. The
-// Go det pred map matches the live TextDetector to mean|Δ|≈4e-5 (the earlier
-// ~3e-3 gap was a swapped R/B channel order in normalizeCHW, since fixed:
-// detPreprocess feeds RGB bytes with RGB-order stats, matching deepdoc, which
-// normalizes the RGB image directly). fillPoly is bit-exact
-// (TestFillPolyAlignsCV2). This is the only det build.
+// is implemented in Go. detPreprocess feeds RGB bytes with RGB-order stats
+// (normalizing the RGB image directly), and fillPoly is bit-exact with OpenCV
+// (TestFillPolyAlignsCV2).
 
 import (
 	"encoding/json"
@@ -94,17 +84,13 @@ func dbPostProcess(pred []float32, h, w, srcH, srcW int) []DetBox {
 
 	// Contour extraction via findContours: Moore-neighbour (Suzuki-Abe style)
 	// border following. It returns one boundary point set per 8-connected
-	// foreground component, in integer coords (no +0.5 centre offset), so the
-	// shared convexHull/minAreaRect/boxScoreFast downstream aligns with the
-	// Python oracle. The remaining ~3/5 IoU box-membership orphans versus the
-	// goldens are contour-boundary geometry, not pred/score/grouping.
+	// foreground component, in integer coords (no +0.5 centre offset), feeding
+	// convexHull/minAreaRect/boxScoreFast downstream.
 	comps := findContours(seg, w, h, detMaxCandidates)
 
 	if os.Getenv("DLA_DUMP_STAGES") != "" {
-		// Each component's full foreground pixel set (resized coords, +0.5
-		// center offset) — for a direct cv2.minAreaRect comparison against
-		// Python's contour pixel sets, to localize whether the det divergence
-		// is the component SET (grouping) or Go's minAreaRect algorithm.
+		// Dump each component's contour pixel set (resized integer coords) for
+		// stage-by-stage inspection of grouping vs. minAreaRect geometry.
 		psets := make([][][2]float64, 0, len(comps))
 		for _, c := range comps {
 			s := make([][2]float64, 0, len(c))

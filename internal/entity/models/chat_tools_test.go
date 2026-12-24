@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
@@ -31,7 +32,7 @@ type stubSession struct {
 	results map[string]string
 }
 
-func (s *stubSession) ToolCall(name string, _ map[string]interface{}) (string, error) {
+func (s *stubSession) ToolCall(_ context.Context, name string, _ map[string]interface{}) (string, error) {
 	if r, ok := s.results[name]; ok {
 		return r, nil
 	}
@@ -48,13 +49,62 @@ func toolCallMsg(id, name, args string) map[string]interface{} {
 	}
 }
 
+type waitingSession struct{ started chan struct{} }
+
+func (s waitingSession) ToolCall(ctx context.Context, _ string, _ map[string]any) (string, error) {
+	close(s.started)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestToolProgressWithoutProviderID(t *testing.T) {
+	call := toolCallMsg("", "tool", "{}")
+	var ids []string
+	ctx := WithToolProgress(t.Context(), func(id, _, _ string, _ time.Duration) { ids = append(ids, id) })
+	for range 2 {
+		appendToolResults(ctx, nil, []map[string]any{call}, &stubSession{}, nil, false)
+	}
+	if len(ids) != 4 || ids[0] == "" || ids[0] != ids[1] || ids[2] != ids[3] || ids[0] == ids[2] {
+		t.Fatalf("progress IDs: %v", ids)
+	}
+	first := toolCallsFromInternal([]map[string]any{call})
+	second := toolCallsFromInternal([]map[string]any{call})
+	if first[0].ID == second[0].ID {
+		t.Fatal("generated tool ID reused across rounds")
+	}
+}
+
+func TestAppendToolResultsRunningCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	session := waitingSession{make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		appendToolResults(ctx, nil, []map[string]any{toolCallMsg("id", "tool", "{}")}, session, nil, false)
+	}()
+	select {
+	case <-session.started:
+	case <-done:
+		t.Fatal("tool loop ended before starting the tool")
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool did not exit after cancellation")
+	}
+}
+
 // A successful terminal tool short-circuits and surfaces its result.
 func TestAppendToolResultsTerminalHit(t *testing.T) {
 	history := []Message{{Role: "user", Content: "summarise onboarding"}}
 	sess := &stubSession{results: map[string]string{"summarize_document": "[SUMMARY]"}}
 	term := map[string]struct{}{"rag": {}, "summarize_document": {}}
 
-	hist, answer, hit := appendToolResults(history, []map[string]interface{}{
+	hist, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "summarize_document", `{"doc_id":"abc"}`),
 	}, sess, term, false)
 
@@ -76,7 +126,7 @@ func TestAppendToolResultsTerminalErrorDoesNotShortCircuit(t *testing.T) {
 	history := []Message{{Role: "user", Content: "q"}}
 	term := map[string]struct{}{"rag": {}}
 
-	_, answer, hit := appendToolResults(history, []map[string]interface{}{
+	_, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "nonterminal", `{}`),
 	}, &stubSession{}, term, false)
 	if hit || answer != "" {
@@ -87,7 +137,7 @@ func TestAppendToolResultsTerminalErrorDoesNotShortCircuit(t *testing.T) {
 // With no terminal set configured, behaviour is unchanged: no short-circuit.
 func TestAppendToolResultsNoTerminalConfigured(t *testing.T) {
 	history := []Message{{Role: "user", Content: "q"}}
-	hist, answer, hit := appendToolResults(history, []map[string]interface{}{
+	hist, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "rag", `{}`),
 	}, &stubSession{}, nil, false)
 	if hit || answer != "" {
@@ -102,7 +152,7 @@ func TestAppendToolResultsNoTerminalConfigured(t *testing.T) {
 func TestAppendToolResultsNonTerminalIgnoresSet(t *testing.T) {
 	history := []Message{{Role: "user", Content: "q"}}
 	term := map[string]struct{}{"rag": {}}
-	_, answer, hit := appendToolResults(history, []map[string]interface{}{
+	_, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "retrieve", `{}`),
 	}, &stubSession{}, term, false)
 	if hit || answer != "" {
@@ -148,7 +198,7 @@ func TestAppendToolResultsTerminalHitWithEmptyResult(t *testing.T) {
 	sess := &stubSession{results: map[string]string{"rag": ""}}
 	term := map[string]struct{}{"rag": {}}
 
-	hist, answer, hit := appendToolResults(history, []map[string]interface{}{
+	hist, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "rag", `{"question":"q"}`),
 	}, sess, term, true)
 
@@ -170,7 +220,7 @@ type questionKeyedSession struct {
 	results map[string]string
 }
 
-func (s *questionKeyedSession) ToolCall(_ string, args map[string]interface{}) (string, error) {
+func (s *questionKeyedSession) ToolCall(_ context.Context, _ string, args map[string]interface{}) (string, error) {
 	if q, ok := args["question"].(string); ok {
 		if r, ok := s.results[q]; ok {
 			return r, nil
@@ -192,7 +242,7 @@ func TestAppendToolResultsSkipsEmptyTerminalForNonEmptySibling(t *testing.T) {
 	}}
 	term := map[string]struct{}{"rag": {}}
 
-	_, answer, hit := appendToolResults(history, []map[string]interface{}{
+	_, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "rag", `{"question":"first"}`),
 		toolCallMsg("call-2", "rag", `{"question":"second"}`),
 		toolCallMsg("call-3", "rag", `{"question":"third"}`),
@@ -216,7 +266,7 @@ func TestAppendToolResultsAllEmptyTerminalFallsThrough(t *testing.T) {
 	sess := &stubSession{results: map[string]string{"rag": ""}}
 	term := map[string]struct{}{"rag": {}}
 
-	hist, answer, hit := appendToolResults(history, []map[string]interface{}{
+	hist, answer, hit := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "rag", `{"question":"q"}`),
 	}, sess, term, false)
 
@@ -289,7 +339,7 @@ func TestChatWithToolsCountsTerminalRoundUsageOnce(t *testing.T) {
 // errorSession always fails with a message that should not reach the model.
 type errorSession struct{ msg string }
 
-func (s *errorSession) ToolCall(string, map[string]interface{}) (string, error) {
+func (s *errorSession) ToolCall(context.Context, string, map[string]interface{}) (string, error) {
 	return "", fmt.Errorf("internal traceback: %s", s.msg)
 }
 
@@ -297,7 +347,7 @@ func (s *errorSession) ToolCall(string, map[string]interface{}) (string, error) 
 // only the exception type, not the full internal error text.
 func TestAppendToolResultsRedactsErrorDetails(t *testing.T) {
 	history := []Message{{Role: "user", Content: "q"}}
-	hist, _, _ := appendToolResults(history, []map[string]interface{}{
+	hist, _, _ := appendToolResults(t.Context(), history, []map[string]interface{}{
 		toolCallMsg("call-1", "rag", `{}`),
 	}, &errorSession{msg: "do not leak"}, nil, false)
 

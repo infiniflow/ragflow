@@ -15,7 +15,7 @@
 //
 
 // checkpoint_store.go implements the eino CheckPointStore / CheckPointDeleter
-// interfaces backed by Redis. See plan §2.6 (Kvrocks-backed CheckPointStore).
+// interfaces backed by Redis / Kvrocks.
 //
 // The store holds raw eino-serialized checkpoint bytes keyed by
 // "agent:cp:{id}". Business metadata (canvas_id, run_id, status, ...) lives

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { ModelTypeMap } from '@/components/model-tree-select';
 import { ModelReferenceLabel } from '@/ee/components/model-reference-label';
 import { Button } from '@/components/ui/button';
@@ -22,6 +38,7 @@ import {
   useCompilationTemplateGroupOptions,
   useCompilationTemplateGroupValidIds,
 } from '@/hooks/use-compilation-template-group-request';
+import { useFetchBuiltinCompilationTemplates } from '@/hooks/use-compilation-template-request';
 import {
   ModelResourceAccessUserIdContext,
   useModelValidIds,
@@ -135,22 +152,44 @@ export function LLMLabelCard({
 
 export function CompilationTemplateLabelCard({
   groupId,
+  templateId,
+  builtinCompilerId,
 }: {
   groupId?: string;
+  /** Legacy single-template reference (a builtin template id or a user template). */
+  templateId?: string;
+  builtinCompilerId?: string;
 }) {
   const { t } = useTranslation();
   const accessUserId = useContext(ModelResourceAccessUserIdContext);
   const { options } = useCompilationTemplateGroupOptions(accessUserId);
+  const { data: builtins } = useFetchBuiltinCompilationTemplates();
   // Validity is checked against the canvas owner's groups: a shared canvas
   // runs with the owner's groups, while an imported dsl.json makes the
   // importer the owner — anything else is flagged. Gated on isFetched so a
-  // slow list never flashes a false error state.
+  // slow list never flashes a false error state. Builtin compilers ship with
+  // the product and a direct template reference is not group-checked, so
+  // neither can be "unavailable" here.
   const { validIds, isFetched } =
     useCompilationTemplateGroupValidIds(accessUserId);
 
-  const isUnavailable = !!groupId && isFetched && !validIds.has(groupId);
+  const referencedId = builtinCompilerId || templateId;
+  const builtin = referencedId
+    ? builtins.find((template) => template.id === referencedId)
+    : undefined;
   const groupName =
-    options.find((option) => option.value === groupId)?.label ?? groupId;
+    builtin?.display_name ??
+    builtin?.id ??
+    (builtinCompilerId ? builtinCompilerId : undefined) ??
+    templateId ??
+    options.find((option) => option.value === groupId)?.label ??
+    groupId;
+  const isUnavailable =
+    !!groupName &&
+    !referencedId &&
+    !!groupId &&
+    isFetched &&
+    !validIds.has(groupId);
 
   return (
     <LabelCard

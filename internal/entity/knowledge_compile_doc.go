@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package entity
 
@@ -28,8 +29,8 @@ const (
 )
 
 // KnowledgeCompileDataset is the MySQL scheduling row for the dataset-level
-// post-processing consumer (knowledge_compile_design.md §11.4, Option E). It is
-// the scheduling system of record together with KnowledgeCompileBacklog and
+// post-processing consumer. It is the scheduling system of record together with
+// KnowledgeCompileBacklog and
 // KnowledgeCompileInflight. The claim_* fields hold the owner/lease used for
 // crash recovery. NATS notify is only a wake-up; same-KB serialization comes
 // from locking this row before changing either queue, not from the broker.

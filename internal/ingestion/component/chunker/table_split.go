@@ -105,17 +105,27 @@ func splitLargeTable(td *entity.TableData, maxTokens int, countTokens func(strin
 	// safeCut moves a desired cut at j right to the end of the span group it
 	// would otherwise split. Span-group integrity wins over the budget, the
 	// same way single-row integrity already does.
+	//
+	// Extending the cut can land inside a *second* span that starts at the
+	// extended boundary (adjacent spans chain: row 1 covers rows 1-2, row 2
+	// covers rows 2-3), so the check has to repeat until the cut is stable.
+	// One pass left the follow-on span split, and the next part then held a
+	// Covered slot whose origin lived in the previous part (a negative-shifted
+	// OriginRow), i.e. a row missing the cells its rowspan owns.
 	safeCut := func(j int) int {
 		if j <= 0 || j >= len(dataRows) {
 			return j
 		}
-		if end := spanThrough[j-1]; end >= j {
-			if end+1 > len(dataRows) {
+		for {
+			end := spanThrough[j-1]
+			if end < j {
+				return j
+			}
+			j = end + 1
+			if j >= len(dataRows) {
 				return len(dataRows)
 			}
-			return end + 1
 		}
-		return j
 	}
 
 	var start int

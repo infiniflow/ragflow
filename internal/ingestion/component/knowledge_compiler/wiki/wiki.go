@@ -24,7 +24,6 @@
 package wiki
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -603,14 +602,6 @@ func entitiesDebug(es []wikiEntity) []string {
 	out := make([]string, 0, len(es))
 	for _, e := range es {
 		out = append(out, entityDebug(e))
-	}
-	return out
-}
-
-func entityNamesDebug(es []wikiEntity) []string {
-	out := make([]string, 0, len(es))
-	for _, e := range es {
-		out = append(out, e.Name)
 	}
 	return out
 }
@@ -2075,24 +2066,6 @@ func firstPlanTitle(pages []wikiPlanPage, reduced wikiExtract, docID string) str
 	return "wiki"
 }
 
-func (p wikiPlan) firstPageCandidate() wikiPlanPage {
-	if len(p.Pages) > 0 {
-		return p.Pages[0]
-	}
-	return wikiPlanPage{
-		Action:      "CREATE",
-		Slug:        p.Slug,
-		Title:       p.Title,
-		PageType:    p.PageType,
-		Topic:       p.Topic,
-		EntityNames: appcommon.DeduplicateTrimmed(p.Entities),
-		RelatedKB:   appcommon.DeduplicateTrimmed(p.Related),
-		Priority:    1,
-		Lead:        p.Lead,
-		Sections:    p.Sections,
-	}
-}
-
 func packWikiPlanBatches(reduced wikiExtract, budget int) []wikiExtract {
 	if budget <= 0 {
 		budget = wikiPlanTokenBudget
@@ -2426,29 +2399,6 @@ func buildSourceContext(chunks []common.Chunk, sourceChunkIDs []string) string {
 		}
 	}
 	return b.String()
-}
-
-func buildEvidenceChecklist(reduced wikiExtract) string {
-	var lines []string
-	for _, e := range reduced.Entities {
-		lines = append(lines, fmt.Sprintf("- entity: %s (%s)", e.Name, e.Type))
-	}
-	for _, c := range reduced.Concepts {
-		lines = append(lines, fmt.Sprintf("- concept: %s", c.Term))
-	}
-	for _, c := range reduced.Claims {
-		lines = append(lines, fmt.Sprintf("- claim: %s", c.Statement))
-	}
-	for _, r := range reduced.Relations {
-		lines = append(lines, fmt.Sprintf("- relation: %s -> %s (%s)", r.From, r.To, r.Type))
-	}
-	for _, t := range reduced.Topics {
-		lines = append(lines, fmt.Sprintf("- topic: %s", t.Path))
-	}
-	if len(lines) == 0 {
-		return "- (none)"
-	}
-	return strings.Join(lines, "\n")
 }
 
 type wikiEvidenceItem struct {
@@ -3066,41 +3016,6 @@ func (e wikiExtract) sourceChunkIDs() []string {
 		for _, id := range item.SourceChunkIDs {
 			add(id)
 		}
-	}
-	return out
-}
-
-func (e wikiExtract) asPlanPayload() map[string]any {
-	return map[string]any{
-		"entities":  e.Entities,
-		"concepts":  e.Concepts,
-		"claims":    e.Claims,
-		"relations": e.Relations,
-		"topics":    e.Topics,
-	}
-}
-
-func compactJSON(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "{}"
-	}
-	return string(bytes.TrimSpace(b))
-}
-
-func (p *wikiPipeline) maybeSourceIDs() []string {
-	if ids := p.reduced.sourceChunkIDs(); len(ids) > 0 {
-		return ids
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, ch := range p.inputs.Chunks {
-		id := strings.TrimSpace(ch.ID)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
 	}
 	return out
 }

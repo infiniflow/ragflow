@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wikisearch
 
 import (
@@ -15,6 +31,7 @@ import (
 // dataset-scoped filters.
 type fakeDocEngine struct {
 	engine.DocEngine
+	engineType engine.EngineType
 	// existsDatasets lists dataset ids whose table exists; empty means all probe
 	// results follow `exists` (when false, nothing exists).
 	exists         bool
@@ -25,6 +42,8 @@ type fakeDocEngine struct {
 	gotChunkArgs   [][3]interface{} // [indexName, chunkID, datasetIDs]
 	existsArgs     [][2]string      // [indexName, datasetID]
 }
+
+func (f *fakeDocEngine) GetType() string { return string(f.engineType) }
 
 func (f *fakeDocEngine) ChunkStoreExists(_ context.Context, indexName, datasetID string) (bool, error) {
 	f.existsArgs = append(f.existsArgs, [2]string{indexName, datasetID})
@@ -122,6 +141,43 @@ func TestEngineService_QueryPages_NormalizesEngineRowShape(t *testing.T) {
 		if !projected[f] {
 			t.Errorf("SelectFields missing %q: %v", f, eng.searchReq.SelectFields)
 		}
+	}
+}
+
+func TestEngineService_QueryPages_LexicalExpressionByEngine(t *testing.T) {
+	const query = "Starbridge research centre equipment"
+	const keywords = "temperature sensors"
+	const text = query + " " + keywords
+	for _, backend := range []engine.EngineType{
+		engine.EngineElasticsearch, engine.EngineOpenSearch, engine.EngineInfinity,
+		engine.EngineOceanBase, engine.EngineSeekDB, engine.EngineSereneDB,
+		engine.EngineOpenGauss, engine.EngineVastbase,
+	} {
+		t.Run(string(backend), func(t *testing.T) {
+			eng := &fakeDocEngine{engineType: backend}
+			svc := NewEngineService(eng)
+			if _, err := svc.QueryPages(t.Context(), "t1", []string{"kb1"}, query, keywords, 0); err != nil {
+				t.Fatal(err)
+			}
+			if eng.searchReq == nil || len(eng.searchReq.MatchExprs) != 1 {
+				t.Fatalf("expected one text expression, got %#v", eng.searchReq)
+			}
+			match := eng.searchReq.MatchExprs[0].(*types.MatchTextExpr)
+			if eng.searchReq.Limit != 12 || match.TopN != 12 || eng.searchReq.Filter["available_int"] != 1 {
+				t.Fatalf("unexpected limit or availability filter: %#v", eng.searchReq)
+			}
+			if backend == engine.EngineElasticsearch || backend == engine.EngineOpenSearch {
+				wantFields := []string{"title_tks^5", "title_sm_tks^2", "content_ltks^2", "content_sm_ltks"}
+				if !reflect.DeepEqual(match.Fields, wantFields) || match.ExtraOptions["original_query"] != text || match.MatchingText == text {
+					t.Errorf("expected a prepared lexical query, got %#v", match)
+				}
+			} else {
+				wantFields := []string{"content_with_weight^2", "title_tks^5", "content_ltks"}
+				if !reflect.DeepEqual(match.Fields, wantFields) || match.MatchingText != text {
+					t.Errorf("native engine query changed: %#v", match)
+				}
+			}
+		})
 	}
 }
 

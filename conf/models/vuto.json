@@ -1,0 +1,25 @@
+{
+  "name": "Vuto",
+  "url": {
+    "default": "https://vuto.ai/v2"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "vuto",
+  "models": [
+    {
+      "name": "vuto-2",
+      "context_length": 524288,
+      "max_output": 16384,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    }
+  ]
+}

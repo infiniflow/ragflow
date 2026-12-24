@@ -1,15 +1,52 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   ChatSessionSource,
   MessageType,
   WebSearchProvider,
 } from '@/constants/chat';
 import { IAttachment } from '@/hooks/use-send-message';
+import type { IChunkImageRef } from './dataset';
+import { IOntologyReceipt } from './ontology-retrieval';
 
 export interface IDocumentDownloadInfo {
   doc_id: string;
   filename: string;
   mime_type: string;
   size?: number;
+}
+
+/**
+ * The assistant's knowledge-layer setting.
+ *
+ * It is one of three layers that may declare the binding — request, agentic
+ * template, assistant — and this is the assistant's, so it can only ever be an
+ * override. `enabled: false` is not the same state as the key being absent: it
+ * blocks a binding a deployment declared on the template, which is the only way
+ * to turn the layer off for one assistant. `null` is the wire form of "no
+ * assistant-level setting at all".
+ */
+export interface IOntologyBinding {
+  model_id?: string;
+  model_version?: number;
+  knowledge_dataset_ids?: string[];
+  enabled?: boolean;
+  /** Adds the compiled hyperedge/fact-block section to each knowledge lookup. */
+  hypergraph_recall?: boolean;
 }
 
 export interface AgenticRagOverride {
@@ -45,7 +82,6 @@ export interface PromptConfig {
   quote: boolean;
   keyword: boolean;
   refine_multiturn: boolean;
-  use_kg: boolean;
   reasoning?: boolean;
   cross_languages?: Array<string>;
   agentic_rag?: AgenticRagOverride | null;
@@ -65,6 +101,8 @@ export interface PromptConfig {
   tavily_api_key?: string;
   youcom_api_key?: string;
   web_search_provider?: WebSearchProvider;
+  /** The knowledge layer to read, or null to leave the template's default in force. */
+  ontology?: IOntologyBinding | null;
 }
 
 export interface Parameter {
@@ -91,6 +129,7 @@ export interface Variable {
 }
 
 export interface IDialog {
+  config_version?: string;
   create_date: string;
   create_time: number;
   description: string;
@@ -123,6 +162,8 @@ export interface IDialog {
   rerank_candidates_count: number;
   rerank_id?: string;
   tenant_rerank_id?: string;
+  decision_id?: string | null;
+  tenant_decision_id?: string | null;
 }
 
 export interface MetaDataFilter {
@@ -137,6 +178,7 @@ interface Manual {
 }
 
 export interface IConversation {
+  active_turn_id?: string;
   create_date: string;
   create_time: number;
   chat_id: string;
@@ -151,7 +193,91 @@ export interface IConversation {
   is_new: true;
 }
 
-export interface Message {
+export type TurnPhase =
+  | 'starting'
+  | 'running'
+  | 'waiting_input'
+  | 'stopping'
+  | 'recovering'
+  | 'completed'
+  | 'failed'
+  | 'interrupted'
+  | 'rejected';
+
+export interface TurnCapabilities {
+  interrupt: boolean;
+  steer: boolean;
+  ask_user: boolean;
+}
+
+export interface TurnQuestion {
+  id: string;
+  header: string;
+  question: string;
+  isOther: boolean;
+  isSecret?: boolean;
+  options?: { label: string; description: string }[];
+}
+
+export interface TurnInteraction {
+  kind: 'steer' | 'question' | 'question_resolved';
+  status: string;
+  summary?: string;
+  request_id?: string;
+  operation_id?: string;
+  questions?: TurnQuestion[];
+}
+
+export interface TurnBlock {
+  block_id: string;
+  attempt_id: string;
+  kind: 'answer' | 'reasoning' | 'tool' | 'interaction' | 'error' | 'truncated';
+  text?: string;
+  call_id?: string;
+  tool?: string;
+  stage?: string;
+  args?: string;
+  duration_ms?: number;
+  exit_code?: number;
+  summary?: string;
+  status?: string;
+  interaction?: TurnInteraction;
+  error_code?: string;
+  message?: string;
+  omitted_blocks?: number;
+  omitted_bytes?: number;
+}
+
+export interface TurnView {
+  version: 1;
+  turn_id: string;
+  phase: TurnPhase;
+  elapsed_ms?: number;
+  blocks: TurnBlock[];
+}
+
+export interface ChatTurn {
+  id?: string;
+  mode_fallback?: { reason: string; actual_mode: string };
+  queue_enabled?: boolean;
+  turn_id?: string;
+  attempt_id?: string;
+  turn_view_version?: number;
+  turn_view?: TurnView;
+  has_turn_view?: boolean;
+  capabilities?: TurnCapabilities;
+  phase?: TurnPhase;
+  status?: string;
+  saved?: boolean;
+  released?: boolean;
+  creation?: 'created' | 'rejected' | 'deleted' | 'not_found' | 'unknown';
+  error_code?: string;
+  interaction?: TurnInteraction;
+  operations?: Record<string, string>;
+  incomplete?: boolean;
+}
+
+export interface Message extends ChatTurn {
   content: string;
   role: MessageType;
   doc_ids?: string[];
@@ -182,6 +308,7 @@ export interface IReferenceChunk {
   kb_id?: string;
   image_id: string;
   img_id?: string;
+  image_refs?: IChunkImageRef[];
   similarity: number;
   vector_similarity: number;
   term_similarity: number;
@@ -193,6 +320,11 @@ export interface IReference {
   chunks: IReferenceChunk[];
   doc_aggs: Docagg[];
   total: number;
+  /**
+   * The knowledge layer's receipt for this answer, when the turn read one.
+   * Absent means the turn ran without the layer, never "nothing to report".
+   */
+  ontology?: IOntologyReceipt | null;
 }
 
 export interface IReferenceObject {
@@ -203,11 +335,12 @@ export interface IReferenceObject {
 /** One turn's token cost, reported by a final response or a history message. */
 export interface ITurnUsage {
   prompt_tokens: number;
+  cached_input_tokens?: number;
   completion_tokens: number;
   total_tokens: number;
 }
 
-export interface IAnswer {
+export interface IAnswer extends ChatTurn {
   answer: string;
   attachment?: IAttachment;
   downloads?: IDocumentDownloadInfo[];
@@ -274,6 +407,8 @@ export interface IExternalChatInfo {
 
 export interface IMessage extends Message {
   id: string;
+  /** Stable client-side key so virtualizer identity survives server ID assignment. */
+  clientKey?: string;
   awaitingServerId?: boolean;
   conversationId?: string; // To distinguish which conversation the message belongs to
 }

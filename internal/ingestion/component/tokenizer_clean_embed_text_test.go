@@ -101,7 +101,7 @@ func TestEmbedChunksAllSkippedWithCacheStoreSkipsTitleEncode(t *testing.T) {
 		chunkWithID("c2", "   "),
 	}
 
-	out, consumed, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.pdf", chunks, newMemCacheStore())
+	out, consumed, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", chunks, newMemCacheStore())
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestEmbedChunksCacheHitOnlyBatchStillAttachesVectors(t *testing.T) {
 	store := newMemCacheStore()
 
 	warm := []schema.ChunkDoc{chunkWithID("c1", "alpha beta")}
-	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.pdf", warm, store); err != nil {
+	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", warm, store); err != nil {
 		t.Fatalf("warm-up embedChunks: %v", err)
 	}
 	callsAfterWarm := stub.calls.Load()
@@ -135,7 +135,7 @@ func TestEmbedChunksCacheHitOnlyBatchStillAttachesVectors(t *testing.T) {
 		t.Fatal("warm-up embedded nothing; the cache cannot be warm")
 	}
 
-	out, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.pdf", warm, store)
+	out, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", warm, store)
 	if err != nil {
 		t.Fatalf("cached embedChunks: %v", err)
 	}

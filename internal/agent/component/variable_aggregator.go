@@ -14,17 +14,15 @@
 //  limitations under the License.
 //
 
-// Package component — VariableAggregator (T3, plan §2.11.3 row 19).
+// Package component — VariableAggregator.
 //
 // For each "group" in its param, VariableAggregator walks a list of
 // variable selectors and picks the first one whose resolved value is
 // truthy. The picked value is exposed at outputs[<group_name>].
 //
-// Mirrors agent/component/variable_aggregator.py. The Python implementation
-// also records each group's variables list under the synthetic input key
-// "<group_name>.variables" for engine bookkeeping; the Go port skips that
-// side-effect because the canvas engine consumes param data directly via
-// the component factory, not via a re-emitted inputs map.
+// The canvas engine consumes param data directly via the component
+// factory, so there is no need to re-emit each group's variables list
+// under a synthetic "<group_name>.variables" input key.
 package component
 
 import (
@@ -271,9 +269,9 @@ func (v *VariableAggregatorComponent) Outputs() map[string]string {
 	return out
 }
 
-// isTruthy mirrors Python's bool() coercion: nil is false, empty
-// strings/slices/maps are false, zero numbers are false, false is
-// false, everything else is true.
+// isTruthy evaluates truthiness: nil is false, empty strings/slices/maps
+// are false, zero numbers are false, false is false, everything else
+// is true.
 func isTruthy(v any) bool {
 	switch x := v.(type) {
 	case nil:

@@ -76,8 +76,6 @@ type Environments struct {
 	OpenDataLoaderAPIServer           string `mapstructure:"open_dataloader_api_server"`        // OPENDATALOADER_APISERVER
 	OpenDataLoaderAPIKey              string `mapstructure:"open_dataloader_api_key"`           // OPENDATALOADER_API_KEY
 	PaddleOCRBaseURL                  string `mapstructure:"paddle_ocr_base_url"`               // PADDLEOCR_BASE_URL
-	PaddleOCRAPIURL                   string `mapstructure:"paddle_ocr_api_url"`                // PADDLEOCR_API_URL
-	PaddleOCRAccessToken              string `mapstructure:"paddle_ocr_access_token"`           // PADDLEOCR_ACCESS_TOKEN
 	SOMarkBaseURL                     string `mapstructure:"somark_base_url"`                   // SOMARK_BASE_URL
 	SOMarkAPIKey                      string `mapstructure:"somark_api_key"`                    // SOMARK_API_KEY
 	SOMarkImageFormat                 string `mapstructure:"somark_image_format"`               // SOMARK_IMAGE_FORMAT
@@ -405,16 +403,6 @@ func (c *Config) GetEnvironments() error {
 		c.environments.PaddleOCRBaseURL = PaddleOCRBaseURLStr
 	}
 
-	PaddleOCRAPIURLStr := common.GetEnv(common.EnvPaddleOCRAPIURL)
-	if PaddleOCRAPIURLStr != "" {
-		c.environments.PaddleOCRAPIURL = PaddleOCRAPIURLStr
-	}
-
-	PaddleOCRAccessTokenStr := common.GetEnv(common.EnvPaddleOCRAccessToken)
-	if PaddleOCRAccessTokenStr != "" {
-		c.environments.PaddleOCRAccessToken = PaddleOCRAccessTokenStr
-	}
-
 	SOMarkBaseURLStr := common.GetEnv(common.EnvSOMarkBaseUrl)
 	if SOMarkBaseURLStr != "" {
 		c.environments.SOMarkBaseURL = SOMarkBaseURLStr
@@ -721,14 +709,6 @@ func (c *Config) GetOpenDataLoaderAPIKey() string {
 
 func (c *Config) GetPaddleOCRBaseURL() string {
 	return c.environments.PaddleOCRBaseURL
-}
-
-func (c *Config) GetPaddleOCRAPIURL() string {
-	return c.environments.PaddleOCRAPIURL
-}
-
-func (c *Config) GetPaddleOCRAccessToken() string {
-	return c.environments.PaddleOCRAccessToken
 }
 
 func (c *Config) GetSOMarkBaseURL() string {

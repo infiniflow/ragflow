@@ -324,6 +324,7 @@ func (b *s3Base) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destP
 // destination if the source removal fails.
 func (b *s3Base) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
 	return moveWithRollback(ctx, srcBucket, srcPath, destBucket, destPath,
+		func() bool { return b.ObjExist(ctx, srcBucket, srcPath) },
 		func() bool { return b.Copy(ctx, srcBucket, srcPath, destBucket, destPath) },
 		func(rctx context.Context) error { return b.Remove(rctx, srcBucket, srcPath) },
 		func(rctx context.Context) error { return b.Remove(rctx, destBucket, destPath) },

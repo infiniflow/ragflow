@@ -515,6 +515,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenSyncer, Value: ident}
 	case "SYNCERS":
 		return Token{Type: TokenSyncers, Value: ident}
+	case "DEEPDOC":
+		return Token{Type: TokenDeepDoc, Value: ident}
+	case "DEEPDOCS":
+		return Token{Type: TokenDeepDocs, Value: ident}
 	case "INGESTION":
 		return Token{Type: TokenIngestion, Value: ident}
 	case "CACHE":

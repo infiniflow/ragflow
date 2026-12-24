@@ -46,19 +46,19 @@ func TestModelTypesFromBitmaskIncludesDecision(t *testing.T) {
 	}
 }
 
-// The generic "default model of type X" path must resolve the tenant's decision
-// model from the same two columns the model field map already uses.
+// The generic "default model of type X" path reads the authoritative decision_id
+// column (backfilled to a tenant_model row id or gp- reference); the legacy
+// tenant_decision_id column is no longer consulted.
 func TestDefaultModelRefsIncludesDecision(t *testing.T) {
-	name := "minimax-m3@cbn@OpenAI-API-Compatible"
 	rowID := "d806c1155725406b840821e9e2897f01"
-	membership := &entity.UserTenant{DecisionID: &name, TenantDecisionID: &rowID}
+	membership := &entity.UserTenant{DecisionID: &rowID}
 
 	gotName, gotID := defaultModelRefs(membership, entity.ModelTypeDecision)
-	if gotName != name {
-		t.Errorf("name = %q, want %q", gotName, name)
+	if gotName != rowID {
+		t.Errorf("name = %q, want %q", gotName, rowID)
 	}
-	if gotID != rowID {
-		t.Errorf("row id = %q, want %q", gotID, rowID)
+	if gotID != "" {
+		t.Errorf("row id = %q, want empty (legacy tenant_*_id no longer read)", gotID)
 	}
 
 	if n, id := defaultModelRefs(nil, entity.ModelTypeDecision); n != "" || id != "" {

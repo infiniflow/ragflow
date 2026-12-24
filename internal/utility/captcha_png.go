@@ -17,23 +17,17 @@
 // Package utility
 // Stdlib-only PNG captcha renderer.
 //
-// PR #15290 review (Hz-186): the previous SVG renderer embedded the
-// captcha text in <text> nodes, so a scripted client could base64-
-// decode the response and read the answer with a regex — defeating
-// the captcha entirely. The reviewer asked for either a raster
-// captcha or something that doesn't put the answer in machine-readable
-// response content. We have no image-captcha library
-// vendored in go.mod and no network access during build, so this
-// renders a real PNG using only stdlib `image`, `image/color`,
-// `image/draw`, and `image/png`, with a hand-rolled 5x7 bitmap font
-// for [A-Z0-9].
+// The captcha answer must not appear in machine-readable response
+// content (an SVG <text> renderer would let a scripted client
+// base64-decode the response and read the answer with a regex). With
+// no image-captcha library vendored in go.mod and no network access
+// during build, this renders a raster PNG using only stdlib `image`,
+// `image/color`, `image/draw`, and `image/png`, with a hand-rolled
+// 5x7 bitmap font for [A-Z0-9].
 //
 // The output bytes contain only the raster — the captcha text is
-// nowhere in the response stream — so the previous regex-the-answer
-// attack is closed. An OCR-capable attacker can still solve it, but
-// that's the standard limit of any non-trivial captcha; the bar set
-// by the reviewer was specifically "not machine-readable in the
-// response content."
+// nowhere in the response stream — closing the regex-the-answer
+// vector while leaving only standard OCR difficulty.
 package utility
 
 import (

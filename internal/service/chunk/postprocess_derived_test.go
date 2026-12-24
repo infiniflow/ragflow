@@ -108,10 +108,10 @@ func TestUpdateChunk_SharedDerivedFuncError_NoWrite(t *testing.T) {
 	}
 }
 
-// TestDeriveFieldsFromDSL_PreservesExistingKeywords verifies that editing only
-// the content still feeds the previously stored keywords/questions into the
-// tokenizer, so important_tks/question_tks are not silently cleared.
-func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
+// TestDeriveFieldsFromDSL_ContentEditReDerivesKeywords verifies that editing
+// only the content does NOT feed the stale stored keywords/questions into the
+// extractor: the extractor must be free to re-derive them from the new body.
+func TestDeriveFieldsFromDSL_ContentEditReDerivesKeywords(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)
 	if err := db.AutoMigrate(&entity.UserCanvas{}); err != nil {
@@ -123,7 +123,9 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 		t.Fatalf("create canvas: %v", err)
 	}
 
-	var seenKeywords []string
+	var source string
+	var extractorSawKeywords []string
+	var tokenizerSawKeywords []string
 	svc := &ChunkService{
 		loadPipelineDSLFunc: func(context.Context, bool, string, *string, *string) ([]byte, error) {
 			return json.Marshal(canvas.DSL)
@@ -132,7 +134,7 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 			return &recordingComponent{name: name, seen: &[]string{}, invoke: func(in map[string]any) (map[string]any, error) {
 				chunks := chunkMapsFromInputs(t, in)
 				if name == "Tokenizer" {
-					seenKeywords, _ = chunks[0]["keywords"].([]string)
+					tokenizerSawKeywords, _ = chunks[0]["keywords"].([]string)
 					chunks[0]["content_ltks"] = "TOK"
 					chunks[0]["q_3_vec"] = []float64{1, 2, 3}
 				}
@@ -140,6 +142,14 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 			}}, nil
 		},
 		postChunkDirectFunc: func(_ context.Context, req component.PostChunkDirectRequest) (map[string]any, error) {
+			ck := req.Chunks[0]
+			source = entity.SourceImageID(ck)
+			extractorSawKeywords, _ = ck["keywords"].([]string)
+			// Mirror the real Extractor skip check: only derive when absent.
+			if _, exists := ck["keywords"]; !exists {
+				ck["keywords"] = []string{"rederived-kw"}
+				ck["important_kwd"] = []string{"rederived-kw"}
+			}
 			return map[string]any{"chunks": req.Chunks}, nil
 		},
 	}
@@ -158,7 +168,15 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deriveFieldsFromDSL: %v", err)
 	}
-	if len(seenKeywords) != 1 || seenKeywords[0] != "kept-keyword" {
-		t.Fatalf("tokenizer saw keywords %q, want ['kept-keyword']", seenKeywords)
+	if len(extractorSawKeywords) != 0 {
+		t.Fatalf("Extractor saw stale keywords %q, want none so it can re-derive", extractorSawKeywords)
+	}
+	if len(tokenizerSawKeywords) != 1 || tokenizerSawKeywords[0] != "rederived-kw" {
+		t.Fatalf("Tokenizer saw keywords %q, want ['rederived-kw']", tokenizerSawKeywords)
+	}
+	existing["extra"] = map[string]any{"source_image_id": "kb-figure"}
+	d = map[string]any{"content_with_weight": "edited description"}
+	if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", d, existing); err != nil || source != "kb-figure" {
+		t.Fatalf("edited description source=%q err=%v", source, err)
 	}
 }

@@ -168,6 +168,8 @@ The S3 data source is used to synchronize files in an object storage bucket to a
 - **Endpoint URL**: Fill in the endpoint address in S3-compatible mode.
 - **Sync deleted files**: After this is enabled, content deleted from the external system is removed from the Dataset index.
 
+For S3-compatible storage, the endpoint must use HTTPS. By default, its hostname must resolve only to public IP addresses. To allow a private HTTPS endpoint, set `ALLOW_ANY_HOST=true` in the RAGFlow backend environment and restart the backend. Note that this is a deployment-wide setting rather than an S3-specific option, so only enable it in trusted environments. Plain HTTP is rejected in both configurations.
+
 ![S3 connector configuration](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/data_source_s3_configuration.jpg)
 
 ## Google Cloud Storage

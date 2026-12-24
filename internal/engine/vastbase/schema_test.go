@@ -80,13 +80,31 @@ func TestCreateMemoryStoreDDLGolden(t *testing.T) {
 		`"zone_id" integer DEFAULT 0, "valid_at" varchar(64) DEFAULT '', ` +
 		`"invalid_at" varchar(64) DEFAULT '', "forget_at" varchar(64) DEFAULT '', ` +
 		`"status_int" integer DEFAULT 1, "content_ltks" text DEFAULT '', ` +
-		`"tokenized_content_ltks" text DEFAULT '')`
+		`"tokenized_content_ltks" text DEFAULT '', ` +
+		`"mentioned_at" varchar(64) DEFAULT '', "occurred_start" varchar(64) DEFAULT '', ` +
+		`"occurred_end" varchar(64) DEFAULT '', "occurred_start_flt" double precision DEFAULT 0.0, ` +
+		`"occurred_end_flt" double precision DEFAULT 0.0, "valid_at_flt" double precision DEFAULT 0.0, ` +
+		`"invalid_at_flt" double precision DEFAULT 0.0, "meta" text DEFAULT '', ` +
+		`"fact_type_kwd" varchar(64) DEFAULT '', "consolidated_at" varchar(64) DEFAULT '', ` +
+		`"consolidation_failed_at" varchar(64) DEFAULT '')`
 
 	// ensureTable: absent probe, DDL, existence confirmation.
 	mock.ExpectQuery(regexp.QuoteMeta(tableCountQuery())).WithArgs("memory_t1").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectExec(regexp.QuoteMeta(createTable)).WillReturnResult(sqlmock.NewResult(0, 0))
 	expectCount(mock, tableCountQuery(), "memory_t1")
+	// ensureColumn for every column an existing memory table may predate.
+	for _, column := range memoryExtraColumns {
+		mock.ExpectQuery(regexp.QuoteMeta(columnCountQuery())).WithArgs("memory_t1", column.name).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		definition := quoteIdent(column.name) + " " + column.typeSQL
+		if column.defaultSQL != "" {
+			definition += " DEFAULT " + column.defaultSQL
+		}
+		mock.ExpectExec(regexp.QuoteMeta(fmt.Sprintf(`ALTER TABLE "memory_t1" ADD COLUMN %s`, definition))).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectCount(mock, columnCountQuery(), "memory_t1", column.name)
+	}
 
 	for _, column := range memoryIndexColumns {
 		expectIndexProvision(mock, "memory_t1", regularIndexName("memory_t1", column),
