@@ -73,7 +73,7 @@ func TestSQLiteMetaTransactionReservesWriterBeforeReading(t *testing.T) {
 	// snapshot the first connection needs to finish its read-modify-write.
 	_, err = other.ExecContext(ctx, "INSERT INTO runs VALUES (2)")
 	var coded interface{ Code() int }
-	if !errors.As(err, &coded) || coded.Code() != 5 { // SQLITE_BUSY
+	if !errors.As(err, &coded) || coded.Code() != sqliteBusy {
 		t.Errorf("competing insert = %v, want SQLITE_BUSY", err)
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO runs VALUES (1)"); err != nil {
@@ -89,6 +89,53 @@ func TestSQLiteMetaTransactionReservesWriterBeforeReading(t *testing.T) {
 	}
 	if _, err := other.ExecContext(ctx, "INSERT INTO runs VALUES (2)"); err != nil {
 		t.Fatalf("write after commit: %v", err)
+	}
+}
+
+func TestSQLiteMetadataExtendedBusy(t *testing.T) {
+	// A deferred WAL reader gives us a deterministic extended busy error
+	// without racing another process during WAL recovery.
+	db, err := sql.Open(sqlite.DriverName, filepath.Join(t.TempDir(), "metadata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE runs(id)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("SELECT * FROM runs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO runs VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec("INSERT INTO runs VALUES (2)")
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) || coded.Code() != 517 { // SQLITE_BUSY_SNAPSHOT
+		t.Fatalf("stale write = %v, want SQLITE_BUSY_SNAPSHOT", err)
+	}
+	if !hasSQLitePrimaryCode(err, sqliteBusy) {
+		t.Fatalf("expected primary code SQLITE_BUSY for %v", err)
+	}
+}
+
+func TestSQLiteMetadataRegexp(t *testing.T) {
+	if err := registerSQLiteRegexp(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openSQLiteMetaDB(filepath.Join(t.TempDir(), "metadata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var match bool
+	if err := db.QueryRow("SELECT 'go,sql' REGEXP '(^|,)sql$'").Scan(&match); err != nil || !match {
+		t.Fatalf("metadata REGEXP = %v, %v", match, err)
 	}
 }
 
@@ -213,6 +260,20 @@ func TestSQLiteMetadataPathDoesNotAdoptUnrelatedFiles(t *testing.T) {
 	if _, err := db.Exec("CREATE TABLE knowledgebase(id)"); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("same file via symlink", func(t *testing.T) {
+		full := filepath.Join(prefix+"#copy", "metadata.db")
+		if err := os.Symlink(prefix, full); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("cannot create symlink: %v", err)
+			}
+			t.Fatal(err)
+		}
+		defer os.Remove(full)
+		want, _, _ := strings.Cut(path, "#")
+		if got, err := sqliteMetaPath(path); err != nil || got != want {
+			t.Fatalf("selected %q, %v, want %q", got, err, want)
+		}
+	})
 	current, err := sql.Open(sqlite.DriverName, buildSQLiteMetaDSN(path))
 	if err != nil {
 		t.Fatal(err)

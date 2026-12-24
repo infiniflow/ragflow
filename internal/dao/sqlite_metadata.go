@@ -32,7 +32,18 @@ import (
 	"github.com/glebarez/sqlite"
 )
 
-const sqliteWriterTimeout = 5 * time.Second
+const (
+	sqliteWriterTimeout = 5 * time.Second
+	sqliteBusy          = 5
+	sqliteNotADB        = 26
+)
+
+// SQLite keeps the primary result in the low byte of extended errors
+// such as SQLITE_BUSY_RECOVERY returned while another process recovers a WAL.
+func hasSQLitePrimaryCode(err error, want int) bool {
+	var code interface{ Code() int }
+	return errors.As(err, &code) && code.Code()&0xff == want
+}
 
 var sqliteBusyPragma = fmt.Sprintf("busy_timeout(%d)", sqliteWriterTimeout.Milliseconds())
 
@@ -82,8 +93,7 @@ func sqliteMetaPath(path string) (string, error) {
 	var tables int
 	err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('user', 'knowledgebase')").Scan(&tables)
 	if err != nil {
-		var code interface{ Code() int }
-		if errors.As(err, &code) && code.Code() == 26 { // SQLITE_NOTADB
+		if hasSQLitePrimaryCode(err, sqliteNotADB) {
 			return path, nil
 		}
 		return "", fmt.Errorf("inspect legacy metadata file %q: %w", legacy, err)
@@ -190,8 +200,7 @@ func (c sqliteMetaConn) BeginTx(ctx context.Context, opts driver.TxOptions) (tx 
 			return nil, err
 		}
 		tx, err = c.sqliteConn.BeginTx(ctx, opts)
-		var code interface{ Code() int }
-		if !errors.As(err, &code) || code.Code() != 5 || !time.Now().Before(until) { // SQLITE_BUSY
+		if !hasSQLitePrimaryCode(err, sqliteBusy) || !time.Now().Before(until) {
 			return tx, err
 		}
 		select {
