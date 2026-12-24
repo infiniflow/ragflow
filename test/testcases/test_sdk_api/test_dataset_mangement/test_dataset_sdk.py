@@ -297,6 +297,20 @@ def test_create_omits_absent_config_and_serializes_explicit_empty_config(parser_
     assert "language" not in payload
 
 
+@pytest.mark.parametrize("refresh", [False, True], ids=["returned", "updated"])
+def test_create_accepts_parser_config_of_existing_dataset(refresh):
+    config = {"GeneralChunker:node": {"chunk_token_size": 256, "parent_child": {"use_parent_child": False}}}
+    rag = RecordingRAGFlow({"id": "ds-2", "name": "copy"}, update_data={"id": "ds-1", "name": "kb", "parser_config": config})
+    source = DataSet(rag, {"id": "ds-1", "name": "kb", "parser_id": "general", "parser_config": config})
+    if refresh:
+        source.update({"name": "kb"})
+
+    rag.create_dataset(name="copy", parser_id="general", parser_config=source.parser_config)
+
+    assert isinstance(source.parser_config, DataSet.ParserConfig)
+    assert rag.calls[-1][2]["parser_config"] == config
+
+
 @pytest.mark.parametrize("kwargs", [{"name": None}, {"name": 0}, {"name": "kb", "permission": None}])
 def test_create_rejects_invalid_types_before_transport(kwargs):
     from beartype.roar import BeartypeCallHintParamViolation
